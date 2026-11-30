@@ -469,6 +469,11 @@ pub struct Tiles {
     done: Option<Receiver<Done>>,
     sender: Option<Sender<Done>>,
     kept: HashMap<Key, Kept>,
+    /// Tiles drawn and not yet handed to the GPU (a few a frame): not
+    /// asked for again meanwhile. Asking again drew them over and over,
+    /// faster than they were handed over, and the queue grew without
+    /// end (8 GB in minutes on a map 2560 points wide).
+    drawn: HashMap<Key, Done>,
     /// Tiles asked for this frame, with how near the middle they are.
     asked: Vec<(f32, Key)>,
     frame: u64,
@@ -497,6 +502,7 @@ impl Tiles {
         }
         let (low, high) = data.world.extent();
         self.generation += 1;
+        self.drawn.clear();
         let source = Arc::new(Source {
             data: Arc::clone(data),
             gathered: gathered.cloned(),
@@ -537,13 +543,16 @@ impl Tiles {
         let Some(done) = &self.done else {
             return;
         };
-        for _ in 0..UPLOADS {
-            let Ok(tile) = done.try_recv() else {
-                break;
-            };
-            if tile.generation != self.generation {
-                continue;
+        while let Ok(tile) = done.try_recv() {
+            if tile.generation == self.generation {
+                self.drawn.insert(tile.key, tile);
             }
+        }
+        let ready: Vec<Key> = self.drawn.keys().take(UPLOADS).copied().collect();
+        for key in ready {
+            let Some(tile) = self.drawn.remove(&key) else {
+                continue;
+            };
             let image = tile.image;
             let name = format!("map-{}-{}-{}", tile.key.z, tile.key.x, tile.key.y);
             let texture = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
@@ -564,7 +573,9 @@ impl Tiles {
             }
             return Some(Piece { texture: kept.texture.id(), uv: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)) });
         }
-        self.asked.push((near, key));
+        if !self.drawn.contains_key(&key) {
+            self.asked.push((near, key));
+        }
         for up in 1..=key.z {
             let parent = Key { z: key.z - up, x: key.x >> up, y: key.y >> up };
             if let Some(kept) = self.kept.get_mut(&parent) {
@@ -602,9 +613,9 @@ impl Tiles {
         }
     }
 
-    /// Tiles are asked for or being drawn.
+    /// Tiles are asked for, being drawn or waiting to be handed over.
     pub fn pending(&self) -> bool {
-        self.shared.queue.lock().is_ok_and(|q| !q.wanted.is_empty() || !q.busy.is_empty())
+        !self.drawn.is_empty() || self.shared.queue.lock().is_ok_and(|q| !q.wanted.is_empty() || !q.busy.is_empty())
     }
 }
 
