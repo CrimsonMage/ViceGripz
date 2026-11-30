@@ -355,7 +355,7 @@ pub fn run(path: &Path, cache: &Path, all: bool, dump: Option<u32>) -> Result<()
     };
     let gathered = vg_content::gather::scanned(cache, path)
         .ok()
-        .and_then(|files| vg_content::names::load(&vg_content::names::path(cache, vg_content::names::fingerprint(&files))));
+        .and_then(|files| vg_content::names::load(&vg_content::names::locate(cache, &files)));
     let names = Names {
         types: TYPES.iter().map(|n| (schema::hash(n), *n)).collect(),
         members: MEMBERS.iter().map(|n| (schema::hash(n), *n)).collect(),

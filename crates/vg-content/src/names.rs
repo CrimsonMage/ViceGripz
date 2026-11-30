@@ -432,8 +432,20 @@ pub fn path(cache: &Path, key: u64) -> PathBuf {
     cache.join(format!("names-{key:016x}.dict"))
 }
 
-/// A fingerprint of a set of archives: their names, sizes and times.
+/// A fingerprint of a set of archives: their file names, sizes and
+/// times (not their folders: a dump moved or renamed keeps its
+/// dictionary).
 pub fn fingerprint(archives: &[PathBuf]) -> u64 {
+    fingerprint_by(archives, |a| a.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+}
+
+/// The fingerprint the dictionary was kept under before: by the
+/// archives' whole paths.
+pub fn legacy_fingerprint(archives: &[PathBuf]) -> u64 {
+    fingerprint_by(archives, |a| a.to_string_lossy().into_owned())
+}
+
+fn fingerprint_by(archives: &[PathBuf], name: impl Fn(&Path) -> String) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |bytes: &[u8]| {
         for &b in bytes {
@@ -442,7 +454,7 @@ pub fn fingerprint(archives: &[PathBuf]) -> u64 {
         }
     };
     for a in archives {
-        eat(a.to_string_lossy().as_bytes());
+        eat(name(a).as_bytes());
         if let Ok(meta) = std::fs::metadata(a) {
             eat(&meta.len().to_le_bytes());
             let t = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
@@ -450,6 +462,14 @@ pub fn fingerprint(archives: &[PathBuf]) -> u64 {
         }
     }
     h
+}
+
+/// Where the dictionary of a set of archives is kept under `cache`; one
+/// kept under the old name is taken over.
+pub fn locate(cache: &Path, archives: &[PathBuf]) -> PathBuf {
+    let new = path(cache, fingerprint(archives));
+    crate::cachekey::adopt(&path(cache, legacy_fingerprint(archives)), &new);
+    new
 }
 
 fn put_u32(out: &mut Vec<u8>, v: u32) {

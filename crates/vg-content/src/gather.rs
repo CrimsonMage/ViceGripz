@@ -211,7 +211,7 @@ pub fn build(files: &[PathBuf], cache: &Path, archives: &[Archive], world: &Worl
 /// gathered there.
 pub fn open(root: &Path, cache: &Path, archives: &[Archive], world: &World, threads: usize, progress: &Progress) -> Result<Option<Names>, Error> {
     let files = scanned(cache, root)?;
-    let path = names::path(cache, names::fingerprint(&files));
+    let path = names::locate(cache, &files);
     if let Some(names) = names::load(&path) {
         return Ok(Some(names));
     }

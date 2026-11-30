@@ -541,7 +541,7 @@ fn counts_words(c: &Counts) -> [u64; 8] {
 /// Where the world index of `archive` is kept under `cache`: beside the
 /// scan's index.
 pub fn index_path(cache: &Path, archive: &Path) -> PathBuf {
-    scan::index_path(cache, archive).with_extension("world")
+    crate::cachekey::archive_file(cache, archive, "world")
 }
 
 /// The world index kept for `archive`, if it is of the file as it is now

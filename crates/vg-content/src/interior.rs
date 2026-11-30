@@ -282,7 +282,7 @@ const INSTANCE_RECORD: u8 = 5;
 
 /// Where the interiors of `archive` are kept under `cache`.
 pub fn index_path(cache: &Path, archive: &Path) -> PathBuf {
-    scan::index_path(cache, archive).with_extension("interiors")
+    crate::cachekey::archive_file(cache, archive, "interiors")
 }
 
 fn modified(meta: &std::fs::Metadata) -> u64 {

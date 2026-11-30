@@ -598,22 +598,12 @@ pub fn default_cache() -> Option<PathBuf> {
     Some(base.join("vicegripz"))
 }
 
-/// Where the index of `archive` is kept under `cache`: named by a hash of
-/// the archive's path.
+/// Where the index of `archive` is kept under `cache`: named by the
+/// archive's name and a fingerprint of the file, so a dump folder moved
+/// or renamed keeps its indexes (`cachekey.rs`; an index under the old
+/// name, a hash of the whole path, is taken over).
 pub fn index_path(cache: &Path, archive: &Path) -> PathBuf {
-    let full = std::fs::canonicalize(archive).unwrap_or_else(|_| archive.to_path_buf());
-    // FNV-1a, 64 bits.
-    let hash = full
-        .as_os_str()
-        .as_encoded_bytes()
-        .iter()
-        .fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
-    let name = archive
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned());
-    cache.join(format!("{}-{hash:016x}.index", name.unwrap_or_default()))
+    crate::cachekey::archive_file(cache, archive, "index")
 }
 
 /// The index kept for `archive`, if it is of the file as it is now.
