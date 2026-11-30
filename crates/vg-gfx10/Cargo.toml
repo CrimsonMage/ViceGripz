@@ -1,0 +1,15 @@
+[package]
+name = "vg-gfx10"
+description = "Xbox Series shader containers: their native RDNA2 (GFX10) programs, decoded to text."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+zlib-rs.workspace = true
+
+[lints]
+workspace = true

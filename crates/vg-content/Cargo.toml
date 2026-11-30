@@ -1,0 +1,31 @@
+[package]
+name = "vg-content"
+description = "Reads a dump's content files for viewing: texture databases, shader archives, archive headers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vg-formats.workspace = true
+vg-game.workspace = true
+vg-gfx10.workspace = true
+thiserror.workspace = true
+zlib-rs.workspace = true
+# Opus decoding for the audio banks (pure Rust).
+opus-pure.workspace = true
+# Read-only file mappings: multi-GB files are never read whole.
+memmap2 = "0.9.12"
+# BC1-BC7 blocks to pixels (MIT, pure Rust, no dependencies).
+bcdec_rs = "0.2.1"
+
+[features]
+# Made-up files for the tests of crates that show them.
+synthetic = []
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

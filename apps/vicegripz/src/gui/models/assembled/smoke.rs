@@ -1,0 +1,213 @@
+//! The Assembled mode's self-test steps (`--smoke models,assembled,...`),
+//! each done once the mode is idle (the catalogue built, nothing being
+//! read or uploaded):
+//!
+//! `vehicle`, `weapon`, `ped` (the kind), `pick:<name>` or `pick:#<n>`,
+//! `random[:<seed>]`; vehicles: `rim:<name|#n|none>`, `tyre:...`,
+//! `vpart:<name>` (shown or hidden), `paint:<rrggbb>[:<rrggbb>]`,
+//! `radius:<m>`, `lights`, `dirt:<0-1>`; weapons:
+//! `fit:<slot>:<name|#n|none>`; characters:
+//! `slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
+//! `skin:<rrggbb>`, `hair:<rrggbb>`; the view: `alod:high|low`, `abones`,
+//! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
+//! `atilt:<degrees>`, `acloser:<share>`, `simple`, `studio`,
+//! `aexport:<folder>`.
+
+use std::sync::atomic::Ordering;
+
+use eframe::egui;
+use vg_content::assembly::{self, Fitting};
+use vg_content::look::tint;
+
+use super::super::super::gpu::STUDIO;
+use super::super::super::state::State;
+use super::build::Kind;
+use super::{Assembled, Context};
+
+/// A colour written `rrggbb`.
+fn colour(text: &str) -> Option<[f32; 3]> {
+    let v = u32::from_str_radix(text.trim_start_matches('#'), 16).ok()?;
+    (text.trim_start_matches('#').len() == 6).then(|| [(v >> 16) as u8, (v >> 8) as u8, v as u8].map(|c| f32::from(c) / 255.0))
+}
+
+/// `#n` as a number, `none` as none, else the position of the name.
+fn choose(value: &str, names: impl Iterator<Item = String>) -> Option<Option<usize>> {
+    if value == "none" {
+        return Some(None);
+    }
+    if let Some(n) = value.strip_prefix('#') {
+        return n.parse().ok().map(Some);
+    }
+    let names: Vec<String> = names.collect();
+    names.iter().position(|n| n == value).or_else(|| names.iter().position(|n| n.contains(value))).map(Some)
+}
+
+impl Assembled {
+    fn ready_for_step(&self) -> bool {
+        let uploaded = self.view.gpu.lock().is_ok_and(|gpu| gpu.settled());
+        !self.smoke.is_empty() && self.catalog.is_some() && self.reading.is_none() && !self.stale && self.exporting.is_none() && uploaded
+    }
+
+    pub(super) fn smoke_step(&mut self, cx: &Context, state: &State, ctx: &egui::Context) {
+        if !self.ready_for_step() {
+            return;
+        }
+        let step = self.smoke.remove(0);
+        ctx.request_repaint();
+        let mut words = step.split(':');
+        let what = words.next().unwrap_or_default();
+        let rest: Vec<&str> = words.collect();
+        let first = rest.first().copied().unwrap_or_default();
+        let number = first.parse::<f32>().unwrap_or(0.0);
+        match what {
+            "vehicle" | "weapon" | "ped" => {
+                self.kind = match what {
+                    "vehicle" => Kind::Vehicle,
+                    "weapon" => Kind::Weapon,
+                    _ => Kind::Ped,
+                };
+                self.pieces.clear();
+            }
+            "pick" => match first.strip_prefix('#').map_or_else(|| self.find(first), |n| n.parse().ok()) {
+                Some(i) => self.pick(i),
+                None => self.message = format!("nothing named {first}"),
+            },
+            "random" => self.random(first.parse().ok()),
+            "rim" | "tyre" => self.wheel_step(what, first),
+            "vpart" => self.part_step(first),
+            "paint" => {
+                for (slot, text) in [(tint::PRIMARY, first), (tint::SECONDARY, rest.get(1).copied().unwrap_or_default())] {
+                    if let Some(c) = colour(text) {
+                        self.shading.tints[usize::from(slot)] = c;
+                    }
+                }
+            }
+            "radius" => {
+                self.vchoice.radius = Some(number);
+                self.stale = true;
+            }
+            "lights" => self.shading.lights = true,
+            "dirt" => self.shading.dirt = number.clamp(0.0, 1.0),
+            "fit" => self.fit_step(first, rest.get(1).copied().unwrap_or("none")),
+            "slot" => self.slot_step(first, rest.get(1).copied().unwrap_or("none"), rest.get(2).copied()),
+            "tint" => self.tint_step(first, rest.get(1).copied().unwrap_or_default()),
+            "skin" | "hair" => {
+                if let Some(c) = colour(first) {
+                    self.shading.tints[usize::from(if what == "skin" { tint::SKIN } else { tint::HAIR })] = c;
+                }
+            }
+            "alod" => {
+                self.low = first == "low";
+                self.stale = true;
+            }
+            "abones" => self.bones = true,
+            "aflat" => self.view.flat = true,
+            "aturntable" => self.turntable = true,
+            "abg" => self.background = first.parse::<usize>().unwrap_or(0).min(3),
+            "aturn" => self.view.turn += number.to_radians(),
+            "atilt" => self.view.tilt = (self.view.tilt + number.to_radians()).clamp(-1.55, 1.55),
+            "acloser" => self.view.distance *= number.max(0.01),
+            "simple" => STUDIO.store(false, Ordering::Relaxed),
+            "studio" => STUDIO.store(true, Ordering::Relaxed),
+            "aexport" => {
+                let name = format!("smoke-assembled-{}.glb", self.current_name().unwrap_or_else(|| "assembly".into()).replace([' ', '(', ')'], ""));
+                if first.is_empty() {
+                    match state.target(&name) {
+                        Ok(out) => self.export_to(cx, out, ctx),
+                        Err(e) => self.message = e,
+                    }
+                } else {
+                    self.export_to(cx, std::path::Path::new(first).join(name), ctx);
+                }
+            }
+            _ => self.message = format!("unknown step {what}"),
+        }
+    }
+
+    fn wheel_step(&mut self, what: &str, value: &str) {
+        let Some(catalog) = self.catalog.clone() else {
+            return;
+        };
+        let list = if what == "rim" { &catalog.garage.rims } else { &catalog.garage.tyres };
+        if let Some(found) = choose(value, list.iter().map(|w| w.name.clone())) {
+            if what == "rim" {
+                self.vchoice.rim = found;
+            } else {
+                self.vchoice.tyre = found;
+            }
+            self.stale = true;
+        }
+    }
+
+    fn part_step(&mut self, name: &str) {
+        let (Some(catalog), Some(v)) = (self.catalog.clone(), self.vehicle) else {
+            return;
+        };
+        let parts = &catalog.garage.vehicles[v].parts;
+        if let Some(Some(k)) = choose(name, parts.iter().map(|p| p.name.clone())) {
+            if self.vchoice.parts.contains(&k) {
+                self.vchoice.parts.retain(|&p| p != k);
+            } else {
+                self.vchoice.parts.push(k);
+            }
+            self.stale = true;
+        }
+    }
+
+    fn fit_step(&mut self, slot: &str, value: &str) {
+        let (Some(catalog), Some(w)) = (self.catalog.clone(), self.weapon) else {
+            return;
+        };
+        let weapon = &catalog.armoury.weapons[w];
+        let options: Vec<Fitting> = assembly::candidates(&self.found.fittings, slot);
+        if let Some(found) = choose(value, options.iter().map(|&f| catalog.armoury.fitting(weapon, f).name.clone())) {
+            self.wchoice.picks.insert(slot.to_owned(), found.and_then(|k| options.get(k).copied()));
+            self.stale = true;
+        } else {
+            self.message = format!("no fitting {value} for {slot}");
+        }
+    }
+
+    fn slot_index(&self, label: &str) -> Option<usize> {
+        let catalog = self.catalog.as_ref()?;
+        let ped = catalog.peds.get(self.ped?)?;
+        ped.slots.iter().position(|s| s.label == label || s.label.replace(' ', "") == label)
+    }
+
+    fn slot_step(&mut self, label: &str, drawable: &str, variant: Option<&str>) {
+        let Some(k) = self.slot_index(label) else {
+            self.message = format!("no slot {label}");
+            return;
+        };
+        let Some(count) = self.catalog.as_ref().and_then(|c| Some(c.peds.get(self.ped?)?.slots[k].drawables.len())) else {
+            return;
+        };
+        self.pchoice[k] = match drawable.strip_prefix('#').and_then(|n| n.parse::<usize>().ok()) {
+            Some(d) if d < count => Some((d, variant.and_then(|v| v.trim_start_matches('#').parse().ok()).unwrap_or(0))),
+            _ => None,
+        };
+        self.stale = true;
+    }
+
+    fn tint_step(&mut self, label: &str, text: &str) {
+        if let (Some(k), Some(c)) = (self.slot_index(label), colour(text)) {
+            self.shading.tints[usize::from(tint::SLOTS) + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS))] = c;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_and_choices_read_as_written() {
+        assert_eq!(colour("ff8000"), Some([1.0, 128.0 / 255.0, 0.0]));
+        assert_eq!(colour("12345"), None);
+        let names = || ["rim_a_001".to_owned(), "rim_b_002".to_owned()].into_iter();
+        assert_eq!(choose("none", names()), Some(None));
+        assert_eq!(choose("#1", names()), Some(Some(1)));
+        assert_eq!(choose("b_00", names()), Some(Some(1)));
+        assert_eq!(choose("zzz", names()), None);
+    }
+}

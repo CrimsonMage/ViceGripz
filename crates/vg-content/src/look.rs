@@ -1,0 +1,407 @@
+//! How a part of a model is coloured, from what its material names.
+//!
+//! A material's texture parameters are known by the hash of their names
+//! (`model.rs`), and the hash is the public one the directories use
+//! (`schema::hash`). Asked by name, the materials of the world archive
+//! answer to these (counted over the materials about one block of the
+//! city):
+//!
+//! * `diffusetex`: the colour of the plain shaders (`standard`,
+//!   `standard_dirt`, ...), with `diffusetex2` a second one;
+//! * `lyr0diffusetex`, `lyr1diffusetex`, `lyr2diffusetex`: the colour
+//!   layers of the layered shaders (`standard_2lyr`, `standard_3lyr`,
+//!   `standard_uber_4lyr_...`), each with its `lyrNnormaltex`;
+//! * `dirtdiffusetex`: a grime map over the layers, near white with grey
+//!   patches, laid out like the first layer (it is multiplied in);
+//! * `tintpalettetex`, `lyr2controltex`, `speculartex`, `bumptex`,
+//!   `emissivetex`.
+//!
+//! A layered mesh carries a second colour stream (`mesh.rs`) whose red
+//! runs from 0 to 255 over a surface: how much of the second layer shows.
+//! On the world's meshes the first colour stream's red reads as the
+//! natural ambient occlusion (255 in the open, down to about 50 in
+//! corners); a vehicle's body has 0 there, so the window uses it only
+//! where it is light on the whole (`gpu.rs`).
+//!
+//! **Not read: the material's values.** After the texture parameters a
+//! material lists value parameters (a hash, then four bytes of which the
+//! first is 3), and the names `lyr0tint`, `lyr1tint`, `lyr0uvset`,
+//! `lyr0uvscale`, `lyr1uvset`, `lyr1uvscale`, `lyr0fresnel`,
+//! `lyr0bumpiness`, `dirtuvscale` answer; but where their values lie was
+//! not settled (taken as floats at the offsets the records give, a scale
+//! comes out as (0, -0.3, 0, 1) and a set as (1, 1, 1, 0.6)). So every
+//! layer is read by the first set of coordinates, untinted. That is what
+//! a helipad's markings need: its pad is two layers of the same white
+//! texture, the blend stream painting the ring and the letter where the
+//! second shows; the red is that layer's tint, and near the eye the pad
+//! comes out white with grey letters where its stand-in shows the red.
+//!
+//! Near the eye a building's finest model is its layers tiled at a few
+//! hundred texels a metre (a concrete panel repeated up a facade), where
+//! its coarse stand-in carries one picture baked from the whole look: the
+//! layers blended by the stream and the grime multiplied in are what
+//! breaks the repeat up again.
+
+use crate::mesh::Mesh;
+use crate::model::Material;
+use crate::schema::hash;
+use crate::textures::{Library, is_srgb};
+
+/// What a texture parameter of a material is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The colour of a plain shader.
+    Colour,
+    /// A colour layer of a layered shader (0 the first).
+    Layer(u8),
+    /// The grime multiplied over the layers.
+    Dirt,
+    Other,
+}
+
+impl Role {
+    /// The role of the parameter whose name hashes to `parameter`.
+    pub fn of(parameter: u32) -> Role {
+        static NAMED: std::sync::OnceLock<[(u32, Role); 6]> = std::sync::OnceLock::new();
+        let named = NAMED.get_or_init(|| {
+            let layer = |n: u8| (hash(&format!("lyr{n}diffusetex")), Role::Layer(n));
+            [(hash("diffusetex"), Role::Colour), (hash("dirtdiffusetex"), Role::Dirt), layer(0), layer(1), layer(2), layer(3)]
+        });
+        named.iter().find(|(h, _)| *h == parameter).map_or(Role::Other, |(_, role)| *role)
+    }
+}
+
+/// The names texture parameters answer to (`model.rs` keeps their
+/// hashes), for showing.
+const PARAMETERS: [&str; 19] = [
+    "diffusetex", "diffusetex2", "bumptex", "speculartex", "speculartex2", "emissivetex", "dirtdiffusetex",
+    "tintpalettetex", "lyr0diffusetex", "lyr1diffusetex", "lyr2diffusetex", "lyr3diffusetex", "lyr0normaltex",
+    "lyr1normaltex", "lyr2normaltex", "lyr3normaltex", "lyr2controltex", "lyr3controltex", "dirtnoisetex",
+];
+
+/// The texture of `material` whose parameter's name is one of `names`,
+/// the first name first, if a database holds it.
+fn by_name(material: &Material, library: &Library, names: &[&str]) -> Option<u64> {
+    names.iter().find_map(|n| {
+        let h = hash(n);
+        material.textures.iter().find(|t| t.parameter == h && library.find(t.id).is_some()).map(|t| t.id)
+    })
+}
+
+/// The shading a part takes beyond its colour: normal, specular and
+/// emissive maps by their parameters' names, and its shader's family.
+fn finish(look: Look, material: &Material, library: &Library) -> Look {
+    Look {
+        normal: by_name(material, library, &["bumptex", "lyr0normaltex"]),
+        specular: by_name(material, library, &["speculartex"]),
+        emissive: by_name(material, library, &["emissivetex"]),
+        family: shader_families(library).get(&material.shader).copied().unwrap_or_default(),
+        ..look
+    }
+}
+
+/// The name of the texture parameter whose name hashes to `parameter`,
+/// if it is one of those asked for.
+pub fn parameter_name(parameter: u32) -> Option<&'static str> {
+    static HASHED: std::sync::OnceLock<Vec<(u32, &'static str)>> = std::sync::OnceLock::new();
+    let hashed = HASHED.get_or_init(|| PARAMETERS.iter().map(|n| (hash(n), *n)).collect());
+    hashed.iter().find(|(h, _)| *h == parameter).map(|(_, n)| *n)
+}
+
+/// How a part is drawn: its colour texture and the set of texture
+/// coordinates (0 or 1) it is read by, a second layer blended over it by
+/// the mesh's blend stream, and a grime map multiplied in (read by the
+/// colour's set); its normal map (`bumptex`, else the first layer's
+/// `lyr0normaltex`), its `speculartex` and `emissivetex`, the family of
+/// shading its shader belongs to ([`Family`]), and which of the viewer's
+/// tints colours it (0 none: see [`Tint`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Look {
+    pub colour: Option<u64>,
+    pub colour_set: u8,
+    pub layer: Option<u64>,
+    pub layer_set: u8,
+    pub dirt: Option<u64>,
+    pub normal: Option<u64>,
+    pub specular: Option<u64>,
+    pub emissive: Option<u64>,
+    pub family: Family,
+    pub tint: u8,
+}
+
+impl Look {
+    /// The textures it draws with.
+    pub fn ids(&self) -> impl Iterator<Item = u64> {
+        [self.colour, self.layer, self.dirt, self.normal, self.specular, self.emissive].into_iter().flatten()
+    }
+}
+
+/// The viewer's tints, by number (a part's [`Look::tint`]): colours the
+/// user picks where the title's own are in data that is not read (a
+/// vehicle's paint, a garment's colours, a skin's tone).
+pub mod tint {
+    pub const NONE: u8 = 0;
+    pub const PRIMARY: u8 = 1;
+    pub const SECONDARY: u8 = 2;
+    pub const SKIN: u8 = 3;
+    pub const HAIR: u8 = 4;
+    pub const FINISH: u8 = 5;
+    /// A character's slots from here on, one each.
+    pub const SLOTS: u8 = 6;
+    pub const COUNT: usize = 32;
+}
+
+/// A family of shading: a small set the viewer's one GPU program draws,
+/// chosen per material by its shader's name (from the shader archive)
+/// and its texture parameters. Not a translation of the title's shaders:
+/// a look good enough to judge textures by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, PartialOrd, Ord)]
+pub enum Family {
+    /// The plain path: the colour, layers and grime as before.
+    #[default]
+    Plain,
+    /// A vehicle's paint: a picked colour under a clear coat.
+    Paint,
+    /// Chrome and bright metal: mostly a reflection.
+    Chrome,
+    /// Glass: blended, tinted, reflecting.
+    Glass,
+    /// Lamps: emissive when the lights are on.
+    Lamp,
+    /// Tyres and rubber.
+    Rubber,
+    /// Decals and liveries, blended over what is under them.
+    Decal,
+    /// Skin: softened light.
+    Skin,
+    /// Hair: cut out and blended, two-sided.
+    Hair,
+    /// Eyes: a sharp glint.
+    Eye,
+    /// Cloth: a tint over the material's detail, a soft sheen.
+    Cloth,
+    /// Jewellery and accessories' metal.
+    Jewel,
+    /// A weapon's body: metal and polymer by its mask.
+    Gun,
+    /// A scope's lens: blended.
+    Lens,
+}
+
+impl Family {
+    pub const ALL: [Family; 14] = [
+        Family::Plain,
+        Family::Paint,
+        Family::Chrome,
+        Family::Glass,
+        Family::Lamp,
+        Family::Rubber,
+        Family::Decal,
+        Family::Skin,
+        Family::Hair,
+        Family::Eye,
+        Family::Cloth,
+        Family::Jewel,
+        Family::Gun,
+        Family::Lens,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Family::Plain => "plain",
+            Family::Paint => "paint",
+            Family::Chrome => "chrome",
+            Family::Glass => "glass",
+            Family::Lamp => "lamp",
+            Family::Rubber => "rubber",
+            Family::Decal => "decal",
+            Family::Skin => "skin",
+            Family::Hair => "hair",
+            Family::Eye => "eye",
+            Family::Cloth => "cloth",
+            Family::Jewel => "jewel",
+            Family::Gun => "gun",
+            Family::Lens => "lens",
+        }
+    }
+
+    /// Drawn blended, after everything solid, farthest first.
+    pub fn blended(self) -> bool {
+        matches!(self, Family::Glass | Family::Decal | Family::Hair | Family::Lens)
+    }
+
+    /// The family a shader's name says, by its words (`None` where the
+    /// name says nothing, or is not known): the first of [`SHADER_WORDS`]
+    /// whose words the name holds (one of the first list, all of the
+    /// second, none of the third).
+    pub fn of_shader(name: &str) -> Option<Family> {
+        let n = name.to_ascii_lowercase();
+        let ped_cloth = n.ends_with("ped_standard") || n.contains("ped_standard_lod");
+        SHADER_WORDS
+            .iter()
+            .find(|(_, any, all, none)| any.iter().any(|w| n.contains(w)) && all.iter().all(|w| n.contains(w)) && !none.iter().any(|w| n.contains(w)))
+            .map(|(f, ..)| *f)
+            .or_else(|| ped_cloth.then_some(Family::Cloth))
+    }
+}
+
+/// Words of shaders' names and the family they say, the first that
+/// applies taken: (family, one of these, all of these, none of these).
+type ShaderWords = (Family, &'static [&'static str], &'static [&'static str], &'static [&'static str]);
+const SHADER_WORDS: [ShaderWords; 12] = [
+    (Family::Glass, &["glass", "window"], &[], &[]),
+    (Family::Hair, &["hair"], &[], &["accessory"]),
+    (Family::Eye, &["eye"], &[], &["eyewear"]),
+    (Family::Rubber, &["tyre", "tire", "rubber"], &[], &[]),
+    (Family::Decal, &["decal", "sign", "licenseplate", "advert"], &["vehicle"], &[]),
+    (Family::Lamp, &["emissive", "reflector", "lightbulb"], &[], &[]),
+    (Family::Chrome, &["wheel", "brakedisc", "chrome"], &["vehicle"], &[]),
+    (Family::Skin, &["skin", "head"], &["ped"], &[]),
+    (Family::Jewel, &["iridescence", "sheen", "jewel"], &[], &[]),
+    (Family::Gun, &["weapon"], &[], &[]),
+    (Family::Cloth, &["muv", "cloth", "secmo"], &["ped"], &[]),
+    (Family::Cloth, &["ped_standard_lod"], &[], &[]),
+];
+
+/// The families of the materials' shaders by the hash a material names
+/// its shader with, from the shader archives of the folder the library
+/// was opened from (read once, on first use; empty for a library made of
+/// files).
+pub fn shader_families(library: &Library) -> &'static std::collections::HashMap<u32, Family> {
+    static FAMILIES: std::sync::OnceLock<std::collections::HashMap<u32, Family>> = std::sync::OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        let root = library.root();
+        if root.as_os_str().is_empty() {
+            return std::collections::HashMap::new();
+        }
+        crate::shaders::names(root).into_iter().filter_map(|(h, n)| Some((h, Family::of_shader(&n)?))).collect()
+    })
+}
+
+/// Texels of a texture `width` wide a metre of the mesh holds when read
+/// by `uvs`: the square root of the coordinates' area over the surface's
+/// area, times the width. `None` without coordinates or surface.
+///
+/// Measured over the parts about one city block (14,391 with a colour
+/// texture), the first set holds the colour at 64 to 2,048 texels a metre
+/// in four parts of five; the rest are finer (a wire mesh at 4,000, a
+/// decal strip) or coarser (an atlas stretched over a wall). Choosing
+/// the second set where the first is finer was tried and undone: a fine
+/// mesh is meant to be fine, and read coarser its holes were drawn as
+/// solid diamonds.
+pub fn density(mesh: &Mesh, uvs: &[[f32; 2]], width: u32) -> Option<f32> {
+    if uvs.len() != mesh.points.len() || uvs.is_empty() {
+        return None;
+    }
+    let (mut uv_area, mut area) = (0f64, 0f64);
+    for t in &mesh.triangles {
+        let [a, b, c] = t.map(|i| i as usize);
+        let (Some(pa), Some(pb), Some(pc)) = (mesh.points.get(a), mesh.points.get(b), mesh.points.get(c)) else {
+            continue;
+        };
+        let e1: [f64; 3] = std::array::from_fn(|k| f64::from(pb[k] - pa[k]));
+        let e2: [f64; 3] = std::array::from_fn(|k| f64::from(pc[k] - pa[k]));
+        let cross = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        area += (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
+        let (u1, u2) = (
+            [uvs[b][0] - uvs[a][0], uvs[b][1] - uvs[a][1]],
+            [uvs[c][0] - uvs[a][0], uvs[c][1] - uvs[a][1]],
+        );
+        uv_area += f64::from(u1[0] * u2[1] - u1[1] * u2[0]).abs();
+    }
+    (area > 0.0).then(|| (uv_area / area).sqrt() as f32 * width as f32)
+}
+
+/// The set of coordinates a texture is read by: the first, or the
+/// second where the mesh has no first.
+pub fn set_for(mesh: &Mesh) -> u8 {
+    u8::from(mesh.uvs.is_empty() && !mesh.uvs2.is_empty())
+}
+
+/// The sRGB texture of `material` in the role `role`, with its width.
+fn in_role(material: &Material, library: &Library, role: Role) -> Option<(u64, u32)> {
+    material
+        .textures
+        .iter()
+        .filter(|t| Role::of(t.parameter) == role)
+        .find_map(|t| library.find(t.id).filter(|(_, e)| is_srgb(e.format)).map(|(_, e)| (t.id, e.width)))
+}
+
+/// How `mesh` drawn with `material` looks: the colour by its role
+/// (`diffusetex`, else the first layer, else `colour` as the caller
+/// chose it), the second layer where the mesh has a blend stream, and the
+/// grime.
+pub fn look(material: &Material, mesh: &Mesh, library: &Library, colour: Option<u64>) -> Look {
+    let named = in_role(material, library, Role::Colour).or_else(|| in_role(material, library, Role::Layer(0)));
+    // A terrain's tile colour (chosen by the caller) stays.
+    let (id, _) = match named {
+        Some(found) if !crate::scene::covers_its_tile(mesh) => found,
+        _ => {
+            return finish(Look { colour, colour_set: set_for(mesh), ..Look::default() }, material, library);
+        }
+    };
+    let layer = in_role(material, library, Role::Layer(1)).filter(|_| mesh.blend.len() == mesh.points.len());
+    let plain = Look {
+        colour: Some(id),
+        colour_set: set_for(mesh),
+        layer: layer.map(|(id, _)| id),
+        layer_set: set_for(mesh),
+        dirt: in_role(material, library, Role::Dirt).map(|(id, _)| id),
+        ..Look::default()
+    };
+    finish(plain, material, library)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quad(size: f32, uv: f32) -> Mesh {
+        let mut mesh = Mesh::plain(
+            vec![[0.0, 0.0, 0.0], [size, 0.0, 0.0], [0.0, size, 0.0], [size, size, 0.0]],
+            vec![[0, 1, 2], [2, 1, 3]],
+        );
+        mesh.uvs = vec![[0.0, 0.0], [uv, 0.0], [0.0, uv], [uv, uv]];
+        mesh
+    }
+
+    #[test]
+    fn shader_names_choose_a_family() {
+        assert_eq!(Family::of_shader("standard_vehicle_2lyr_tyre_inst"), Some(Family::Rubber));
+        assert_eq!(Family::of_shader("standard_vehicle_emissive_layer"), Some(Family::Lamp));
+        assert_eq!(Family::of_shader("standard_vehicle_2lyr_decal"), Some(Family::Decal));
+        assert_eq!(Family::of_shader("standard_vehicle_2lyr_wheel_inst"), Some(Family::Chrome));
+        assert_eq!(Family::of_shader("ped_standard_skin"), Some(Family::Skin));
+        assert_eq!(Family::of_shader("ped_standard_head"), Some(Family::Skin));
+        assert_eq!(Family::of_shader("ped_standard_eye"), Some(Family::Eye));
+        assert_eq!(Family::of_shader("ped_standard_muv"), Some(Family::Cloth));
+        assert_eq!(Family::of_shader("ped_standard"), Some(Family::Cloth));
+        assert_eq!(Family::of_shader("weapon"), Some(Family::Gun));
+        assert_eq!(Family::of_shader("standard_hair_accessory"), None);
+        assert_eq!(Family::of_shader("standard_2lyr"), None);
+        assert!(Family::Glass.blended() && !Family::Paint.blended());
+    }
+
+    #[test]
+    fn parameters_are_known_by_the_hash_of_their_names() {
+        assert_eq!(Role::of(hash("diffusetex")), Role::Colour);
+        assert_eq!(Role::of(hash("lyr1diffusetex")), Role::Layer(1));
+        assert_eq!(Role::of(hash("dirtdiffusetex")), Role::Dirt);
+        assert_eq!(Role::of(hash("bumptex")), Role::Other);
+    }
+
+    #[test]
+    fn density_is_texels_a_metre_and_the_first_set_is_read() {
+        // Ten metres read once by a texture 1024 wide: about 102 texels
+        // a metre; read 100 times, 10240.
+        let once = quad(10.0, 1.0);
+        assert!((density(&once, &once.uvs, 1024).unwrap() - 102.4).abs() < 0.5);
+        let mut tiled = quad(10.0, 100.0);
+        assert!((density(&tiled, &tiled.uvs, 1024).unwrap() - 10240.0).abs() < 50.0);
+        tiled.uvs2 = once.uvs.clone();
+        assert_eq!(set_for(&tiled), 0);
+        tiled.uvs.clear();
+        assert_eq!(set_for(&tiled), 1);
+        assert_eq!(density(&Mesh::default(), &[], 64), None);
+    }
+}

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Enforces the asset policy and the code-shape limits (CONTRIBUTING.md) on
+# every commit. Install with: cargo xtask install-hooks
+cargo xtask policy --staged && exec cargo xtask quality --staged

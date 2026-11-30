@@ -1,0 +1,1352 @@
+# ViceGripz: how it reads a dump
+
+ViceGripz is a native Linux program that looks into the content files of
+a dump without the title running: a command line and a window over one
+library. It never writes the dump. It was split from Vulkan-Victory's
+content viewer (`victory-view`), and the compatibility layer it was part
+of there (`victory`, which runs the title) is mentioned below where its
+findings were used; that layer is not part of this repository.
+
+It is the first step toward a world viewer and editor for this engine's
+data. What stands today: the texture databases, the shader archive and
+the audio banks are read; the archives' payloads are found without their
+table of contents, which is encrypted and stays closed (below); models
+are read whole with their materials; and the world's placements are
+joined to their models and drawn, a region at a time, on the GPU.
+
+## Running it
+
+```sh
+cargo build --release -p vicegripz
+vicegripz stats  <dump dir>                 # files by kind, textures by format
+vicegripz info   <file>                     # header, chunks, what is readable
+vicegripz scan   <file.rpf | dump dir>      # index archives' payloads (resumable)
+vicegripz list   <file.ttpf> [--limit N]    # textures
+vicegripz list   <file.rpf> [--kind xml]    # payloads the scan found
+vicegripz list   <file.rpf> --streams <n>   # streams of audio bank n
+vicegripz list   <file.rpf> --shaders       # shader records
+vicegripz export <file.ttpf> <n | id> --out <x.png> [--mip N] [--slice N] [--sheet] [--opaque]
+vicegripz export <file.rpf> <n> --out <file>            # a payload's unpacked bytes
+vicegripz export <file.rpf> <n> --stream <k> --out <x.wav>
+vicegripz export <file.rpf> <n | name> --shader --out <x.txt>
+vicegripz export <file.rpf> <n> --out <x.obj | x.png | x.glb> [--textures <dump dir>]   # a model
+vicegripz world  <file.rpf | dump dir> [--plot x.png]   # join placements to models (resumable indexes)
+vicegripz world  <file.rpf | dump dir> --check-extents N   # the placing against the maps' own extents
+vicegripz render-region <file.rpf | dump dir> --center x,y[,z] --radius r --out x.png
+                    [--textures <dump dir>] [--view turn,tilt | --top] [--budget N]
+                    [--levels 0,5 | --lod] [--wire] [--patches <dir>] [--cut z]
+vicegripz export-region <file.rpf | dump dir> --center x,y[,z] --radius r --out x.glb [--textures <dump dir>] [--lod] [--patches <dir>]
+vicegripz region-materials <dump dir> --center x,y --radius r   # the shaders a region's materials name
+vicegripz apply-patches <file.rpf> --patches <dir> --out <overlay file>   # never writes the archive
+vicegripz materials <file.rpf> <n> --textures <dump dir> [--material k --out sheet.png]
+vicegripz models <file.rpf> [--every N] [--textures <dump dir>]   # what models' structures give
+vicegripz catalogue <dump dir>              # every model by category and archive (counts only)
+vicegripz census <file.rpf> [--every N]     # what its memory images are made of
+vicegripz footprints <file.rpf> --out x.png # where its meshes' boxes lie, from above
+vicegripz texture-refs <file.rpf> --textures <dir>   # texture ids found in its images
+vicegripz check  <file | dir> [--every N]   # decode textures and audio, count failures
+vicegripz types  <file.rpf | dump dir> [--all] [--dump <type hash>]   # the types the directories describe
+vicegripz names  <file.rpf | dump dir>      # gather the dictionary of names; how much of the world it names
+vicegripz gui    [dump dir] [--patches <dir>] [--theme sunset|neon-night|ocean-dusk]   # the window (the folder is remembered)
+```
+
+`export` and the window refuse a path inside the repository
+(`vg_content::ensure_outside_repo`): what they write is derived from the
+dump. The indexes a scan writes go to `--cache <dir>`, by default
+`vicegripz` under the user's cache folder (`$XDG_CACHE_HOME` or
+`~/.cache`), never the repository; a scan that is stopped goes on from
+where it was. `cargo build -p vicegripz --no-default-features` builds
+the command line without the window. On the first run, when that folder
+is empty and the folder of the viewer ViceGripz was split from
+(`victory-view` beside it) exists, its indexes and dictionaries are
+copied (never moved), so the dump is not scanned again
+(`vg_content::migrate`; only files in the formats this version reads).
+
+The window: the dump's folders at the left. A `.ttpf` lists its textures
+as rows or as thumbnails (decoded as they come into view), with a filter
+over size, format and id (a whole id goes to its texture); a texture shows
+its picture with format, size, chunks, a mip slider and a slice slider for
+arrays, cubes and volumes, and buttons that show its colour or one
+channel (R, G, B, A) as grey. A picture in which one or two colour
+channels hold one value everywhere is marked *looks packed*: such a
+texture keeps masks or data in single channels for a material to
+combine, and is no colour picture. That is most textures stored in a
+plain (not sRGB) format: in one interior database, sampled every eighth
+texture, a colour channel is constant in 84% of the plain BC1 textures
+(mean R 80, G 120, B 222: normal and mask maps) and in 46% of the plain
+BC7 ones, against 1% of the sRGB BC1 and none of the sRGB BC7 (mean R
+154, G 143, B 134 for sRGB BC1: the warm order of photographs of wood,
+brick and skin, so the channel order of the decoder is right). The
+cyan sheet of handwritten notes is such a texture: R near 0, B 255,
+the writing in G. An `.rpf` shows its header and two lists: its
+payloads as a scan found them (a button scans, with progress and a stop),
+filtered by kind, each shown as text, as a hex view or, for an audio bank,
+as its streams with play and stop; and its shader records with the text of
+the one picked. Export buttons write the picture, a payload or a stream
+into a folder the window remembers. The line at the bottom says what is
+not read and why. Files are opened and decoded on background threads,
+files are mapped and never read whole, pictures are kept up to 256 MiB and
+1,024 thumbnails. Sound is played by the system's player program
+(`pw-play`, `paplay` or `aplay`), given a WAV written to the cache folder.
+`vicegripz gui <dir> --open <file> --entry N --screenshot <png>` draws,
+writes a picture of the window and closes: the self-test
+(`--world x,y,radius` shows a region of the world instead, and `--smoke
+pick,select2,move,gizmo,scale,revert,save,load,lod,fly,stream,lists,wire`
+does those steps, one a frame, once the region is loaded; the steps of a
+flight and of the categories are under *Flying the whole map*, those
+of the Models view under *The Models view*; `--channel r|g|b|a` shows
+a texture by one channel).
+
+An archive that is scanned has a third view, **World**: the world of the
+whole folder (every scanned archive's maps and models), as a map of its
+placements seen from above, on which a middle is clicked or typed and a
+radius set, and the region about it in 3D (next sections). A memory image
+picked in the payload list that holds a model is shown in the same 3D
+view, with its textures. A fourth view, **Models**, lists every model
+of the folder's scanned archives and shows the one picked alone (*The
+Models view* below), or puts vehicles, weapons and characters together
+from their parts (*Assembled models*).
+
+## Where the code is
+
+| What | Where |
+|---|---|
+| `.ttpf` structure (header, chunk table, directory records), pure | `crates/vg-game/src/ttpf.rs` |
+| `.rpf` header and the plainness measure, pure | `crates/vg-game/src/rpf.rs` |
+| Audio bank structure (`ADAT`), pure | `crates/vg-game/src/adat.rs` |
+| Shader records | `crates/vg-game/src/sgd5.rs` |
+| A shader record's native GFX10 programs and their instructions as text (the container reader and decoder of Vulkan-Victory's translator, without the translation) | `crates/vg-gfx10` |
+| BCPack, tiled layouts, XMA2 | `crates/vg-formats` |
+| File access, chunks to pixels, the scan and its index, audio to samples, shader records to text, statistics; the asset-policy guard (`policy.rs`) and the first run's copy of the old cache (`migrate.rs`) | `crates/vg-content` |
+| Memory images (`image.rs`), the types a directory describes (`schema.rs`), vertex blocks and meshlet groups (`mesh.rs`), models with materials (`model.rs`), placements and the world index (`world.rs`), interiors and their instances (`interior.rs`), a region as things to draw (`scene.rs`), the software rasterizer (`raster.rs`) | `crates/vg-content` |
+| Extensions, time archetypes, scenario points (`marks.rs`); one category per placement (`category.rs`) | `crates/vg-content` |
+| Every model with its facts and category (`catalogue.rs`), how a part is coloured from its material (`look.rs`), skeletons (`skeleton.rs`) | `crates/vg-content` |
+| The dictionary of names (`names.rs`) and the pass that gathers it (`gather.rs`); scenario types' activity groups (`activity.rs`); player interactables and why (`usable.rs`) | `crates/vg-content` |
+| The names in the World view: groups, legend, filters, what a pick says (`gui/world/named.rs`); the self-test's steps (`gui/world/smoke.rs`) | `apps/vicegripz` |
+| The Models view (`gui/models/`: the list, the pass, the pane, the self-test's steps, the skeleton overlay `bones.rs`); the Assembled mode (`gui/models/assembled/`: the view, its reading `build.rs`, its steps `smoke.rs`) | `apps/vicegripz` |
+| Models put together: grouping by names and bones, the plans of where each stands (`assembly.rs`); the shading families (`look.rs`) | `crates/vg-content` |
+| Command line and window; the GPU drawing (`gui/gpu.rs`, `gui/view3d.rs`), the World view (`gui/world.rs`), flying the whole map and the categories (`gui/world/fly.rs`), the inventory of types (`types.rs`) | `apps/vicegripz` |
+| The window's look (`gui/theme.rs`); the zoomable map, the minimap and the compass (`gui/world/map.rs`) and the map's tiles (`gui/world/tiles.rs`) | `apps/vicegripz` |
+
+Tests run on made-up data only (`vg_content::synthetic` writes
+texture database files for them).
+
+## `.ttpf`: the streamed texture database (`RDS5`)
+
+The bit layout is in the module comment of `ttpf.rs`. In words:
+
+- A file is a **paged address space** (4 KiB pages) cut into **chunks**.
+  The header is the magic, the chunk count and the unpacked size; the table
+  that follows has 8 bytes per chunk: file offset (in units of 256 bytes),
+  address page, the codec, and how many bytes at the end of the chunk's
+  span in the file are unused. A chunk ends where the next starts; the last
+  entry only marks the end.
+- A chunk is **stored, a zlib stream, or a BCPack stream** of one BC
+  format, never both in one chunk here (the format has room for both, and
+  the console's DirectStorage takes both in one request, as
+  Vulkan-Victory's layer found). In the dump surveyed nine chunks
+  in ten are zlib and one is BCPack (mostly BC1, then BC7), in bases and
+  streamed mips alike; a handful are stored.
+- **Chunk 0 is the directory** (`ETPF`, stored): 16 bytes per texture
+  (width, height, mips kept together, mips streamed, DXGI format, depth or
+  array size, shape, first address page, and bits not decoded), then one
+  64-bit id per texture in ascending order (a hash of the name; the file
+  holds no names), then high-entropy data whose meaning is not known (24
+  bytes per texture and a part of variable size).
+- A texture's memory is a row of **parts in the console's tiled layout**:
+  the base (its smallest mips together, as one texture with a mip tail),
+  then each streamed mip from the smallest to the largest, each a texture
+  of its own. Each part is a run of whole chunks (one as a rule, one per
+  slice for arrays, a few for the largest), so the title reads a mip
+  straight into place. The tiling is
+  the 4 KiB standard mode (`SW_4KB_S`), or the 64 KiB display mode
+  (`SW_64KB_D`) where the record's bits 56-57 are 0. The block size
+  follows from the sizes (the parts must fill the texture's span exactly
+  and end where chunks end, and the reader checks both for every texture);
+  standard against display was settled by looking at decoded pictures.
+- To pixels: unpack the part's chunks, detile
+  (`vg_formats::texture`), decode the blocks (BC1 to BC7 through the
+  `bcdec_rs` crate; plain 8-bit, 16-bit and half-float formats directly).
+
+- A **cube map's streamed level is the whole cube again** at that size,
+  every smaller mip with it, as one six-slice texture, so each level can
+  be used without the ones before; a level of 128 KiB or more is filled up
+  to a multiple of 64 KiB. (Checked by halving each mip and comparing it
+  with the next: mean differences of 0.2 to 3 of 255 against 10 to 200 for
+  a mismatched picture.)
+
+**How far it reads.** Every texture of the dump surveyed has a place for
+every mip, and `vicegripz check` decodes all of them (numbers in the
+decisions log of Vulkan-Victory's `docs/kiss.md`). Not read:
+
+- The directory's bits 56-63 of the first word (bits 56-57 choose the
+  tiling; the rest is unknown), bits 21-63 of the second (they start with
+  5-bit size codes of the parts), and everything after the ids.
+- **Names.** Entries are known by id only. The names are presumably in the
+  archives, behind their table of contents.
+
+## `.rpf`: the archives (`RPF9`)
+
+- The **64-byte header is plain**: magic, where the table of contents ends
+  (the payloads start there), where the table's last section starts, a
+  record count, and fields not decoded (`rpf.rs` lists them).
+- The **table of contents is encrypted.** The evidence, which
+  `vicegripz info` prints for any archive: its bytes are noise (7.99
+  bits of entropy per byte for the larger tables, no 16-byte block twice,
+  no text beyond what noise holds, no deflate stream at any offset), and
+  yet its last section has exactly the size the header's count gives (8 + 1
+  or 8 + 2 bytes per record) rounded up to 16 bytes: plain sizes padded to
+  a 16-byte block, which is what a block cipher leaves and a compressor
+  does not. (That holds for the 22 archives of the dump; a nested archive
+  whose field at +0x22 is 2 where theirs is 1 has a larger last section.)
+  The first 32 bytes of the table are the same in every archive.
+  **This reader stops there.** No key is in this repository, and none was
+  looked for: whether and how to read these tables is the owner's decision.
+- The **payloads are not encrypted as a whole**, and can be found without
+  the table (next section).
+
+## Payloads without the table of contents (`scan`)
+
+One pass over an archive at 16-byte steps (`vg-content/src/scan.rs`)
+finds what marks itself:
+
+- **zlib streams.** A file is stored as one stream per 64 KiB unpacked,
+  each starting at the next multiple of 16 after the one before, so
+  streams that follow each other that way, all but the last unpacking to
+  exactly 64 KiB, are one file. A file of an exact multiple of 64 KiB
+  cannot be told from the file after it.
+- **Stored files that say their own size**: a nested archive's header
+  (the same constants as its parent's; its payloads follow and are found
+  by the same pass, but where a nested archive ends is not in its plain
+  header, so the list is flat), an audio bank, a Bink 2 video.
+- **What lies between**, zero padding trimmed: *tagged* if it starts with
+  four letters or digits (the shader file is one such stretch), else
+  *unread*: high-entropy bytes that are neither. They are a quarter of a
+  percent of the dump's archives.
+
+The kind of a file comes from its first bytes unpacked: XML, text, a
+magic of four characters, a *page directory* (a memory image whose first
+page carries a marker and a version at +0x10), other *pages* of memory
+images (eight zero bytes, then a pointer into the 0x5000_0000 space), or
+binary. Nothing has a name: names are in the table of contents. The list
+is kept as 40 bytes per item in the cache folder and written as the scan
+goes, so a scan can stop and go on.
+
+## Audio banks (`ADAT`)
+
+A bank is stored plain: a header with a table of streams (an id that is a
+hash of the name, and tags), then per stream tagged pieces: its format (32
+bytes: sample count, rate, codec, channels), its data, tables for seeking
+and loudness (not read). Nearly every stream is **Opus** (99.4% in the
+dump surveyed): the data is 2048-byte blocks of length-prefixed packets,
+decoded at 48 kHz whatever rate the format names, the sample count being
+in those samples. The first 312 samples a decoder gives are the encoder
+library's usual lead-in and are dropped; the bank does not store that
+number. A few streams are plain samples (16-bit, or 32-bit float) or
+**XMA2** packets, decoded by `vg-formats`' XMA decoder as it is.
+Streams of several channels interleaved in blocks (a tag of their own;
+music) and streams without a format are listed but not decoded.
+
+## What is not readable, and why
+
+| What | Why |
+|---|---|
+| Names of anything in an archive, and which payload is which file | the table of contents is encrypted |
+| The *unread* stretches of archives | neither zlib streams nor known stored files; high entropy |
+| Texture names | not in the `.ttpf`; ids only |
+| Audio streams of several interleaved channels | their block layout is not decoded |
+| Collision, animation, navigation | found as memory images; their structures are not decoded |
+| A material's values (layer tints, which set of coordinates and what scale a layer is read by) | their names answer, where their values lie is not settled (*Materials* below) |
+| Skin weights, a fragment's physics parts | not read; a fragment is shown as its one drawable; skinned parts are drawn in their bind pose |
+| What goes with what (a ped's variation data, a vehicle's kit and colours, a weapon's components), a tyre's size, garments' colours | not among the plain payloads; the Assembled mode joins by names and bones and offers colour pickers (*Assembled models*) |
+| Hair | the hair drawables are stand-ins of 12 triangles; the hair is in another resource |
+| Scripts (missions, safe codes and other game logic) | see *Scripts* below: their payloads are found, their format is not read |
+| What a material's parameters other than its textures mean; which shader draws it | the hashes of their names are read, nothing more |
+| Most scenario types' and model sets' names; the names of most extension types | not in any plain payload (*Names* below): 12 of 1,638 scenario types are named |
+
+## Memory images
+
+Most payloads are memory images (`vg-content/src/image.rs`): a
+*system* segment of structures whose pointers are `0x5000_0000 + offset`,
+and often a *graphics* segment of buffers at `0x6000_0000 + offset`. In an
+archive an image is a row of pages, the system segment's first.
+
+- **The page map.** The root's pointer at +8 leads to eight zero bytes
+  and two counts: the pages of the system segment and of the graphics
+  segment. A page is one zlib stream; a page of more than 8 MiB is cut
+  into streams of 8 MiB. (The scan's items are not pages: a page of
+  exactly 64 KiB comes out as one item with the page behind it, so pages
+  are counted in streams.) Where the map does not read, the older ways
+  hold: a directory's blocks tile its system segment, and without one
+  the split is where most pointers land inside their segment.
+- **Page directories** list their blocks (type hash, size, pointer) and
+  describe the types the blocks are instances of (`schema.rs`): a table
+  of structs (name hash, size, members) and per member its name hash,
+  offset and type. The file holds no names, only their hashes, and the
+  hash is a public one; a reader finds the types and members it knows by
+  the names it asks for and takes their offsets from the file.
+- **Images of pages without a directory** have no types written in
+  them; a structure is known by its form and by what points at it.
+
+`vicegripz census` counts what images hold (kept in the cache folder).
+
+## Models
+
+A model's image is followed from its root (`model.rs`); nothing is
+paired by sizes any more.
+
+- Three roots hold models: a **drawable** is the root itself, a
+  **fragment** points at its drawable, a **dictionary** has an array of
+  name hashes and an array of as many drawables.
+- A drawable has a sphere and a box about it, up to four **levels of
+  detail** from the finest, each a list of parts, a pointer to its
+  **materials**, and its **name** as text. A part is a list of
+  geometries with a material number each. A geometry points at the
+  records of its two buffers.
+- The **vertex block** (`mesh.rs`): a table of up to 23 attribute
+  streams by slot (a tag that is stride and type, and the start), then
+  for packed positions the corner of the mesh's box, a word for the axis
+  order and the size of a step along each axis. Read:
+  - positions: 8 bytes in fields of 24, 24 and 16 bits in steps from the
+    corner, the 16-bit field being the axis the word names (0: stored z,
+    y, x; 1: z, x, y; 2: x, y, z), or three floats (such a block has no
+    box and its streams start behind the table);
+  - normals: 4 bytes, two 10-bit numbers on an octahedron (the upper 12
+    bits, the tangent's frame, are not read), or three floats;
+  - texture coordinates: two floats, or two signed 16-bit numbers at
+    8192 to one; v grows downward;
+  - colours: 4 bytes (read, not drawn).
+  Some blocks have a byte per vertex between two streams that the table
+  does not list; a block's vertex count is what every stream has room
+  for. Tangents, a second normal stream's other tag, skin weights and
+  bone numbers are not read.
+- The **meshlet group**: counts (the first with flag bits on top), 16
+  bytes per meshlet, a word per triangle (three 7-bit indices local to
+  its meshlet and the meshlet's number), then 16-bit references into the
+  vertex block.
+- A **material** has the hash of its shader's name, a table of textures
+  and its parameters: the texture parameters first (the hash of the
+  parameter's name and the texture's place in the table), then values.
+  A texture names itself by the **64-bit id the texture databases know
+  it by**. So a mesh is joined to its textures without the table of
+  contents. Which texture is the colour is told by its format: **the
+  first of a material's textures, in parameter order, that the databases
+  hold in an sRGB format** (normals and masks are stored plain). The
+  databases under `pack/` are part of the set.
+
+Checked on every model read (`vicegripz models`; numbers in
+Vulkan-Victory's `docs/kiss.md`): nearly every geometry of the finest level reads, the
+stored normals agree with the faces, and most materials have a colour
+texture. The axis order was settled by the box a drawable states for
+itself and by the normals; texture coordinates by drawing.
+
+`export <rpf> <item> --out x.obj` writes a model with normals and texture
+coordinates, `--out x.png` a picture (textured with `--textures`).
+
+**Skeletons** (`skeleton.rs`). A drawable's pointer at +0x18 leads to
+its skeleton (0 without one): +0x28 the bones, 0x50 bytes each (a turn
+against the parent as a quaternion, a place in the parent's space, a
+scale, a pointer to the bone's name), +0x40 a signed 16-bit parent per
+bone, +0x60 a 64-bit signature shared by skeletons of the same bones,
++0x6c the number of bones. Reading one is a few hundred bytes, so the
+Models view draws it: each bone placed by chaining its turn and place
+to its parent's, a line to its parent. Of the 383,918 models 79,815
+carry one: a human head a face rig of 43 bones, a garment a few bones
+of its own, an animal's
+body 100 to 200, a vehicle its wheels and doors, the physics shapes of
+characters the main joints at the origin. The places look right on
+heads (the rig sits in the face); they were not checked against an
+animation.
+
+## Materials: layers, grime, occlusion
+
+A material's texture parameters are known by the hash of their names
+(`model.rs`), and asked by name (the public hash `schema.rs` uses) they
+answer (`look.rs`): `diffusetex` is the colour of the plain shaders
+(`standard`, `standard_dirt`, ...; `diffusetex2` a second one);
+`lyr0diffusetex`, `lyr1diffusetex`, `lyr2diffusetex` the colour layers
+of the layered ones (`standard_2lyr`, `standard_3lyr`,
+`standard_uber_4lyr_...`), each with its `lyrNnormaltex`;
+`dirtdiffusetex` a grime map laid out like the first layer, near white
+with grey patches; and `tintpalettetex`, `lyr2controltex`,
+`speculartex`, `bumptex`, `emissivetex`. The colour is now the texture
+in that role (`diffusetex`, else `lyr0diffusetex`); for the plain and
+layered shaders that is the first sRGB texture as before, so the role
+is what it was all along. A material that names its colour but whose
+texture is in no database (a vehicle's paint, a placeholder of 4 by 4
+texels) is drawn in its plain tint, no longer with whatever sRGB
+texture comes first (a decal, a dirt map); a material that names
+neither keeps the first sRGB texture.
+
+Why a building looked like "a tiny tiled image" up close: its finest
+model is layers tiled at a few hundred texels a metre (a 155 m tower's
+facade is one `standard_3lyr` material whose first set of coordinates
+runs over 49 by 26 repeats of a concrete panel), where its coarse
+stand-in carries one picture baked from the whole look. What breaks the
+repeat up in the title is drawn now (GPU only; the software picture and
+the exports keep the colour alone):
+
+- **the second layer**, blended by a layered mesh's second colour
+  stream (slot 12), whose red runs from 0 to 255 over a surface;
+- **the grime**, multiplied in;
+- **the ambient occlusion**: on the world's meshes the first colour
+  stream's red is 255 in the open and down to about 50 in corners and
+  under eaves; it darkens the ambient light (not the sun). A mesh whose
+  red is dark on the whole (under a quarter on average: a vehicle's body
+  has 0 there, the stream meaning something else) is left unoccluded.
+
+A stretched banner ("tiny tiles" up close on a cloth model) is another
+case: 44 of its 754 vertices, a run at the end of the block, carry
+texture coordinates of -20 to 172 where the rest lie in 0 to 1, and the
+triangles that use them repeat the picture many times. Which stream
+those vertices should be read from is not known; they are drawn as
+read.
+
+**Cut-out textures keep their holes in their mips.** A wire mesh's
+texture is alpha 0 in its holes; averaged into smaller mips the wires
+and holes become a grey alpha that the cut (alpha under 0.19) keeps or
+drops whole, so a fence or a helipad's netting read as solid panels
+from a few metres away. A texture whose alpha cuts holes (a twentieth
+of its texels or more clear and as many solid) gets its mips made here
+with each mip's alpha scaled so that the cut keeps the share of texels
+it keeps of the picture itself.
+
+**Not read: the material's values.** After the texture parameters a
+material lists value parameters (a hash, then four bytes of which the
+first is 3), and the names `lyr0tint`, `lyr1tint`, `lyr0uvset`,
+`lyr0uvscale`, `lyr1uvset`, `lyr1uvscale`, `lyr0fresnel`,
+`lyr0bumpiness`, `dirtuvscale` answer; but where their values lie was
+not settled (taken as floats at the offsets the records give, a scale
+comes out as (0, -0.3, 0, 1) and a set as (1, 1, 1, 0.6)). Every layer
+is therefore read by the first set of coordinates, untinted. A
+helipad's markings show what is lost: its pad is two layers of one
+white texture, the blend stream painting the ring and the letter where
+the second shows, and the red is that layer's tint; near the eye the
+pad comes out white with grey letters where its stand-in shows the
+red ring and H. Choosing the second set of coordinates where the first
+tiles a texture finer than 2,048 texels a metre was tried and undone
+(over the parts about one city block four in five read their colour at
+64 to 2,048 texels a metre by the first set; the finer ones are meant to
+be fine, and a wire mesh read by the second set showed its holes as
+solid diamonds).
+
+## Placements, and the world
+
+- A **map** is a page directory with a root of the map type and a block
+  of **entities**. An entity is a placement: position, a turn (stored as
+  the inverse of the turn the model is drawn with), a scale across and
+  one upward, flags, a level of detail (the finest, coarser stand-ins,
+  and a finest without stand-in), a draw distance, links to a parent
+  entity, a 64-bit key, and **the hash of the name of the model it
+  places**. The record's size and offsets are the file's: the directory
+  describes the entity type, and the members are found by name
+  (`world.rs`).
+- **A model's name is in its own image**: a drawable's and a fragment's
+  as text, a dictionary's entries as hashes. The hash of the name in
+  lower case (a drawable's without its ending) is the hash a placement
+  holds. That is the join, and it needs no table of contents. In the
+  world archive nearly every placement finds exactly one model.
+- **Interiors** (`interior.rs`). A directory of definitions may define
+  interiors (a type of its own): a name, a box, and an array of
+  references to entity records in the same directory, which stand in
+  the interior's own space. An array member names the member that
+  describes its elements (a struct in place or a pointer); a reference
+  is the number of a block of the directory's block table (from 1, low
+  20 bits) and an offset in it (the bits above). A map places an
+  interior by an **instance**, a record that repeats the entity's
+  members (position, turn, scales, the hash of what it places: the
+  interior's name) and adds its own. **An instance's turn is applied as
+  stored, not inverted**: so placed, the interiors' boxes fill the
+  extents their maps state (150 of 151 turned cases to 5 cm; with the
+  inverse 24). The interior's entities stand in it as a map's stand in
+  the world, by the inverse of their stored turn (their models' boxes
+  then meet the interior's box to half a metre in 230 of 249 cases,
+  against 122). A point of such a model stands at `instance.position +
+  R(instance turn) (entity placement of the point)`. An interior's
+  entity is placed once per instance and marked with it; its record is
+  the interior's, shared by every copy, so the editor does not change
+  it.
+- **An interior's optional sets of entities** (`CMloEntitySet`, an
+  array `entitySets` of the definition: a name, rooms, and an array of
+  references to entity records) are read; their entities are placed
+  with the interior's and marked as of a set. They are the records an
+  interior's own list leaves out (131,581 of them; none is left over).
+  A set is something the title switches on or off (states of a room);
+  all of them are drawn here, and the categories can hide them.
+- Left out: the directories
+  whose root lists entities under a name (groups, within a few metres
+  of their own origin): nothing found in the maps places them (their
+  names occur in their own directories and in one unknown type of
+  record in a few maps, an offset from some host at most, naming 12 of
+  the 6,296 groups). **191 directories that describe entities do not
+  load**: their page map counts two system pages, and what follows the
+  first page is no zlib stream but a payload of its own form: a plain
+  table (a count, then per section a tag and a size) and sections whose
+  sizes are multiples of 16 and whose bytes are noise, the same 8 bytes
+  starting sections of different content in different files. That is
+  what a block cipher leaves; it is not read here (it would need a
+  key). The interiors those directories define are missing, and the
+  597 instances of them place nothing.
+- **One world from all archives.** A pack archive's maps mostly place
+  models of the world archive, so `world`, `render-region` and the
+  window take the dump's folder: every scanned archive's index is read
+  or built, and the placements of each are joined to the models of all
+  (each record keeps which archive it is of).
+- **Positions are the world's own.** An entity's parent link is not a
+  frame it stands in: it names its coarser stand-in (below). Things
+  seen floating in the first region pictures were props on the roof of
+  a building whose own placement lay outside the radius; a region now
+  takes every placement whose model reaches into the radius.
+- **Levels of detail.** An entity of the finest level has a parent of
+  the next coarser level in a parent map, that one again, up to a few
+  hundred coarsest pieces; a coarser entity says how many children
+  stand in for it and inside which distance (its child distance). An
+  entity's draw distance is its own where it states one, else its
+  model's default from the archetype definitions (types of their own in
+  directories; kept in the index), else the middle one its level's
+  entities state. **The rule: an entity is drawn from its child
+  distance (nothing, without children) out to its draw distance.**
+  `render-region --lod` and the window's switch choose by the distance
+  from the eye, so a view from far away draws the coarse pieces only.
+- `vicegripz world` makes one pass over an archive's payloads (system
+  pages only) and keeps placements and models beside the scan's index;
+  the pass can stop and go on. Placements are looked up by a grid of
+  cells, models by hash.
+- The placing is checked against the files' own numbers: a map states
+  the box its entities fill, and the boxes of the entities' models,
+  placed with the inverse of the stored turn, meet it far more often and
+  far more closely than with the turn as stored (`world
+  --check-extents`).
+
+## The region view
+
+`scene.rs` gathers the placements within a radius of a point, nearest
+first, with their models. Two things draw them:
+
+- **The command line** (`render-region`) in software (`raster.rs`):
+  triangles with a depth buffer, lit by the normals, textured, a texel
+  that is nearly clear being a hole. It is the check of what the window
+  draws, and needs no display.
+- **The window** on the GPU, through the toolkit's OpenGL paint callback
+  (`gui/gpu.rs`): a vertex and an index buffer per model, drawn once per
+  placement in view (instanced), placements culled by their model's box
+  against the camera's planes, mipmapped textures. Models are loaded on
+  three threads, nearest first, up to a budget of triangles (set in the
+  window) and of bytes (1 GiB of meshes, 512 MiB of textures, read at
+  256 texels a side at most and at half that once half is spent); what
+  is loaded goes to the GPU a bounded amount per frame and the copies
+  are dropped. The camera orbits a point or flies; wireframe and
+  textures are switches.
+  A model has the same key in every region (its archive, image and
+  place), so a region chosen again keeps what is on the GPU. With
+  levels of detail by distance and **Follow the eye**, what is drawn
+  is chosen again once the eye has moved a tenth of the radius: a
+  placement drawn before stays drawn until it is a tenth past either
+  end of its range (no flipping on a border), the new models are
+  loaded, and of the models no longer drawn the farthest are dropped
+  (with the textures no model left uses) while the GPU holds more than
+  half of what it may.
+
+**Finding one's way.** The region's models are listed by the names
+their own images state (read while the window runs, never kept; a
+dictionary's entry without one shows its hash), with a filter, how
+many placements each has in the region and in the whole world, and a
+click flies to the next of its placements and picks it. A place is
+typed as `x, y[, z]`; bookmarks (where the view looks, and the radius)
+are kept in the user's configuration folder
+(`vicegripz/bookmarks.txt` under `$XDG_CONFIG_HOME` or `~/.config`).
+
+**Terrain materials**: a terrain material has some sixteen textures:
+three or four tiling colour layers (sRGB), a normal map to each,
+packed maps of other properties, one map that covers the tile once and
+reads as the layers' weights, a one-channel mask, the tile's own normal
+map, and last a colour map of the whole tile, smaller than the layers.
+**A terrain mesh's first set of texture coordinates stays within its
+tile (0 to 1; a model covers a part of it), the second repeats over
+hundreds of units**: the tile-wide maps are read with the first, the
+layers with the second (`materials` prints where a material's meshes'
+two sets lie). Such a part, whose material has four or more sRGB
+textures the last of which is smaller than the first, is drawn with
+that last one, the tile's colour, by the first coordinates (software
+and GPU alike): slopes, paths and rock come out in their colours at
+the tile's detail, where the first layer stretched over the tile was
+drawn before. **The blend itself is not read**: which weights channel
+weighs which layer is in the title's shaders (the programs named after
+a material shader in the shader archive are its ray-hit resolve and
+vertex programs; which pixel program draws a terrain is not in its
+name), and a fit of the layers' mean colours, blended by each
+candidate map and channel order, to the tile's colour map explained
+none of it. Where the colour map is near white over the part of the
+tile a mesh covers (a road painted into the tile) it tints nothing,
+and such a part is drawn with its first colour layer as before. The
+pixel program the running title uses for most terrain in a measured
+scene (named in Vulkan-Victory's layer's card-time report with the terrain vertex
+program) samples three textures at one set of coordinates, the
+coordinates first moved by a lookup that reads as a virtual texture's
+indirection: the layers are blended somewhere else, ahead of drawing,
+and that program does not tell how.
+
+What a picture of a region shows and lacks: buildings, roads, bridges,
+terrain and the insides of buildings stand where they belong, textured;
+terrain at its tile's colour, not blended from its layers. Only the
+finest level of detail is drawn (the coarser are a switch), so beyond
+the radius there is nothing. `render-region --cut z` draws nothing
+above a height: a cut through buildings that shows their rooms. Vertex colours,
+decals' blending, glass, water, lights and the sky are not drawn.
+
+## What a world viewer can show without the table of contents
+
+| | Without the table | Needs more |
+|---|---|---|
+| Textures | every one, every mip, by id | names |
+| Audio | every plain stream, by id | names; interleaved music |
+| Shaders | every record with its name | — |
+| Models | nearly every one, with normals, texture coordinates, materials and their layers, grime and occlusion, its skeleton, its own name and a category | the materials' values (tints, coordinate sets); skinning |
+| The world | placements of all archives joined to models, interiors placed by their instances with their entity sets; doors, ladders, time archetypes and scenario points with their hours and activity groups where named; player interactables with their evidence; the whole map flown, flat or textured, with levels of detail by the files' distances; exported as glTF | entity groups (nothing places them); terrain blending; names of most scenario types |
+
+## What marks a placement: extensions, hours, scenario points
+
+`vicegripz types <dump dir>` lists the types the page directories
+of the scanned archives describe, with how many directories describe
+each and how many records their blocks hold, named where one of the
+public engine names it asks for matches the hash (`--all` lists the
+unnamed too; `--dump <hash>` prints the first records of a type member
+by member, more with `VG_DUMP=<n>`). It prints to the terminal only.
+What it found in `levels.rpf` and what is built on it (`marks.rs`):
+
+- **Extensions.** An entity's and an archetype's `extensions` is an
+  array of references; the type each leads to says what it is:
+  `CExtensionDefDoor` (18,537 records), `CExtensionDefLadder` (8,628),
+  `CExtensionDefLightEffect`, `...ParticleEffect`, `...ExplosionEffect`,
+  `...AudioEmitter`, `...WindDisturbance`, and one type that holds
+  scenario points in its entity's space (an `offsetPosition` and a list
+  of points). A placement is marked by its own record's extensions and
+  its archetype's.
+- **Time archetypes.** `CTimeArchetypeDef` has `timeFlags`; its low 24
+  bits are the hours the archetype exists at (bit n for the hour from n
+  to n + 1: bits 7 to 20 set read as 07 to 21). 25 records, placed 113
+  times.
+- **Scenario points** (places where characters do things). A struct
+  with the members `ScenarioType`, `ModelSet`, `Components` and one of
+  four floats (the place and a heading) is a point. A
+  `CScenarioPointRegion` lists points in a list (a member type of 16
+  bytes: a 32-bit count and capacity, then a reference); a map has an
+  array of them. A point's `Components` are references to structs of
+  several types; one has a list `TimeWindow` of `TimeStart` and
+  `TimeEnd` bytes, the hours it is used (07 to 19, 08 to 20, ...).
+  381,075 points stand in the world, 88,026 of them with time windows.
+  The points held by an extension stand in their entity's space; they
+  mark the entity and are not placed.
+- Not found among the plain directories: a type of pickups. Which
+  scenario type a hash names is known for the few the plain payloads
+  name (*Names*).
+
+The world index keeps per placement the marks of its extensions, per
+archetype its kind, hours and marks, and the points.
+
+## Flying the whole map
+
+**Fly the whole map** (World view, or `--smoke flymap`) starts a flight
+from the middle picked on the map, 150 m above the ground there:
+
+- the camera flies (W A S D, Q and E down and up, Shift four times as
+  fast, a drag to look; the wheel or + and - set the speed, also typed
+  in the side panel); **Teleport to** `x, y[, z]` moves the eye (its
+  height above the ground there if not given);
+- levels of detail by the files' distances, the eye followed: what is
+  drawn is chosen again every 75 m, out to 3 km (the radius 750 times
+  four), the coarse stand-ins far off, models no longer drawn dropped
+  while the GPU holds more than half of its 1 GiB;
+- **flat colours** (also a switch in the side panel, and off in the
+  region view): no textures are read, a model is its points alone (12
+  bytes a point, no normals or texture coordinates), each placement
+  has its category's colour, lit by its face's own normal (from the
+  screen-space slopes of its points) and a fixed sun. A full view of
+  the city holds a few hundred MiB on the GPU;
+- **the side panel**: per category a switch, its colour, how many are
+  in view, and **next** to fly to the nearest one in the world and pick
+  it (then the next); **Only what exists at** an hour hides the time
+  archetypes and scenario points that do not exist then.
+
+A placement takes the first category that applies (`category.rs`):
+
+| Category | From |
+|---|---|
+| Scenario points | the points of maps and regions, drawn as markers 1.6 m high, within 600 m |
+| Doors, Ladders | `CExtensionDefDoor`, `CExtensionDefLadder` on the entity or its archetype |
+| Machines and counters, Safes/lockers/storage, Toilets/showers/sinks, Seats and beds, Doors/gates/lifts (no door extension), Bikes/workbenches/tools, Other usable (data) | player interactables (*Player interactables* below), once the names are gathered |
+| Time-gated objects | a time archetype whose hours are not all 24 |
+| Objects with scenario points | an extension that holds points in the entity's space (seats, counters) |
+| Interior entity sets | listed by a `CMloEntitySet` |
+| Interiors | placed through an interior's instance |
+| LOD stand-ins | a level of detail coarser than the finest |
+| Terrain | its meshes' first texture coordinates stay in the tile, the second repeat; known once the model is loaded |
+| Breakable or movable | its model's image is a fragment |
+| Light fittings | `CExtensionDefLightEffect` |
+| Buildings and structures, Props | a static model 30 m across or more, or less |
+
+Picking shows the category, the archetype's hash (and the name its
+model's image states, or the dictionary's), its kind, the hours it
+exists, and the record; an interactable why it counts and how firm
+that is; a point what *Scenario points by activity* says.
+
+The self-test's steps for this (`--smoke`, after `--world x,y,0` for a
+flight that starts at once): `flymap`, `forward:<m>`, `up:<m>`,
+`turn:<degrees>`, `tilt:<degrees>`, `teleport:x:y[:z]`,
+`hide:<category>`, `show:<category>`, `only:<category>`, `hour:<h>`,
+`next:<category>`, `pickpoint`, `flat`, `textured`, `waitnames` (until
+the names are there), `nextgroup:<group>`, `hidegroup:<group>`,
+`onlygroup:<group>`, `onlytype` (the picked point's type); the
+categories by the short names point, door, ladder, machine, storage,
+washing, seat, opening, ride, usable, timed, activity, set, interior,
+standin, terrain, dynamic, light, structure, prop; the groups by idle,
+sit, lean, sleep, consume, phone, work, shop, music, exercise, guard,
+vehicle, animal, other, unnamed. For example
+`vicegripz gui <dir> --open <dir>/levels.rpf --world <x>,<y>,0
+--smoke flymap,next:timed,hour:3 --screenshot <png>`.
+
+The self-test opens a window; to keep it off a desktop it can run in a
+headless nested compositor, e.g. `kwin_wayland --virtual --socket vg-test
+--exit-with-session <script>` with the viewer run by the script with
+`WAYLAND_DISPLAY=vg-test` and `DISPLAY` unset.
+
+**Keeping a flight fluid.** Choosing what is drawn over the 3.7 million
+placements (the region about the eye, each placement's category, the
+points as markers) takes about 750 ms; it ran on the window's thread
+each time the eye had moved 75 m, a stop of most of a second every
+1.2 s at 60 m/s. While the eye moves it is now planned on a thread of
+its own (`gui/world/choose.rs`: a snapshot of what it needs, the old set
+drawn until the new one is there); a jump, a teleport or a region
+asked for is chosen at once. Uploads to the GPU stop for the frame
+after 3 ms as well as after 24 MiB. The status bar shows the last
+frames' times, and `VG_FRAMES=<file>` writes every frame's time and its
+parts (window work, choosing, uploads, drawing, taking what the
+loaders sent) with the worst ones when the window closes. The
+self-test's `cruise:<m/s>:<seconds>` flies level and ahead by each
+frame's time, its frames the ones the log measures. Measured (headless
+compositor at 60 Hz, a 40 s flight north at 60 m/s): flat, before p50
+16.7 / p95 17.3 / p99 735 / max 999 ms with 37 frames over 20 ms, after
+p50 16.7 / p95 17.0 / p99 17.1 / max 18.3 ms with none; textured, after
+p50 16.7 / p99 17.3 / max 26.6 ms, 6 frames of 2,396 over 20 ms (their
+measured work on the window's thread is under 4 ms; the time goes to
+the GPU, around new textures). Not done: keeping a coarse stand-in until
+its finer models are loaded, and loading ahead of the movement.
+
+Measured flying over the city: the window's resident memory stays at
+about 1 to 1.4 GB (the index of 3.7 million placements, 1.3 million
+archetype records and the points; the meshes go to the GPU and the
+copies are dropped).
+
+## The look of the window
+
+One theme module (`gui/theme.rs`) sets egui's style: a deep purple
+ground, panels a shade lighter with pink hairlines, ghost buttons
+(a faint fill and a hairline; under the pointer the accent's border and
+a pink wash), and a pink-orange-gold gradient, painted as a mesh with
+coloured vertices, for what is chosen and for the main actions: the
+chosen tab and segment (a pill of the gradient with dark text), the
+primary buttons (Load region, Fly the whole map) with a glow, badges,
+the compass's heading and the minimap's eye. Section titles are small,
+upper case, widely spaced and gold after a pink star; captions orange;
+the side panels' titles a heavy italic with a pink glow. The status
+line starts with a pill (Ready or Working, a glowing dot) and the
+theme's switch: **Sunset** (the default), **Neon Night** (cyan first)
+and **Ocean Dusk** (teal and blue), one structure of colours; the
+choice is remembered in the window's state and `--theme` overrides it.
+Fonts are read from the system at run time, never shipped: Noto Sans
+(regular, medium for tabs, bold for buttons, black italic for titles),
+DejaVu Sans Mono for fixed-width text and DejaVu Sans behind them for
+signs Noto lacks; a face that is not installed falls back to egui's
+own. The 3D views' sky is the theme's dusk (high up to the horizon,
+where the view's tilt puts it), a switch beside the view's others
+(*Dusk sky*); the Models view's *sky* background is the same.
+
+The dump's files at the left fold into a narrow strip (the chevron at
+its top, or **Ctrl+B**; the open file's name runs up the strip), and
+the side panel of the view shown, the region's flying and categories or
+the Models view's materials, folds the same way (**Ctrl+Shift+B**).
+Unfolded, the panels keep their size and can be resized. The folding
+lasts for the session.
+
+## The map
+
+The World view's **Map** zooms from the whole world down to a few
+centimetres a point: the wheel (or a pinch) zooms about the pointer, a
+drag moves, a double-click zooms in about the click, **+** and **−**
+zoom about the middle and **Fit** shows the whole world again, easing
+there. A click picks the middle of the region at any zoom (the world's
+place under the pointer, from the map's own scale, not a picture's
+pixels). The middle and radius picked are drawn as a circle, the place
+under the pointer and the scale are read out, and a scale bar stands at
+the bottom left. With a region or a flight on, the eye is drawn as an
+arrow with its view cone, and the placement picked as a ring.
+
+**Tiles** (`tiles.rs`). The square about the world is cut into tiles of
+256 pixels, at levels that halve the metres a pixel stands for (level 0
+the whole world in one tile, level 11 about 4 cm a pixel); the map draws
+the level whose pixels are no larger than the screen's, so it stays
+sharp at any zoom. A tile is drawn on one of two threads from the
+placements in it (the world's grid of cells, `World::in_box`) and kept
+as a texture (420 at most, the least used dropped; two handed to the
+GPU a frame at most); what the map shows
+is asked for every frame, the tiles nearest the middle first, and
+until a tile is there the nearest coarser one kept stands in for it,
+stretched; the whole world's tile is always underneath. Far out (6 m a
+pixel or more) a tile is the density of the placements of the finest
+level, in the theme's gradient. Nearer each placement is its model's box
+seen from above, placed by its matrix, in its category's colour (the
+categories of *Flying the whole map*, without the names until they are
+gathered, then drawn again): wide low pieces (ground, roads, terrain
+tiles: over 50 m across and under a third of that high) faint and
+first, the others filled and outlined from the lowest top to the
+highest, what is under two pixels a dot; LOD stand-ins are left out,
+and the entities of interiors drawn only under 0.3 m a pixel (else
+they hide the buildings they stand in). Under 1.2 m a pixel the
+scenario points are dots too. Edits made in the window are not drawn
+on the map.
+
+## The minimap and the compass
+
+Over the 3D view of a region or a flight:
+
+- **The minimap** (bottom right) is the map about the eye, north up or
+  turned with the view (the buttons at its top: N or the turning
+  arrow; *Turn with the view* in the row above the view), drawn from the
+  same tiles. It shows the eye as an arrow of the gradient with its view
+  cone, the circle the region was chosen from, the placement picked and,
+  when turned, north on its rim. The wheel or + and − zoom it (60 m to
+  30 km across), the grip at its top left corner resizes it (120 to 640
+  points), × or **M** (the pointer over the view) hides it, and a small
+  button brings it back. A click goes there: a flight teleports to the
+  place at the eye's height, an orbit turns about it (the region about
+  it is loaded if it lies outside the one loaded).
+- **The compass** is a strip along the top: the headings 65 degrees to
+  either side, ticks every 5 degrees, degrees every 15 and N, NE, E ...
+  every 45 (N in the accent), the heading marked and written under it
+  (`030° NE`), and under that the eye's place, its height and its height
+  above the ground under it (the middle height of what is placed within
+  40 m, found again every 10 m). *Compass* switches it.
+
+Both are drawn by egui over the view: a few textured quads and lines a
+frame; the tiles are drawn, and made into egui's images, on their own
+threads, and at most two are handed to the GPU a frame. Measured with
+the self-test's `cruise:60:40` (headless compositor at 60 Hz, a 40 s
+flight from the same start, the minimap and compass on), against the
+build before them: flat colours p99 17.49 / max 25.74 ms (6 frames over
+20 ms) before, 17.14 / 19.54 ms (none) after; textured 17.29 / 26.96 ms
+(1) before, 17.13 / 18.64 ms (none) after; the window's mean work per
+frame 1.1 to 1.5 ms in all four, the peak resident memory of the
+textured flight 2.3 GB before and after. A run that handed six tiles a
+frame to the GPU, made into images on the window's thread, had textured
+frames of 25 to 33 ms where several tiles came at once.
+
+**The self-test's steps**: on the Map (`--world x,y,0` shows the map
+without loading a region), `mapat:x:y` (the map looks there),
+`mapzoom:<metres a point>`, `mappan:dx:dy` (a drag by points),
+`mapwheel:<n>` (the wheel at the middle), `mapfit`, `mapclick:fx:fy` (a
+click at that share of the map: picks the middle), `tab:region`; in the
+region, `tab:map`, `minimap:on|off|rotate|north`, `minimap:size:<points>`,
+`minimap:span:<metres>`, `minimapclick:fx:fy` (a click at that share of
+the minimap), `compass:on|off`; anywhere in the steps `foldfiles` and
+`foldside` fold the panels, and `records` (first) opens an archive's
+shader records. The picture is taken once the tiles shown are drawn.
+
+## Names
+
+The files keep names as hashes (one-at-a-time, content names over the
+name in lower case: a model's own name hashes to its archetype's hash,
+which is how placements find models). The names themselves are said in
+a few plain places, and **`vicegripz names <dir>`** (and the window,
+once the world is open, on two threads) gathers them into a
+dictionary (`names.rs`, `gather.rs`): every identifier-like token
+(letters, digits and `_ @ / . : -`, whole and split at those marks) of
+every plain XML and text payload of every scanned archive (a text
+payload only if it reads as text through and through: pixel data the
+scan calls text does not), and every drawable's stated name. Each is
+hashed as written (types and members) and in lower case (content); a
+model's name wins over an XML word, which wins over a text word. The
+pass also notes which archetype and scenario-type hashes each XML
+payload names and in which element, and what every archetype's and
+entity's extensions are (their types, and the scenario types of the
+points they hold). It is kept in the cache folder as
+`names-<fingerprint>.dict` (the archives' names, sizes and times), never
+in the repository; the first pass takes about 80 s, later opens read
+the file (about 29 MB).
+
+What it names, in the dump surveyed: 233,553 of the 263,584 placed
+archetypes; type and member names wherever the XML uses them
+(`vicegripz types` now names those, marked `?`: a 32-bit hash may
+name a wrong thing now and then); **12 of the 1,638 scenario types**,
+which hold 40,640 of the 381,075 points (10.7%; one of them, `stand`,
+38,716). The names of the other types, of the model sets and of the
+extension types are not in the plain payloads: the XML lists a few
+scenario types (a manager of dynamic scenarios, the schedules), and no
+task or type info file of scenario types is among them. Adding the
+strings of the memory images of `data.rpf` named one more type, by a
+collision; it is not done.
+
+## Scenario points by activity
+
+A point is coloured by its type's **activity group** (`activity.rs`),
+told from the type's name by keyword rules over its words (split at
+marks and case): animal, guard or police, vehicle or parking, music or
+dance, exercise, phone, smoke/drink/eat, shop or vend, work or labour
+(clipboard, hammer, sweep, ...), sleep or lie, sit, lean, idle or stand,
+the more particular first (a type that stands and smokes smokes); a
+named type no rule takes is *other*, and where a type's own name says
+nothing the names of the XML lists it stands in are asked. A type the
+dictionary does not name is *unnamed*: drawn in one of eight dull
+shades by its hash, so points of one type share a shade. Counted:
+idle or stand 38,717 points (2 types), smoke/drink/eat 1,280 (1), lean
+189 (6), sit 77 (2), other 377 (1), unnamed 340,435 (1,626 types,
+89.3%).
+
+The side panel lists the groups under *Scenario points*, each with a
+switch, its colour, how many are in view, its types and points in the
+world and **next**; **Only this type** shows only the points of the
+picked point's type (next then goes to those). Picking a point says
+its type's name (else its hash) and where the name was read, its group
+and how that was told, how many points of the type the world has, its
+**model set** (read from the point's own directory when picked; the
+index does not keep it), the XML that names the type, the objects whose
+extensions hold points of the type, the named objects placed within
+3 m (a hint, not a rule), its hours and place. Inferring an unnamed
+type's group from the objects that carry it or stand near it was
+measured and left out: the type 67,290 points share is carried by bike
+stands, yet 1% of its points stand near one.
+
+## Player interactables
+
+Objects the player may use are categories of their own
+(`usable.rs`, `category.rs`), after doors and ladders and before
+everything else, each pick saying why it counts and how firm that is:
+
+- **firm, defined by data**: a door or ladder extension, or named in a
+  plain XML payload whose root, list or element names a use
+  (interaction, pickup, door, climb, ...: the door interaction list's
+  keycards);
+- **a data mark, its meaning told by names**: it carries scenario
+  points (characters use it), or an extension of a type that, measured
+  over the world at run time, mostly objects named like usable things
+  carry (the types' own names are not in the plain payloads); and its
+  name says what it is. A mark alone counts for nothing: bottles and
+  pallets carry the same unnamed types as doors;
+- **a guess**: a whole word of its name (`atm`, `vending`, `payphone`,
+  `till`, `gaspump`; `safe`, `locker`, `mailbox`, `fridge`, `drawer`;
+  `toilet`, `shower`, `sink`, `bath`; `bench`, `chair`, `sofa`, `stool`,
+  `bed`; `door`, `gate`, `elevator`, `lift`, `hatch`; `bike`,
+  `workbench`, `toolbox`), not when the name also says it is a part, a
+  sign or a remnant (`sign`, `roll`, `wreck`, `post`, `switch`, ...),
+  only for models under 30 m across and of the finest level.
+
+Placements counted (`vicegripz names`):
+
+| Category | Firm | Data mark | Guess |
+|---|---|---|---|
+| Doors | 17,753 | | |
+| Ladders | 4,890 | | |
+| Machines and counters | | 2,387 | 2,046 |
+| Safes, lockers, storage | | 1,498 | 35,841 |
+| Toilets, showers, sinks | | 16 | 15,931 |
+| Seats and beds | | 127,979 | 22,786 |
+| Doors, gates, lifts (no door extension) | | 157 | 12,024 |
+| Bikes, workbenches, tools | | 1,525 | 8,687 |
+| Other usable (data) | 10 | | |
+
+No plain type of pickups or usable objects was found among the
+directories (as before); the unnamed extension types that correlate
+with usable names (one with ATMs and doors, one with safes and keypads,
+one with tools and weapons, one with drinks) cannot be told by name, so
+they only strengthen a name.
+
+## The Models view
+
+**Models** (the fourth view of an archive) lists every model of the
+folder's scanned archives, not only the world archive's: the people
+and animals of `packs.rpf` and `core_restofworld.rpf`, the weapons and
+effects of `data.rpf`, the vehicles, props and buildings of
+`levels.rpf`, the minigame and story packs. The list is the world
+index's (each model's hash, kind, archive and box), shown at once; a
+pass over the models' system segments (three threads, no buffer
+unpacked, about a minute cold and seconds once the archives are in the
+system's cache) fills in each one's stated name, levels of detail,
+image size and, once every model is read, its category. Triangles need
+the buffers and are read for the rows that come into view, as texture
+thumbnails are. Names are read while the window runs and never kept.
+
+- **The list**: name (or hash where the image states none: a
+  dictionary's entries often), archive, kind (drawable, fragment,
+  dictionary entry), category with its colour, triangles of the finest
+  level, levels of detail, size across in metres, bytes of the image; a
+  filter by name or hash, by kind and by category (with counts and
+  colours); sorted by name, archive, kind, category, size or bytes. A
+  button scans the archives of the folder that are not scanned yet and
+  opens the world again with them (in the dump surveyed every archive is
+  scanned, so it says so).
+- **The pane**: the model alone, framed by its box; orbit or fly
+  (W A S D); textured, flat colours (one per material) and wireframe;
+  the level of detail (high, medium, low, very low, where it has them);
+  for a dictionary one part or all (a fragment is its one drawable);
+  each material with a switch, its shader's name (from the shader
+  archive) and its textures by parameter name, id and size, a click
+  opening the texture in the texture view; the box with its size in
+  metres; the skeleton as lines, where it has one; the fixed sun and a
+  turntable; the background (sky, grey, black, white); export as `.glb`
+  or `.obj` (the part or parts and level shown) into the remembered
+  folder, which may not lie in the repository; and **Show in world**,
+  which goes to the model's placement nearest the middle of the World
+  view's map, picked, in a region about it.
+
+**Categories** (`catalogue.rs`), from data the plain payloads give and
+no list of names. The texture databases lie in folders named for what
+they hold (`data/ttdb/peds`, `vehicles`, `weapons`, `props`, `maps`,
+`interiors`, `terrain`, `vfx`, and the packs' own); a model's textures
+vote for their folders. A texture more than 0.5% of all models use is a
+stand-in shared everywhere and does not vote: two ids of the weapons
+database turn up in 6,229 and 4,109 of a sample of world models, a flat
+normal and a white of 4 by 4 texels. Counted over the dump surveyed
+(`vicegripz catalogue <dir>`):
+
+| Category | Models | How | How sure |
+|---|---|---|---|
+| Buildings and structures | 25,280 | placed and 30 m across or more, or unplaced with maps or props textures and as large | the World view's rule; firm for what is placed |
+| Terrain | 63,324 | most votes from the terrain databases | firm for ground tiles; some buildings' ground details land here |
+| Interiors | 28,615 | placed through an interior (or in its entity sets), or unplaced with interiors textures | firm |
+| Props | 55,614 | placed and under 30 m, or unplaced with maps or props textures | firm for what is placed |
+| Doors | 830 | placed with a door extension | firm |
+| LOD stand-ins | 110,259 | placed only at a coarser level of detail | firm |
+| Vehicles | 20,281 | most votes from the vehicles databases | firm: whole vehicles and their parts (wheels, doors, damage and tuning parts) |
+| Humans | 16,034 | most votes from the peds databases, not taken for an animal | good; heads, hair, clothes and accessories are parts, no whole person is one model |
+| Animals | 3,422 | of the peds: a material whose shader's name says `animal` (`ped_standard_animal`), a skeleton with the signature of such a model or of 90 to 400 bones, or between two such at most 200 models apart in the archive's order | good: when the rule was chosen, checked against the names of `packs.rpf` (the `cr*_` animal parts), it took 94% of the animal parts and 28 of some 23,000 people |
+| Weapons | 3,133 | most votes from the weapons databases | firm in `data.rpf`; a few world props textured from it |
+| Effects | 287 | most votes from the vfx databases | firm |
+| Unknown | 56,839 | none of the above | — |
+
+Where several apply the first in this order wins: people, vehicles,
+weapons and effects by their textures, then stand-ins, interiors and
+doors by their placements, then terrain by its textures, then the size
+rule. At most 16 unknown models in a row between two of one category in
+an archive's order take that category (a folder's files lie together).
+The unknown are dictionaries of `levels.rpf` without textures (27,229:
+none of their entries is placed), fragments of `levels.rpf` whose
+textures are all shared stand-ins or tie (18,133), people's parts of
+`packs.rpf` without textures or with textures in no database (about
+5,900), the 2,865 physics shapes of characters (`packs.rpf`, fragments
+without textures), and a few hundred others. Humans and animals are
+told apart by the shader and the skeleton where a part has them; a
+part with neither (an eye, a tooth, a fur card) is an animal only by
+its neighbours.
+
+**The self-test**: `--smoke models,<steps>` opens the Models view and
+does the steps once it is idle: `select:<name>` (the model the name
+hashes to, without waiting for the names), `select:#<n>` (the n-th
+row), `first:<category>` and `category:<category>` (once every model is
+read; the categories by `building`, `terrain`, `interior`, `prop`,
+`door`, `standin`, `vehicle`, `human`, `animal`, `weapon`, `effect`,
+`unknown`), `filter:<text>`, `lod:<0-3>`, `part:<n>` (any other value:
+all), `wire`, `flat`, `textured`, `bones`, `nobox`, `turntable`,
+`bg:<0-3>`, `hide:<material>`, `fly`, `turn:<degrees>`,
+`tilt:<degrees>`, `closer:<share>`, `export:glb|obj[:<folder>]` (into
+the folder named, the remembered one left as it is), `world`, and
+`assembled` (the steps after it are the Assembled mode's, next
+section). The
+World view's steps take `eye:x:y:z:turn:tilt` too, the camera set
+outright. Measured: the window with the Models view open stays under
+2.6 GB resident while the pass runs (the archives' mapped pages are let
+go after each image).
+
+## Assembled models
+
+**Assembled**, a switch at the top of the Models view, puts models
+together (`vg_content::assembly`; the window's side in
+`gui/models/assembled/`): a vehicle with its wheels and parts, a
+weapon with its attachments, a character or an animal from its parts.
+A list with a filter picks one, **Random** picks one with random
+parts and colours, the level of detail is high or low, and the
+assembly is exported as one `.glb`. The view is the Models view's:
+orbit or fly, a turntable, the background, flat colours and
+wireframe, the skeleton, and the shading of the next section.
+
+What joins the pieces, and how firm it is:
+
+| What | Rule | How firm |
+|---|---|---|
+| A vehicle | a fragment `<name>_hi` with a `<name>_mid`, a skeleton of 40 bones or more; `_hi` is the high level, `_mid` the low | the names the images state; firm for 337 vehicles |
+| Its parts | the fragments `<name>_<word>...`; the word is the slot (`bumf`, `bonnet`, `pickup`, `roof`, `dmg`, ...); a part of 20 bones or more (a pickup's bed with its lamps and tailgate) is shown at first | names; the slot words a guess |
+| Where a part stands | at its slot's bone where one is known by name (`bonnet`, `mod_bed_attach`, `bumper_f`, `roof`, ...), else in the body's space; a part even about x keeps x = 0 | a guess: the title's kit data is not plain |
+| Wheels | the shared `rim_<family>_<NNN>` and `tyre_<family>_<NNN>`, placed at the bones `wheel_lf`, `wheel_rr`, `wheel_lm1`, `wheel_f` ... by the bone's frame, turned half a circle on the right | firm by the bone names |
+| Wheel size | the wheels are of one size in their own space (a rim's damage bones half a unit from the axle, a car tyre's box 0.79), scaled so the tyre reaches the radius: 0.07 × the distance between the axles + 0.12 m, within 0.28 to 0.55, with a slider | a guess: the tyre's size is in vehicle data that is not plain |
+| Rim and tyre | street rims and car tyres; offroad or truck where most of the vehicle's parts are `offr`; motorbike for a bike; every rim and tyre in a list | a guess |
+| A weapon | `w_<class>_<name>_<NN>`; its attachments `<weapon>_<slot>_<NN>`, the shared ones `w_at_...` | names |
+| Where an attachment goes | its root bone is `AAP_<slot>` (an anchor), and what it attaches to has a bone `WAP_<slot>`: the receiver `WAP_Barrel`, `WAP_Mag`, the barrel `WAP_Muzzle`; the anchor is placed on the point; a muzzle point also takes a suppressor (`AAP_Suppressor`) or a choke, an optics point a scope (`AAP_Scope`) | firm by the bone names; the muzzle and optics aliases a guess |
+| A character | the parts `<garment>_<body>_<NNN>_<words>`, `<body>` the body type (`mr1`, `fr1`, `mb1`, `fb1`, `mo1`, `fo1`, `mk1`, `mc1`, `fc1`, `mi1`, `msk1`, `fsk1`); a named character's `cs_<name>_...` or `hc_<name>_...` with the body type's parts where it has none of its own | names |
+| A slot | by the garment word: `head`, `hair*`, `beard*`/`brows*`/`lashes*`, `tshirt*`/`shirt*`/`tanktop*`, `hoodie*`/`jacket*`/`coat*`, `pants*`/`shorts*`/`skirt*`, `shoes*`/`boots*`, `hat*`/`helmet*`, `shades*`/`specs*`, ... (24 slots); the drawable is the garment and its number, the variant the words after (fit, length, `full`, `alt_00`, `cull_00`; `full` and the fewest words first: a head's own `m_full` before its eyes' `m_eyes_full`) | a guess from the words |
+| Where a part stands | where it is stored: the parts are skinned to one skeleton and stored in its bind pose, so they line up as they are | firm (they do line up) |
+| The skeleton | each part carries only its own few extra bones (a garment's, the face rig of the eyes); the whole one is the body type's `ambient_malebody` (560 bones), `ambient_femalebody` (596), `ambient_malebb`, `ambient_femalebb`, `ambient_kidbody`, `ambient_infantbody`, whose places stand where the parts' meshes are | a guess by the names, the places agree |
+| An animal | `cr<x>_<species>_<kind>_<sex>_<NN>`, its parts that name and `_body_00`, `_head_00`, `_eye_00`, `_teeth_00`, `_antler_00`, `_fur_body_short_00` (a slot per part word, `fur_body_short` and `fur_body_rare` two of one); the base is the skeleton | names |
+
+Left out: the people's fragments (physics shapes: a biped's bounds, a
+helmet's plane 25 m across). **Not in the plain payloads**: the title's
+own lists of what goes together (a ped's variation data
+`CPedVariationInfo` with its drawables, textures and hide flags, a
+vehicle's kit and colours, a weapon's components): the types of the
+plain directories were checked by the hashes of some sixty usual names
+and none is there, and none of the 262 plain XML files of `common.rpf`
+(nor the packs') lists them. So every combination is offered, and no
+hide flags are applied.
+
+What the data gives and does not, for the characters:
+
+- **Hair is not drawn by these drawables**: every `hair*` and `beard*`
+  drawable is a stand-in of 12 triangles, a few millimetres across (the
+  title draws hair from another resource, not read). The hair tint has
+  nothing to colour but those.
+- **No texture variations**: a garment's material has no colour texture
+  (its `ped_standard_muv` shader takes a normal map, a mask and packed
+  maps; the colours are the material's values, not read). Each slot has
+  a colour picker instead, multiplied over the material's detail.
+  Heads name a colour texture that is in no database; the skin tone is
+  picked.
+- **Head blends and overlays**: no parent heads or overlay textures
+  were found among the parts; not offered.
+- **Props** (hats, glasses, watches) are ordinary parts here, stored in
+  place like the rest; no anchor bones are needed.
+- **Cloth**: the garments drawn are the ordinary drawables; none needs
+  simulating to be seen.
+
+Counted (names read at run time): **vehicles** 337, with wheels placed
+275 (the rest: boats, aircraft, trains, a few without wheel bones),
+10,485 parts (most `dmg`, `exhaust`, `roof`, `bumf`, `tb`, `skirt`,
+`bumr`, `spoiler`), 479 rims and 48 tyres; **weapons** 72, 47 with
+attachments joined (the rest single models: knives, grenades, kits),
+68 shared attachments; **characters** 330 (12 body types and 318 named
+characters), all with the whole skeleton, and **animals** 268. The body
+types `mr1` and `fr1` have the most parts per slot (`mr1`: 632 heads,
+215 hair stand-ins, 138 tops, 70 jackets, 122 legs, 94 shoes, 57 hats,
+70 glasses; `fr1`: 496, 255, 218, 50, 164, 114, 47, 64); the others a
+few (`mb1` 29 heads, 11 tops, 11 legs; `mk1` a head, three tops, two
+legs).
+
+**Paint and tints.** A vehicle's material that names a colour texture
+no database holds is its paint: the most named such id the primary
+colour, the others the secondary (a guess), each a picker; a vehicle's
+material with no texture at all is glass (the windows and lamp covers
+looked at have none). A weapon's `weapon` shader takes the finish's
+colour; a character's skin without a colour texture the skin tone,
+cloth its slot's colour; an animal's untextured parts the fur's.
+
+**Read better on the way** (every view gains): a meshlet group's count
+is the low 16 bits of its first word; bits 16 to 28 carry flags on
+some groups (`0xe02a_0003` for three meshlets), which read as millions
+of meshlets before: a vehicle's doors, bonnet and part of its body
+(7 of the 30 geometries of one `_hi`) did not read. Bone names are
+packed text, not aligned, and most were missing. The skeleton's
+chaining was right (each bone's turn and place to its parent's; the
+bone record repeats the parent at +0x46): what drew as a tangle were
+the lines from a vehicle's root and body shell to the hundred-odd
+bones hung straight from them; links from a root or from a bone with
+more than six children are left out now, the dots mark every bone.
+A head's stored normals agree with its faces within 30 degrees on a
+third of its triangles (a garment's on nineteen in twenty): an
+assembly takes the faces' normals for such a mesh, and no vertex
+colours as occlusion (on a head they hold something else).
+
+**Controls.** Vehicles: the paint and second colour, lights on, dirt,
+rim and tyre (a list with previous and next), the wheel radius, the
+parts by slot. Weapons: the finish, sights lit, per attachment point a
+list (none, its own, the shared that fit) with previous and next.
+Characters: the skin tone and the hair tint, per slot a drawable and a
+variant with previous and next and a colour; an animal's fur. The side
+lists the pieces with their shaders and the family each is shaded as.
+Decoded textures are kept between assemblies up to 384 MiB (read at
+1,024 texels a side), the least recently used dropped first.
+
+**The self-test**: `--smoke models,assembled,<steps>`: `vehicle`,
+`weapon`, `ped` (the kind); `pick:<name>` or `pick:#<n>`;
+`random[:<seed>]`; vehicles `rim:<name|#n|none>`, `tyre:...`,
+`vpart:<name>`, `paint:<rrggbb>[:<rrggbb>]`, `radius:<m>`, `lights`,
+`dirt:<0-1>`; weapons `fit:<slot>:<name|#n|none>`; characters
+`slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
+`skin:<rrggbb>`, `hair:<rrggbb>`; the view `alod:high|low`, `abones`,
+`aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
+`atilt:<degrees>`, `acloser:<share>`, `simple`, `studio`,
+`aexport:<folder>`. For example `vicegripz gui <dir> --open
+<dir>/levels.rpf --smoke models,assembled,weapon,pick:<weapon>,fit:muzzle:<suppressor>
+--screenshot <png>`. Measured: the window with an assembly open stays
+under 0.95 GB of its own memory (anonymous resident), about 1.2 to 3 GB
+resident with the archives' mapped pages.
+
+## Shading by families
+
+One GPU program draws every view (`gui/gpu.rs`); a material is drawn
+by its **family** (`look.rs`), chosen by its shader's name from the
+shader archive and, in an assembly, by what it names:
+
+| Family | Shaders (by name) | Drawn as |
+|---|---|---|
+| paint | a vehicle's material whose colour is in no database | the picked colour under a clear coat: a sharp highlight and a reflection of a sky gradient rising at grazing angles; the grime map by the dirt slider |
+| chrome | `*vehicle*wheel*`, `*brakedisc*`, `*chrome*`; a rim | mostly the sky's reflection |
+| glass | `*glass*`, `*window*`; a vehicle's material without textures | blended after the solid parts, farthest first, tinted, more opaque at grazing angles |
+| lamp | `*emissive*`, `*reflector*` | lit by the lights switch (the emissive map where there is one) |
+| rubber | `*tyre*`, `*rubber*`; a tyre | dark, a dull highlight |
+| decal | `standard_vehicle*_decal`, `*_signs`, `*licenseplate*`, `*adverts*` | blended by the texture's alpha over what is under |
+| skin | `ped*skin*`, `ped*head*`; a character's head, body, hands, feet | light wrapped round the edge and a little red at the terminator; the skin tone where there is no colour |
+| hair | `*hair*` (not `standard_hair_accessory`) | cut out at half and blended below that in a second pass, two-sided |
+| eye | `*eye*` | a sharp glint |
+| cloth | `ped_standard_muv*`, `ped_standard`, `ped_standard_lod*`, `*secmo*`, `*cloth*` | the slot's colour over the packed map's cavities, a soft sheen |
+| jewel | `*iridescence*`, `*sheen*` | bright metal |
+| gun | `weapon` | the finish over the cavities, a metal highlight; the emissive map for sights |
+| lens | (a scope's lens) | blended |
+| plain | everything else | the colour, layers and grime as before |
+
+Common to all: a normal map (`bumptex`, else `lyr0normaltex`; its
+frame from the screen-space slopes of the surface and its coordinates,
+at 60% strength; not on skin, whose maps came out in blotches), a
+specular term (on cloth and a weapon's body the packed map's red reads
+as cavities, elsewhere its green as the gloss), a key light, a fill and
+a hemisphere of light, a rim, two-sided faces. **Shading** in the row
+of switches above every 3D view turns it off for the plain path as it
+was (`VG_SHADING=simple` starts with it off); the World view takes the
+families from the shader names alone.
+
+Counted over every third model of each category, by shader name and
+the assembly's rules: vehicles' 25,484 materials plain 13,991 (layered
+body and trim textures that are in the databases, drawn as before),
+paint 7,591, lamp 2,440, chrome 590, decal 440, glass 323, rubber 109;
+weapons' 1,117: gun 953, plain 163, lamp 1; people's 5,799: cloth
+3,444, skin 1,118, eye 757, plain 444 (`standard_rdp` and unnamed
+shaders), jewel 33, lamp 3; animals' 1,226: plain 709
+(`ped_standard_animal`), cloth 257, eye 97, skin 93, jewel 66, lamp 4.
+
+Measured (headless compositor at 60 Hz, the 40 s textured flight north
+at 60 m/s of *Keeping a flight fluid*): with the families p50 16.7 /
+p95 16.9 / p99 17.1 / max 33.4 ms, 4 frames of 2,397 over 20 ms; the
+plain path p50 16.7 / p95 16.9 / p99 17.1 / max 18.2 ms, none (the run
+before this work: 6 over 20 ms, max 26.6). The window's work drawing
+is the same either way (p99 3.8 ms); the frames over 20 ms come with
+uploads of new textures, 454 MB in the flight against 409 (the normal
+and specular maps are read in both modes). The flat flight returns
+before any of it.
+
+## Scripts
+
+Missions and the codes of safes are game logic: compiled scripts. The
+plain scan finds their payloads: `script.rpf` holds 1,012 and
+`pack/story000/story000_script.rpf` 2,309 payloads that start with
+`PSIN`, plain zlib, each a small table of 16-byte entries (an id and a
+size) and sections behind it, most of them of low entropy, ending in
+the trailers `LGID`, `LRSC`, a page directory and `CHKS`. No readable
+text is in them. Their format is not read and nothing here turns them
+into anything; whether they are the bytecode itself is not
+established. Both archives also hold high-entropy stretches the scan
+calls *unread* (51 MiB in `story000_script.rpf`, 0.3 MiB in
+`script.rpf`): not read, and not looked into.
+
+## Export
+
+`export-region … --out x.glb` and `export <rpf> <n> --out x.glb` write
+glTF 2.0 binary: a mesh per model (positions, normals, texture
+coordinates, a primitive per material), a node per placement with its
+matrix under a root that turns z up into glTF's y up, positions taken
+relative to the region's middle, and the colour textures embedded as
+PNG (512 texels a side at most). Checked by reading the file back with
+an independent parser (counts, bounds, index ranges); not opened in a
+3D program here.
+
+## Editing placements
+
+**In the window.** A click in the region view picks a placement (a ray
+against the boxes of the instances; the smallest box it passes
+through), a click with Ctrl or Shift adds one or takes it out. The
+first one's record is shown with fields for its place, a turn about
+the up axis, its scale across and up, and Delete; the others are
+moved, turned and scaled by as much, as one step. A **gizmo** at the
+first one (an arrow along each world axis, a ring about the up axis)
+takes the pointer before the camera: a drag along an arrow moves by
+the drag's share along it, a drag on the ring turns. Every change is
+a step that can be taken back and done again, the scene follows at
+once, and a list of the edits has a Revert for each. An interior's
+entity is shown but not edited (its record stands in every copy of
+the interior). Nothing of this touches the dump; `gui --patches <dir>`
+reads a folder of patches at the start and saves there.
+
+**Patch files.** Edits are kept as text, one file per archive, in a
+folder of the user's (`patch.rs` has the format):
+
+```text
+vicegripz patch 1
+archive <file name> size <bytes> header <hash of the first 64 bytes>
+entity <payload its map starts at> <its number in the map> position <x> <y> <z>
+entity <payload> <number> rotation <x> <y> <z> <w>
+entity <payload> <number> scale <across> <up>
+entity <payload> <number> delete
+```
+
+`render-region --patches <dir>`, `export-region --patches <dir>` and
+the window's Load apply them to the placements read. **Deleting** has
+no rule in the format that could be established by structure: no flag
+is known to hide an entity, and no shipped entity has a scale of
+nothing, a draw distance of nothing or one under 5 m (of 1,699,392
+map entities 180,134 state one). A deleted placement is not drawn here
+and is written back with a scale of nothing; the window says it is
+untested with the game.
+
+**Writing back, on a copy only.** `apply-patches` turns a patch into
+an **overlay**: a list of (offset, bytes) to lay over the archive,
+which itself is opened for reading only. What it rests on:
+
+- An entity's fields are written at the offsets the map's own
+  description of its entity type gives; nothing else of the page
+  changes.
+- A map's page is one zlib stream. The stream behind it starts at the
+  next multiple of 16, and the bytes between are zeros: a page packed
+  again has the old stream's length and that padding for room, and
+  nothing in the archive may move (that would need the table of
+  contents).
+- **The archives' pages were packed by libdeflate at its highest
+  level**: packing a page as it is gives the file's own stream byte for
+  byte, where stock zlib's is longer in nearly every case. So an edited
+  page comes out within a few bytes of the old one. Where it is longer
+  than the room, a slower packer (zopfli) is tried, whose streams are
+  shorter.
+- A stream that comes out more than the padding shorter is made longer
+  again with empty stored blocks behind its header, so that it ends in
+  the old stream's last 16 bytes: a reader that finds the next stream
+  by its place (this one does) finds it where it was.
+- The check: the overlay is laid over a private copy-on-write mapping
+  of the archive and the map is read by the same reader; it must
+  unpack to exactly the old pages with the edits. `apply-patches`
+  prints that for every map.
+
+**How the layer could read through an overlay (a design note for
+Vulkan-Victory's layer; nothing of it is built, and the title has never
+read an edited page).** The layer's storage code serves the title's reads of an archive by offset
+and length. Behind a switch that names an overlay file, a read would
+be answered from the file as now and then have every overlay piece
+that overlaps it copied over the answer; the pieces are few, sorted by
+offset, and found by a binary search. The overlay is checked against
+the archive once (size and header hash) and refused otherwise. Since
+the pieces replace streams of the same room, no size or offset the
+title knows changes. Open: whether the title checks a page's packed
+length or a checksum of the packed bytes anywhere (the table of
+contents holds sizes; a stream made longer with empty blocks keeps the
+old length to within its last 16 bytes for that reason), and what it
+does with an entity of no scale.
+
+**What the game would need to show an edit (an outlook; nothing of it
+is built).** A moved, turned or scaled entity of a map needs no more
+than the overlay above and a layer that reads through it: the record
+keeps its size, the map's page its room. The map's stated extents and
+streaming box are not changed; an entity moved far out of them may not
+be streamed in where it now stands, so an editor would widen them in
+the same page (they are the map type's own members). An interior's
+entity cannot be edited per copy: its record is the interior's;
+editing it changes every copy, and a change to one copy would need a
+new interior definition. A new entity (a duplicate) needs a new
+record: the map's page grows past its stream's room, which moves what
+follows it in the archive and changes sizes the table of contents
+holds, so it is not possible without that table. Deleting safely
+needs the title's meaning of the entity flags, or tests in the game.
+
+Kept simple on purpose: one reader per format, by structure; nothing keyed
+on file names; unknown fields are shown as numbers and called unknown.

@@ -1,0 +1,313 @@
+//! `ADAT`: the engine's audio banks, stored plain in its archives. A bank
+//! is a header that lists streams and, per stream, tagged pieces of the
+//! bank (its format, its data, tables for seeking and loudness).
+//!
+//! ```text
+//! +0x00 "ADAT"  u32 flags, u32 stream count n, u32 header size
+//! +0x10 tables the flags call for: bit 22: 4 B; bit 16: n u16; bit 21:
+//!       n + 1 u32 (not decoded)
+//! then  n u32: bits 0-28 stream id (a hash), bits 29-31 its tag count
+//! then  the tags of every stream in order, 8 B each: bits 0-27 offset in
+//!       the bank, 28-55 size, 56-63 type
+//! ```
+//!
+//! Tag types read here: 0x55 the stream's data, 0x76 its format (32 B:
+//! +0 u32 samples, +8 u16 rate, +28 u8 codec, +29 u8 channels). 0x48 marks
+//! a stream of several interleaved channels (not decoded). Codec 11 is
+//! Opus: the data is 2048-byte blocks, each a row of packets with a u16
+//! length before each, a zero length ending the block; packets decode at
+//! 48 kHz whatever the format's rate says, and the sample count is in
+//! those 48 kHz samples, all channels counted. A few streams are plain
+//! samples (codec 0: 16-bit, codec 2: 32-bit float) or XMA2 packets
+//! (codec 5).
+
+pub const MAGIC: &[u8; 4] = b"ADAT";
+pub const HEADER: usize = 16;
+pub const TAG_DATA: u8 = 0x55;
+pub const TAG_FORMAT: u8 = 0x76;
+pub const TAG_INTERLEAVED: u8 = 0x48;
+pub const CODEC_OPUS: u8 = 11;
+/// 16-bit samples as they are.
+pub const CODEC_PCM16: u8 = 0;
+/// 32-bit float samples as they are.
+pub const CODEC_FLOAT: u8 = 2;
+/// XMA2: whole 2048-byte packets.
+pub const CODEC_XMA: u8 = 5;
+/// Bytes of an Opus data block.
+pub const OPUS_BLOCK: usize = 2048;
+/// Banks hold up to some thousand streams; more is not believed.
+const MAX_STREAMS: usize = 1 << 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Magic,
+    Truncated,
+    /// The tables do not end where the header says.
+    Size,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Error::Magic => "not an ADAT bank",
+            Error::Truncated => "the bank's header ends early",
+            Error::Size => "the bank's tables do not fill its header",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tag {
+    pub kind: u8,
+    /// From the start of the bank.
+    pub offset: u32,
+    pub size: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stream {
+    pub id: u32,
+    pub tags: Vec<Tag>,
+}
+
+impl Stream {
+    pub fn tag(&self, kind: u8) -> Option<Tag> {
+        self.tags.iter().copied().find(|t| t.kind == kind)
+    }
+}
+
+/// A stream's format tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Format {
+    /// Samples, every channel counted.
+    pub samples: u32,
+    pub rate: u16,
+    pub codec: u8,
+    pub channels: u8,
+}
+
+impl Format {
+    pub fn parse(tag: &[u8]) -> Option<Format> {
+        Some(Format {
+            samples: u32_at(tag, 0)?,
+            rate: u32_at(tag, 8)? as u16,
+            codec: *tag.get(28)?,
+            channels: *tag.get(29)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bank {
+    pub flags: u32,
+    pub header_bytes: u32,
+    pub streams: Vec<Stream>,
+}
+
+fn u32_at(data: &[u8], at: usize) -> Option<u32> {
+    let bytes = data.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+}
+
+/// Bytes of a bank's header, from its first 16 bytes: what [`Bank::parse`]
+/// needs.
+pub fn header_len(start: &[u8]) -> Result<usize, Error> {
+    if start.get(..4) != Some(MAGIC) {
+        return Err(Error::Magic);
+    }
+    let count = u32_at(start, 8).ok_or(Error::Truncated)? as usize;
+    let size = u32_at(start, 12).ok_or(Error::Truncated)? as usize;
+    // At least the stream table.
+    if count > MAX_STREAMS || size < HEADER + 4 * count {
+        return Err(Error::Size);
+    }
+    Ok(size)
+}
+
+impl Bank {
+    /// From the first [`header_len`] bytes of a bank.
+    pub fn parse(data: &[u8]) -> Result<Bank, Error> {
+        let size = header_len(data)?;
+        let header = data.get(..size).ok_or(Error::Truncated)?;
+        let flags = u32_at(header, 4).ok_or(Error::Truncated)?;
+        let count = u32_at(header, 8).ok_or(Error::Truncated)? as usize;
+        let mut at = HEADER;
+        if flags & 1 << 22 != 0 {
+            at += 4;
+        }
+        if flags & 1 << 16 != 0 {
+            at += 2 * count;
+        }
+        if flags & 1 << 21 != 0 {
+            at += 4 * (count + 1);
+        }
+        let table = header.get(at..at + 4 * count).ok_or(Error::Size)?;
+        let mut tags = header[at + 4 * count..].chunks_exact(8);
+        let mut streams = Vec::with_capacity(count);
+        for word in table.chunks_exact(4) {
+            let word = u32_at(word, 0).ok_or(Error::Truncated)?;
+            let mut stream = Stream {
+                id: word & 0x1fff_ffff,
+                tags: Vec::with_capacity((word >> 29) as usize),
+            };
+            for _ in 0..word >> 29 {
+                let tag = tags.next().ok_or(Error::Size)?;
+                let tag = u64::from_le_bytes(tag.try_into().map_err(|_| Error::Size)?);
+                stream.tags.push(Tag {
+                    kind: (tag >> 56) as u8,
+                    offset: (tag & 0x0fff_ffff) as u32,
+                    size: (tag >> 28 & 0x0fff_ffff) as u32,
+                });
+            }
+            streams.push(stream);
+        }
+        if tags.next().is_some() || !tags.remainder().is_empty() {
+            return Err(Error::Size);
+        }
+        Ok(Bank {
+            flags,
+            header_bytes: size as u32,
+            streams,
+        })
+    }
+
+    /// Bytes from the start of the bank to the end of its last piece.
+    pub fn extent(&self) -> u64 {
+        self.streams
+            .iter()
+            .flat_map(|s| &s.tags)
+            .map(|t| u64::from(t.offset) + u64::from(t.size))
+            .fold(u64::from(self.header_bytes), u64::max)
+    }
+}
+
+/// The packets of an Opus data tag, in order.
+pub fn opus_packets(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    data.chunks(OPUS_BLOCK).flat_map(|block| {
+        let mut at = 0;
+        std::iter::from_fn(move || {
+            let len = usize::from(u16::from_le_bytes([*block.get(at)?, *block.get(at + 1)?]));
+            let packet = block.get(at + 2..at + 2 + len).filter(|p| !p.is_empty())?;
+            at += 2 + len;
+            Some(packet)
+        })
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A bank's header for streams given as (id, tags as (kind, offset,
+    /// size)), with the tables `flags` call for.
+    pub(crate) fn header(flags: u32, streams: &[(u32, Vec<(u8, u32, u32)>)]) -> Vec<u8> {
+        let n = streams.len();
+        let mut out = MAGIC.to_vec();
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&(n as u32).to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        if flags & 1 << 22 != 0 {
+            out.extend_from_slice(&[0xAA; 4]);
+        }
+        if flags & 1 << 16 != 0 {
+            out.resize(out.len() + 2 * n, 0xBB);
+        }
+        if flags & 1 << 21 != 0 {
+            out.resize(out.len() + 4 * (n + 1), 0xCC);
+        }
+        for (id, tags) in streams {
+            out.extend_from_slice(&(id | (tags.len() as u32) << 29).to_le_bytes());
+        }
+        for &(kind, offset, size) in streams.iter().flat_map(|(_, tags)| tags) {
+            let tag = u64::from(kind) << 56 | u64::from(size) << 28 | u64::from(offset);
+            out.extend_from_slice(&tag.to_le_bytes());
+        }
+        let size = out.len() as u32;
+        out[12..16].copy_from_slice(&size.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn a_bank_lists_its_streams_and_tags() {
+        for flags in [0xff02_0001u32, 0xff21_0001, 0xff61_0001] {
+            let bytes = header(
+                flags,
+                &[
+                    (
+                        0x0123_4567,
+                        vec![
+                            (0x36, 0x300, 0x1a),
+                            (TAG_DATA, 0x4a80, 0x1800),
+                            (TAG_FORMAT, 0x228, 0x20),
+                        ],
+                    ),
+                    (0x1fff_fff0, vec![]),
+                    (7, vec![(TAG_DATA, 0x8000, 0x800)]),
+                ],
+            );
+            assert_eq!(header_len(&bytes[..16]), Ok(bytes.len()));
+            let bank = Bank::parse(&bytes).unwrap();
+            assert_eq!(bank.flags, flags);
+            assert_eq!(bank.streams.len(), 3);
+            assert_eq!(bank.streams[0].id, 0x0123_4567);
+            assert_eq!(
+                bank.streams[0].tag(TAG_DATA),
+                Some(Tag {
+                    kind: TAG_DATA,
+                    offset: 0x4a80,
+                    size: 0x1800
+                })
+            );
+            assert_eq!(bank.streams[1].tag(TAG_FORMAT), None);
+            assert_eq!(bank.streams[2].id, 7);
+            assert_eq!(bank.extent(), 0x8800);
+        }
+    }
+
+    #[test]
+    fn bad_banks_are_refused() {
+        let good = header(0xff02_0001, &[(1, vec![(TAG_DATA, 0x100, 0x10)])]);
+        assert_eq!(header_len(b"ADAX0000000000000000"), Err(Error::Magic));
+        assert_eq!(Bank::parse(&good[..good.len() - 1]), Err(Error::Truncated));
+        // A header size that leaves half a tag.
+        let mut odd = good.clone();
+        odd.extend_from_slice(&[0; 4]);
+        let size = odd.len() as u32;
+        odd[12..16].copy_from_slice(&size.to_le_bytes());
+        assert_eq!(Bank::parse(&odd), Err(Error::Size));
+        // More tags counted than the header holds.
+        let mut more = good.clone();
+        more[16 + 3] |= 0x40;
+        assert_eq!(Bank::parse(&more), Err(Error::Size));
+        // A stream count the header cannot hold.
+        let mut many = good;
+        many[8..12].copy_from_slice(&0x0010_0001u32.to_le_bytes());
+        assert_eq!(header_len(&many), Err(Error::Size));
+    }
+
+    #[test]
+    fn format_and_packets_are_read() {
+        let mut tag = vec![0u8; 32];
+        tag[..4].copy_from_slice(&60741u32.to_le_bytes());
+        tag[8..10].copy_from_slice(&32000u16.to_le_bytes());
+        tag[28] = CODEC_OPUS;
+        tag[29] = 2;
+        let f = Format::parse(&tag).unwrap();
+        assert_eq!(
+            (f.samples, f.rate, f.codec, f.channels),
+            (60741, 32000, 11, 2)
+        );
+        assert_eq!(Format::parse(&tag[..29]), None);
+
+        // Two packets and padding in the first block, one in the second.
+        let mut data = vec![3, 0, 1, 2, 3, 2, 0, 9, 9];
+        data.resize(OPUS_BLOCK, 0);
+        data.extend_from_slice(&[1, 0, 7]);
+        let packets: Vec<&[u8]> = opus_packets(&data).collect();
+        assert_eq!(packets, [&[1u8, 2, 3][..], &[9, 9], &[7]]);
+        // A length that runs past the block ends it.
+        assert_eq!(opus_packets(&[5, 0, 1]).count(), 0);
+    }
+}

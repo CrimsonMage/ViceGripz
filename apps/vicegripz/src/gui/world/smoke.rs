@@ -1,0 +1,166 @@
+//! The self-test's steps of the World view (`--smoke`): each is what a
+//! hand would do in the window, done once the region is loaded.
+
+use std::sync::atomic::Ordering;
+
+use eframe::egui;
+use vg_content::patch::Edit;
+
+use super::{Mode, Tab, WorldView, pick, yawed};
+
+impl WorldView {
+    /// The steady flight of `cruise:<m/s>:<seconds>`: level, ahead, by
+    /// the frame's time, what is drawn following the eye as in a flight
+    /// by hand; the frames' times are measured meanwhile (`frames.rs`).
+    pub(super) fn cruise(&mut self, ctx: &egui::Context) {
+        let Some((speed, left)) = self.cruise else {
+            return;
+        };
+        let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 0.1);
+        let forward = self.view.camera().axes()[2];
+        let flat = (forward[0].powi(2) + forward[1].powi(2)).sqrt().max(1e-3);
+        for i in 0..2 {
+            self.view.eye[i] += forward[i] / flat * speed * dt;
+        }
+        let left = left - dt;
+        self.cruise = (left > 0.0).then_some((speed, left));
+        crate::gui::frames::CRUISING.store(self.cruise.is_some(), Ordering::Relaxed);
+        ctx.request_repaint();
+    }
+
+    /// The next step waits: during a steady flight, and at `waitnames`
+    /// while the names are not there.
+    fn waiting(&self, ctx: &egui::Context) -> bool {
+        let names = self.naming.is_some() || (self.gathered.is_none() && !self.naming_failed);
+        let waiting = self.cruise.is_some() || (self.smoke.first().is_some_and(|s| s == "waitnames") && names);
+        if waiting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        waiting
+    }
+
+    /// Does the self-test's steps once the region is loaded: each is
+    /// what a hand would do in the window.
+    pub(super) fn smoke_steps(&mut self, ctx: &egui::Context, rect: egui::Rect) {
+        let idle = self.shown.as_ref().is_some_and(|s| s.loading.running.load(Ordering::Acquire) == 0);
+        if !idle || self.smoke.is_empty() || self.waiting(ctx) {
+            return;
+        }
+        let step = self.smoke.remove(0);
+        let pick_at = |view: &mut Self, at: egui::Pos2, add: bool| {
+            let (origin, direction) = view.view.ray(rect, at);
+            let looked = &view.view;
+            if let Some(shown) = &mut view.shown
+                && let Some(n) = pick(&shown.instances, origin, direction, |i| looked.shows(i))
+            {
+                if !add {
+                    shown.selected.clear();
+                }
+                if !shown.selected.contains(&n) {
+                    shown.selected.push(n);
+                }
+            }
+        };
+        match step.as_str() {
+            "wire" => self.view.wire = true,
+            "lists" => self.lists_open = true,
+            "lod" => {
+                self.by_distance = true;
+                self.load_region(ctx);
+            }
+            "fly" => {
+                self.view.set_mode(Mode::Fly);
+                // Half the way toward what is looked at.
+                let forward = self.view.camera().axes()[2];
+                for i in 0..3 {
+                    self.view.eye[i] += forward[i] * self.view.distance * 0.5;
+                }
+            }
+            "stream" => {
+                // On past the region, level, by one and a half radii.
+                self.view.set_mode(Mode::Fly);
+                let forward = self.view.camera().axes()[2];
+                let flat = (forward[0].powi(2) + forward[1].powi(2)).sqrt().max(1e-3);
+                for i in 0..2 {
+                    self.view.eye[i] += forward[i] / flat * self.radius * 1.5;
+                }
+                self.choose(ctx);
+            }
+            "pick" => pick_at(self, rect.center(), false),
+            "select2" => {
+                pick_at(self, rect.center(), false);
+                pick_at(self, rect.center() + egui::vec2(rect.width() * 0.12, 0.0), true);
+            }
+            "move" => {
+                let picked = self.picked();
+                self.change(&picked, false, |edit, p| {
+                    edit.position = Some([p.position[0], p.position[1], p.position[2] + 10.0]);
+                    edit.rotation = Some(yawed(p.rotation, 45.0));
+                });
+            }
+            "gizmo" => {
+                // A drag of the x arrow by its own length, in two moves:
+                // one step.
+                let at = self.picked().first().and_then(|&p| Some(self.effective(self.data.as_ref()?, p).position));
+                if let Some(gizmo) = at.and_then(|at| self.view.gizmo(rect, at))
+                    && let Some(end) = gizmo.ends[0]
+                {
+                    let half = (end - gizmo.centre) * 0.5;
+                    for same in [false, true] {
+                        let by = gizmo.along(0, half);
+                        self.move_picked([by, 0.0, 0.0], same);
+                    }
+                }
+            }
+            "scale" => {
+                let picked = self.picked();
+                self.change(&picked, false, |edit, p| edit.scale = Some([p.scale[0] * 2.0, p.scale[1] * 2.0]));
+            }
+            "revert" => {
+                if let Some(&first) = self.edits.keys().min() {
+                    self.change(&[first], false, |edit, _| *edit = Edit::default());
+                }
+            }
+            "save" => self.save_patches(),
+            "load" => self.load_patches(),
+            "textured" => {
+                self.set_flat(false);
+                self.choose(ctx);
+            }
+            "flat" => {
+                self.set_flat(true);
+                self.choose(ctx);
+            }
+            "waitnames" => {}
+            "tab:map" => self.tab = Tab::Map,
+            other if other.starts_with("minimap") || other.starts_with("compass") => self.smoke_overlay_step(ctx, rect, other),
+            other => self.smoke_fly_step(ctx, other),
+        }
+        ctx.request_repaint();
+    }
+
+    /// The self-test's steps of the minimap and the compass:
+    /// `minimap:on|off|rotate|north`, `minimap:size:<points>`,
+    /// `minimap:span:<metres>`, `minimapclick:fx:fy` (a click at that
+    /// share of the minimap: a flight goes there, an orbit turns about
+    /// it), `compass:on|off`.
+    fn smoke_overlay_step(&mut self, ctx: &egui::Context, view: egui::Rect, step: &str) {
+        let parts: Vec<&str> = step.split(':').collect();
+        let number = |n: usize| parts.get(n).and_then(|v| v.parse::<f32>().ok());
+        match parts[..] {
+            ["minimap", "on"] => self.minimap.shown = true,
+            ["minimap", "off"] => self.minimap.shown = false,
+            ["minimap", "rotate"] => self.minimap.rotate = true,
+            ["minimap", "north"] => self.minimap.rotate = false,
+            ["minimap", "size", _] => self.minimap.size = number(2).unwrap_or(self.minimap.size),
+            ["minimap", "span", _] => self.minimap.span = number(2).unwrap_or(self.minimap.span),
+            ["minimapclick", _, _] => {
+                if let (Some(fx), Some(fy)) = (number(1), number(2)) {
+                    self.minimap_click(ctx, view, [fx, fy]);
+                }
+            }
+            ["compass", on] => self.compass = on == "on",
+            _ => {}
+        }
+    }
+}

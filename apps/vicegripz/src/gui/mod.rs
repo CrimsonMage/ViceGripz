@@ -1,0 +1,636 @@
+//! The window: the dump's file tree at the left, the file picked in the
+//! middle (a texture database's entries and the picture of one, an
+//! archive's header and shader records with the text of one), and a status
+//! line that says what is not read and why. Files are opened and decoded
+//! on a background thread; pictures are kept up to a fixed amount.
+
+mod frames;
+mod gpu;
+mod items;
+mod models;
+mod places;
+mod shaders;
+mod state;
+mod textures;
+mod theme;
+mod tree;
+mod view3d;
+mod worker;
+mod world;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Result, anyhow};
+use eframe::egui;
+
+use self::items::ItemsView;
+use self::models::ModelsView;
+use self::shaders::ArchiveView;
+use self::state::State;
+pub use self::textures::Channel;
+use self::textures::TextureView;
+use self::tree::{Tree, size_text};
+use self::worker::{Job, Opened, Reply, Worker};
+use self::world::WorldView;
+
+enum Content {
+    Nothing,
+    /// A file is being opened.
+    Opening,
+    Textures(Box<TextureView>),
+    Archive(Box<ArchivePane>),
+    /// A line about a file with nothing to show.
+    Note(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaneTab {
+    Payloads,
+    Records,
+    World,
+    Models,
+}
+
+/// An archive: its payloads as a scan found them, its shader records,
+/// and the world its maps place.
+struct ArchivePane {
+    records: ArchiveView,
+    items: ItemsView,
+    world: WorldView,
+    models: ModelsView,
+    tab: PaneTab,
+    /// A texture to show, asked for by the Models view: its database and
+    /// its number there.
+    open_texture: Option<(PathBuf, usize)>,
+}
+
+impl ArchivePane {
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        worker: &mut Worker,
+        state: &mut State,
+    ) -> Option<String> {
+        egui::Panel::top("archive").frame(theme::bar_frame()).show_separator_line(false).show(ui, |ui| {
+            theme::bar_background(ui.painter(), ui.max_rect().expand2(egui::vec2(14.0, 6.0)));
+            self.records.header(ui);
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                if theme::tab(ui, self.tab == PaneTab::Payloads, "Payloads").clicked() {
+                    self.tab = PaneTab::Payloads;
+                }
+                if theme::tab_enabled(ui, self.tab == PaneTab::Records, self.records.has_records(), "Shader records").clicked() {
+                    self.tab = PaneTab::Records;
+                }
+                if theme::tab_enabled(ui, self.tab == PaneTab::World, self.items.has_items(), "World").clicked() {
+                    self.open_world(ui.ctx());
+                }
+                if theme::tab_enabled(ui, self.tab == PaneTab::Models, self.items.has_items(), "Models").clicked() {
+                    self.tab = PaneTab::Models;
+                }
+            });
+            ui.add_space(4.0);
+        });
+        match self.tab {
+            PaneTab::Records => self.records.show(ui, worker),
+            PaneTab::Payloads => self.items.show(ui, worker, state),
+            PaneTab::World => self.world.show(ui),
+            PaneTab::Models => {
+                let (status, action) = self.models.show(ui, &mut self.world, state);
+                match action {
+                    Some(models::Action::Texture(path, n)) => self.open_texture = Some((path, n)),
+                    Some(models::Action::World) => self.tab = PaneTab::World,
+                    None => {}
+                }
+                status
+            }
+        }
+    }
+
+    /// Shows the world; an index that is kept is read at once.
+    fn open_world(&mut self, ctx: &egui::Context) {
+        self.tab = PaneTab::World;
+        if self.world.has_index() {
+            self.world.start(ctx);
+        }
+    }
+}
+
+pub struct App {
+    worker: Worker,
+    cache: PathBuf,
+    state: State,
+    tree: Tree,
+    selected: Option<PathBuf>,
+    /// The ticket of the file being opened.
+    opening: Option<u64>,
+    content: Content,
+    status: String,
+    /// The last frames' times, in a line (`frames.rs`).
+    pub frames: String,
+    /// The files' panel is unfolded (Ctrl+B).
+    pub files_open: bool,
+    /// An entry to pick once the file is open.
+    then_entry: Option<usize>,
+    /// Texture databases open as thumbnails.
+    pub thumbnails: bool,
+    /// The channel a texture is shown by.
+    pub channel: textures::Channel,
+    /// The dump's folder, and its texture databases once something
+    /// needed them.
+    root: PathBuf,
+    library: worker::SharedLibrary,
+    /// A region of the world to show once the archive is open: x, y,
+    /// radius.
+    pub then_world: Option<[f32; 3]>,
+    /// Steps the world view does once for the self-test.
+    pub smoke: Vec<String>,
+    /// A folder of patch files to read once the world is open.
+    pub patches: Option<PathBuf>,
+}
+
+impl App {
+    /// `wake` has the window drawn again; the worker calls it.
+    pub fn new(root: &Path, cache: &Path, wake: impl Fn() + Send + 'static) -> App {
+        let mut state = State::load(cache);
+        if state.folder.as_deref() != Some(root) {
+            state.folder = Some(root.to_path_buf());
+            state.save();
+        }
+        App {
+            worker: Worker::start(wake),
+            cache: cache.to_path_buf(),
+            state,
+            tree: Tree::new(root),
+            selected: None,
+            opening: None,
+            content: Content::Nothing,
+            frames: String::new(),
+            files_open: true,
+            status: "Pick a file. Texture databases (.ttpf) and archives (.rpf) are read.".into(),
+            then_entry: None,
+            thumbnails: false,
+            channel: textures::Channel::Rgb,
+            root: root.to_path_buf(),
+            library: Arc::default(),
+            then_world: None,
+            smoke: Vec::new(),
+            patches: None,
+        }
+    }
+
+    pub fn open(&mut self, path: PathBuf) {
+        self.opening = Some(self.worker.send(Job::Open {
+            path: path.clone(),
+            cache: self.cache.clone(),
+        }));
+        self.status = format!("Opening {} ...", path.display());
+        self.selected = Some(path);
+        self.content = Content::Opening;
+    }
+
+    /// Picks entry `index` of the open file, or of the file being opened
+    /// once it is.
+    pub fn select_entry(&mut self, index: usize) {
+        match &mut self.content {
+            Content::Textures(view) => view.select_and_show(index),
+            Content::Archive(pane) if pane.tab == PaneTab::Records => {
+                pane.records.select(index, &mut self.worker)
+            }
+            Content::Archive(pane) => pane.items.select(index, &mut self.worker),
+            _ => self.then_entry = Some(index),
+        }
+    }
+
+    /// Nothing is being opened or decoded.
+    pub fn settled(&self) -> bool {
+        match &self.content {
+            Content::Opening => false,
+            Content::Textures(view) => view.settled(),
+            Content::Archive(pane) => {
+                let models = pane.tab != PaneTab::Models || pane.models.settled();
+                pane.records.settled() && pane.items.settled() && pane.world.settled() && models
+            }
+            Content::Nothing | Content::Note(_) => true,
+        }
+    }
+
+    fn pane(&mut self, path: &Path, mut content: Box<worker::ArchiveContent>) -> ArchivePane {
+        let index = content.index.take();
+        let world = WorldView::new(&self.cache, &self.root);
+        let items = ItemsView::new(
+            path,
+            Arc::clone(&content.file),
+            &self.cache,
+            index,
+            &self.root,
+            Arc::clone(&self.library),
+        );
+        let records = ArchiveView::new(content);
+        let tab = if !items.has_items() && records.has_records() {
+            PaneTab::Records
+        } else {
+            PaneTab::Payloads
+        };
+        let records_ok = records.has_records();
+        // The self-test's folding: `foldfiles`, `foldside` (anywhere in
+        // the steps).
+        let fold_side = self.smoke.iter().any(|s| s == "foldside");
+        if self.smoke.iter().any(|s| s == "foldfiles") {
+            self.files_open = false;
+        }
+        self.smoke.retain(|s| s != "foldfiles" && s != "foldside");
+        let mut pane = ArchivePane {
+            records,
+            items,
+            world,
+            models: ModelsView::new(&self.cache, &self.root),
+            tab,
+            open_texture: None,
+        };
+        pane.world.side_open = !fold_side;
+        pane.models.pane.materials_open = !fold_side;
+        if self.smoke.first().is_some_and(|s| s == "records") && records_ok {
+            self.smoke.remove(0);
+            pane.tab = PaneTab::Records;
+        }
+        if self.smoke.first().is_some_and(|s| s == "models") && self.then_world.is_none() {
+            pane.models.smoke = std::mem::take(&mut self.smoke).split_off(1);
+            pane.tab = PaneTab::Models;
+        }
+        if let Some(region) = self.then_world.take() {
+            pane.world.smoke = std::mem::take(&mut self.smoke);
+            pane.world.patches_when_ready(self.patches.take());
+            pane.world.region_when_ready(region);
+            pane.tab = PaneTab::World;
+        }
+        pane
+    }
+
+    fn opened(&mut self, path: &Path, result: Result<Opened, String>) {
+        self.content = match result {
+            Ok(Opened::Textures(file)) => {
+                let mut view = TextureView::new(file, self.thumbnails);
+                view.channel = self.channel;
+                Content::Textures(Box::new(view))
+            }
+            Ok(Opened::Archive(content)) => Content::Archive(Box::new(self.pane(path, content))),
+            Ok(Opened::Other { size }) => Content::Note(format!(
+                "{}: {}, not a kind of file this viewer reads.",
+                path.display(),
+                size_text(size)
+            )),
+            Err(e) => Content::Note(format!("{}: {e}", path.display())),
+        };
+        self.status = String::new();
+        if let Some(index) = self.then_entry.take() {
+            self.select_entry(index);
+        }
+    }
+
+    /// Starts what a pane asked for at its opening needs a frame for.
+    fn start_world(&mut self, ctx: &egui::Context) {
+        if let Content::Archive(pane) = &mut self.content
+            && pane.tab == PaneTab::World
+        {
+            pane.world.start(ctx);
+        }
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        while let Some((ticket, reply)) = self.worker.poll() {
+            match (reply, &mut self.content) {
+                (Reply::Opened(path, result), _) if self.opening == Some(ticket) => {
+                    self.opening = None;
+                    self.opened(&path, result);
+                }
+                (Reply::Image(result), Content::Textures(view)) => view.picture(ticket, result),
+                (Reply::Thumb(index, result), Content::Textures(view)) => {
+                    view.thumb(ctx, index, result)
+                }
+                (Reply::Text(result), Content::Archive(pane)) => pane.records.text(ticket, result),
+                (Reply::Preview(result), Content::Archive(pane)) => {
+                    pane.items.preview(ticket, result)
+                }
+                (Reply::Sound(result), Content::Archive(pane)) => pane.items.sound(ticket, result),
+                (Reply::Exported(result), Content::Archive(pane)) => pane.items.exported(result),
+                _ => {}
+            }
+        }
+    }
+
+    /// Draws one frame.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        self.poll(ui.ctx());
+        self.start_world(ui.ctx());
+        let settled = self.settled();
+        egui::Panel::bottom("status").frame(theme::status_frame()).show_separator_line(false).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                theme::status_pill(ui, if settled { "Ready" } else { "Working" }, !settled);
+                self.theme_switch(ui);
+                ui.weak(&self.frames);
+                ui.label(egui::RichText::new(&self.status).color(theme::palette().muted));
+            });
+        });
+        self.folding_keys(ui.ctx());
+        let clicked = if self.files_open {
+            egui::Panel::left("files")
+                .default_size(320.0)
+                .frame(theme::side_frame())
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if theme::chevron(ui, "\u{2039}", "Fold the files (Ctrl+B)") {
+                            self.files_open = false;
+                        }
+                        theme::section(ui, "Dump");
+                    });
+                    self.tree.show(ui, self.selected.as_deref())
+                })
+                .inner
+        } else {
+            let name = self.selected.as_ref().and_then(|p| p.file_name()).map_or_else(|| "files".to_owned(), |n| n.to_string_lossy().into_owned());
+            egui::Panel::left("files-folded").exact_size(30.0).resizable(false).frame(theme::strip_frame()).show(ui, |ui| {
+                if theme::folded_strip(ui, "\u{203a}", &name, "Show the files (Ctrl+B)") {
+                    self.files_open = true;
+                }
+            });
+            None
+        };
+        if let Some(path) = clicked {
+            self.open(path);
+        }
+        let status = egui::CentralPanel::default()
+            .frame(theme::central_frame())
+            .show(ui, |ui| self.content(ui))
+            .inner;
+        if let Some(status) = status {
+            self.status = status;
+        }
+        let wanted = match &mut self.content {
+            Content::Archive(pane) => pane.open_texture.take(),
+            _ => None,
+        };
+        if let Some((path, entry)) = wanted {
+            self.open(path);
+            self.select_entry(entry);
+        }
+    }
+
+    /// Ctrl+B folds or unfolds the files, Ctrl+Shift+B the side panel
+    /// of the view shown (the World's flying and categories, the Models
+    /// view's materials).
+    fn folding_keys(&mut self, ctx: &egui::Context) {
+        let (side, files) = ctx.input_mut(|i| {
+            let side = i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::B));
+            (side, i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::B)))
+        });
+        if files {
+            self.files_open = !self.files_open;
+        }
+        if side && let Content::Archive(pane) = &mut self.content {
+            match pane.tab {
+                PaneTab::World => pane.world.side_open = !pane.world.side_open,
+                PaneTab::Models => pane.models.pane.materials_open = !pane.models.pane.materials_open,
+                _ => {}
+            }
+        }
+    }
+
+    /// The theme's switch: Sunset, Neon Night, Ocean Dusk (remembered).
+    fn theme_switch(&mut self, ui: &mut egui::Ui) {
+        let mut chosen = theme::current();
+        egui::ComboBox::from_id_salt("theme")
+            .selected_text(theme::THEMES[chosen].name)
+            .width(110.0)
+            .show_ui(ui, |ui| {
+                for (n, t) in theme::THEMES.iter().enumerate() {
+                    ui.selectable_value(&mut chosen, n, t.name);
+                }
+            });
+        if chosen != theme::current() {
+            theme::set(ui.ctx(), chosen);
+            self.state.theme = theme::THEMES[chosen].name.to_owned();
+            self.state.save();
+        }
+    }
+
+    fn content(&mut self, ui: &mut egui::Ui) -> Option<String> {
+        match &mut self.content {
+            Content::Nothing => None,
+            Content::Opening => {
+                ui.spinner();
+                None
+            }
+            Content::Textures(view) => view.show(ui, &mut self.worker, &mut self.state),
+            Content::Archive(pane) => pane.show(ui, &mut self.worker, &mut self.state),
+            Content::Note(note) => {
+                ui.label(note.as_str());
+                Some(note.clone())
+            }
+        }
+    }
+}
+
+/// Takes a picture of the window once it has settled, then closes it.
+struct Shot {
+    started: std::time::Instant,
+    out: PathBuf,
+    frames: u32,
+    asked: bool,
+    done: Arc<AtomicBool>,
+}
+
+/// Frames to draw after the content settled, so the picture is on screen.
+const SETTLE_FRAMES: u32 = 10;
+/// The time after which a picture is taken whatever the state.
+const GIVE_UP: std::time::Duration = std::time::Duration::from_secs(900);
+
+struct Window {
+    app: App,
+    shot: Option<Shot>,
+    frames: frames::Frames,
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.frames.write();
+    }
+}
+
+impl Window {
+    fn shoot(&mut self, ctx: &egui::Context) {
+        let Some(shot) = &mut self.shot else {
+            return;
+        };
+        ctx.request_repaint();
+        if shot.done.load(Ordering::Acquire) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        shot.frames = if self.app.settled() {
+            shot.frames + 1
+        } else {
+            shot.frames.max(SETTLE_FRAMES) + 1
+        };
+        let ready = self.app.settled() && shot.frames > SETTLE_FRAMES;
+        if shot.asked || !(ready || shot.started.elapsed() > GIVE_UP) {
+            return;
+        }
+        shot.asked = true;
+        let (out, done) = (shot.out.clone(), Arc::clone(&shot.done));
+        ctx.request_screenshot(move |image| {
+            let picture = vg_content::pixels::Image {
+                width: image.size[0] as u32,
+                height: image.size[1] as u32,
+                rgba: image.as_raw().to_vec(),
+            };
+            if let Err(e) = crate::export::write_png(&out, &picture) {
+                eprintln!("{e:#}");
+            }
+            done.store(true, Ordering::Release);
+        });
+    }
+}
+
+impl eframe::App for Window {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frames.begin();
+        self.app.frames = self.frames.readout();
+        self.app.show(ui);
+        self.shoot(ui.ctx());
+        self.frames.end();
+    }
+}
+
+pub struct Options {
+    /// The dump's folder; the one browsed last if none is named.
+    pub dir: Option<PathBuf>,
+    /// Where indexes and the window's state are kept.
+    pub cache: PathBuf,
+    /// A file to open at once.
+    pub open: Option<PathBuf>,
+    /// An entry of it to pick.
+    pub entry: Option<usize>,
+    /// Texture databases open as thumbnails.
+    pub thumbnails: bool,
+    /// The channel a texture is shown by.
+    pub channel: textures::Channel,
+    /// Write a picture of the window here, then close it.
+    pub screenshot: Option<PathBuf>,
+    /// A region of the opened archive's world to show: x, y, radius.
+    pub world: Option<[f32; 3]>,
+    /// Steps the world view does once the region is loaded.
+    pub smoke: Vec<String>,
+    /// A folder of patch files to read once the world is open.
+    pub patches: Option<PathBuf>,
+    /// The theme by name (else the one remembered, else Sunset).
+    pub theme: Option<String>,
+}
+
+pub fn run(options: Options) -> Result<()> {
+    if let Some(out) = &options.screenshot {
+        vg_content::ensure_outside_repo(out)?;
+    }
+    let dir = options
+        .dir
+        .or_else(|| State::load(&options.cache).folder)
+        .ok_or_else(|| anyhow!("name the dump's folder (it is remembered for the next time)"))?;
+    let native = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("ViceGripz")
+            .with_inner_size([1500.0, 900.0]),
+        // The 3D views draw with a depth buffer.
+        depth_buffer: 24,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "vicegripz",
+        native,
+        Box::new(move |cc| {
+            let ctx = cc.egui_ctx.clone();
+            let mut app = App::new(&dir, &options.cache, move || ctx.request_repaint());
+            let theme = options.theme.as_deref().unwrap_or(&app.state.theme).to_owned();
+            theme::apply(&cc.egui_ctx, theme::THEMES.iter().position(|t| t.name.eq_ignore_ascii_case(&theme) || t.name.replace(' ', "").eq_ignore_ascii_case(&theme)).unwrap_or(0));
+            app.thumbnails = options.thumbnails;
+            app.channel = options.channel;
+            app.then_world = options.world;
+            app.smoke = options.smoke;
+            app.patches = options.patches;
+            if let Some(file) = options.open {
+                app.open(file);
+            }
+            if let Some(entry) = options.entry {
+                app.select_entry(entry);
+            }
+            let shot = options.screenshot.map(|out| Shot {
+                started: std::time::Instant::now(),
+                out,
+                frames: 0,
+                asked: false,
+                done: Arc::default(),
+            });
+            Ok(Box::new(Window { app, shot, frames: frames::Frames::new() }))
+        }),
+    )
+    .map_err(|e| anyhow!("the window could not be opened: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vg_content::synthetic;
+
+    /// Draws frames without a window until the app has settled.
+    fn frames(app: &mut App, ctx: &egui::Context) {
+        let frame = |app: &mut App| {
+            ctx.run_ui(egui::RawInput::default(), |ui| app.show(ui))
+                .drop_without_applying_deltas();
+        };
+        for _ in 0..2000 {
+            frame(app);
+            if app.settled() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        frame(app);
+        assert!(app.settled());
+    }
+
+    #[test]
+    fn a_texture_file_opens_and_its_entry_becomes_a_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("made-up.ttpf");
+        let texture = synthetic::Texture {
+            x: synthetic::record(32, 32, 1, 0, 28, 1),
+            id: 7,
+            parts: vec![((0..4096u32).map(|i| i as u8).collect(), true)],
+        };
+        std::fs::write(&path, synthetic::file(&[texture])).unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"hello").unwrap();
+
+        let ctx = egui::Context::default();
+        let cache = dir.path().join("cache");
+        let mut app = App::new(dir.path(), &cache, || {});
+        frames(&mut app, &ctx);
+        app.open(path);
+        app.select_entry(0);
+        frames(&mut app, &ctx);
+        let Content::Textures(view) = &app.content else {
+            panic!("the file did not open: {}", app.status);
+        };
+        assert_eq!(view.selected, Some(0));
+        assert!(view.has_picture());
+        assert_eq!(app.status, "Every mip of this texture is read.");
+
+        app.open(dir.path().join("notes.txt"));
+        frames(&mut app, &ctx);
+        assert!(matches!(&app.content, Content::Note(n) if n.contains("not a kind of file")));
+        app.open(dir.path().join("missing.ttpf"));
+        frames(&mut app, &ctx);
+        assert!(matches!(&app.content, Content::Note(_)));
+    }
+}

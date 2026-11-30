@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+# No game data is needed or present: every test runs on made-up data.
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      # The version and components pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # The window's libraries (OpenGL, Wayland, X11) are loaded at run
+      # time, so building it needs no system packages.
+      - name: Clippy, command line only
+        run: cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
+      - name: Clippy, with the window (gui)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests, command line only
+        run: cargo test --workspace --no-default-features --locked
+      # Includes xtask's repository_passes_policy and repository_passes_quality.
+      - name: Tests, with the window (gui)
+        run: cargo test --workspace --locked
+      - name: Build, release
+        run: cargo build --release --locked -p vicegripz
+      - name: Asset policy
+        run: cargo xtask policy
+      - name: Code shape
+        run: cargo xtask quality

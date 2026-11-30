@@ -1,0 +1,736 @@
+//! The insides of buildings: interiors, and the maps' instances of them.
+//!
+//! An **interior** is defined in a directory of definitions by a record
+//! of the type named `CMloArchetypeDef`: its name (a hash), its box, and
+//! an array `entities` of references to entity records (`CEntityDef`)
+//! that stand in the interior's own space. A **map** places it by an
+//! **instance**, a record of the type `CMloInstanceDef` that repeats the
+//! entity's members (position, turn, scales, the name of what it places:
+//! the interior's) and adds its own. Nothing of this needs the table of
+//! contents.
+//!
+//! How they are put together was settled by the files' own boxes (the
+//! numbers are in `docs/vicegripz.md`, *Placements, and the world*):
+//!
+//! - an instance's turn is the turn the interior is drawn with **as it
+//!   is stored**, not its inverse as for an entity: the interiors' boxes
+//!   placed so fill the extents their map states;
+//! - an interior's entities stand in its space as a map's stand in the
+//!   world, turned by the inverse of their stored turn: so placed, their
+//!   models' boxes fill the box the interior states.
+//!
+//! So a point `p` of a model of an interior stands in the world at
+//! `instance.position + R(instance turn) (entity placement of p)`.
+//!
+//! An interior's optional sets of entities (`entitySets`, structs of
+//! the type `CMloEntitySet` with an array `entities` of references) are
+//! read with its entities and marked as of a set.
+//!
+//! Left out: the directories whose root lists entities under a name of
+//! its own (groups, in a space of a few metres about their origin):
+//! nothing found in the maps places them.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use crate::Error;
+use crate::image::{self, Segment};
+use crate::scan::{self, Item, Kind};
+use crate::schema::{self, Element, kind};
+use crate::world::{self, Fields, Placement};
+
+const ENTITY: &str = "CEntityDef";
+const DEFINITION: &str = "CMloArchetypeDef";
+const INSTANCE: &str = "CMloInstanceDef";
+const MAP: &str = "CMapData";
+
+/// An interior as its definition gives it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Interior {
+    /// The hash of its name: what an instance places.
+    pub name: u32,
+    /// The item of the archive's list its directory starts at.
+    pub item: u32,
+    /// Its box, in its own space.
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+    /// Its entities, in its own space; `ordinal` is the number of the
+    /// record among the directory's entity records.
+    pub entities: Vec<Placement>,
+}
+
+/// What one directory holds of interiors.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Found {
+    pub interiors: Vec<Interior>,
+    /// The instances of a map, numbered among its instance records.
+    pub instances: Vec<Placement>,
+    /// Entity records of a directory without a map's root: those no
+    /// interior lists, in a directory of interiors and in any other.
+    pub unlisted: u64,
+    pub grouped: u64,
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
+}
+
+fn vec3_at(bytes: &[u8], at: usize) -> Option<[f32; 3]> {
+    let f = |i: usize| Some(f32::from_le_bytes(bytes.get(at + 4 * i..at + 4 * i + 4)?.try_into().ok()?));
+    Some([f(0)?, f(1)?, f(2)?])
+}
+
+/// Whether the directory at the start of `bytes` describes interiors or
+/// their instances: a cheap look before the whole segment is loaded.
+/// `None` if its description does not lie in `bytes`.
+pub fn has_interiors(bytes: &[u8]) -> Option<bool> {
+    let wanted = [schema::hash(DEFINITION), schema::hash(INSTANCE), schema::hash(ENTITY)];
+    Some(schema::structs_in(bytes)?.iter().any(|s| wanted.contains(&s.name)))
+}
+
+/// Where the records of the type `kind_of` (each `size` bytes) start in
+/// a directory's system segment, block by block.
+fn records(blocks: &[image::Block], kind_of: u32, size: usize) -> impl Iterator<Item = usize> + '_ {
+    blocks
+        .iter()
+        .filter(move |b| b.kind == kind_of && b.segment == Segment::System && size > 0)
+        .flat_map(move |b| (0..b.size as usize / size).map(move |n| b.offset + n * size))
+}
+
+/// The entity records an interior's array at `at` names: their numbers
+/// among the directory's entity records (which start at `starts`).
+fn listed(system: &[u8], at: usize, element: Element, entity: u32, size: usize, starts: &[usize]) -> Vec<usize> {
+    let Some((_, start, count)) = schema::array_at(system, at) else {
+        return Vec::new();
+    };
+    (0..count)
+        .filter_map(|n| {
+            let record = match element {
+                Element::Pointer => u64_at(system, start + 8 * n)
+                    .and_then(|r| schema::reference(system, r))
+                    .filter(|&(k, _)| k == entity)
+                    .map(|(_, at)| at),
+                Element::Struct(k) => (k == entity).then_some(start + n * size),
+            };
+            starts.binary_search(&record?).ok()
+        })
+        .collect()
+}
+
+/// The interiors the definitions of type `definition` give, with their
+/// entities read by `fields` from the records at `starts`; which of
+/// those records some interior lists.
+fn interiors(
+    system: &[u8],
+    blocks: &[image::Block],
+    (definition, set): (&schema::Struct, Option<&schema::Struct>),
+    (entity, fields, starts): (u32, &Fields, &[usize]),
+    extensions: &crate::marks::Extensions,
+) -> (Vec<Interior>, Vec<bool>) {
+    let name = definition.offset("name", kind::NAME);
+    let low = definition.offset("bbMin", kind::VEC3);
+    let high = definition.offset("bbMax", kind::VEC3);
+    let array = definition.array("entities");
+    // Its optional sets of entities: in place, each with an array of
+    // references to entity records.
+    let sets = definition.array("entitySets").zip(set).and_then(|((o, element), set)| {
+        let entities = set.array("entities")?;
+        matches!(element, Element::Struct(t) if t == set.name).then_some((o, set, entities))
+    });
+    let mut used = vec![false; starts.len()];
+    let mut out = Vec::new();
+    for at in records(blocks, definition.name, definition.size as usize) {
+        let Some(name) = name.and_then(|n| u32_at(system, at + n)) else {
+            continue;
+        };
+        let ordinals = array.map_or_else(Vec::new, |(o, element)| {
+            listed(system, at + o, element, entity, fields.size, starts)
+        });
+        let in_sets: Vec<usize> = sets.map_or_else(Vec::new, |(o, set, (e, element))| {
+            schema::elements(system, at + o, false, Element::Struct(set.name), set.size as usize)
+                .into_iter()
+                .flat_map(|(_, set_at)| listed(system, set_at + e, element, entity, fields.size, starts))
+                .collect()
+        });
+        let marked = ordinals.into_iter().map(|o| (o, 0)).chain(in_sets.into_iter().map(|o| (o, crate::marks::mark::SET)));
+        let entities = marked
+            .filter_map(|(ordinal, mark)| {
+                let record = system.get(starts[ordinal]..starts[ordinal] + fields.size)?;
+                used[ordinal] = true;
+                let mut p = fields.read(record, ordinal as u32)?;
+                p.marks = mark | fields.extensions.map_or(0, |e| extensions.marks(system, starts[ordinal] + e));
+                Some(p)
+            })
+            .collect();
+        out.push(Interior {
+            name,
+            item: 0,
+            low: low.and_then(|o| vec3_at(system, at + o)).unwrap_or_default(),
+            high: high.and_then(|o| vec3_at(system, at + o)).unwrap_or_default(),
+            entities,
+        });
+    }
+    (out, used)
+}
+
+/// The interiors and instances of the directory whose system segment is
+/// `system`.
+pub fn read(system: &[u8]) -> Option<Found> {
+    let structs = schema::structs_in(system)?;
+    let blocks = image::blocks_in(system)?;
+    let find = |name: &str| structs.iter().find(|s| s.name == schema::hash(name));
+    let mut out = Found::default();
+    let is_map = find(MAP).is_some_and(|m| blocks.iter().any(|b| b.kind == m.name));
+    if let Some((instance, fields)) = find(INSTANCE).and_then(|i| Some((i, Fields::of(i)?))) {
+        out.instances = records(&blocks, instance.name, fields.size)
+            .enumerate()
+            .filter_map(|(n, at)| fields.read(system.get(at..at + fields.size)?, n as u32))
+            .collect();
+    }
+    let Some((entity, fields)) = find(ENTITY).and_then(|e| Some((e, Fields::of(e)?))) else {
+        return Some(out);
+    };
+    // The entity records in their order: where each starts.
+    let starts: Vec<usize> = records(&blocks, entity.name, fields.size).collect();
+    let unused = match find(DEFINITION) {
+        Some(definition) => {
+            let extensions = crate::marks::Extensions::of(&structs);
+            let set = find("CMloEntitySet");
+            let (interiors, used) = interiors(system, &blocks, (definition, set), (entity.name, &fields, &starts), &extensions);
+            out.interiors = interiors;
+            used.iter().filter(|&&u| !u).count() as u64
+        }
+        None => starts.len() as u64,
+    };
+    // A map's own entities stand in the world.
+    if !is_map {
+        if out.interiors.is_empty() {
+            out.grouped = unused;
+        } else {
+            out.unlisted = unused;
+        }
+    }
+    Some(out)
+}
+
+/// A placement of an interior's entity `local` through `instance`, in
+/// the world. The instance's turn is applied as stored; the result's
+/// turn is stored as an entity's is (the inverse of the drawn one).
+pub fn place(instance: &Placement, local: &Placement) -> Placement {
+    let q = instance.rotation;
+    let s = instance.scale;
+    let p = [local.position[0] * s[0], local.position[1] * s[0], local.position[2] * s[1]];
+    // R(q) p = p + 2w (u x p) + 2 u x (u x p), u = (x, y, z).
+    let u = [q[0], q[1], q[2]];
+    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let t = cross(u, p);
+    let tt = cross(u, t);
+    let turned: [f32; 3] = std::array::from_fn(|i| p[i] + 2.0 * q[3] * t[i] + 2.0 * tt[i]);
+    // Drawn: R(q) R(conjugate(e)); stored, the inverse: e * conjugate(q).
+    let e = local.rotation;
+    let c = [-q[0], -q[1], -q[2], q[3]];
+    let rotation = [
+        e[3] * c[0] + e[0] * c[3] + e[1] * c[2] - e[2] * c[1],
+        e[3] * c[1] - e[0] * c[2] + e[1] * c[3] + e[2] * c[0],
+        e[3] * c[2] + e[0] * c[1] - e[1] * c[0] + e[2] * c[3],
+        e[3] * c[3] - e[0] * c[0] - e[1] * c[1] - e[2] * c[2],
+    ];
+    Placement {
+        position: std::array::from_fn(|i| instance.position[i] + turned[i]),
+        rotation,
+        scale: [local.scale[0] * s[0], local.scale[1] * s[1]],
+        ..*local
+    }
+}
+
+/// What a pass over an archive found of interiors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Directories that define interiors, and other directories of
+    /// entities without a map's root (groups).
+    pub directories: u64,
+    pub groups: u64,
+    /// Entity records of directories without a map's root: listed by an
+    /// interior, not listed (in a directory of interiors), of groups.
+    pub listed: u64,
+    pub unlisted: u64,
+    pub grouped: u64,
+    pub unreadable: u64,
+}
+
+/// The interiors of one archive, as kept on disk.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Index {
+    pub file_size: u64,
+    pub modified: u64,
+    pub items: u64,
+    pub counts: Counts,
+    pub interiors: Vec<Interior>,
+    /// Instances, `item` naming their map.
+    pub instances: Vec<Placement>,
+}
+
+pub(crate) const MAGIC: &[u8; 8] = b"VVINTER5";
+const HEADER: usize = 128;
+const RECORD: usize = world::RECORD;
+const INTERIOR: u8 = 4;
+const INSTANCE_RECORD: u8 = 5;
+
+/// Where the interiors of `archive` are kept under `cache`.
+pub fn index_path(cache: &Path, archive: &Path) -> PathBuf {
+    scan::index_path(cache, archive).with_extension("interiors")
+}
+
+fn modified(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}
+
+fn counts_words(c: &Counts) -> [u64; 6] {
+    [c.directories, c.groups, c.listed, c.unlisted, c.grouped, c.unreadable]
+}
+
+fn save(path: &Path, index: &Index) -> std::io::Result<()> {
+    let mut out = MAGIC.to_vec();
+    let count = index.instances.len() + index.interiors.iter().map(|i| 1 + i.entities.len()).sum::<usize>();
+    for word in [index.file_size, index.modified, index.items, count as u64] {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    for word in counts_words(&index.counts) {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    out.resize(HEADER, 0);
+    for interior in &index.interiors {
+        let mut r = [0u8; RECORD];
+        r[0] = INTERIOR;
+        let words = [interior.name, interior.item, interior.entities.len() as u32];
+        for (i, v) in words.iter().enumerate() {
+            r[4 + 4 * i..8 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        for (i, v) in interior.low.iter().chain(&interior.high).enumerate() {
+            r[16 + 4 * i..20 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&r);
+        for p in &interior.entities {
+            out.extend_from_slice(&world::placement_bytes(p));
+        }
+    }
+    for p in &index.instances {
+        let mut r = world::placement_bytes(p);
+        r[0] = INSTANCE_RECORD;
+        out.extend_from_slice(&r);
+    }
+    let temporary = path.with_extension("interiors-new");
+    std::fs::File::create(&temporary)?.write_all(&out)?;
+    std::fs::rename(temporary, path)
+}
+
+/// The interiors kept for `archive`, if of the file as it is now and of
+/// a list of `items` payloads.
+pub fn load(cache: &Path, archive: &Path, items: usize) -> Result<Option<Index>, Error> {
+    let Ok(mut file) = std::fs::File::open(index_path(cache, archive)) else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    if bytes.len() < HEADER || &bytes[..8] != MAGIC {
+        return Ok(None);
+    }
+    let word = |n: usize| u64::from_le_bytes(std::array::from_fn(|i| bytes[8 + 8 * n + i]));
+    let meta = std::fs::metadata(archive)?;
+    if (word(0), word(1), word(2)) != (meta.len(), modified(&meta), items as u64) {
+        return Ok(None);
+    }
+    let records = &bytes[HEADER..];
+    if records.len() as u64 != word(3) * RECORD as u64 {
+        return Ok(None);
+    }
+    let mut index = Index {
+        file_size: word(0),
+        modified: word(1),
+        items: word(2),
+        counts: Counts {
+            directories: word(4),
+            groups: word(5),
+            listed: word(6),
+            unlisted: word(7),
+            grouped: word(8),
+            unreadable: word(9),
+        },
+        ..Index::default()
+    };
+    let float = |r: &[u8], at: usize| f32::from_le_bytes(r[at..at + 4].try_into().unwrap_or_default());
+    let int = |r: &[u8], at: usize| u32::from_le_bytes(r[at..at + 4].try_into().unwrap_or_default());
+    for r in records.chunks_exact(RECORD) {
+        match r[0] {
+            INTERIOR => index.interiors.push(Interior {
+                name: int(r, 4),
+                item: int(r, 8),
+                low: std::array::from_fn(|i| float(r, 16 + 4 * i)),
+                high: std::array::from_fn(|i| float(r, 28 + 4 * i)),
+                entities: Vec::with_capacity(int(r, 12) as usize),
+            }),
+            INSTANCE_RECORD => {
+                let Some(p) = world::placement_of(r) else {
+                    return Ok(None);
+                };
+                index.instances.push(p);
+            }
+            _ => {
+                let (Some(p), Some(interior)) = (world::placement_of(r), index.interiors.last_mut()) else {
+                    return Ok(None);
+                };
+                interior.entities.push(p);
+            }
+        }
+    }
+    Ok(Some(index))
+}
+
+/// Looks at the payload at `at` and adds what it holds to `index`.
+fn visit(bytes: &[u8], items: &[Item], at: usize, index: &mut Index) -> Result<(), Error> {
+    let item = &items[at];
+    if item.kind != Kind::Directory || !item.packed {
+        return Ok(());
+    }
+    let first = scan::streams(bytes, &Item { count: 1, ..*item })?;
+    if has_interiors(first.first().map_or(&[][..], Vec::as_slice)) == Some(false) {
+        return Ok(());
+    }
+    // A directory whose segment does not load is counted as unreadable.
+    let Some(found) = image::load_system(bytes, items, at)?.as_deref().and_then(read) else {
+        index.counts.unreadable += 1;
+        return Ok(());
+    };
+    let item = at as u32;
+    index.instances.extend(found.instances.iter().map(|p| Placement { item, ..*p }));
+    let c = &mut index.counts;
+    if !found.interiors.is_empty() {
+        c.directories += 1;
+    } else if found.grouped > 0 {
+        c.groups += 1;
+    }
+    c.listed += found.interiors.iter().map(|i| i.entities.len() as u64).sum::<u64>();
+    c.unlisted += found.unlisted;
+    c.grouped += found.grouped;
+    index.interiors.extend(found.interiors.into_iter().map(|mut i| {
+        i.item = item;
+        for p in &mut i.entities {
+            p.item = item;
+        }
+        i
+    }));
+    Ok(())
+}
+
+/// Builds the interiors of `archive` (its bytes `bytes`, its payloads
+/// `items`) in one pass over its directories and keeps them under
+/// `cache`. `progress` hears how many items are done and stops the pass
+/// by returning `false` (then nothing is kept).
+pub fn build(
+    cache: &Path,
+    archive: &Path,
+    bytes: &[u8],
+    items: &[Item],
+    mut progress: impl FnMut(usize) -> bool,
+) -> Result<Option<Index>, Error> {
+    std::fs::create_dir_all(cache)?;
+    let meta = std::fs::metadata(archive)?;
+    let mut index = Index {
+        file_size: meta.len(),
+        modified: modified(&meta),
+        items: items.len() as u64,
+        ..Index::default()
+    };
+    for at in 0..items.len() {
+        if visit(bytes, items, at, &mut index).is_err() {
+            index.counts.unreadable += 1;
+        }
+        if at % 2_000 == 1_999 && !progress(at + 1) {
+            return Ok(None);
+        }
+    }
+    save(&index_path(cache, archive), &index)?;
+    Ok(Some(index))
+}
+
+/// How the interiors of a world were placed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Placed {
+    /// Instances, and those whose interior is defined somewhere.
+    pub instances: u64,
+    pub found: u64,
+    /// Interiors defined, and those placed at least once.
+    pub interiors: u64,
+    pub used: u64,
+    /// Entities placed in the world through instances.
+    pub entities: u64,
+    /// What the passes over the archives counted, summed.
+    pub counts: Counts,
+}
+
+/// The interiors of several archives (in a world's order) placed by
+/// their instances: the instances in the world (`archive` set), the
+/// interiors' entities in the world (`inside` naming their instance),
+/// and how far that went.
+pub fn placed(indexes: &[Index]) -> (Vec<Placement>, Vec<Placement>, Placed) {
+    let mut defined = std::collections::HashMap::new();
+    for (archive, index) in indexes.iter().enumerate() {
+        for interior in &index.interiors {
+            defined.entry(interior.name).or_insert((archive as u8, interior));
+        }
+    }
+    let mut instances = Vec::new();
+    let mut entities = Vec::new();
+    let mut used = std::collections::HashSet::new();
+    let mut counts = Placed {
+        interiors: defined.len() as u64,
+        ..Placed::default()
+    };
+    for (archive, index) in indexes.iter().enumerate() {
+        let (c, sum) = (&index.counts, &mut counts.counts);
+        sum.directories += c.directories;
+        sum.groups += c.groups;
+        sum.listed += c.listed;
+        sum.unlisted += c.unlisted;
+        sum.grouped += c.grouped;
+        sum.unreadable += c.unreadable;
+        for instance in &index.instances {
+            let instance = Placement {
+                archive: archive as u8,
+                ..*instance
+            };
+            instances.push(instance);
+            counts.instances += 1;
+            let Some(&(home, interior)) = defined.get(&instance.model) else {
+                continue;
+            };
+            counts.found += 1;
+            used.insert(instance.model);
+            let inside = instances.len() as u32;
+            for local in &interior.entities {
+                entities.push(Placement {
+                    archive: home,
+                    inside,
+                    ..place(&instance, local)
+                });
+            }
+            counts.entities += interior.entities.len() as u64;
+        }
+    }
+    counts.used = used.len() as u64;
+    (instances, entities, counts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{hash, synthetic_directory_of};
+    use crate::world::synthetic::entity;
+
+    const QUARTER: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+    fn entity_type(name: &str) -> (u32, u32, Vec<(u32, u32, u8, u16, u32)>) {
+        (
+            hash(name),
+            0x50,
+            vec![
+                (hash("rotation"), 0x10, kind::QUATERNION, 0, 0),
+                (hash("position"), 0x24, kind::VEC3, 0, 0),
+                (hash("archetypeName"), 0x30, kind::NAME, 0, 0),
+                (hash("scaleXY"), 0x34, kind::F32, 0, 0),
+                (hash("scaleZ"), 0x38, kind::F32, 0, 0),
+                (hash("lodLevel"), 0x40, kind::ENUM8, 0, 0),
+            ],
+        )
+    }
+
+    /// A directory of one interior that lists the second and third of
+    /// its three entities (the first is in no list).
+    fn definitions() -> Vec<u8> {
+        let definition = (
+            hash(DEFINITION),
+            0x40,
+            vec![
+                (hash("bbMin"), 0x00, kind::VEC3, 0, 0),
+                (hash("bbMax"), 0x0c, kind::VEC3, 0, 0),
+                (hash("name"), 0x18, kind::NAME, 0, 0),
+                (0x100, 0, kind::POINTER, 0, 0),
+                (hash("entities"), 0x20, kind::ARRAY, 3, 0),
+            ],
+        );
+        let mut root = vec![0u8; 0x40];
+        for (i, v) in [-1.0f32, -2.0, 0.0, 1.0, 2.0, 3.0].iter().enumerate() {
+            root[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        root[0x18..0x1c].copy_from_slice(&hash("room").to_le_bytes());
+        // The array: block 3 (the pointers), offset 0, two of them.
+        root[0x20..0x28].copy_from_slice(&3u64.to_le_bytes());
+        root[0x28..0x2a].copy_from_slice(&2u16.to_le_bytes());
+        // Pointers into block 2 (the entities): the second and third.
+        let pointers = [(0x50u64 << 20) | 2, (0xa0u64 << 20) | 2];
+        let pointers: Vec<u8> = pointers.iter().flat_map(|p| p.to_le_bytes()).collect();
+        let entities = [
+            entity([9.0, 9.0, 9.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0], hash("loose"), 5),
+            entity([1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0], hash("chair"), 5),
+            entity([0.0, 0.0, 2.0], [0.0, 0.0, -QUARTER, QUARTER], [1.0, 1.0], hash("lamp"), 5),
+        ];
+        synthetic_directory_of(
+            &[definition, entity_type(ENTITY)],
+            &[
+                (hash(DEFINITION), root),
+                (hash(ENTITY), entities.concat()),
+                (0x7, pointers),
+            ],
+        )
+    }
+
+    #[test]
+    fn an_interior_lists_its_entities_by_reference() {
+        let found = read(&definitions()).unwrap();
+        assert_eq!((found.unlisted, found.grouped, found.instances.len()), (1, 0, 0));
+        let interior = &found.interiors[0];
+        assert_eq!(interior.name, hash("room"));
+        assert_eq!((interior.low, interior.high), ([-1.0, -2.0, 0.0], [1.0, 2.0, 3.0]));
+        let names: Vec<u32> = interior.entities.iter().map(|p| p.model).collect();
+        assert_eq!(names, [hash("chair"), hash("lamp")]);
+        assert_eq!(interior.entities[1].ordinal, 2);
+    }
+
+    #[test]
+    fn an_interiors_entity_sets_add_their_entities_marked() {
+        let set_type = hash("CMloEntitySet");
+        let definition = (
+            hash(DEFINITION),
+            0x40,
+            vec![
+                (hash("name"), 0x18, kind::NAME, 0, 0),
+                (0x100, 0, kind::POINTER, 0, 0),
+                (hash("entities"), 0x20, kind::ARRAY, 1, 0),
+                (0x100, 0, kind::STRUCT, 0, set_type),
+                (hash("entitySets"), 0x30, kind::ARRAY, 3, 0),
+            ],
+        );
+        let set = (set_type, 0x18, vec![(0x100, 0, kind::POINTER, 0, 0), (hash("entities"), 0x08, kind::ARRAY, 0, 0)]);
+        let mut root = vec![0u8; 0x40];
+        root[0x18..0x1c].copy_from_slice(&hash("room").to_le_bytes());
+        // Its entities: block 3, one pointer (the second entity); its
+        // sets: block 4, one set, whose entities are block 5, one
+        // pointer (the first entity).
+        root[0x20..0x28].copy_from_slice(&3u64.to_le_bytes());
+        root[0x28..0x2a].copy_from_slice(&1u16.to_le_bytes());
+        root[0x30..0x38].copy_from_slice(&4u64.to_le_bytes());
+        root[0x38..0x3a].copy_from_slice(&1u16.to_le_bytes());
+        let mut set_record = vec![0u8; 0x18];
+        set_record[0x08..0x10].copy_from_slice(&5u64.to_le_bytes());
+        set_record[0x10..0x12].copy_from_slice(&1u16.to_le_bytes());
+        let entities = [
+            entity([9.0, 9.0, 9.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0], hash("sofa"), 5),
+            entity([1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0], hash("chair"), 5),
+        ];
+        let directory = synthetic_directory_of(
+            &[definition, set, entity_type(ENTITY)],
+            &[
+                (hash(DEFINITION), root),
+                (hash(ENTITY), entities.concat()),
+                (0x7, ((0x50u64 << 20) | 2).to_le_bytes().to_vec()),
+                (set_type, set_record),
+                (0x7, 2u64.to_le_bytes().to_vec()),
+            ],
+        );
+        let found = read(&directory).unwrap();
+        assert_eq!(found.unlisted, 0);
+        let entities = &found.interiors[0].entities;
+        let got: Vec<(u32, u16)> = entities.iter().map(|p| (p.model, p.marks)).collect();
+        assert_eq!(got, [(hash("chair"), 0), (hash("sofa"), crate::marks::mark::SET)]);
+    }
+
+    #[test]
+    fn an_instance_turns_its_interior_as_stored() {
+        // An instance a quarter turn counter-clockwise (as stored) at
+        // (100, 0, 10).
+        let instance = Placement {
+            position: [100.0, 0.0, 10.0],
+            rotation: [0.0, 0.0, QUARTER, QUARTER],
+            ..read(&definitions()).unwrap().interiors[0].entities[0]
+        };
+        let interior = read(&definitions()).unwrap().interiors.remove(0);
+        // The chair one along x stands one along y of the instance.
+        let chair = place(&instance, &interior.entities[0]);
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
+        assert!(close(chair.position, [100.0, 1.0, 10.0]), "{:?}", chair.position);
+        // Its model's x axis points along y, as the instance's turn.
+        assert!(close(chair.place([1.0, 0.0, 0.0]), [100.0, 2.0, 10.0]));
+        // The lamp, turned counter-clockwise itself (stored clockwise),
+        // is turned by both: its x axis points along -x.
+        let lamp = place(&instance, &interior.entities[1]);
+        assert!(close(lamp.place([1.0, 0.0, 0.0]), [99.0, 0.0, 12.0]), "{:?}", lamp.place([1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn a_map_gives_its_instances_and_a_world_places_through_them() {
+        let instance = entity([5.0, 6.0, 7.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0], hash("room"), 0);
+        let map = synthetic_directory_of(
+            &[(hash(MAP), 0x10, vec![]), entity_type(INSTANCE)],
+            &[(hash(MAP), vec![0u8; 0x10]), (hash(INSTANCE), instance)],
+        );
+        let found = read(&map).unwrap();
+        assert!(found.interiors.is_empty());
+        assert_eq!(found.instances.len(), 1);
+        let defined = Index {
+            interiors: read(&definitions()).unwrap().interiors,
+            ..Index::default()
+        };
+        let maps = Index {
+            instances: found.instances,
+            ..Index::default()
+        };
+        let (instances, entities, counts) = placed(&[defined, maps]);
+        assert_eq!(instances[0].archive, 1);
+        assert_eq!(
+            counts,
+            Placed {
+                instances: 1,
+                found: 1,
+                interiors: 1,
+                used: 1,
+                entities: 2,
+                counts: Counts::default(),
+            }
+        );
+        assert_eq!(entities[0].position, [6.0, 6.0, 7.0]);
+        assert_eq!((entities[0].inside, entities[0].archive), (1, 0));
+    }
+
+    #[test]
+    fn interiors_are_kept_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("a.rpf");
+        let directory = definitions();
+        let page = crate::synthetic::zlib_stored(&directory);
+        let mut bytes = vec![0u8; 32];
+        bytes.extend_from_slice(&page);
+        std::fs::write(&archive, &bytes).unwrap();
+        let items = vec![Item {
+            offset: 32,
+            size: page.len() as u64,
+            unpacked: directory.len() as u64,
+            count: 1,
+            kind: Kind::Directory,
+            packed: true,
+            head: [0; 8],
+        }];
+        let cache = dir.path().join("cache");
+        let built = build(&cache, &archive, &bytes, &items, |_| true).unwrap().unwrap();
+        assert_eq!(built.interiors.len(), 1);
+        assert_eq!((built.counts.directories, built.counts.listed, built.counts.unlisted), (1, 2, 1));
+        assert_eq!(load(&cache, &archive, 1).unwrap(), Some(built));
+        assert_eq!(load(&cache, &archive, 2).unwrap(), None);
+    }
+}

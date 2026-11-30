@@ -1,0 +1,748 @@
+//! The 3D view: a camera that orbits a point or flies, what of the
+//! instances given lies in view, and the paint callback that has the GPU
+//! draw it (`gpu.rs`).
+
+use std::sync::{Arc, Mutex};
+
+use eframe::egui;
+use vg_content::raster::{Camera, SKY};
+
+use super::gpu::{Frame, Gpu, INSTANCE};
+
+/// A model placed: its matrix (a point of the model to the world) and
+/// the box of the model in its own space; the category it is coloured
+/// and shown by, and the hours of the day it exists at (bit n for hour
+/// n; all bits for always).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Instance {
+    pub model: u64,
+    pub matrix: [[f32; 4]; 3],
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+    pub category: u8,
+    pub hours: u32,
+    /// A scenario point's type (the hash of its name); 0 for a model.
+    pub kind: u32,
+}
+
+/// Every hour of the day.
+pub const ALWAYS: u32 = (1 << 24) - 1;
+
+impl Instance {
+    /// A model placed, of category 0, always there.
+    pub fn plain(model: u64, matrix: [[f32; 4]; 3], low: [f32; 3], high: [f32; 3]) -> Instance {
+        Instance {
+            model,
+            matrix,
+            low,
+            high,
+            category: 0,
+            hours: ALWAYS,
+            kind: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Turn about a point; the wheel moves nearer and farther.
+    Orbit,
+    /// Move with W A S D (Q down, E up), look by dragging.
+    Fly,
+}
+
+pub struct View3d {
+    pub gpu: Arc<Mutex<Gpu>>,
+    pub mode: Mode,
+    /// What an orbit turns about and how far from it the eye is.
+    pub target: [f32; 3],
+    pub distance: f32,
+    /// The direction looked in: turned about the up axis (0 north) and
+    /// tilted down, in radians.
+    pub turn: f32,
+    pub tilt: f32,
+    /// Where a flight is.
+    pub eye: [f32; 3],
+    pub wire: bool,
+    pub textured: bool,
+    /// Instances in view at the last frame, and all given.
+    pub seen: (usize, usize),
+    /// The pointer moves something else (the gizmo): the camera stays.
+    pub frozen: bool,
+    /// One colour per instance by its category, lit by the face.
+    pub flat: bool,
+    /// The colour of each category (others grey).
+    pub palette: Vec<[f32; 4]>,
+    /// Categories not shown (bit n for category n).
+    pub hidden: u64,
+    /// Only what exists at this hour is shown.
+    pub hour: Option<u32>,
+    /// Of the scenario points, only those of this type are shown.
+    pub only_kind: Option<u32>,
+    /// Instances in view at the last frame by category.
+    pub seen_by: Vec<usize>,
+    /// Metres a second a flight moves; 0 follows the orbit's distance.
+    pub speed: f32,
+    /// What is behind the models; the sky's colour if none.
+    pub background: Option<egui::Color32>,
+    /// The sky as the theme's dusk (a gradient to the horizon) rather
+    /// than one colour.
+    pub dusk: bool,
+}
+
+/// A part of the gizmo the pointer can take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handle {
+    /// The arrow along the world's x, y or z axis.
+    Axis(usize),
+    /// The ring about the up axis.
+    Turn,
+}
+
+/// The gizmo about a point as it appears on the view: arrows along the
+/// world's axes and a ring about the up axis, in the view's points.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gizmo {
+    pub centre: egui::Pos2,
+    pub ends: [Option<egui::Pos2>; 3],
+    pub ring: Vec<egui::Pos2>,
+    /// The length of an arrow in the world.
+    pub length: f32,
+}
+
+/// The distance from `p` to the segment from `a` to `b`.
+fn to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+    (a + ab * t - p).length()
+}
+
+impl Gizmo {
+    /// The handle at `p`, an arrow before the ring.
+    pub fn hit(&self, p: egui::Pos2) -> Option<Handle> {
+        for (axis, end) in self.ends.iter().enumerate() {
+            if let Some(end) = end
+                && to_segment(p, self.centre + (*end - self.centre) * 0.3, *end) < 7.0
+            {
+                return Some(Handle::Axis(axis));
+            }
+        }
+        let near_ring = self.ring.windows(2).any(|w| to_segment(p, w[0], w[1]) < 6.0);
+        near_ring.then_some(Handle::Turn)
+    }
+
+    /// How far a drag of `delta` along the arrow of `axis` moves, in the
+    /// world: the drag's share along the arrow as it appears.
+    pub fn along(&self, axis: usize, delta: egui::Vec2) -> f32 {
+        let Some(end) = self.ends[axis] else {
+            return 0.0;
+        };
+        let arrow = end - self.centre;
+        delta.dot(arrow) / arrow.length_sq().max(1.0) * self.length
+    }
+
+    pub fn draw(&self, painter: &egui::Painter, active: Option<Handle>) {
+        let colours = [
+            egui::Color32::from_rgb(230, 70, 60),
+            egui::Color32::from_rgb(80, 200, 80),
+            egui::Color32::from_rgb(70, 120, 240),
+        ];
+        let width = |h: Handle| if active == Some(h) { 4.0 } else { 2.5 };
+        let ring = egui::Color32::from_rgb(250, 210, 50);
+        painter.add(egui::Shape::line(self.ring.clone(), egui::Stroke::new(width(Handle::Turn), ring)));
+        for (axis, end) in self.ends.iter().enumerate() {
+            if let Some(end) = end {
+                let stroke = egui::Stroke::new(width(Handle::Axis(axis)), colours[axis]);
+                painter.line_segment([self.centre, *end], stroke);
+                painter.circle_filled(*end, 5.0, colours[axis]);
+            }
+        }
+    }
+}
+
+/// The six planes of what a camera sees, each as (a, b, c, d) with
+/// a x + b y + c z + d >= 0 inside.
+fn planes(clip: &[[f32; 4]; 4]) -> [[f32; 4]; 6] {
+    let row = |r: usize| clip[r];
+    let add = |a: [f32; 4], b: [f32; 4], sign: f32| -> [f32; 4] {
+        std::array::from_fn(|i| a[i] + sign * b[i])
+    };
+    [
+        add(row(3), row(0), 1.0),
+        add(row(3), row(0), -1.0),
+        add(row(3), row(1), 1.0),
+        add(row(3), row(1), -1.0),
+        // Depth runs from 0 at the near plane to 1 at the far.
+        row(2),
+        add(row(3), row(2), -1.0),
+    ]
+}
+
+/// Whether the box (`low`, `high`) placed by `matrix` reaches into the
+/// space the planes bound.
+pub fn in_view(planes: &[[f32; 4]; 6], matrix: &[[f32; 4]; 3], low: [f32; 3], high: [f32; 3]) -> bool {
+    let middle: [f32; 3] = std::array::from_fn(|i| (low[i] + high[i]) * 0.5);
+    let half: [f32; 3] = std::array::from_fn(|i| (high[i] - low[i]) * 0.5);
+    let centre: [f32; 3] = std::array::from_fn(|r| {
+        matrix[r][0] * middle[0] + matrix[r][1] * middle[1] + matrix[r][2] * middle[2] + matrix[r][3]
+    });
+    planes.iter().all(|p| {
+        // How far the box reaches along the plane's normal.
+        let reach: f32 = (0..3)
+            .map(|axis| {
+                (p[0] * matrix[0][axis] + p[1] * matrix[1][axis] + p[2] * matrix[2][axis]).abs()
+                    * half[axis]
+            })
+            .sum();
+        p[0] * centre[0] + p[1] * centre[1] + p[2] * centre[2] + p[3] >= -reach
+    })
+}
+
+/// Where the ray from `origin` along `direction` passes through the box
+/// of `instance`: how far along the ray it enters, if it does.
+fn enters(instance: &Instance, origin: [f32; 3], direction: [f32; 3]) -> Option<f32> {
+    let m = &instance.matrix;
+    let middle: [f32; 3] = std::array::from_fn(|i| (instance.low[i] + instance.high[i]) * 0.5);
+    let centre: [f32; 3] = std::array::from_fn(|r| {
+        m[r][0] * middle[0] + m[r][1] * middle[1] + m[r][2] * middle[2] + m[r][3]
+    });
+    let (mut near, mut far) = (0f32, f32::MAX);
+    for axis in 0..3 {
+        // The box's axis in the world, and the ray in steps of it.
+        let a = [m[0][axis], m[1][axis], m[2][axis]];
+        let length = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+        if length < 1e-20 {
+            return None;
+        }
+        let along = |v: [f32; 3]| (a[0] * v[0] + a[1] * v[1] + a[2] * v[2]) / length;
+        let start = along(std::array::from_fn(|i| origin[i] - centre[i]));
+        let step = along(direction);
+        let half = (instance.high[axis] - instance.low[axis]) * 0.5;
+        if step.abs() < 1e-12 {
+            if start.abs() > half {
+                return None;
+            }
+            continue;
+        }
+        let (t0, t1) = ((-half - start) / step, (half - start) / step);
+        near = near.max(t0.min(t1));
+        far = far.min(t0.max(t1));
+    }
+    (near <= far).then_some(near)
+}
+
+/// The instance a ray picks: of those whose box it passes through and
+/// that `shown` keeps, the one with the smallest box (a lamp before the
+/// ground it stands on).
+pub fn pick(
+    instances: &[Instance],
+    origin: [f32; 3],
+    direction: [f32; 3],
+    shown: impl Fn(&Instance) -> bool,
+) -> Option<usize> {
+    let size = |i: &Instance| -> f32 {
+        (0..3)
+            .map(|axis| {
+                let a = [i.matrix[0][axis], i.matrix[1][axis], i.matrix[2][axis]];
+                let length = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+                (length * (i.high[axis] - i.low[axis])).powi(2)
+            })
+            .sum()
+    };
+    (0..instances.len())
+        .filter(|&n| shown(&instances[n]) && enters(&instances[n], origin, direction).is_some())
+        .min_by(|&a, &b| size(&instances[a]).total_cmp(&size(&instances[b])))
+}
+
+impl View3d {
+    /// Whether an instance is shown: its category not hidden, and there
+    /// at the hour chosen.
+    pub fn shows(&self, instance: &Instance) -> bool {
+        let category = self.hidden >> u64::from(instance.category.min(63)) & 1 == 0;
+        let kind = instance.kind == 0 || self.only_kind.is_none_or(|k| k == instance.kind);
+        category && kind && self.hour.is_none_or(|h| instance.hours >> h & 1 != 0)
+    }
+
+    /// The ray from the eye through the point `at` of the view drawn in
+    /// `rect`: where it starts and its direction.
+    pub fn ray(&self, rect: egui::Rect, at: egui::Pos2) -> ([f32; 3], [f32; 3]) {
+        let camera = self.camera();
+        let [right, up, forward] = camera.axes();
+        let reach = (camera.angle * 0.5).tan();
+        let x = ((at.x - rect.left()) / rect.width() * 2.0 - 1.0) * reach * rect.width() / rect.height();
+        let y = (1.0 - (at.y - rect.top()) / rect.height() * 2.0) * reach;
+        (
+            camera.eye,
+            std::array::from_fn(|i| forward[i] + right[i] * x + up[i] * y),
+        )
+    }
+
+    /// Draws lines between points of the world over the view in `rect`.
+    pub fn lines(&self, ui: &egui::Ui, rect: egui::Rect, lines: &[([f32; 3], [f32; 3])], stroke: egui::Stroke) {
+        let camera = self.camera();
+        let aspect = rect.width() / rect.height().max(1.0);
+        let to_view = |p: [f32; 3]| {
+            let seen = camera.project(p, aspect)?;
+            Some(egui::pos2(
+                rect.left() + (seen[0] * 0.5 + 0.5) * rect.width(),
+                rect.top() + (0.5 - seen[1] * 0.5) * rect.height(),
+            ))
+        };
+        let painter = ui.painter().with_clip_rect(rect);
+        for &(a, b) in lines {
+            if let (Some(a), Some(b)) = (to_view(a), to_view(b)) {
+                painter.line_segment([a, b], stroke);
+            }
+        }
+    }
+
+    /// Draws the edges of the box of `instance` over the view in `rect`.
+    pub fn outline(&self, ui: &egui::Ui, rect: egui::Rect, instance: &Instance) {
+        let camera = self.camera();
+        let aspect = rect.width() / rect.height().max(1.0);
+        let corner = |n: usize| {
+            let p: [f32; 3] = std::array::from_fn(|axis| {
+                if n >> axis & 1 == 0 {
+                    instance.low[axis]
+                } else {
+                    instance.high[axis]
+                }
+            });
+            let m = &instance.matrix;
+            let world: [f32; 3] =
+                std::array::from_fn(|r| m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3]);
+            let seen = camera.project(world, aspect)?;
+            Some(egui::pos2(
+                rect.left() + (seen[0] * 0.5 + 0.5) * rect.width(),
+                rect.top() + (0.5 - seen[1] * 0.5) * rect.height(),
+            ))
+        };
+        let stroke = egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 210, 40));
+        let painter = ui.painter().with_clip_rect(rect);
+        for from in 0..8usize {
+            for axis in 0..3 {
+                let to = from | 1 << axis;
+                if let (true, Some(a), Some(b)) = (to != from, corner(from), corner(to)) {
+                    painter.line_segment([a, b], stroke);
+                }
+            }
+        }
+    }
+
+    pub fn new() -> View3d {
+        View3d {
+            gpu: Arc::default(),
+            mode: Mode::Orbit,
+            target: [0.0; 3],
+            distance: 10.0,
+            turn: 0.52,
+            tilt: 0.61,
+            eye: [0.0; 3],
+            wire: false,
+            textured: true,
+            seen: (0, 0),
+            frozen: false,
+            flat: false,
+            palette: Vec::new(),
+            hidden: 0,
+            only_kind: None,
+            hour: None,
+            seen_by: Vec::new(),
+            speed: 0.0,
+            background: None,
+            dusk: true,
+        }
+    }
+
+    /// The gizmo about the world's point `at` on the view drawn in
+    /// `rect`; `None` if the point is behind the eye.
+    pub fn gizmo(&self, rect: egui::Rect, at: [f32; 3]) -> Option<Gizmo> {
+        let camera = self.camera();
+        let aspect = rect.width() / rect.height().max(1.0);
+        let to_view = |p: [f32; 3]| {
+            let seen = camera.project(p, aspect)?;
+            Some(egui::pos2(
+                rect.left() + (seen[0] * 0.5 + 0.5) * rect.width(),
+                rect.top() + (0.5 - seen[1] * 0.5) * rect.height(),
+            ))
+        };
+        let away: f32 = (0..3).map(|i| (at[i] - camera.eye[i]).powi(2)).sum::<f32>().sqrt();
+        let length = away * 0.18;
+        let point = |offset: [f32; 3]| to_view(std::array::from_fn(|i| at[i] + offset[i]));
+        let ring = (0..=32)
+            .filter_map(|n| {
+                let (sin, cos) = (n as f32 / 32.0 * std::f32::consts::TAU).sin_cos();
+                point([cos * length * 0.7, sin * length * 0.7, 0.0])
+            })
+            .collect();
+        Some(Gizmo {
+            centre: to_view(at)?,
+            ends: std::array::from_fn(|axis| {
+                let mut offset = [0.0; 3];
+                offset[axis] = length;
+                point(offset)
+            }),
+            ring,
+            length,
+        })
+    }
+
+    /// Looks at `target` from `distance` away, from the front right.
+    pub fn look_at(&mut self, target: [f32; 3], distance: f32) {
+        self.target = target;
+        self.distance = distance.max(0.01);
+        (self.turn, self.tilt) = (0.52, 0.61);
+        // The orbit's eye in either mode: in a flight `camera()` keeps the
+        // eye where it was, and a region loaded then was chosen about the
+        // old eye, far from the middle picked (nothing in view).
+        self.eye = Camera::orbit(self.target, self.distance, self.turn, self.tilt).eye;
+    }
+
+    /// The direction looked in.
+    fn forward(&self) -> [f32; 3] {
+        let (sin_turn, cos_turn) = self.turn.sin_cos();
+        let (sin_tilt, cos_tilt) = self.tilt.sin_cos();
+        [sin_turn * cos_tilt, cos_turn * cos_tilt, -sin_tilt]
+    }
+
+    pub fn camera(&self) -> Camera {
+        match self.mode {
+            Mode::Orbit => Camera::orbit(self.target, self.distance, self.turn, self.tilt),
+            Mode::Fly => {
+                let forward = self.forward();
+                // The orbit's planes follow its distance, which means
+                // nothing to a flight: a near plane of a tenth of a metre
+                // and a far past what is streamed (the depth is
+                // logarithmic, `gpu.rs`).
+                Camera {
+                    eye: self.eye,
+                    target: std::array::from_fn(|i| self.eye[i] + forward[i]),
+                    near: 0.1,
+                    far: 20_000.0,
+                    ..Camera::orbit(self.target, self.distance, self.turn, self.tilt)
+                }
+            }
+        }
+    }
+
+    /// Changes the mode, the eye staying where it is.
+    pub fn set_mode(&mut self, mode: Mode) {
+        if mode == self.mode {
+            return;
+        }
+        match mode {
+            Mode::Fly => self.eye = self.camera().eye,
+            Mode::Orbit => {
+                let forward = self.forward();
+                self.target = std::array::from_fn(|i| self.eye[i] + forward[i] * self.distance);
+            }
+        }
+        self.mode = mode;
+    }
+
+    fn orbit(&mut self, ui: &egui::Ui, response: &egui::Response) {
+        let drag = response.drag_delta();
+        if response.dragged_by(egui::PointerButton::Primary) {
+            self.turn += drag.x * 0.008;
+            self.tilt = (self.tilt + drag.y * 0.008).clamp(-1.55, 1.55);
+        } else if response.dragged() {
+            // Any other button moves the point looked at.
+            let [right, up, _] = self.camera().axes();
+            let step = self.distance * 0.0015;
+            for i in 0..3 {
+                self.target[i] += (-right[i] * drag.x + up[i] * drag.y) * step;
+            }
+        }
+        if response.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            self.distance = (self.distance * (-scroll * 0.003).exp()).clamp(0.01, 50_000.0);
+        }
+    }
+
+    fn fly(&mut self, ui: &egui::Ui, response: &egui::Response) {
+        let drag = response.drag_delta();
+        if response.dragged() {
+            self.turn += drag.x * 0.005;
+            self.tilt = (self.tilt + drag.y * 0.005).clamp(-1.55, 1.55);
+        }
+        if !response.hovered() && !response.dragged() {
+            return;
+        }
+        // The wheel, + and - set the speed of a flight with a speed.
+        let (scroll, faster, slower) = ui.input(|i| {
+            (
+                i.smooth_scroll_delta.y,
+                i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals),
+                i.key_pressed(egui::Key::Minus),
+            )
+        });
+        if self.speed > 0.0 {
+            let mut factor = (scroll * 0.003).exp();
+            factor *= if faster { 1.5 } else { 1.0 } / if slower { 1.5 } else { 1.0 };
+            self.speed = (self.speed * factor).clamp(1.0, 5000.0);
+        }
+        let [right, _, forward] = self.camera().axes();
+        let (seconds, fast, keys) = ui.input(|i| {
+            let down = |k: egui::Key| f32::from(u8::from(i.key_down(k)));
+            (
+                i.stable_dt.min(0.1),
+                i.modifiers.shift,
+                [
+                    down(egui::Key::W) - down(egui::Key::S),
+                    down(egui::Key::D) - down(egui::Key::A),
+                    down(egui::Key::E) - down(egui::Key::Q),
+                ],
+            )
+        });
+        if keys == [0.0; 3] {
+            return;
+        }
+        // The speed set, or else the orbit's distance: far out, fast.
+        let base = if self.speed > 0.0 { self.speed } else { self.distance.max(2.0) * 0.6 };
+        let speed = base * if fast { 4.0 } else { 1.0 } * seconds;
+        for i in 0..3 {
+            self.eye[i] += (forward[i] * keys[0] + right[i] * keys[1]) * speed;
+        }
+        self.eye[2] += keys[2] * speed;
+        ui.ctx().request_repaint();
+    }
+
+    /// What of `instances` (in the order of their models) is in view:
+    /// the frame for the GPU.
+    fn frame(&mut self, instances: &[Instance], aspect: f32) -> Frame {
+        let camera = self.camera();
+        let clip = camera.clip_matrix(aspect);
+        let planes = planes(&clip);
+        let mut frame = Frame {
+            clip,
+            log_depth: if camera.angle > 0.0 { 1.0 / (camera.far + 1.0).log2() } else { 0.0 },
+            wire: self.wire,
+            textured: self.textured,
+            flat: self.flat,
+            eye: self.camera().eye,
+            ..Frame::default()
+        };
+        self.seen_by = vec![0; self.palette.len().max(1)];
+        let Ok(gpu) = self.gpu.lock() else {
+            return frame;
+        };
+        let mut seen = 0;
+        const GREY: [f32; 4] = [0.7, 0.7, 0.7, 1.0];
+        for run in instances.chunk_by(|a, b| a.model == b.model) {
+            if !gpu.has_model(run[0].model) {
+                continue;
+            }
+            let first = (frame.instances.len() / INSTANCE) as u32;
+            for instance in run {
+                if self.shows(instance) && in_view(&planes, &instance.matrix, instance.low, instance.high) {
+                    frame.instances.extend(instance.matrix.iter().flatten());
+                    let category = usize::from(instance.category);
+                    frame.instances.extend(self.palette.get(category).unwrap_or(&GREY));
+                    if let Some(n) = self.seen_by.get_mut(category) {
+                        *n += 1;
+                    }
+                }
+            }
+            let count = (frame.instances.len() / INSTANCE) as u32 - first;
+            if count > 0 {
+                frame.draws.push((run[0].model, first, count));
+                seen += count as usize;
+            }
+        }
+        self.seen = (seen, instances.len());
+        frame
+    }
+
+    /// Draws the view into what is left of `ui` and takes the pointer
+    /// and the keys.
+    pub fn show(&mut self, ui: &mut egui::Ui, instances: &[Instance]) -> egui::Response {
+        let size = ui.available_size().max(egui::vec2(64.0, 64.0));
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        match self.mode {
+            _ if self.frozen => {}
+            Mode::Orbit => self.orbit(ui, &response),
+            Mode::Fly => self.fly(ui, &response),
+        }
+        match self.background {
+            None if self.dusk => {
+                let camera = self.camera();
+                let [_, _, forward] = camera.axes();
+                let tilt = (-forward[2]).clamp(-1.0, 1.0).asin();
+                super::theme::sky(&ui.painter().with_clip_rect(rect), rect, tilt, camera.angle.max(0.1) * 0.5);
+            }
+            background => {
+                let sky = background.unwrap_or(egui::Color32::from_rgb(SKY[0], SKY[1], SKY[2]));
+                ui.painter().rect_filled(rect, 0.0, sky);
+            }
+        }
+        let frame = self.frame(instances, rect.width() / rect.height().max(1.0));
+        let gpu = Arc::clone(&self.gpu);
+        let callback = eframe::egui_glow::CallbackFn::new(move |_info, painter| {
+            if let Ok(mut gpu) = gpu.lock() {
+                gpu.paint(painter.gl(), &frame);
+            }
+        });
+        ui.painter().add(egui::PaintCallback {
+            rect,
+            callback: Arc::new(callback),
+        });
+        response
+    }
+
+    /// The row of switches above a view.
+    pub fn controls(&mut self, ui: &mut egui::Ui) {
+        super::gpu::shading_switch(ui);
+        let mut mode = self.mode;
+        if super::theme::segment(ui, mode == Mode::Orbit, "Orbit")
+            .on_hover_text("Drag to turn, drag with another button to move, wheel for distance.")
+            .clicked()
+        {
+            mode = Mode::Orbit;
+        }
+        if super::theme::segment(ui, mode == Mode::Fly, "Fly")
+            .on_hover_text("W A S D to move, Q and E down and up, Shift faster; drag to look.")
+            .clicked()
+        {
+            mode = Mode::Fly;
+        }
+        self.set_mode(mode);
+        ui.checkbox(&mut self.wire, "Wireframe");
+        ui.add_enabled(!self.flat, egui::Checkbox::new(&mut self.textured, "Textures"));
+        ui.checkbox(&mut self.dusk, "Dusk sky").on_hover_text("The sky as the theme's dusk, else one plain colour.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IDENTITY: [[f32; 4]; 3] = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+
+    #[test]
+    fn a_box_is_in_view_if_it_reaches_into_what_the_camera_sees() {
+        let mut view = View3d::new();
+        view.look_at([0.0, 0.0, 0.0], 20.0);
+        let planes = planes(&view.camera().clip_matrix(1.0));
+        let (low, high) = ([-1.0; 3], [1.0; 3]);
+        assert!(in_view(&planes, &IDENTITY, low, high));
+        let moved = |x: f32, y: f32, z: f32| {
+            let mut m = IDENTITY;
+            (m[0][3], m[1][3], m[2][3]) = (x, y, z);
+            m
+        };
+        // Far to the side, behind the eye, beyond the far plane.
+        assert!(!in_view(&planes, &moved(500.0, 0.0, 0.0), low, high));
+        let eye = view.camera().eye;
+        let behind = moved(eye[0] * 2.0, eye[1] * 2.0, eye[2] * 2.0);
+        assert!(!in_view(&planes, &behind, low, high));
+        let beyond = moved(-eye[0] * 100.0, -eye[1] * 100.0, -eye[2] * 100.0);
+        assert!(!in_view(&planes, &beyond, low, high));
+        // A box off to the side that is large enough reaches in.
+        assert!(in_view(&planes, &moved(500.0, 0.0, 0.0), [-600.0; 3], [600.0; 3]));
+        // Scaled by its matrix as well.
+        let mut wide = moved(500.0, 0.0, 0.0);
+        wide[0][0] = 600.0;
+        assert!(in_view(&planes, &wide, low, high));
+    }
+
+    #[test]
+    fn a_ray_picks_the_smallest_box_it_passes_through() {
+        let at = |x: f32, half: f32| {
+            let mut matrix = IDENTITY;
+            matrix[0][3] = x;
+            Instance::plain(0, matrix, [-half; 3], [half; 3])
+        };
+        // The ground, a lamp on it, something off to the side.
+        let instances = [at(0.0, 50.0), at(0.0, 1.0), at(20.0, 1.0)];
+        let down = [0.0, 0.0, -1.0];
+        let all = |_: &Instance| true;
+        assert_eq!(pick(&instances, [0.5, 0.0, 100.0], down, all), Some(1));
+        assert_eq!(pick(&instances, [10.0, 0.0, 100.0], down, all), Some(0));
+        assert_eq!(pick(&instances, [20.0, 0.5, 100.0], down, all), Some(2));
+        assert_eq!(pick(&instances, [80.0, 0.0, 100.0], down, all), None);
+        // Behind the ray's start nothing is picked, nor what is hidden.
+        assert_eq!(pick(&instances, [80.0, 0.0, 100.0], [0.0, 0.0, 1.0], all), None);
+        assert_eq!(pick(&instances, [0.5, 0.0, 100.0], down, |i| i.high[0] > 2.0), Some(0));
+        // The middle of the view looks at the target.
+        let mut view = View3d::new();
+        view.look_at([0.0; 3], 30.0);
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(300.0, 200.0));
+        let (origin, direction) = view.ray(rect, rect.center());
+        assert_eq!(pick(&instances, origin, direction, all), Some(1));
+        let (_, corner) = view.ray(rect, rect.left_top());
+        assert!(corner != direction);
+    }
+
+    #[test]
+    fn the_gizmo_has_an_arrow_per_axis_and_a_drag_along_one_moves_by_its_share() {
+        let mut view = View3d::new();
+        view.look_at([0.0, 0.0, 0.0], 10.0);
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let gizmo = view.gizmo(rect, [0.0, 0.0, 0.0]).unwrap();
+        assert!((gizmo.centre - rect.center()).length() < 1.0);
+        let x = gizmo.ends[0].unwrap();
+        assert_eq!(gizmo.hit(x), Some(Handle::Axis(0)));
+        assert_eq!(gizmo.hit(gizmo.centre + egui::vec2(300.0, 290.0)), None);
+        // Dragged the whole arrow's way: one arrow's length in the world;
+        // across it: nothing.
+        let arrow = x - gizmo.centre;
+        assert!((gizmo.along(0, arrow) - gizmo.length).abs() < 1e-3);
+        assert!(gizmo.along(0, egui::vec2(-arrow.y, arrow.x)).abs() < 1e-3);
+        // The ring is about the up axis, through its own points.
+        let on_ring = gizmo.ring[5];
+        assert!(matches!(gizmo.hit(on_ring), Some(Handle::Turn | Handle::Axis(_))));
+    }
+
+    #[test]
+    fn the_eye_stays_where_it_is_when_the_mode_changes() {
+        let mut view = View3d::new();
+        view.look_at([10.0, 20.0, 5.0], 40.0);
+        let orbit = view.camera();
+        view.set_mode(Mode::Fly);
+        let fly = view.camera();
+        for i in 0..3 {
+            assert!((orbit.eye[i] - fly.eye[i]).abs() < 1e-4);
+        }
+        let (a, b) = (orbit.axes(), fly.axes());
+        assert!((0..3).all(|i| (a[2][i] - b[2][i]).abs() < 1e-4), "{a:?} {b:?}");
+        view.eye[0] += 3.0;
+        view.set_mode(Mode::Orbit);
+        assert!((view.target[0] - 13.0).abs() < 1e-3);
+        assert!((view.camera().eye[0] - (orbit.eye[0] + 3.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn instances_of_models_not_yet_on_the_gpu_are_left_out() {
+        let mut view = View3d::new();
+        view.look_at([0.0; 3], 20.0);
+        let instance = Instance::plain(4, IDENTITY, [-1.0; 3], [1.0; 3]);
+        let frame = view.frame(&[instance, instance], 1.5);
+        assert!(frame.draws.is_empty() && frame.instances.is_empty());
+        assert_eq!(view.seen, (0, 2));
+    }
+
+    #[test]
+    fn categories_and_hours_choose_what_is_shown() {
+        let mut view = View3d::new();
+        let timed = Instance {
+            category: 2,
+            hours: 0b1111 << 20,
+            ..Instance::plain(1, IDENTITY, [-1.0; 3], [1.0; 3])
+        };
+        let plain = Instance::plain(1, IDENTITY, [-1.0; 3], [1.0; 3]);
+        assert!(view.shows(&timed) && view.shows(&plain));
+        view.hour = Some(21);
+        assert!(view.shows(&timed) && view.shows(&plain));
+        view.hour = Some(9);
+        assert!(!view.shows(&timed) && view.shows(&plain));
+        view.hour = None;
+        view.hidden = 1 << 2;
+        assert!(!view.shows(&timed) && view.shows(&plain));
+        view.hidden = 1;
+        assert!(view.shows(&timed) && !view.shows(&plain));
+    }
+}

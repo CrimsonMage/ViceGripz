@@ -1,0 +1,296 @@
+//! Choosing what is drawn from where the eye is: the region about it
+//! with its levels of detail, each placement's category and hours, the
+//! scenario points about it as markers (a [`Snapshot`] of what that
+//! needs, planned on any thread), then on the window's thread what is
+//! loaded and what dropped.
+//!
+//! While the eye moves the plan is made on a thread of its own and the
+//! old set is drawn until the new one is there (choosing over millions
+//! of placements takes most of a second), so a flight does not stop
+//! every few tens of metres; a jump, a teleport or a region asked for
+//! is chosen at once.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, Mutex};
+
+use eframe::egui;
+use vg_content::category;
+use vg_content::marks::Point;
+use vg_content::patch::Edit;
+use vg_content::scene::{self, Region, Rule};
+use vg_content::world::{FINEST, Placement};
+
+use super::{
+    CpuModel, Data, FOLLOW_SLACK, FOLLOW_STEP, Instance, LOADERS, Loading, MARKER, MARKER_SIZE, MODEL_BYTES, Mode, POINT_BASE, POINT_RANGE, Shown,
+    WorldView, ground, key, named,
+};
+
+/// What choosing needs of the view, taken at one moment.
+pub(super) struct Snapshot {
+    data: Arc<Data>,
+    eye: [f32; 3],
+    target: [f32; 3],
+    by_distance: bool,
+    radius: f32,
+    centre: [f32; 2],
+    shown: bool,
+    before: HashSet<u32>,
+    edits: HashMap<u32, Edit>,
+    terrain: HashSet<u64>,
+    gathered: Option<Arc<named::Gathered>>,
+}
+
+/// What is to be drawn: the region and its instances (each with its
+/// placement's number), sorted by model.
+pub(super) struct Plan {
+    eye: [f32; 3],
+    /// The circle chosen from, seen from above: its middle and radius.
+    circle: ([f32; 2], f32),
+    region: Region,
+    instances: Vec<Instance>,
+    numbers: Vec<u32>,
+}
+
+/// A plan being made on a thread of its own.
+pub(super) struct Planning {
+    result: Receiver<Plan>,
+}
+
+impl Snapshot {
+    fn effective(&self, placement: u32) -> Placement {
+        let base = self.data.world.index.placements[placement as usize];
+        self.edits.get(&placement).map_or(base, |e| e.applied(&base))
+    }
+
+    /// The region and its instances, the scenario points as markers.
+    pub(super) fn plan(self) -> Plan {
+        let world = &self.data.world;
+        let (region, circle) = if self.by_distance {
+            let region = scene::region(world, self.eye, self.radius * 4.0, Rule::Kept(&self.before, FOLLOW_SLACK));
+            (region, ([self.eye[0], self.eye[1]], self.radius * 4.0))
+        } else if self.shown {
+            let region = scene::region(world, [self.target[0], self.target[1], 0.0], self.radius, Rule::Levels(&FINEST));
+            (region, ([self.target[0], self.target[1]], self.radius))
+        } else {
+            let height = ground(world, self.centre, self.radius.min(500.0));
+            let region = scene::region(world, [self.centre[0], self.centre[1], height], self.radius, Rule::Levels(&FINEST));
+            (region, (self.centre, self.radius))
+        };
+        let uses = self.gathered.as_ref().map(|g| &g.uses);
+        let mut placed: Vec<(Instance, u32)> = region
+            .instances
+            .iter()
+            .map(|&(slot, placement)| {
+                let entry = &region.models[slot as usize];
+                let model = key(entry);
+                let p = self.effective(placement);
+                let what = category::of(world, &p, self.terrain.contains(&model), uses);
+                let instance = Instance {
+                    category: what as u8,
+                    hours: category::hours(world, &p),
+                    ..Instance::plain(model, p.matrix(), entry.low, entry.high)
+                };
+                (instance, placement)
+            })
+            .collect();
+        // Scenario points about the eye (or the middle), as markers.
+        let (from, range) = if self.by_distance {
+            (self.eye, (self.radius * 4.0).min(POINT_RANGE))
+        } else {
+            ([self.target[0], self.target[1], self.eye[2]], self.radius)
+        };
+        let gathered = self.gathered.as_deref();
+        let marker = |p: &Point| {
+            let s = MARKER_SIZE;
+            let matrix = [[s, 0.0, 0.0, p.position[0]], [0.0, s, 0.0, p.position[1]], [0.0, 0.0, s, p.position[2]]];
+            Instance {
+                category: named::slot(gathered, p),
+                hours: p.hours,
+                kind: p.scenario,
+                ..Instance::plain(MARKER, matrix, [-0.25, -0.25, 0.0], [0.25, 0.25, 1.0])
+            }
+        };
+        let near = |p: &&Point| (p.position[0] - from[0]).powi(2) + (p.position[1] - from[1]).powi(2) <= range * range;
+        let points = world.index.points.iter().enumerate();
+        placed.extend(points.filter(|(_, p)| near(p)).map(|(n, p)| (marker(p), POINT_BASE | n as u32)));
+        placed.sort_by_key(|(i, _)| i.model);
+        let (instances, numbers) = placed.into_iter().unzip();
+        Plan { eye: self.eye, circle, region, instances, numbers }
+    }
+}
+
+impl WorldView {
+    /// What choosing needs now.
+    fn snapshot(&self) -> Option<Snapshot> {
+        let eye = self.view.camera().eye;
+        Some(Snapshot {
+            data: self.data.clone()?,
+            eye,
+            target: match self.view.mode {
+                Mode::Orbit => self.view.target,
+                Mode::Fly => eye,
+            },
+            by_distance: self.by_distance,
+            radius: self.radius,
+            centre: self.centre,
+            shown: self.shown.is_some(),
+            before: self.shown.iter().flat_map(|s| s.placements.iter().copied()).collect(),
+            edits: self.edits.clone(),
+            terrain: self.terrain.clone(),
+            gathered: self.gathered.clone(),
+        })
+    }
+
+    /// Chooses what is drawn from where the eye is, at once, and loads
+    /// what of it is not on the GPU. Chosen again as the eye moves, a
+    /// placement drawn before stays drawn a little past its range, and
+    /// of the models no longer drawn the farthest are dropped while the
+    /// GPU holds more than half of what it may.
+    pub(super) fn choose(&mut self, ctx: &egui::Context) {
+        let started = std::time::Instant::now();
+        self.planning = None;
+        if let Some(snapshot) = self.snapshot() {
+            let plan = snapshot.plan();
+            self.apply(ctx, plan);
+        }
+        crate::gui::frames::note(crate::gui::frames::Part::Choose, started);
+    }
+
+    /// Chooses again, on a thread of its own, once the eye has moved a
+    /// tenth of the radius; takes the plan when it is made.
+    pub(super) fn follow_eye(&mut self, ctx: &egui::Context) {
+        if let Some(plan) = self.planning.as_ref().and_then(|p| p.result.try_recv().ok()) {
+            self.planning = None;
+            let started = std::time::Instant::now();
+            self.apply(ctx, plan);
+            crate::gui::frames::note(crate::gui::frames::Part::Choose, started);
+        }
+        let Some(shown) = &self.shown else {
+            return;
+        };
+        if !self.follow || !self.by_distance || self.planning.is_some() {
+            return;
+        }
+        let eye = self.view.camera().eye;
+        let moved: f32 = (0..3).map(|i| (eye[i] - shown.chosen_at[i]).powi(2)).sum::<f32>().sqrt();
+        if moved <= (self.radius * FOLLOW_STEP).max(10.0) {
+            return;
+        }
+        let Some(snapshot) = self.snapshot() else {
+            return;
+        };
+        let (send, result) = sync_channel(1);
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(snapshot.plan());
+            wake.request_repaint();
+        });
+        self.planning = Some(Planning { result });
+    }
+
+    /// Draws what a plan says: the picked stay picked, models no longer
+    /// drawn are dropped as the GPU fills, the new ones are loaded.
+    fn apply(&mut self, ctx: &egui::Context, plan: Plan) {
+        let Some(data) = self.data.clone() else {
+            return;
+        };
+        let Plan { eye, circle, region, instances, numbers } = plan;
+        if instances.iter().any(|i| i.model == MARKER)
+            && let Ok(mut gpu) = self.view.gpu.lock()
+            && !gpu.has_or_waits(MARKER)
+        {
+            gpu.add_model(MARKER, CpuModel::marker());
+        }
+        // The picked placements stay picked where they are still drawn.
+        let picked: Vec<u32> = self.shown.as_ref().map(|s| s.selected.iter().map(|&n| s.placements[n]).collect()).unwrap_or_default();
+        let place: HashMap<u32, usize> = numbers.iter().enumerate().map(|(n, &p)| (p, n)).collect();
+        let mut selected: Vec<usize> = picked.iter().filter_map(|p| place.get(p).copied()).collect();
+        if let Some(wanted) = self.then_pick.take() {
+            selected = place.get(&wanted).copied().into_iter().collect();
+        }
+        let wanted: HashSet<u64> = instances.iter().map(|i| i.model).collect();
+        let (present, asked, texture_bytes, dropped) = self.make_room(&wanted, eye);
+        let new = wanted.iter().filter(|k| !present.contains(k) && **k != MARKER).count();
+        let point_count = numbers.iter().filter(|&&n| n >= POINT_BASE).count();
+        self.message = format!(
+            "{} placements and {point_count} scenario points of {} models ({} on the GPU already, {new} to load, {dropped} dropped); not drawn: {} whose model no image names, {} of other levels of detail.",
+            instances.len() - point_count,
+            region.models.len(),
+            present.len(),
+            region.unresolved,
+            region.other_levels
+        );
+        let loading = Arc::new(Loading {
+            data,
+            region,
+            next: AtomicUsize::new(0),
+            stop: AtomicBool::new(false),
+            triangles: AtomicU64::new(0),
+            model_bytes: AtomicU64::new(0),
+            texture_bytes: AtomicU64::new(texture_bytes),
+            budget: (self.budget * 1e6) as u64,
+            asked: Mutex::new(asked),
+            present,
+            running: AtomicUsize::new(LOADERS),
+            flat: self.flat,
+        });
+        // A short queue: the threads wait while the GPU takes what came.
+        let (send, incoming) = sync_channel(16);
+        for _ in 0..LOADERS {
+            let (loading, send, ctx) = (Arc::clone(&loading), send.clone(), ctx.clone());
+            std::thread::spawn(move || loading.run(&send, &ctx));
+        }
+        self.shown = Some(Shown {
+            loading,
+            incoming,
+            instances,
+            placements: numbers,
+            selected,
+            chosen_at: eye,
+            circle,
+            loaded: 0,
+            failed: 0,
+        });
+    }
+
+    /// Drops the models on the GPU no longer wanted, the farthest from
+    /// the eye first, while it holds more than half of what it may: the
+    /// models present, the textures asked for, their bytes, how many
+    /// were dropped.
+    fn make_room(&self, wanted: &HashSet<u64>, eye: [f32; 3]) -> (HashSet<u64>, HashSet<u64>, u64, usize) {
+        let Ok(mut gpu) = self.view.gpu.lock() else {
+            return (HashSet::new(), HashSet::new(), 0, 0);
+        };
+        // How near the eye each model on the GPU but no longer drawn was
+        // placed.
+        let mut near: HashMap<u64, f32> = HashMap::new();
+        if let Some(old) = &self.shown {
+            for i in &old.instances {
+                let far: f32 = (0..3).map(|a| (i.matrix[a][3] - eye[a]).powi(2)).sum::<f32>().sqrt();
+                let d = near.entry(i.model).or_insert(f32::MAX);
+                *d = d.min(far);
+            }
+        }
+        let mut unwanted: Vec<(f32, u64, usize)> = gpu
+            .models()
+            .filter(|(k, _)| !wanted.contains(k))
+            .map(|(k, bytes)| (near.get(&k).copied().unwrap_or(f32::MAX), k, bytes))
+            .collect();
+        unwanted.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut held = gpu.model_bytes;
+        let mut dropped = Vec::new();
+        for (_, k, bytes) in unwanted {
+            if held <= MODEL_BYTES as usize / 2 {
+                break;
+            }
+            held -= bytes;
+            dropped.push(k);
+        }
+        let count = dropped.len();
+        gpu.evict(dropped);
+        let present = gpu.models().map(|m| m.0).filter(|k| wanted.contains(k)).collect();
+        (present, gpu.texture_ids().collect(), gpu.texture_bytes as u64, count)
+    }
+}

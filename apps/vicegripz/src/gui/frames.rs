@@ -1,0 +1,186 @@
+//! Frame times: how long each frame took from the one before, and what
+//! of it the window's thread spent where (the window's own work,
+//! choosing what is drawn, uploads to the GPU, drawing). A readout for
+//! the status bar, and with `VG_FRAMES=<file>` a log of every frame and
+//! the worst ones, written when the window closes (outside the
+//! repository).
+//!
+//! The parts are told by counters any code on the window's thread adds
+//! to ([`note`]); each frame takes and clears them.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
+
+/// Where a frame's time went, in microseconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Part {
+    #[default]
+    Choose,
+    Upload,
+    Draw,
+    Take,
+}
+
+static PARTS: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+static UPLOADED: AtomicU64 = AtomicU64::new(0);
+/// A steady flight of the self-test is on: its frames are the ones
+/// measured.
+pub static CRUISING: AtomicBool = AtomicBool::new(false);
+
+/// Adds the time since `since` to a part of this frame.
+pub fn note(part: Part, since: Instant) {
+    PARTS[part as usize].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+}
+
+/// Adds bytes uploaded to the GPU this frame.
+pub fn uploaded(bytes: usize) {
+    UPLOADED.fetch_add(bytes as u64, Ordering::Relaxed);
+}
+
+/// One frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Record {
+    /// From the start of the frame before, and the window's own work.
+    pub interval_us: u64,
+    pub ui_us: u64,
+    /// Parts (of this frame's window work, and of the paint of the
+    /// frame before, which runs after it).
+    pub parts: [u64; 4],
+    pub uploaded: u64,
+    pub cruising: bool,
+}
+
+/// Frames kept for the readout.
+const KEPT: usize = 240;
+
+#[derive(Default)]
+pub struct Frames {
+    last_start: Option<Instant>,
+    started: Option<Instant>,
+    recent: std::collections::VecDeque<Record>,
+    /// Every frame, if a log was asked for.
+    all: Option<Vec<Record>>,
+}
+
+impl Frames {
+    pub fn new() -> Frames {
+        Frames { all: std::env::var_os("VG_FRAMES").map(|_| Vec::new()), ..Frames::default() }
+    }
+
+    /// At the start of a frame.
+    pub fn begin(&mut self) {
+        let now = Instant::now();
+        self.started = Some(now);
+        self.last_start = self.last_start.or(Some(now));
+    }
+
+    /// At the end of a frame's window work.
+    pub fn end(&mut self) {
+        let (Some(start), Some(last)) = (self.started, self.last_start) else {
+            return;
+        };
+        let record = Record {
+            interval_us: start.duration_since(last).as_micros() as u64,
+            ui_us: start.elapsed().as_micros() as u64,
+            parts: std::array::from_fn(|i| PARTS[i].swap(0, Ordering::Relaxed)),
+            uploaded: UPLOADED.swap(0, Ordering::Relaxed),
+            cruising: CRUISING.load(Ordering::Relaxed),
+        };
+        self.last_start = Some(start);
+        if self.recent.len() == KEPT {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(record);
+        if let Some(all) = &mut self.all {
+            all.push(record);
+        }
+    }
+
+    /// The last frames' times in a line: percentiles of the interval and
+    /// the worst window work.
+    pub fn readout(&self) -> String {
+        let mut times: Vec<u64> = self.recent.iter().map(|r| r.interval_us).collect();
+        if times.is_empty() {
+            return String::new();
+        }
+        let ui = self.recent.iter().map(|r| r.ui_us).max().unwrap_or(0);
+        let [p50, p95, max] = percentiles(&mut times, [0.5, 0.95, 1.0]);
+        format!("Frames: {:.1} / {:.1} / {:.1} ms (median, 95%, worst of {}); window work at most {:.1} ms.", ms(p50), ms(p95), ms(max), times.len(), ms(ui))
+    }
+
+    /// Writes the log, if one was asked for: every frame, then the
+    /// percentiles of the frames of a steady flight (all if none) and
+    /// the worst of them.
+    pub fn write(&self) {
+        let (Some(all), Some(path)) = (&self.all, std::env::var_os("VG_FRAMES")) else {
+            return;
+        };
+        let path = std::path::PathBuf::from(path);
+        if vg_content::ensure_outside_repo(&path).is_err() {
+            return;
+        }
+        let _ = std::fs::write(&path, report(all));
+    }
+}
+
+fn ms(us: u64) -> f64 {
+    us as f64 / 1000.0
+}
+
+/// The values at the shares `at` of `values` sorted.
+pub fn percentiles<const N: usize>(values: &mut [u64], at: [f64; N]) -> [u64; N] {
+    values.sort_unstable();
+    at.map(|share| values.get(((values.len().saturating_sub(1)) as f64 * share).round() as usize).copied().unwrap_or(0))
+}
+
+/// The log of frames as text.
+pub fn report(all: &[Record]) -> String {
+    let cruise: Vec<&Record> = all.iter().filter(|r| r.cruising).collect();
+    let measured: Vec<&Record> = if cruise.is_empty() { all.iter().collect() } else { cruise };
+    let mut times: Vec<u64> = measured.iter().map(|r| r.interval_us).collect();
+    let [p50, p95, p99, max] = percentiles(&mut times, [0.5, 0.95, 0.99, 1.0]);
+    let over = measured.iter().filter(|r| r.interval_us > 20_000).count();
+    let mut out = format!(
+        "frames {} (of {}): p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms; over 20 ms: {over}\n",
+        measured.len(),
+        all.len(),
+        ms(p50),
+        ms(p95),
+        ms(p99),
+        ms(max)
+    );
+    let mut worst = measured.clone();
+    worst.sort_by_key(|r| std::cmp::Reverse(r.interval_us));
+    out += "worst: interval ui choose upload draw take (ms), uploaded bytes\n";
+    for r in worst.iter().take(20) {
+        out += &format!(
+            "  {:7.2} {:7.2} {:7.2} {:7.2} {:7.2} {:7.2} {}\n",
+            ms(r.interval_us),
+            ms(r.ui_us),
+            ms(r.parts[0]),
+            ms(r.parts[1]),
+            ms(r.parts[2]),
+            ms(r.parts[3]),
+            r.uploaded
+        );
+    }
+    out += "all: interval ui choose upload draw take uploaded cruising\n";
+    for r in all {
+        out += &format!("{} {} {} {} {} {} {} {}\n", r.interval_us, r.ui_us, r.parts[0], r.parts[1], r.parts[2], r.parts[3], r.uploaded, u8::from(r.cruising));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percentiles_of_frames() {
+        let mut v: Vec<u64> = (1..=100).collect();
+        assert_eq!(percentiles(&mut v, [0.5, 0.95, 1.0]), [51, 95, 100]);
+        let records: Vec<Record> = (0..10).map(|n| Record { interval_us: 1000 * (n + 1), cruising: n >= 5, ..Record::default() }).collect();
+        let text = report(&records);
+        assert!(text.starts_with("frames 5 (of 10): p50 8.00 ms"), "{text}");
+    }
+}

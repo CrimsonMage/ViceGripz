@@ -1,0 +1,85 @@
+# ---------------------------------------------------------------------------
+# RULE #1: nothing from the game (or any other proprietary source) is ever
+# committed. Everything is read from a dump the user supplies at run time.
+# This file is the first line of defence; `cargo xtask policy` (also run by
+# the pre-commit hook in .githooks/) is the second and is authoritative.
+# See the asset policy in CONTRIBUTING.md.
+# ---------------------------------------------------------------------------
+
+# Build output
+/target/
+
+# Caches and indexes (they live in ~/.cache/vicegripz; never here)
+/cache/
+/.cache/
+*.index
+*.world
+*.interiors
+*.dict
+window-state
+
+# Exports and pictures made from a dump
+/exports/
+/export/
+/out/
+/shots/
+/screenshots/
+*.png
+*.jpg
+*.jpeg
+*.glb
+*.gltf
+*.obj
+*.mtl
+*.wav
+*.patch
+*.overlay
+
+# Places people tend to drop data into. Keep data outside the repo instead.
+/game/
+/games/
+/assets/
+/data/
+/dump/
+/dumps/
+/extracted/
+
+# Game data (non-exhaustive on purpose; the policy check is an allowlist)
+*.bin
+# The one exception (CONTRIBUTING.md): the BCPack format's constant tables.
+*.rpf
+*.ttpf
+*.dat
+*.pak
+*.dds
+*.ktx
+*.ktx2
+*.dxbc
+*.dxil
+*.cso
+*.spv
+*.xma
+*.ogg
+*.opus
+*.mp3
+*.mp4
+*.bik
+*.bk2
+*.awc
+*.zip
+*.7z
+*.rar
+*.exe
+*.dll
+*.pdb
+*.xvd
+*.xvc
+*.msixvc
+
+# Editor / OS noise
+.vs/
+.idea/
+.vscode/
+*.swp
+.DS_Store
+crates/vg-formats/src/bcpack-tables.bin

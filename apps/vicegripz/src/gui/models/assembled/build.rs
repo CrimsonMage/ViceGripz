@@ -1,0 +1,408 @@
+//! Reading an assembly's models off the window's thread: each placed
+//! model's geometries at the level asked for, as models for the GPU with
+//! the looks the families' shading takes (`look.rs`), the textures
+//! through a cache with a budget, and the skeletons the overlay draws.
+//!
+//! What the assembly adds to a part's look, by its role:
+//!
+//! * a vehicle's material that names a colour no database holds is its
+//!   **paint** (the most used such texture id the primary colour, the
+//!   others the secondary: a guess, the paint's slots are in data not
+//!   read); one with no texture at all is **glass** (the windows and
+//!   lamp covers of the vehicles looked at have none);
+//! * a weapon's `weapon` shader takes the finish's tint;
+//! * a character's skin without a colour texture takes the skin tone,
+//!   hair the hair tint, and cloth (its colours are a material's values,
+//!   not read) the tint of its slot.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+
+
+use vg_content::assembly::{Placed, Role};
+use vg_content::look::{Family, Look, tint};
+use vg_content::model::{self, LEVELS};
+use vg_content::pixels::Image;
+use vg_content::scene::{Loaded, Part};
+use vg_content::skeleton::Skeleton;
+
+use super::super::super::gpu::CpuModel;
+use super::super::super::world::Data;
+
+/// What an assembly is, for the looks: a vehicle, a weapon, a character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Vehicle,
+    Weapon,
+    Ped,
+    /// An animal: as a character, its parts without a colour texture
+    /// taking the fur's tint.
+    Animal,
+}
+
+/// A geometry of a placed model on the GPU.
+#[derive(Debug, Clone, Copy)]
+pub struct Sub {
+    pub key: u64,
+    pub material: usize,
+    /// The hash of its material's shader's name.
+    pub shader: u32,
+    pub family: Family,
+    pub triangles: usize,
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+}
+
+/// A placed model as read.
+pub struct Piece {
+    pub placed: Placed,
+    pub name: Option<String>,
+    pub subs: Vec<Sub>,
+    pub skeleton: Option<Skeleton>,
+    /// Geometries whose buffers did not read.
+    pub unread: usize,
+}
+
+/// An assembly read: its pieces, what goes to the GPU, and how many
+/// materials fell to each family.
+pub struct Built {
+    pub pieces: Vec<Piece>,
+    pub gpu: Vec<(u64, CpuModel)>,
+    pub textures: Vec<(u64, Image)>,
+    pub families: HashMap<Family, usize>,
+    /// The whole skeleton (a character's), placed as stored.
+    pub skeleton: Option<Skeleton>,
+}
+
+/// Decoded textures kept between assemblies, the least recently used
+/// dropped past a budget of bytes.
+pub struct TextureCache {
+    images: HashMap<u64, Arc<Image>>,
+    order: VecDeque<u64>,
+    bytes: usize,
+    budget: usize,
+}
+
+/// Texels a side textures are read at, and bytes of them kept.
+const SIDE: u32 = 1024;
+const CACHE_BYTES: usize = 384 << 20;
+
+impl TextureCache {
+    pub fn new() -> TextureCache {
+        TextureCache::with_budget(CACHE_BYTES)
+    }
+
+    pub fn with_budget(budget: usize) -> TextureCache {
+        TextureCache { images: HashMap::new(), order: VecDeque::new(), bytes: 0, budget }
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    fn get(&mut self, id: u64) -> Option<Arc<Image>> {
+        let found = self.images.get(&id).cloned()?;
+        self.order.retain(|&k| k != id);
+        self.order.push_back(id);
+        Some(found)
+    }
+
+    fn put(&mut self, id: u64, image: Image) -> Arc<Image> {
+        let image = Arc::new(image);
+        self.bytes += image.rgba.len();
+        self.images.insert(id, Arc::clone(&image));
+        self.order.push_back(id);
+        while self.bytes > self.budget && self.order.len() > 1 {
+            if let Some(old) = self.order.pop_front()
+                && let Some(gone) = self.images.remove(&old)
+            {
+                self.bytes -= gone.rgba.len();
+            }
+        }
+        image
+    }
+}
+
+/// A geometry's key on the GPU: its model, level and number (the same
+/// in every assembly, so a part met again is not read again).
+pub fn key(model: u32, level: usize, sub: usize) -> u64 {
+    1 << 63 | u64::from(model) << 24 | (level as u64) << 20 | sub as u64
+}
+
+/// The level of a drawable read: the finest it has, or for `low` the
+/// coarsest.
+fn level_of(levels: &[Vec<model::Geometry>; LEVELS], low: bool) -> usize {
+    let has = |l: usize| !levels[l].is_empty();
+    if low { (0..LEVELS).rev().find(|&l| has(l)).unwrap_or(0) } else { (0..LEVELS).find(|&l| has(l)).unwrap_or(0) }
+}
+
+/// The colour texture a material names (`diffusetex` or the first
+/// layer's), whether or not a database holds it.
+fn named_colour(material: &model::Material) -> Option<u64> {
+    use vg_content::look::Role as R;
+    material.textures.iter().find(|t| matches!(R::of(t.parameter), R::Colour | R::Layer(0))).map(|t| t.id)
+}
+
+/// The paint slots of a vehicle's materials: each colour id no database
+/// holds, the most used first (primary), the rest secondary.
+fn paint_slots(materials: &[&model::Material], data: &Data) -> HashMap<u64, u8> {
+    let held = |id: u64| data.library.as_ref().is_some_and(|l| l.find(id).is_some());
+    rank_paint(materials.iter().filter_map(|m| named_colour(m)).filter(|&id| !held(id)))
+}
+
+/// Colour ids by how often they are named: the most the primary paint.
+fn rank_paint(ids: impl Iterator<Item = u64>) -> HashMap<u64, u8> {
+    let mut counts: HashMap<u64, usize> = HashMap::new();
+    for id in ids {
+        *counts.entry(id).or_default() += 1;
+    }
+    let mut ranked: Vec<(u64, usize)> = counts.into_iter().collect();
+    ranked.sort_by_key(|&(id, n)| (std::cmp::Reverse(n), id));
+    ranked.into_iter().enumerate().map(|(i, (id, _))| (id, if i == 0 { tint::PRIMARY } else { tint::SECONDARY })).collect()
+}
+
+/// A part's look as the assembly shades it.
+fn assembled_look(mut look: Look, material: &model::Material, kind: Kind, role: &Role, paint: &HashMap<u64, u8>, slot_tint: u8, data: &Data) -> Look {
+    let held = |id: u64| data.library.as_ref().is_some_and(|l| l.find(id).is_some());
+    match kind {
+        Kind::Vehicle => {
+            // A lamp's cover, a decal or a sign keeps its shader's family.
+            if let Some(&slot) = named_colour(material).and_then(|id| paint.get(&id)).filter(|_| look.family == Family::Plain) {
+                look.family = Family::Paint;
+                look.tint = slot;
+                look.colour = None;
+                look.layer = None;
+            } else if material.textures.is_empty() && *role != Role::Tyre && look.family == Family::Plain {
+                look.family = Family::Glass;
+            } else if *role == Role::Tyre && look.family == Family::Plain {
+                look.family = Family::Rubber;
+            } else if *role == Role::Wheel && look.family == Family::Plain {
+                look.family = Family::Chrome;
+            }
+        }
+        Kind::Weapon => {
+            if look.family == Family::Gun || (look.family == Family::Plain && look.colour.is_none()) {
+                look.family = Family::Gun;
+                look.tint = tint::FINISH;
+            }
+        }
+        // The body's own slots are skin, whatever their shader.
+        Kind::Ped if matches!(role, Role::Part(p) if matches!(p.as_str(), "head" | "body" | "hands" | "feet")) && look.colour.is_none() => {
+            look.family = Family::Skin;
+            look.tint = tint::SKIN;
+        }
+        Kind::Animal => {
+            if look.colour.is_none() && !matches!(look.family, Family::Eye | Family::Glass) {
+                look.tint = tint::HAIR;
+            }
+        }
+        Kind::Ped => match look.family {
+            Family::Skin if look.colour.is_none() => look.tint = tint::SKIN,
+            Family::Hair => look.tint = tint::HAIR,
+            Family::Cloth | Family::Plain if look.colour.is_none() || named_colour(material).is_none_or(|id| !held(id)) => {
+                look.family = Family::Cloth;
+                look.tint = slot_tint;
+            }
+            _ => {}
+        },
+    }
+    look
+}
+
+/// What is asked: the models placed, the level, and per placed model the
+/// tint its cloth takes (characters).
+pub struct Request {
+    pub kind: Kind,
+    pub placed: Vec<Placed>,
+    pub low: bool,
+    pub slot_tints: Vec<u8>,
+    /// The model of the whole skeleton, if any.
+    pub skeleton: Option<u32>,
+    /// Keys and textures already on the GPU (not sent again).
+    pub on_gpu: HashSet<u64>,
+    pub textures_on_gpu: HashSet<u64>,
+}
+
+fn skeleton_of(data: &Data, model: u32) -> Option<Skeleton> {
+    let entry = data.world.index.models.get(model as usize)?;
+    let archive = data.archives.get(usize::from(entry.archive))?;
+    let system = vg_content::image::load_system(archive.file.bytes(), &archive.items, entry.item as usize).ok()??;
+    vg_content::skeleton::read(&system, entry.at as usize)
+}
+
+/// Reads the request's models.
+pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Built {
+    let images: Vec<Option<Loaded3>> = request.placed.iter().map(|p| load(data, p.model)).collect();
+    let materials: Vec<&model::Material> = images.iter().flatten().filter(|_| request.kind == Kind::Vehicle).flat_map(|(_, d, _)| &d.materials).collect();
+    let paint = paint_slots(&materials, data);
+    let mut built = Built { pieces: Vec::new(), gpu: Vec::new(), textures: Vec::new(), families: HashMap::new(), skeleton: None };
+    let mut ids = Vec::new();
+    for (n, (placed, found)) in request.placed.iter().zip(&images).enumerate() {
+        let Some(found) = found else {
+            continue;
+        };
+        let slot_tint = request.slot_tints.get(n).copied().unwrap_or(tint::NONE);
+        let shade = Shade { data, request, paint: &paint, slot_tint };
+        let piece = read_piece(&shade, placed, found, &mut built.gpu, &mut ids);
+        for sub in &piece.subs {
+            *built.families.entry(sub.family).or_default() += 1;
+        }
+        built.pieces.push(piece);
+    }
+    built.skeleton = request.skeleton.and_then(|m| skeleton_of(data, m));
+    ids.sort_unstable();
+    ids.dedup();
+    built.textures = textures(data, cache, ids.into_iter().filter(|id| !request.textures_on_gpu.contains(id)));
+    built
+}
+
+/// An image, its drawable and its root.
+type Loaded3 = (vg_content::image::Image, model::Drawable, model::Root);
+
+fn load(data: &Data, model: u32) -> Option<Loaded3> {
+    let e = data.world.index.models.get(model as usize)?;
+    let archive = data.archives.get(usize::from(e.archive))?;
+    let image = vg_content::image::load(archive.file.bytes(), &archive.items, e.item as usize).ok()?;
+    let drawable = model::drawable(&image.system, e.at as usize)?;
+    Some((image, drawable, e.root))
+}
+
+/// What a piece's looks are made from.
+struct Shade<'a> {
+    data: &'a Data,
+    request: &'a Request,
+    paint: &'a HashMap<u64, u8>,
+    slot_tint: u8,
+}
+
+/// A mesh as an assembly draws it: no vertex colours as occlusion (the
+/// first colour stream is the world's ambient occlusion; on a character's
+/// head it holds something else, which came out as dark blotches), and
+/// the faces' normals where the stored ones are not read right (a head's
+/// agree within 30 degrees on a third of its triangles, a garment's, a
+/// body's or a weapon's on nineteen in twenty).
+fn tidied(mut mesh: vg_content::mesh::Mesh) -> vg_content::mesh::Mesh {
+    mesh.colours.clear();
+    let [faces, _, close] = vg_content::mesh::normal_agreement(&mesh);
+    if faces > 0 && close * 10 < faces * 7 {
+        mesh.normals = vg_content::mesh::face_normals(&mesh.points, &mesh.triangles);
+    }
+    mesh
+}
+
+/// One placed model's geometries at the level asked for: its subs, and
+/// the models and texture ids to send the GPU.
+fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3, gpu: &mut Vec<(u64, CpuModel)>, ids: &mut Vec<u64>) -> Piece {
+    let fragment_name = || (*root == model::Root::Fragment).then(|| model::drawable_name(&image.system, 0)).flatten();
+    let mut piece = Piece {
+        placed: placed.clone(),
+        name: model::drawable_name(&image.system, drawable.at).or_else(fragment_name),
+        subs: Vec::new(),
+        skeleton: vg_content::skeleton::read(&image.system, drawable.at),
+        unread: 0,
+    };
+    let level = level_of(&drawable.levels, shade.request.low);
+    for (k, geometry) in drawable.levels[level].iter().enumerate() {
+        let Some(mesh) = model::mesh(image, geometry).map(tidied) else {
+            piece.unread += 1;
+            continue;
+        };
+        let key = key(placed.model, level, k);
+        let (low, high) = mesh.bounds();
+        let loaded = Loaded { parts: vec![Part { mesh, material: geometry.material }], materials: drawable.materials.clone(), ..Loaded::default() };
+        let material = drawable.materials.get(geometry.material).cloned().unwrap_or_default();
+        let looks: Vec<Look> = vg_content::scene::part_looks(&loaded, shade.data.library.as_ref())
+            .into_iter()
+            .map(|l| assembled_look(l, &material, shade.request.kind, &placed.role, shade.paint, shade.slot_tint, shade.data))
+            .collect();
+        let family = looks.first().map_or(Family::Plain, |l| l.family);
+        piece.subs.push(Sub { key, material: geometry.material, shader: material.shader, family, triangles: loaded.triangles(), low, high });
+        if !shade.request.on_gpu.contains(&key) {
+            ids.extend(looks.iter().flat_map(Look::ids));
+            gpu.push((key, CpuModel::new(&loaded, &looks)));
+        }
+    }
+    piece
+}
+
+/// The textures `ids` decoded, through the cache.
+fn textures(data: &Data, cache: &Mutex<TextureCache>, ids: impl Iterator<Item = u64>) -> Vec<(u64, Image)> {
+    let library = data.library.as_ref();
+    ids.filter_map(|id| {
+        let cached = cache.lock().ok().and_then(|mut c| c.get(id));
+        let image = match cached {
+            Some(image) => Some(image),
+            None => library.and_then(|l| l.decode(id, SIDE).ok()).and_then(|image| cache.lock().ok().map(|mut c| c.put(id, image))),
+        };
+        image.map(|i| (id, (*i).clone()))
+    })
+    .collect()
+}
+
+/// The pieces as one model each moved where it stands, merged (for an
+/// export), with the paint and tints left out (glTF takes the colour
+/// textures).
+pub fn merged(data: &Data, placed: &[Placed], low: bool) -> Result<Loaded, String> {
+    let mut pieces = Vec::new();
+    for p in placed {
+        let Some(entry) = data.world.index.models.get(p.model as usize) else {
+            continue;
+        };
+        let Some(archive) = data.archives.get(usize::from(entry.archive)) else {
+            continue;
+        };
+        let Ok(image) = vg_content::image::load(archive.file.bytes(), &archive.items, entry.item as usize) else {
+            continue;
+        };
+        let Some(drawable) = model::drawable(&image.system, entry.at as usize) else {
+            continue;
+        };
+        let level = level_of(&drawable.levels, low);
+        if let Some(loaded) = vg_content::scene::drawable_level(&image, entry.at as usize, Some(level)) {
+            pieces.push((loaded, p.matrix));
+        }
+    }
+    let out = vg_content::assembly::merge(pieces);
+    if out.parts.is_empty() {
+        return Err("nothing of the assembly reads".into());
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_tell_models_levels_and_geometries_apart() {
+        assert_ne!(key(1, 0, 0), key(1, 1, 0));
+        assert_ne!(key(1, 0, 1), key(2, 0, 1));
+        assert!(key(0, 0, 0) >> 63 == 1);
+    }
+
+    #[test]
+    fn the_cache_drops_the_least_recently_used_past_its_budget() {
+        let mut cache = TextureCache::with_budget(10 * 4096);
+        let image = || Image { width: 32, height: 32, rgba: vec![0; 4096] };
+        for id in 0..30 {
+            cache.put(id, image());
+            if id == 1 {
+                assert!(cache.get(0).is_some());
+            }
+        }
+        assert!(cache.bytes() <= 10 * 4096);
+        assert!(cache.get(29).is_some() && cache.get(1).is_none());
+    }
+
+    #[test]
+    fn the_most_used_missing_colour_is_the_primary_paint() {
+        let slots = rank_paint([5, 7, 7, 9, 7].into_iter());
+        assert_eq!((slots[&7], slots[&5], slots[&9]), (tint::PRIMARY, tint::SECONDARY, tint::SECONDARY));
+    }
+
+    #[test]
+    fn the_level_read_is_the_finest_or_the_coarsest() {
+        let levels = |low| level_of(&[vec![], vec![model::Geometry { vertices: model::Words { offset: 0, count: 0 }, triangles: model::Words { offset: 0, count: 0 }, material: 0 }], vec![], vec![]], low);
+        assert_eq!((levels(false), levels(true)), (1, 1));
+    }
+}

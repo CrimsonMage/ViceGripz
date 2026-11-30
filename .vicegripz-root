@@ -1,0 +1,5 @@
+This marker file identifies the root of the ViceGripz source tree.
+
+The tools refuse to write game-derived output (indexes, exports, pictures,
+anything made from a dump) anywhere below a directory that contains this
+file. See the asset policy in CONTRIBUTING.md.
