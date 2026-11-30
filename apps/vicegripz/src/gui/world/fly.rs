@@ -8,7 +8,6 @@ use eframe::egui;
 use vg_content::category::{self, Category};
 use vg_content::world::Placement;
 
-use crate::gui::theme;
 
 use super::{Data, FLY_HEIGHT, FLY_RADIUS, FLY_SPEED, Instance, Mode, POINT_BASE, Tab, WorldView, ground, named, places};
 use vg_content::activity::Group;
@@ -19,59 +18,6 @@ enum Target<'a> {
     Point(&'a vg_content::marks::Point),
     Placement(&'a Placement),
 }
-
-/// What a placement is, in a line: its category, its archetype, where
-/// its record lies and what it says.
-pub(super) fn selection(data: &Data, p: &Placement, terrain: bool, name: Option<&String>, gathered: Option<&named::Gathered>) -> String {
-    let what = category::of(&data.world, p, terrain, gathered.map(|g| &g.uses));
-    let archetype = data.world.archetype(p.model);
-    let kind = archetype.map_or("no archetype definition found", |a| match a.kind {
-        1 => "a time archetype",
-        2 => "an interior's archetype",
-        _ => "an archetype",
-    });
-    let name = name.map_or_else(String::new, |n| format!(" ({n})"));
-    let line = format!(
-        "Category: {}. Archetype {:08x}{name}, {kind}; exists {}. ",
-        what.name(),
-        p.model,
-        category::hours_text(category::hours(&data.world, p))
-    );
-    let usable = named::interactable_text(data, gathered, p, what).map_or_else(String::new, |t| format!("\n{t}"));
-    line + &placement_line(data, p) + &usable
-}
-
-
-fn placement_line(data: &Data, p: &Placement) -> String {
-    let model = data.world.model(p.model);
-    let image = model.map_or_else(
-        || "no image names its model".to_owned(),
-        |m| format!("its model is a {:?} in the image at payload {}", m.root, m.item),
-    );
-    let archive = data
-        .archives
-        .get(usize::from(p.archive))
-        .and_then(|a| a.path.file_name())
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let whose = if p.inside != 0 { "the interior" } else { "the map" };
-    format!(
-        "Entity {} of {whose} at payload {} of {archive}: at ({:.2}, {:.2}, {:.2}), turn ({:.3}, {:.3}, {:.3}, {:.3}), scale {} across and {} up, level of detail {}; {image}.",
-        p.ordinal,
-        p.item,
-        p.position[0],
-        p.position[1],
-        p.position[2],
-        p.rotation[0],
-        p.rotation[1],
-        p.rotation[2],
-        p.rotation[3],
-        p.scale[0],
-        p.scale[1],
-        p.level
-    )
-}
-
 
 impl WorldView {
     /// The category and hours of a placement drawn now.
@@ -196,120 +142,6 @@ impl WorldView {
         self.choose(ctx);
     }
 
-    /// The side panel's top: how to fly, the place to teleport to, the
-    /// speed, where the eye is; the chevron that folds the panel; and
-    /// the keys, M (the minimap) and Ctrl+B / Ctrl+Shift+B (the panels).
-    fn fly_panel(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if theme::chevron(ui, "\u{203a}", "Fold the side panel (Ctrl+Shift+B)") {
-                self.side_open = false;
-            }
-            theme::heading(ui, "Fly");
-            theme::badge(ui, if self.view.mode == Mode::Fly { "flying" } else { "orbit" });
-            if self.flat {
-                theme::badge(ui, "flat colours");
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Teleport to");
-            let field = ui.add(egui::TextEdit::singleline(&mut self.teleport).hint_text("x, y[, z]").desired_width(120.0));
-            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.button("Go").clicked() || entered)
-                && let Some(at) = places::parse_place(&self.teleport)
-            {
-                self.teleport_to(ui.ctx(), at);
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Speed");
-            ui.add(egui::DragValue::new(&mut self.view.speed).range(0.0..=5000.0).suffix(" m/s"));
-        });
-        let eye = self.view.camera().eye;
-        ui.weak(format!("Eye at {:.0}, {:.0}, {:.0}", eye[0], eye[1], eye[2]));
-        ui.weak("W A S D, Q E down and up, Shift four times as fast; drag to look; wheel or + and - for the speed. M the minimap; Ctrl+B folds the files, Ctrl+Shift+B this panel.");
-        ui.separator();
-    }
-
-    /// The side panel: per category a switch, its colour and how many are
-    /// in view; the hour of the day; how to fly.
-    pub(super) fn category_panel(&mut self, ui: &mut egui::Ui) {
-        self.fly_panel(ui);
-        theme::heading(ui, "Categories");
-        ui.horizontal(|ui| {
-            if ui.small_button("All").clicked() {
-                self.view.hidden = 0;
-            }
-            if ui.small_button("None").clicked() {
-                self.view.hidden = u64::MAX;
-            }
-        });
-        if let Some(task) = &self.naming {
-            ui.weak(named::progress_text(task));
-        }
-        let mut jump = None;
-        let mut jump_group = None;
-        for what in Category::ALL {
-            match what {
-                Category::Door => {
-                    ui.separator();
-                    theme::caption(ui, "Player interactables").on_hover_text("Firm where data defines it (an extension, an interaction file), a data mark where an extension or scenario points mark it and its name says what, a guess where only its name does. Picking one says which.");
-                }
-                Category::Timed => {
-                    ui.separator();
-                    theme::caption(ui, "Everything else");
-                }
-                _ => {}
-            }
-            if self.category_row(ui, what) {
-                jump = Some(what);
-            }
-            if what == Category::Point {
-                jump_group = named::legend(ui, self.gathered.as_deref(), &mut self.view.hidden, &self.view.seen_by);
-                self.only_type_switch(ui);
-            }
-        }
-        if let Some(what) = jump {
-            self.jump(ui.ctx(), what);
-        }
-        if let Some(group) = jump_group {
-            self.jump_group(ui.ctx(), group);
-        }
-        ui.separator();
-        let mut by_hour = self.view.hour.is_some();
-        let mut hour = self.view.hour.unwrap_or(12);
-        ui.checkbox(&mut by_hour, "Only what exists at")
-            .on_hover_text("Time archetypes by their timeFlags, scenario points by their components' time windows.");
-        ui.add_enabled(by_hour, egui::Slider::new(&mut hour, 0..=23).suffix(":00"));
-        self.view.hour = by_hour.then_some(hour);
-        ui.separator();
-        let mut flat = self.flat;
-        if ui.checkbox(&mut flat, "Flat colours").on_hover_text("One colour per object by its category, lit by the face; no textures. Changing it loads the models again.").changed() {
-            self.set_flat(flat);
-            self.choose(ui.ctx());
-        }
-    }
-
-    /// A category's row: its switch (for the scenario points every
-    /// group's), its colour, next, its name and how many are in view.
-    /// Whether next was clicked.
-    fn category_row(&mut self, ui: &mut egui::Ui, what: Category) -> bool {
-        let bits = if what == Category::Point { named::point_bits() } else { 1u64 << what as u8 };
-        ui.horizontal(|ui| {
-            let mut shown = self.view.hidden & bits != bits;
-            if ui.checkbox(&mut shown, "").changed() {
-                self.view.hidden = if shown { self.view.hidden & !bits } else { self.view.hidden | bits };
-            }
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-            let [r, g, b, _] = what.colour().map(|c| (c * 255.0) as u8);
-            ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
-            let count: usize = (0..64).filter(|b| bits >> b & 1 != 0).map(|b| self.view.seen_by.get(b).copied().unwrap_or(0)).sum();
-            let next = what != Category::Terrain && ui.small_button("next").on_hover_text("Fly to the next one in the world, the nearest first").clicked();
-            ui.label(format!("{} ({count})", what.name())).on_hover_text(what.source());
-            next
-        })
-        .inner
-    }
-
     /// The self-test's steps of the points' groups and of a steady
     /// flight; whether `what` was one.
     fn smoke_points_step(&mut self, ctx: &egui::Context, what: &str, value: &str) -> bool {
@@ -336,25 +168,6 @@ impl WorldView {
             _ => return false,
         }
         true
-    }
-
-    /// "Only this type": of the scenario points, those of the picked
-    /// one's type alone.
-    fn only_type_switch(&mut self, ui: &mut egui::Ui) {
-        let picked = self.picked_point().and_then(|n| self.data.as_ref().map(|d| d.world.index.points[n].scenario));
-        let Some(kind) = self.view.only_kind.or(picked) else {
-            ui.weak("    Pick a point to show only its type.");
-            return;
-        };
-        let name = self.gathered.as_ref().map_or_else(|| format!("{kind:08x}"), |g| g.name(kind));
-        ui.horizontal(|ui| {
-            ui.add_space(18.0);
-            let mut only = self.view.only_kind.is_some();
-            if ui.checkbox(&mut only, format!("Only this type: {name}")).changed() {
-                self.view.only_kind = only.then_some(kind);
-                self.jumps.retain(|k, _| *k != Category::Point as u8 && *k < 100);
-            }
-        });
     }
 
     /// The self-test's steps of a flight and of the side panel:

@@ -116,7 +116,7 @@ pub(super) fn seen(seen_by: &[usize], group: Group) -> usize {
 /// Returns the group to jump to.
 pub(super) fn legend(ui: &mut egui::Ui, gathered: Option<&Gathered>, hidden: &mut u64, seen_by: &[usize]) -> Option<Group> {
     let Some(g) = gathered else {
-        ui.weak("    Names are being gathered: points are drawn by their type's hash meanwhile.");
+        crate::gui::kit::note(ui, "Names are being gathered: points are drawn by their type's hash meanwhile.");
         return None;
     };
     let mut totals: HashMap<Group, (u32, u32)> = HashMap::new();
@@ -131,27 +131,26 @@ pub(super) fn legend(ui: &mut egui::Ui, gathered: Option<&Gathered>, hidden: &mu
         if points == 0 {
             continue;
         }
-        ui.horizontal(|ui| {
-            ui.add_space(18.0);
-            let bits = group_bits(group);
-            let mut shown = *hidden & bits != bits;
-            if ui.checkbox(&mut shown, "").changed() {
-                *hidden = if shown { *hidden & !bits } else { *hidden | bits };
-            }
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-            let colour = if group == Group::Unnamed { activity::shade_colour(3) } else { group.colour() };
-            let [r, gr, b, _] = colour.map(|c| (c * 255.0) as u8);
-            ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(r, gr, b));
-            if ui.small_button("next").on_hover_text("Fly to the nearest point of this group, then the next").clicked() {
-                jump = Some(group);
-            }
-            let tip = if group == Group::Unnamed {
-                "The plain payloads do not name these types: drawn in dull shades by their type's hash (points of one type share a shade)."
-            } else {
-                "Told from the type's name by keyword rules."
-            };
-            ui.label(format!("{} ({}; {types} types, {points} points)", group.name(), seen(seen_by, group))).on_hover_text(tip);
-        });
+        let tip = if group == Group::Unnamed {
+            "The plain payloads do not name these types: drawn in dull shades by their type's hash (points of one type share a shade)."
+        } else {
+            "Told from the type's name by keyword rules."
+        };
+        let bits = group_bits(group);
+        let mut shown = *hidden & bits != bits;
+        let colour = if group == Group::Unnamed { activity::shade_colour(3) } else { group.colour() };
+        let (flipped, next) = ui
+            .horizontal(|ui| {
+                ui.add_space(18.0);
+                super::panel::category_line(ui, colour, group.name(), &format!("{tip} {types} types, {points} points in the world."), seen(seen_by, group), &mut shown, true, "Fly to the nearest point of this group, then the next")
+            })
+            .inner;
+        if flipped {
+            *hidden = if shown { *hidden & !bits } else { *hidden | bits };
+        }
+        if next {
+            jump = Some(group);
+        }
     }
     jump
 }

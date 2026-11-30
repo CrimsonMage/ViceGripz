@@ -158,6 +158,9 @@ pub struct Entry<'a> {
     pub name: &'a str,
     pub bones: u16,
     pub fragment: bool,
+    /// Bytes of its image (of images of one name a character takes the
+    /// largest: the archive keeps a part three times, the finest second).
+    pub bytes: u64,
 }
 
 /// The models of one name at each level of detail: `<name>_hi`,
@@ -680,6 +683,11 @@ pub struct Ped {
     /// 596 bones stand where the parts' meshes are), for an animal its
     /// base.
     pub skeleton: Option<u32>,
+    /// Coarse shells of hair (`slod_hair<style>_<body>_<NNN>`, the
+    /// distant stand-ins), by style word: the only hair geometry among
+    /// the plain payloads (the hair drawables are placeholders of one
+    /// triangle). Drawn where a hair is worn.
+    pub hair_shells: Vec<(String, u32)>,
 }
 
 /// The model of the whole skeleton a body type's parts are skinned to:
@@ -766,21 +774,34 @@ struct Gathered<'a> {
     people: BTreeMap<(String, String), Slots>,
     animals: BTreeMap<String, Parts>,
     holders: HashMap<&'a str, u32>,
+    /// Hair shells by body type: (style word, model).
+    shells: BTreeMap<String, Vec<(String, u32)>>,
 }
 
 impl<'a> Gathered<'a> {
     fn of(entries: &[Entry<'a>]) -> Gathered<'a> {
         let mut out = Gathered::default();
         let mut seen = std::collections::HashSet::new();
+        // Of the images of one name, the largest.
+        let mut best: HashMap<&str, (u32, u64)> = HashMap::new();
+        for e in entries.iter().filter(|e| !e.fragment) {
+            let b = best.entry(stem(e.name)).or_insert((e.model, e.bytes));
+            if e.bytes > b.1 {
+                *b = (e.model, e.bytes);
+            }
+        }
         for e in entries {
             let stem = stem(e.name);
             if stem.starts_with("ambient_") {
                 out.holders.entry(stem).or_insert(e.model);
             }
+            if let Some((_, body, garment, _, _)) = stem.strip_prefix("slod_").filter(|s| s.starts_with("hair")).and_then(split_part) {
+                out.shells.entry(body.to_owned()).or_default().push((garment, e.model));
+            }
             // The people's fragments are physics shapes (a biped's bounds,
             // a helmet's plane 25 m across), not parts to wear.
             if !e.fragment && !stem.is_empty() && !left_out(stem) && seen.insert(stem) {
-                out.add(stem, e.model);
+                out.add(stem, best.get(stem).map_or(e.model, |b| b.0));
             }
         }
         out
@@ -850,11 +871,12 @@ pub fn peds(entries: &[Entry]) -> Vec<Ped> {
             }
         }
         let name = if owner.is_empty() { body.clone() } else { format!("{owner} {body}") };
-        out.push(Ped { name, animal: false, slots: ped_slots(slots), skeleton: gathered.holders.get(skeleton_name(body)).copied() });
+        let hair_shells = gathered.shells.get(body).cloned().unwrap_or_default();
+        out.push(Ped { name, animal: false, slots: ped_slots(slots), skeleton: gathered.holders.get(skeleton_name(body)).copied(), hair_shells });
     }
     for (base, parts) in gathered.animals {
         let skeleton = parts.get("base").and_then(|v| v.first()).map(|(_, m)| *m);
-        out.push(Ped { name: base, animal: true, slots: animal_slots(parts), skeleton });
+        out.push(Ped { name: base, animal: true, slots: animal_slots(parts), skeleton, hair_shells: Vec::new() });
     }
     out
 }
@@ -1109,7 +1131,8 @@ pub type PedChoice = Vec<Option<(usize, usize)>>;
 /// The models a character wears, each where it is stored (the bind
 /// pose of the shared skeleton).
 pub fn plan_ped(ped: &Ped, choice: &PedChoice) -> Vec<Placed> {
-    ped.slots
+    let mut out: Vec<Placed> = ped
+        .slots
         .iter()
         .zip(choice)
         .filter_map(|(slot, pick)| {
@@ -1117,7 +1140,17 @@ pub fn plan_ped(ped: &Ped, choice: &PedChoice) -> Vec<Placed> {
             let (_, model) = *slot.drawables.get(d)?.variants.get(v)?;
             Some(Placed { model, matrix: IDENTITY, role: Role::Part(slot.label.clone()) })
         })
-        .collect()
+        .collect();
+    // A hair worn: the shell of its style, else the first.
+    let worn = ped.slots.iter().zip(choice).find_map(|(s, c)| (s.slot == Slot::Hair).then_some((s, (*c)?)).map(|(s, (d, _))| &s.drawables[d].label));
+    if let Some(label) = worn {
+        let style = label.split(' ').next().unwrap_or_default();
+        let shell = ped.hair_shells.iter().find(|(g, _)| g == style).or_else(|| ped.hair_shells.first());
+        if let Some(&(_, model)) = shell {
+            out.push(Placed { model, matrix: IDENTITY, role: Role::Part("hair shell".into()) });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1126,7 +1159,7 @@ mod tests {
     use crate::skeleton::Bone;
 
     fn entry(model: u32, name: &str, bones: u16, fragment: bool) -> Entry<'_> {
-        Entry { model, name, bones, fragment }
+        Entry { model, name, bones, fragment, bytes: 0 }
     }
 
     #[test]

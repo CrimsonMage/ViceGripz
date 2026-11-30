@@ -10,7 +10,7 @@
 //! `slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
 //! `skin:<rrggbb>`, `hair:<rrggbb>`; the view: `alod:high|low`, `abones`,
 //! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
-//! `atilt:<degrees>`, `acloser:<share>`, `simple`, `studio`,
+//! `atilt:<degrees>`, `acloser:<share>`, `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed`,
 //! `aexport:<folder>`.
 
 use std::sync::atomic::Ordering;
@@ -101,9 +101,10 @@ impl Assembled {
                 self.stale = true;
             }
             "abones" => self.bones = true,
+            "stance" | "dress" => self.person_step(what, first),
             "aflat" => self.view.flat = true,
             "aturntable" => self.turntable = true,
-            "abg" => self.background = first.parse::<usize>().unwrap_or(0).min(3),
+            "abg" => self.view.backdrop = crate::gui::theme::Backdrop::nth(first.parse::<usize>().unwrap_or(0)),
             "aturn" => self.view.turn += number.to_radians(),
             "atilt" => self.view.tilt = (self.view.tilt + number.to_radians()).clamp(-1.55, 1.55),
             "acloser" => self.view.distance *= number.max(0.01),
@@ -122,6 +123,16 @@ impl Assembled {
             }
             _ => self.message = format!("unknown step {what}"),
         }
+    }
+
+    /// `stance:bind|relaxed`, `dress:on|off`.
+    fn person_step(&mut self, what: &str, value: &str) {
+        if what == "stance" {
+            self.stance = if value == "bind" { vg_content::pose::Stance::Bind } else { vg_content::pose::Stance::Relaxed };
+        } else {
+            self.dress = value != "off";
+        }
+        self.stale = true;
     }
 
     fn wheel_step(&mut self, what: &str, value: &str) {

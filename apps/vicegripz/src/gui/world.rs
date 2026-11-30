@@ -31,12 +31,12 @@ mod choose;
 mod goto;
 mod map;
 mod named;
+mod panel;
 mod smoke;
 mod tiles;
 #[cfg(test)]
 mod tests;
 
-use self::fly::selection;
 
 /// What a region needs of an archive, shared with the loading threads
 /// (and with the Models view).
@@ -615,170 +615,6 @@ impl WorldView {
         self.message = format!("{} edits read from {}", self.edits.len(), dir.display());
     }
 
-    /// The fields of the placements picked (the first one's numbers):
-    /// place, a turn about the up axis, scale, deleting, the steps back
-    /// and again, and the patches' folder.
-    fn edit_panel(&mut self, ui: &mut egui::Ui, placement: u32) {
-        let Some(data) = self.data.clone() else {
-            return;
-        };
-        let now = self.effective(&data, placement);
-        let picked = self.picked();
-        if now.inside != 0 {
-            ui.weak("An entity of an interior: its record is the interior's own and stands in every copy of it; not edited here.");
-        }
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(now.inside == 0, |ui| self.fields(ui, placement, &now, &picked));
-            if ui.add_enabled(!self.undo.is_empty(), egui::Button::new("Undo")).clicked() {
-                self.step_back();
-            }
-            if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("Redo")).clicked() {
-                self.step_again();
-            }
-            if picked.len() > 1 {
-                ui.weak(format!("{} picked: moved together", picked.len()));
-            }
-        });
-    }
-
-    /// The number fields of the first placement picked (the others are
-    /// moved, turned and scaled by as much) and its Delete button.
-    fn fields(&mut self, ui: &mut egui::Ui, placement: u32, now: &Placement, picked: &[u32]) {
-        let mut position = now.position;
-        let mut dragging = false;
-        for (axis, name) in ["x", "y", "z"].iter().enumerate() {
-            ui.label(*name);
-            dragging |= ui.add(egui::DragValue::new(&mut position[axis]).speed(0.05)).dragged();
-        }
-        if position != now.position {
-            self.move_picked(std::array::from_fn(|i| position[i] - now.position[i]), dragging);
-        }
-        let mut turn = 0.0f32;
-        ui.label("turn");
-        let field = ui.add(egui::DragValue::new(&mut turn).speed(1.0).suffix("°"));
-        if turn != 0.0 {
-            self.change(picked, field.dragged(), |edit, p| edit.rotation = Some(yawed(p.rotation, turn)));
-        }
-        let mut scale = now.scale;
-        ui.label("scale");
-        let across = ui.add(egui::DragValue::new(&mut scale[0]).speed(0.01).range(0.01..=100.0));
-        ui.label("up");
-        let up = ui.add(egui::DragValue::new(&mut scale[1]).speed(0.01).range(0.01..=100.0));
-        if scale != now.scale && now.scale[0] != 0.0 && now.scale[1] != 0.0 {
-            let factor = [scale[0] / now.scale[0], scale[1] / now.scale[1]];
-            self.change(picked, across.dragged() || up.dragged(), |edit, p| {
-                edit.scale = Some([p.scale[0] * factor[0], p.scale[1] * factor[1]]);
-            });
-        }
-        let deleted = self.edits.get(&placement).is_some_and(|e| e.deleted);
-        let button = ui.button(if deleted { "Restore" } else { "Delete" }).on_hover_text(
-            "Hidden here; written back as a scale of nothing, untested with the game: no flag is known to hide an entity, no shipped entity has a scale or a draw distance of nothing (none states one under 5 m).",
-        );
-        if button.clicked() {
-            self.change(picked, false, |edit, _| edit.deleted = !deleted);
-        }
-    }
-
-    /// Places to go to and the models of the region, with a filter.
-    fn find_panel(&mut self, ui: &mut egui::Ui) {
-        let mut go: Option<([f32; 3], f32)> = None;
-        let open = std::mem::take(&mut self.lists_open).then_some(true);
-        egui::CollapsingHeader::new("Places").id_salt("places").open(open).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Go to x, y[, z]");
-                let field = ui.add(egui::TextEdit::singleline(&mut self.goto).desired_width(160.0));
-                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (ui.button("Go").clicked() || entered)
-                    && let Some(at) = places::parse_place(&self.goto)
-                {
-                    go = Some((at, self.radius));
-                }
-                ui.separator();
-                ui.add(egui::TextEdit::singleline(&mut self.mark_name).hint_text("name").desired_width(140.0));
-                if ui.button("Bookmark here").clicked() {
-                    let at = self.view.camera().target;
-                    self.bookmarks.push(places::Bookmark {
-                        name: std::mem::take(&mut self.mark_name),
-                        at,
-                        radius: self.radius,
-                    });
-                    self.keep_bookmarks();
-                }
-            });
-            let mut gone = None;
-            for (n, mark) in self.bookmarks.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    if ui.small_button("Go").clicked() {
-                        go = Some((mark.at, mark.radius));
-                    }
-                    if ui.small_button("Forget").clicked() {
-                        gone = Some(n);
-                    }
-                    ui.label(format!("{} ({:.0}, {:.0}, {:.0}), radius {:.0}", mark.name, mark.at[0], mark.at[1], mark.at[2], mark.radius));
-                });
-            }
-            if let Some(n) = gone {
-                self.bookmarks.remove(n);
-                self.keep_bookmarks();
-            }
-        });
-        let fly = egui::CollapsingHeader::new("Models of the region")
-            .id_salt("models")
-            .open(open)
-            .show(ui, |ui| self.model_list(ui));
-        if let Some((at, radius)) = go {
-            self.go_to(ui.ctx(), at, radius);
-        } else if let Some(Some((at, placement))) = fly.body_returned {
-            self.view.look_at(at, 25.0);
-            if let Some(shown) = &mut self.shown {
-                shown.selected = shown.placements.iter().position(|&p| p == placement).into_iter().collect();
-            }
-        }
-    }
-
-    /// The models of the region as rows (name, placements here and in
-    /// the world); a click flies to the next of its placements here.
-    fn model_list(&mut self, ui: &mut egui::Ui) -> Option<([f32; 3], u32)> {
-        let (shown, data) = (self.shown.as_ref()?, self.data.as_ref()?);
-        ui.horizontal(|ui| {
-            ui.label("Filter");
-            ui.add(egui::TextEdit::singleline(&mut self.filter).desired_width(220.0));
-        });
-        let region = &shown.loading.region;
-        let mut here: HashMap<u64, Vec<usize>> = HashMap::new();
-        for (n, instance) in shown.instances.iter().enumerate() {
-            here.entry(instance.model).or_default().push(n);
-        }
-        let mut rows: Vec<(u64, &world::ModelEntry, Option<&String>)> = region
-            .models
-            .iter()
-            .map(|m| (key(m), m, self.names.get(&key(m))))
-            .filter(|(_, m, name)| places::matches(&self.filter, name.map(String::as_str), m.name))
-            .collect();
-        // Named ones first, by name.
-        rows.sort_by(|a, b| (a.2.is_none(), a.2).cmp(&(b.2.is_none(), b.2)).then(a.1.name.cmp(&b.1.name)));
-        let mut flown = None;
-        egui::ScrollArea::vertical().max_height(160.0).id_salt("model-rows").show_rows(ui, 18.0, rows.len(), |ui, range| {
-            for &(k, m, name) in &rows[range] {
-                let instances = here.get(&k).map_or(&[][..], Vec::as_slice);
-                let label = format!(
-                    "{}  {} here, {} in the world",
-                    name.map_or_else(|| format!("{:08x}", m.name), String::clone),
-                    instances.len(),
-                    data.counts.get(&m.name).copied().unwrap_or(0)
-                );
-                if ui.selectable_label(false, label).clicked() && !instances.is_empty() {
-                    let next = self.visited.get(&k).map_or(0, |v| (v + 1) % instances.len());
-                    self.visited.insert(k, next);
-                    let n = instances[next];
-                    let matrix = shown.instances[n].matrix;
-                    flown = Some(([matrix[0][3], matrix[1][3], matrix[2][3]], shown.placements[n]));
-                }
-            }
-        });
-        flown
-    }
-
     /// Looks at `at` (its height the ground's where it is not given) and
     /// loads the region about it.
     fn go_to(&mut self, ctx: &egui::Context, at: [f32; 3], radius: f32) {
@@ -795,45 +631,6 @@ impl WorldView {
         let kept = places::bookmarks_path().map(|p| places::save_bookmarks(&p, &self.bookmarks));
         if let Some(Err(e)) = kept {
             self.message = format!("bookmarks not kept: {e}");
-        }
-    }
-
-    /// The folder of the patches, and the list of edits with a way back
-    /// for each.
-    fn edits_panel(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label("Patches in");
-            ui.add(egui::TextEdit::singleline(&mut self.patch_dir).desired_width(260.0));
-            if ui.button("Save").clicked() {
-                self.save_patches();
-            }
-            if ui.button("Load").clicked() {
-                self.load_patches();
-            }
-        });
-        let Some(data) = self.data.clone() else {
-            return;
-        };
-        let mut revert = None;
-        egui::CollapsingHeader::new(format!("Edits ({})", self.edits.len()))
-            .id_salt("edits")
-            .show(ui, |ui| {
-                let mut edits: Vec<(&u32, &Edit)> = self.edits.iter().collect();
-                edits.sort_by_key(|e| *e.0);
-                egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
-                    for (&placement, edit) in edits {
-                        let p = &data.world.index.placements[placement as usize];
-                        ui.horizontal(|ui| {
-                            if ui.small_button("Revert").clicked() {
-                                revert = Some(placement);
-                            }
-                            ui.label(edit_line(&data, p, edit));
-                        });
-                    }
-                });
-            });
-        if let Some(placement) = revert {
-            self.change(&[placement], false, |edit, _| *edit = Edit::default());
         }
     }
 
@@ -991,7 +788,7 @@ impl WorldView {
                 let share = task.done.load(Ordering::Acquire) as f32 / 1000.0;
                 ui.horizontal(|ui| {
                     ui.add(egui::ProgressBar::new(share).show_percentage().desired_width(300.0));
-                    if ui.button("Stop").clicked() {
+                    if super::kit::button(ui, super::kit::glyph::STOP, "Stop", "Stop; what is done is kept").clicked() {
                         task.stop.store(true, Ordering::Release);
                     }
                     ui.weak("Joining placements to models; what is done is kept.");
@@ -999,7 +796,7 @@ impl WorldView {
             }
             None => {
                 ui.horizontal(|ui| {
-                    if ui.button("Build the world index").clicked() {
+                    if theme::primary(ui, "Build the world index").clicked() {
                         self.start(ui.ctx());
                     }
                     ui.weak(
@@ -1007,66 +804,6 @@ impl WorldView {
                     );
                 });
             }
-        }
-    }
-
-    fn controls(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if theme::segment(ui, self.tab == Tab::Map, "Map").clicked() {
-                self.tab = Tab::Map;
-            }
-            if theme::segment(ui, self.tab == Tab::Region, "Region").clicked() {
-                self.tab = Tab::Region;
-            }
-            ui.separator();
-            ui.label("Middle");
-            let typed = ui.add(egui::TextEdit::singleline(&mut self.centre_text).desired_width(120.0));
-            if typed.changed() {
-                let parts: Vec<f32> = self
-                    .centre_text
-                    .split(',')
-                    .filter_map(|p| p.trim().parse().ok())
-                    .collect();
-                if let [x, y] = parts[..] {
-                    self.centre = [x, y];
-                }
-            }
-            ui.label("Radius");
-            ui.add(egui::DragValue::new(&mut self.radius).range(10.0..=4000.0).speed(5.0));
-            ui.label("Budget");
-            ui.add(
-                egui::DragValue::new(&mut self.budget)
-                    .range(0.5..=24.0)
-                    .speed(0.1)
-                    .suffix(" M triangles"),
-            );
-            ui.checkbox(&mut self.by_distance, "Levels of detail by distance")
-                .on_hover_text("Far things from their coarse models, as the files' distances say, seen from the eye; the radius is then how far the eye sees at most, times four.");
-            ui.checkbox(&mut self.follow, "Follow the eye")
-                .on_hover_text("With levels of detail by distance: what is drawn is chosen again as the eye moves (a tenth of the radius), a placement drawn staying drawn a tenth past its range; models left behind are dropped, the farthest first, while the GPU holds more than half of what it may.");
-            if theme::primary(ui, "Load region").clicked() {
-                self.load_region(ui.ctx());
-            }
-            ui.separator();
-            if theme::primary(ui, "Fly the whole map")
-                .on_hover_text("From the middle picked on the map: flat colours by category, levels of detail by distance, regions streamed in and out about the eye.")
-                .clicked()
-            {
-                let centre = self.centre;
-                self.start_fly(ui.ctx(), centre, None);
-            }
-        });
-        if self.tab == Tab::Region {
-            ui.horizontal_wrapped(|ui| {
-                self.view.controls(ui);
-                ui.separator();
-                ui.checkbox(&mut self.minimap.shown, "Minimap").on_hover_text("The map about the eye, in the corner (M). A click goes there, the wheel zooms, the corner resizes.");
-                ui.add_enabled(self.minimap.shown, egui::Checkbox::new(&mut self.minimap.rotate, "Turn with the view"));
-                ui.checkbox(&mut self.compass, "Compass");
-            });
-        }
-        if !self.message.is_empty() {
-            ui.weak(&self.message);
         }
     }
 
@@ -1114,43 +851,31 @@ impl WorldView {
 
     fn region(&mut self, ui: &mut egui::Ui) {
         if self.shown.is_none() {
-            ui.weak("Pick a middle on the map and load the region.");
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.4);
+                ui.label(egui::RichText::new("Pick a middle on the map and load the region").color(theme::palette().dim).size(15.0));
+            });
             return;
         }
         if self.side_open {
             egui::Panel::right("categories")
-                .default_size(300.0)
-                .frame(theme::side_frame())
-                .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| self.category_panel(ui)));
+                .default_size(340.0)
+                .size_range(260.0..=520.0)
+                .frame(super::kit::panel_frame())
+                .show(ui, |ui| self.inspector(ui));
         } else {
             egui::Panel::right("categories-folded")
                 .exact_size(30.0)
                 .resizable(false)
                 .frame(theme::strip_frame())
                 .show(ui, |ui| {
-                    if theme::folded_strip(ui, "\u{2039}", "Fly and categories", "Show the side panel (Ctrl+Shift+B)") {
+                    if theme::folded_strip(ui, "\u{2039}", "Inspector", "Show the side panel (Ctrl+Shift+B)") {
                         self.side_open = true;
                     }
                 });
         }
-        let picked = self.picked().first().copied();
-        if let (Some(n), Some(data)) = (self.picked_point(), self.data.clone()) {
-            let p = data.world.index.points[n];
-            if self.point_details.as_ref().is_none_or(|d| d.0 != n) {
-                self.point_details = Some((n, named::details(&data, &p)));
-            }
-            let details = self.point_details.as_ref().and_then(|d| d.1.as_ref());
-            ui.label(named::point_text(&data, self.gathered.as_deref(), n, &p, details));
-        } else if let (Some(placement), Some(data)) = (picked, self.data.clone()) {
-            let now = self.effective(&data, placement);
-            let model = data.world.model(now.model).map(key);
-            let terrain = model.is_some_and(|k| self.terrain.contains(&k));
-            let name = model.and_then(|k| self.names.get(&k)).cloned().or_else(|| named::model_name(self.gathered.as_deref(), now.model));
-            ui.label(selection(&data, &now, terrain, name.as_ref(), self.gathered.as_deref()));
-            self.edit_panel(ui, placement);
-        }
-        self.edits_panel(ui);
-        self.find_panel(ui);
+        self.view_controls(ui);
+        ui.add_space(4.0);
         // The gizmo takes the pointer before the camera does.
         let gizmo = self.last_rect.and_then(|rect| self.gizmo(ui, rect));
         let Some(shown) = &mut self.shown else {
@@ -1232,7 +957,7 @@ impl WorldView {
         }
         self.tiles.begin(ui.ctx());
         self.controls(ui);
-        ui.separator();
+        ui.add_space(4.0);
         match self.tab {
             Tab::Map => self.map(ui),
             Tab::Region => self.region(ui),
@@ -1267,11 +992,11 @@ impl WorldView {
             "loaded"
         };
         format!(
-            "Region ({state}): {} of {} models ({} failed), {:.2} M triangles; on the GPU {} of meshes, {} of {} textures; last frame {} of {} placements in view, {:.2} M triangles. {world}",
+            "Region {state} \u{b7} {} of {} models \u{b7} {:.2} M triangles. {} failed; on the GPU {} of meshes, {} of {} textures; last frame {} of {} placements in view, {:.2} M triangles. {world}",
             shown.loaded,
             loading.region.models.len(),
-            shown.failed,
             loading.triangles.load(Ordering::Relaxed) as f64 / 1e6,
+            shown.failed,
             size_text(gpu.model_bytes as u64),
             size_text(gpu.texture_bytes as u64),
             gpu.textures(),

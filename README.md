@@ -65,7 +65,10 @@ The full list of commands, and the window's self-test (`gui … --smoke …
 **The cache folder.** Indexes of the archives and the dictionary of names
 are kept in `~/.cache/vicegripz` (`$XDG_CACHE_HOME/vicegripz`, or
 `--cache <dir>`), never in the repository. The first scan of a dump takes
-a while; later runs read the indexes. On the first run, if that folder is
+a while; later runs read the indexes. They are named by each archive's
+name and a fingerprint of the file (size, time, first bytes), not by its
+folder, so a dump folder that is renamed or moved is not scanned again;
+indexes kept under older names are taken over. On the first run, if that folder is
 empty and `~/.cache/victory-view` exists (the folder of the viewer
 ViceGripz was split from), its indexes and dictionaries are **copied**
 into it, not moved, so the dump is not scanned again. Only files in the
@@ -78,8 +81,9 @@ refused inside the repository.
 
 | Where | Input | Does |
 |---|---|---|
-| Anywhere | **Ctrl+B** | fold or unfold the dump's files at the left |
-| Anywhere | **Ctrl+Shift+B** | fold or unfold the side panel of the view shown |
+| Anywhere | **Ctrl+B** | fold or unfold the dump's files at the left (folded while a file is open, until you choose; remembered) |
+| Anywhere | **Ctrl+Shift+B** | fold or unfold the inspector of the view shown |
+| App bar | the segmented views, theme, **Settings**, **?** | switch view; the look; the export folder and shading; the keys |
 | Map | wheel, pinch | zoom about the pointer |
 | Map | drag | move |
 | Map | double-click | zoom in about the click |
@@ -96,8 +100,10 @@ refused inside the repository.
 | Minimap | wheel, **+**, **−** | zoom (60 m to 30 km across) |
 | Minimap | click | go there (a flight teleports, an orbit turns about it) |
 | Minimap | drag the top-left grip | resize |
-| Side panel | **Teleport to** `x, y[, z]` | move the eye |
-| Side panel | **next** beside a category | fly to the nearest one and pick it |
+| Inspector | **Teleport to** `x, y[, z]` and the arrow (or Enter) | move the eye |
+| Inspector | the arrow at the end of a category's row | fly to the nearest one and pick it |
+| Inspector | the eye at the start of a category's row | show or hide it |
+| Assembled, characters | **Relaxed** / **Bind pose**, **Hide skin under clothes** | the stance; body sections cut to fit the garments |
 
 Edits can be taken back and done again, are listed with a Revert each, and
 are saved as patch files in the folder named in **Patches in**.

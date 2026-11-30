@@ -17,15 +17,16 @@ use vg_content::assembly::{self, Armoury, Entry, Fitting, Garage, Matrix, Ped, P
 use vg_content::catalogue::{Category, Facts};
 use vg_content::look::{Family, tint};
 use vg_content::model::Root;
+use vg_content::pose::Stance;
 
 use super::super::gpu::Shading;
+use super::super::kit;
+use super::super::theme;
 use super::super::state::State;
 use super::super::view3d::{Instance, View3d};
 use super::super::world::Data;
 use build::Kind;
 
-/// Backgrounds to choose from (as the pane's).
-const BACKGROUNDS: [(&str, [u8; 3]); 4] = [("sky", [150, 185, 225]), ("grey", [64, 64, 68]), ("black", [0, 0, 0]), ("white", [235, 235, 235])];
 /// Colours of the materials in the flat mode.
 const PALETTE: [[f32; 4]; 8] = [
     [0.85, 0.45, 0.35, 1.0],
@@ -63,7 +64,7 @@ impl Catalog {
         let models = &data.world.index.models;
         let entry = |n: usize| -> Option<Entry<'_>> {
             let f = facts.get(n)?.as_ref()?;
-            Some(Entry { model: n as u32, name: f.name.as_deref()?, bones: f.bones, fragment: models[n].root == Root::Fragment })
+            Some(Entry { model: n as u32, name: f.name.as_deref()?, bones: f.bones, fragment: models[n].root == Root::Fragment, bytes: f.bytes })
         };
         let all: Vec<Entry> = (0..models.len()).filter_map(entry).collect();
         let people: Vec<Entry> = all
@@ -131,6 +132,11 @@ pub struct Assembled {
     pub wchoice: WeaponChoice,
     pub ped: Option<usize>,
     pub pchoice: PedChoice,
+    /// Body sections are cut to fit what is worn over them
+    /// (`vg_content::dress`).
+    pub dress: bool,
+    /// How a character stands (`vg_content::pose`).
+    pub stance: Stance,
     found: Found,
     pub low: bool,
     pub view: View3d,
@@ -145,7 +151,6 @@ pub struct Assembled {
     cache: Arc<Mutex<build::TextureCache>>,
     pub bones: bool,
     pub turntable: bool,
-    pub background: usize,
     started: std::time::Instant,
     exporting: Option<Receiver<String>>,
     message: String,
@@ -196,6 +201,8 @@ impl Assembled {
             wchoice: WeaponChoice { high: true, ..WeaponChoice::default() },
             ped: None,
             pchoice: Vec::new(),
+            dress: true,
+            stance: Stance::Relaxed,
             found: Found::default(),
             low: false,
             view: View3d { palette: PALETTE.to_vec(), ..View3d::new() },
@@ -209,7 +216,6 @@ impl Assembled {
             cache: Arc::new(Mutex::new(build::TextureCache::new())),
             bones: false,
             turntable: false,
-            background: 1,
             started: std::time::Instant::now(),
             exporting: None,
             message: String::new(),
@@ -439,9 +445,11 @@ impl Assembled {
                 let Some(p) = self.ped else {
                     return;
                 };
-                let choice = self.pchoice.clone();
+                let chosen = self.pchoice.clone();
+                let dress = self.dress;
                 Box::new(move |_: &Data| {
                     let ped = &catalog.peds[p];
+                    let choice = if dress { vg_content::dress::covered(ped, &chosen) } else { chosen };
                     let placed = assembly::plan_ped(ped, &choice);
                     // Each piece's cloth takes its slot's tint.
                     let tints = ped
@@ -456,6 +464,7 @@ impl Assembled {
                 })
             }
         };
+        let stance = self.stance;
         let on_gpu = self.on_gpu.clone();
         let textures_on_gpu: HashSet<u64> = self.view.gpu.lock().map(|g| g.texture_ids().collect()).unwrap_or_default();
         let data = Arc::clone(cx.data);
@@ -464,7 +473,7 @@ impl Assembled {
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
             let (placed, slot_tints, skeleton, found) = plan(&data);
-            let request = build::Request { kind, placed, low, slot_tints, skeleton, on_gpu, textures_on_gpu };
+            let request = build::Request { kind, placed, low, slot_tints, skeleton, stance, on_gpu, textures_on_gpu };
             let built = build::read(&data, &cache, &request);
             let _ = send.send((built, found));
             ctx2.request_repaint();
@@ -544,49 +553,53 @@ impl Assembled {
         if let Ok(mut gpu) = self.view.gpu.lock() {
             gpu.shading = self.shading.clone();
         }
-        self.top_row(ui, cx, state);
-        egui::Panel::left("assembled-side").resizable(true).default_size(420.0).show(ui, |ui| {
+        egui::Panel::left("assembled-side").resizable(true).default_size(400.0).size_range(300.0..=640.0).frame(kit::panel_frame()).show(ui, |ui| {
             self.list(ui);
-            ui.separator();
-            egui::ScrollArea::vertical().id_salt("assembled-controls").show(ui, |ui| {
+            ui.add_space(kit::GAP);
+            egui::ScrollArea::vertical().id_salt("assembled-controls").auto_shrink([false, false]).show(ui, |ui| {
                 match self.kind {
                     Kind::Vehicle => self.vehicle_controls(ui),
                     Kind::Weapon => self.weapon_controls(ui),
                     Kind::Ped | Kind::Animal => self.ped_controls(ui),
                 }
-                ui.separator();
                 self.pieces_list(ui, cx.shaders);
             });
         });
-        egui::CentralPanel::default().show(ui, |ui| self.view_pane(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 0, top: 0, bottom: 0 })).show(ui, |ui| self.view_pane(ui));
         Some(self.status())
     }
 
-    fn top_row(&mut self, ui: &mut egui::Ui, cx: &Context, state: &mut State) {
-        ui.horizontal_wrapped(|ui| {
-            for (kind, label) in [(Kind::Vehicle, "Vehicles"), (Kind::Weapon, "Weapons"), (Kind::Ped, "Characters and animals")] {
-                if ui.selectable_label(self.kind == kind, label).clicked() && self.kind != kind {
-                    self.kind = kind;
-                    self.pieces.clear();
-                    self.stale = true;
-                }
-            }
-            ui.separator();
-            if ui.button("Random").on_hover_text("A vehicle, weapon or character at random, with random parts and colours").clicked() {
-                self.random(None);
-            }
-            let before = self.low;
-            egui::ComboBox::from_id_salt("assembled-lod").selected_text(if self.low { "LOD: low" } else { "LOD: high" }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.low, false, "high");
-                ui.selectable_value(&mut self.low, true, "low");
-            });
-            if before != self.low {
+    /// The mode's controls in the Models view's toolbar: the kind,
+    /// Random, the level of detail, export.
+    pub fn top_row(&mut self, ui: &mut egui::Ui, cx: &Context, state: &mut State) {
+        {
+            let mut kind = if self.kind == Kind::Animal { Kind::Ped } else { self.kind };
+            let changed = kit::segmented(
+                ui,
+                &mut kind,
+                &[
+                    (Kind::Vehicle, "Vehicles", "A vehicle with its wheels and parts"),
+                    (Kind::Weapon, "Weapons", "A weapon with its attachments"),
+                    (Kind::Ped, "Characters", "A character or an animal from its parts"),
+                ],
+            );
+            if changed {
+                self.kind = kind;
+                self.pieces.clear();
                 self.stale = true;
             }
-            ui.separator();
-            let glb = ui.button("Export .glb").on_hover_text("The assembly as one model, into the folder named").clicked();
-            ui.add(egui::TextEdit::singleline(&mut state.export).desired_width(200.0));
-            if glb {
+            if kit::button(ui, kit::glyph::RANDOM, "Random", "A vehicle, weapon or character at random, with random parts and colours").clicked() {
+                self.random(None);
+            }
+            kit::divider(ui);
+            let mut low = self.low;
+            if kit::segmented(ui, &mut low, &[(false, "High", "The finest level of detail"), (true, "Low", "A coarse level of detail")]) {
+                self.low = low;
+                self.stale = true;
+            }
+            kit::divider(ui);
+            kit::field(ui, &mut state.export, "export folder", 200.0);
+            if kit::button(ui, kit::glyph::EXPORT, "Export .glb", "The assembly as one model, into the folder named").clicked() {
                 let name = format!("{}.glb", self.current_name().unwrap_or_else(|| "assembly".into()).replace([' ', '(', ')'], ""));
                 match state.target(&name) {
                     Ok(out) => self.export_to(cx, out, ui.ctx()),
@@ -596,8 +609,10 @@ impl Assembled {
             if self.reading.is_some() || self.exporting.is_some() {
                 ui.spinner();
             }
-            ui.label(&self.message);
-        });
+            if !self.message.is_empty() {
+                kit::message(ui, &self.message);
+            }
+        }
     }
 
     fn current_name(&self) -> Option<String> {
@@ -644,10 +659,10 @@ impl Assembled {
         };
         let names = catalog.names(self.kind);
         ui.horizontal(|ui| {
-            ui.label("Filter");
-            ui.add(egui::TextEdit::singleline(&mut self.filter).desired_width(180.0));
-            ui.weak(format!("{} in all", names.len()));
+            kit::search(ui, &mut self.filter, "Filter by name", (ui.available_width() - 80.0).max(120.0));
+            ui.label(egui::RichText::new(format!("{} in all", names.len())).color(theme::palette().dim));
         });
+        ui.add_space(4.0);
         let needle = self.filter.to_ascii_lowercase();
         let rows: Vec<usize> = (0..names.len()).filter(|&i| needle.is_empty() || names[i].to_ascii_lowercase().contains(&needle)).collect();
         let current = match self.kind {
@@ -655,14 +670,17 @@ impl Assembled {
             Kind::Weapon => self.weapon,
             Kind::Ped | Kind::Animal => self.ped,
         };
-        let height = ui.text_style_height(&egui::TextStyle::Body);
         let mut picked = None;
-        egui::ScrollArea::vertical().id_salt("assembled-list").max_height(220.0).auto_shrink([false, true]).show_rows(ui, height, rows.len(), |ui, range| {
-            for &i in &rows[range] {
-                if ui.selectable_label(current == Some(i), &names[i]).clicked() {
-                    picked = Some(i);
+        egui::Frame::new().fill(theme::mix(theme::palette().bg, egui::Color32::BLACK, 0.15)).corner_radius(8).inner_margin(4).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical().id_salt("assembled-list").max_height(220.0).auto_shrink([false, true]).show_rows(ui, kit::LIST_ROW, rows.len(), |ui, range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (k, &i) in rows[range.clone()].iter().enumerate() {
+                    if kit::text_row(ui, range.start + k, current == Some(i), &names[i]).clicked() {
+                        picked = Some(i);
+                    }
                 }
-            }
+            });
         });
         if let Some(i) = picked {
             self.pick(i);
@@ -686,14 +704,12 @@ impl Assembled {
                 let next = if forward { (at + 1) % total } else { (at + total - 1) % total };
                 if none { next.checked_sub(1) } else { Some(next) }
             };
-            if ui.small_button("<").clicked() {
+            if kit::icon(ui, kit::glyph::PREV, "Previous").clicked() {
                 *value = step(*value, false);
             }
-            if ui.small_button(">").clicked() {
-                *value = step(*value, true);
-            }
             let text = value.map_or_else(|| "none".to_owned(), &label);
-            egui::ComboBox::from_id_salt(id).selected_text(text).width(220.0).height(400.0).show_ui(ui, |ui| {
+            let width = (ui.available_width() - kit::ROW - 16.0).clamp(120.0, 260.0);
+            egui::ComboBox::from_id_salt(id).selected_text(text).width(width).height(400.0).show_ui(ui, |ui| {
                 if none {
                     ui.selectable_value(value, None, "none");
                 }
@@ -701,99 +717,130 @@ impl Assembled {
                     ui.selectable_value(value, Some(k), label(k));
                 }
             });
+            if kit::icon(ui, kit::glyph::NEXT, "Next").clicked() {
+                *value = step(*value, true);
+            }
         });
         before != *value
     }
 
+    /// The name of what is assembled, as a title, and a note on it.
+    fn title(ui: &mut egui::Ui, name: &str, note: &str) {
+        ui.add(egui::Label::new(egui::RichText::new(name).size(15.0).strong().color(theme::palette().text)).wrap());
+        kit::note(ui, note);
+        ui.add_space(4.0);
+    }
+
     fn vehicle_controls(&mut self, ui: &mut egui::Ui) {
         let (Some(catalog), Some(v)) = (self.catalog.clone(), self.vehicle) else {
-            ui.weak("Pick a vehicle.");
+            kit::note(ui, "Pick a vehicle from the list.");
             return;
         };
         let garage = &catalog.garage;
         let vehicle = &garage.vehicles[v];
-        ui.strong(&vehicle.name);
-        ui.weak(format!("A body of {} bones; {} parts by name.", vehicle.bones, vehicle.parts.len()));
-        ui.horizontal(|ui| {
-            ui.label("Paint");
-            ui.color_edit_button_rgb(&mut self.shading.tints[usize::from(tint::PRIMARY)]);
-            ui.label("second");
-            ui.color_edit_button_rgb(&mut self.shading.tints[usize::from(tint::SECONDARY)]);
-        })
-        .response
-        .on_hover_text("The paint is in no texture database: its materials name a colour texture none holds (the most named one primary, the rest secondary).");
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.shading.lights, "Lights on");
-            ui.add(egui::Slider::new(&mut self.shading.dirt, 0.0..=1.0).text("dirt"));
-        });
+        Self::title(ui, &vehicle.name, &format!("A body of {} bones; {} parts by name.", vehicle.bones, vehicle.parts.len()));
         let mut changed = false;
-        ui.label("Rim");
-        changed |= Self::stepper(ui, "assembled-rim", &mut self.vchoice.rim, garage.rims.len(), true, |k| garage.rims[k].name.clone());
-        ui.label("Tyre");
-        changed |= Self::stepper(ui, "assembled-tyre", &mut self.vchoice.tyre, garage.tyres.len(), true, |k| garage.tyres[k].name.clone());
-        let mut radius = self.vchoice.radius.unwrap_or(self.found.radius);
-        if ui
-            .add(egui::Slider::new(&mut radius, 0.2..=0.8).text("wheel radius (m)"))
-            .on_hover_text("Guessed from the distance between the axles; the tyre's size is in data not read.")
-            .changed()
-        {
-            self.vchoice.radius = Some(radius);
-            changed = true;
-        }
-        ui.separator();
-        ui.label("Parts (placed at their slot's bone where one is known by name, else in the body's space: a guess)");
-        let mut by_slot: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-        for (k, p) in vehicle.parts.iter().enumerate() {
-            by_slot.entry(p.slot.as_str()).or_default().push(k);
-        }
-        for (slot, parts) in by_slot {
-            egui::CollapsingHeader::new(format!("{slot} ({})", parts.len())).id_salt(("assembled-slot", slot)).show(ui, |ui| {
-                for k in parts {
-                    let mut on = self.vchoice.parts.contains(&k);
-                    if ui.checkbox(&mut on, &vehicle.parts[k].name).changed() {
-                        if on {
-                            self.vchoice.parts.push(k);
-                        } else {
-                            self.vchoice.parts.retain(|&p| p != k);
-                        }
-                        changed = true;
-                    }
+        kit::section(ui, "asm-paint", "Paint and lights", "", true, |ui| {
+            ui.horizontal(|ui| {
+                let tip = "The paint is in no texture database: its materials name a colour texture none holds (the most named one primary, the rest secondary)";
+                kit::colour(ui, &mut self.shading.tints[usize::from(tint::PRIMARY)], "Primary", tip);
+                ui.add_space(kit::GAP);
+                kit::colour(ui, &mut self.shading.tints[usize::from(tint::SECONDARY)], "Secondary", tip);
+            });
+            ui.horizontal(|ui| {
+                kit::toggle(ui, &mut self.shading.lights, kit::glyph::LIGHT, "Lights on", "The lamps lit (their emissive maps)");
+                kit::label(ui, "Dirt");
+                ui.add(egui::Slider::new(&mut self.shading.dirt, 0.0..=1.0).fixed_decimals(2)).on_hover_text("How much of the grime map shows");
+            });
+        });
+        kit::section(ui, "asm-wheels", "Wheels", "", true, |ui| {
+            kit::label(ui, "Rim");
+            changed |= Self::stepper(ui, "assembled-rim", &mut self.vchoice.rim, garage.rims.len(), true, |k| garage.rims[k].name.clone());
+            kit::label(ui, "Tyre");
+            changed |= Self::stepper(ui, "assembled-tyre", &mut self.vchoice.tyre, garage.tyres.len(), true, |k| garage.tyres[k].name.clone());
+            let mut radius = self.vchoice.radius.unwrap_or(self.found.radius);
+            ui.horizontal(|ui| {
+                kit::label(ui, "Radius");
+                if ui
+                    .add(egui::Slider::new(&mut radius, 0.2..=0.8).suffix(" m").fixed_decimals(2))
+                    .on_hover_text("Guessed from the distance between the axles; the tyre's size is in data not read")
+                    .changed()
+                {
+                    self.vchoice.radius = Some(radius);
+                    changed = true;
                 }
             });
-        }
+        });
+        changed |= self.vehicle_parts(ui, vehicle);
         if changed {
             self.stale = true;
         }
     }
 
+    /// A vehicle's parts by slot, each with an eye; whether one changed.
+    fn vehicle_parts(&mut self, ui: &mut egui::Ui, vehicle: &assembly::Vehicle) -> bool {
+        let mut changed = false;
+        let mut by_slot: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (k, p) in vehicle.parts.iter().enumerate() {
+            by_slot.entry(p.slot.as_str()).or_default().push(k);
+        }
+        kit::section(ui, "asm-parts", "Parts", &vehicle.parts.len().to_string(), true, |ui| {
+            kit::note(ui, "Placed at their slot's bone where one is known by name, else in the body's space: a guess.");
+            for (slot, parts) in by_slot {
+                let on_count = parts.iter().filter(|k| self.vchoice.parts.contains(k)).count();
+                kit::section(ui, &format!("asm-slot-{slot}"), slot, &format!("{on_count} / {}", parts.len()), false, |ui| {
+                    for k in parts {
+                        let mut on = self.vchoice.parts.contains(&k);
+                        ui.horizontal(|ui| {
+                            if kit::eye(ui, &mut on, "Show or hide this part") {
+                                if on {
+                                    self.vchoice.parts.push(k);
+                                } else {
+                                    self.vchoice.parts.retain(|&p| p != k);
+                                }
+                                changed = true;
+                            }
+                            ui.label(&vehicle.parts[k].name);
+                        });
+                    }
+                });
+            }
+        });
+        changed
+    }
+
     fn weapon_controls(&mut self, ui: &mut egui::Ui) {
         let (Some(catalog), Some(w)) = (self.catalog.clone(), self.weapon) else {
-            ui.weak("Pick a weapon.");
+            kit::note(ui, "Pick a weapon from the list.");
             return;
         };
         let armoury = &catalog.armoury;
         let weapon = &armoury.weapons[w];
-        ui.strong(&weapon.name);
-        ui.weak(format!("{} attachments of its own, {} shared; each joins where its AAP bone meets a WAP bone of the same slot.", weapon.parts.len(), armoury.shared.len()));
-        ui.horizontal(|ui| {
-            ui.label("Finish");
-            ui.color_edit_button_rgb(&mut self.shading.tints[usize::from(tint::FINISH)]);
-            ui.checkbox(&mut self.shading.lights, "Sights lit");
+        Self::title(ui, &weapon.name, &format!("{} attachments of its own, {} shared; each joins where its AAP bone meets a WAP bone of the same slot.", weapon.parts.len(), armoury.shared.len()));
+        kit::section(ui, "asm-finish", "Finish", "", true, |ui| {
+            ui.horizontal(|ui| {
+                kit::colour(ui, &mut self.shading.tints[usize::from(tint::FINISH)], "Finish", "The finish's colour (a material's value, not read)");
+                ui.add_space(kit::GAP);
+                kit::toggle(ui, &mut self.shading.lights, kit::glyph::LIGHT, "Sights lit", "The sights' emissive maps lit");
+            });
         });
         let mut changed = false;
-        for slot in self.found.slots.clone() {
-            let options = assembly::candidates(&self.found.fittings, &slot);
-            let current = match self.wchoice.picks.get(&slot) {
-                Some(p) => *p,
-                None => options.iter().copied().find(|f| matches!(f, Fitting::Own(_))),
-            };
-            let mut at = current.and_then(|c| options.iter().position(|&o| o == c));
-            ui.label(&slot);
-            if Self::stepper(ui, &format!("assembled-fit-{slot}"), &mut at, options.len(), true, |k| armoury.fitting(weapon, options[k]).name.clone()) {
-                self.wchoice.picks.insert(slot.clone(), at.map(|k| options[k]));
-                changed = true;
+        let slots = self.found.slots.clone();
+        kit::section(ui, "asm-fittings", "Attachments", &slots.len().to_string(), true, |ui| {
+            for slot in slots {
+                let options = assembly::candidates(&self.found.fittings, &slot);
+                let current = match self.wchoice.picks.get(&slot) {
+                    Some(p) => *p,
+                    None => options.iter().copied().find(|f| matches!(f, Fitting::Own(_))),
+                };
+                let mut at = current.and_then(|c| options.iter().position(|&o| o == c));
+                kit::label(ui, &slot);
+                if Self::stepper(ui, &format!("assembled-fit-{slot}"), &mut at, options.len(), true, |k| armoury.fitting(weapon, options[k]).name.clone()) {
+                    self.wchoice.picks.insert(slot.clone(), at.map(|k| options[k]));
+                    changed = true;
+                }
             }
-        }
+        });
         if changed {
             self.stale = true;
         }
@@ -801,64 +848,98 @@ impl Assembled {
 
     fn ped_controls(&mut self, ui: &mut egui::Ui) {
         let (Some(catalog), Some(p)) = (self.catalog.clone(), self.ped) else {
-            ui.weak("Pick a character or an animal.");
+            kit::note(ui, "Pick a character or an animal from the list.");
             return;
         };
         let ped = &catalog.peds[p];
-        ui.strong(&ped.name);
-        ui.weak(if ped.animal {
-            "An animal: its parts by name (body, head, eyes, fur, ...), all on its base's skeleton."
-        } else {
-            "A body type's parts (or a named character's, with the body type's for the rest), skinned to one skeleton and drawn in its bind pose. Slots by the garment word of the names: a guess."
-        });
-        ui.horizontal(|ui| {
+        Self::title(
+            ui,
+            &ped.name,
             if ped.animal {
-                ui.label("Fur");
+                "An animal: its parts by name (body, head, eyes, fur, ...), all on its base's skeleton."
             } else {
-                ui.label("Skin");
-                ui.color_edit_button_rgb(&mut self.shading.tints[usize::from(tint::SKIN)]);
-                ui.label("hair");
-            }
-            ui.color_edit_button_rgb(&mut self.shading.tints[usize::from(tint::HAIR)]);
-        })
-        .response
-        .on_hover_text("The skin tone where a skin has no colour texture; the hair's tint (the hair drawables are stand-ins of a few triangles: the title draws hair from another resource).");
-        let mut changed = false;
-        for (k, slot) in ped.slots.iter().enumerate() {
-            let tint_at = usize::from(tint::SLOTS) + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS));
+                "A body type's parts (or a named character's, with the body type's for the rest), skinned to one skeleton. Slots by the garment word of the names: a guess."
+            },
+        );
+        kit::section(ui, "asm-tints", if ped.animal { "Fur" } else { "Skin and hair" }, "", true, |ui| {
             ui.horizontal(|ui| {
-                ui.label(format!("{} ({})", slot.label, slot.drawables.len()));
                 if !ped.animal {
-                    ui.color_edit_button_rgb(&mut self.shading.tints[tint_at]).on_hover_text("The colour of this slot's cloth (its colours are a material's values, not read)");
+                    kit::colour(ui, &mut self.shading.tints[usize::from(tint::SKIN)], "Skin", "The skin tone, a tint only where a skin has no colour texture");
+                    ui.add_space(kit::GAP);
                 }
+                kit::colour(ui, &mut self.shading.tints[usize::from(tint::HAIR)], if ped.animal { "Fur" } else { "Hair" }, "The hair's (or fur's) tint");
             });
-            let mut drawable = self.pchoice[k].map(|(d, _)| d);
-            if Self::stepper(ui, &format!("assembled-slot-{k}"), &mut drawable, slot.drawables.len(), true, |d| slot.drawables[d].label.clone()) {
-                self.pchoice[k] = drawable.map(|d| (d, 0));
-                changed = true;
-            }
-            if let Some((d, v)) = self.pchoice[k]
-                && slot.drawables[d].variants.len() > 1
-            {
-                let variants = &slot.drawables[d].variants;
-                let mut variant = Some(v);
-                ui.indent(("assembled-variant", k), |ui| {
-                    if Self::stepper(ui, &format!("assembled-variant-{k}"), &mut variant, variants.len(), false, |i| variants[i].0.clone()) {
-                        self.pchoice[k] = Some((d, variant.unwrap_or(0)));
-                        changed = true;
+            if !ped.animal {
+                ui.horizontal(|ui| {
+                    kit::label(ui, "Stance");
+                    let options = [
+                        (Stance::Relaxed, "Relaxed", "Standing at ease: arms down at the sides, elbows and knees a little bent (the parts skinned to the posed skeleton)"),
+                        (Stance::Bind, "Bind pose", "As the parts are stored: the skeleton's bind pose, arms out"),
+                    ];
+                    if kit::segmented(ui, &mut self.stance, &options) {
+                        self.stale = true;
                     }
                 });
             }
-        }
+            if !ped.animal && kit::toggle(ui, &mut self.dress, "", "Hide skin under clothes", "The upper and lower body take the cut named for the garment over them (a t-shirt's, trousers'), so skin a garment hides is not drawn; long trousers over shoes hide the legs whole") {
+                self.stale = true;
+            }
+        });
+        let mut changed = false;
+        kit::section(ui, "asm-slots", "Parts by slot", &ped.slots.len().to_string(), true, |ui| {
+            for (k, slot) in ped.slots.iter().enumerate() {
+                changed |= self.slot_row(ui, k, slot, ped.animal);
+            }
+        });
         if changed {
             self.stale = true;
         }
     }
 
+    /// A character's slot: its name and colour, the drawable and its
+    /// variant. Whether the choice changed.
+    fn slot_row(&mut self, ui: &mut egui::Ui, k: usize, slot: &assembly::PedSlot, animal: bool) -> bool {
+        let tint_at = usize::from(tint::SLOTS) + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS));
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(&slot.label).strong());
+            ui.label(egui::RichText::new(slot.drawables.len().to_string()).color(theme::palette().dim).size(11.5));
+            if !animal {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.color_edit_button_rgb(&mut self.shading.tints[tint_at]).on_hover_text("The colour of this slot's cloth (its colours are a material's values, not read)");
+                });
+            }
+        });
+        let mut drawable = self.pchoice[k].map(|(d, _)| d);
+        if Self::stepper(ui, &format!("assembled-slot-{k}"), &mut drawable, slot.drawables.len(), true, |d| slot.drawables[d].label.clone()) {
+            self.pchoice[k] = drawable.map(|d| (d, 0));
+            changed = true;
+        }
+        if let Some((d, v)) = self.pchoice[k]
+            && slot.drawables[d].variants.len() > 1
+        {
+            let variants = &slot.drawables[d].variants;
+            let mut variant = Some(v);
+            ui.horizontal(|ui| {
+                ui.add_space(16.0);
+                kit::label(ui, "variant");
+            });
+            ui.indent(("assembled-variant", k), |ui| {
+                if Self::stepper(ui, &format!("assembled-variant-{k}"), &mut variant, variants.len(), false, |i| variants[i].0.clone()) {
+                    self.pchoice[k] = Some((d, variant.unwrap_or(0)));
+                    changed = true;
+                }
+            });
+        }
+        ui.add_space(4.0);
+        changed
+    }
+
     /// The pieces shown: each one's name, what it is, its meshes'
     /// shaders and the family each is shaded as.
     fn pieces_list(&self, ui: &mut egui::Ui, shaders: &HashMap<u32, String>) {
-        egui::CollapsingHeader::new(format!("Pieces ({})", self.pieces.len())).id_salt("assembled-pieces").show(ui, |ui| {
+        let p = theme::palette();
+        kit::section(ui, "asm-pieces", "Pieces", &self.pieces.len().to_string(), false, |ui| {
             for piece in &self.pieces {
                 let role = match &piece.placed.role {
                     assembly::Role::Body => "body".to_owned(),
@@ -867,37 +948,39 @@ impl Assembled {
                     assembly::Role::Part(p) => p.clone(),
                 };
                 let name = piece.name.clone().unwrap_or_else(|| format!("model {}", piece.placed.model));
-                let unread = if piece.unread > 0 { format!(", {} unread", piece.unread) } else { String::new() };
-                ui.label(format!("{role}: {name}{unread}"));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(role).color(p.accent_2).size(12.0));
+                    ui.label(name);
+                    if piece.unread > 0 {
+                        ui.label(egui::RichText::new(format!("{} unread", piece.unread)).color(p.dim).size(11.5));
+                    }
+                });
                 let mut seen: Vec<(u32, Family)> = piece.subs.iter().map(|s| (s.shader, s.family)).collect();
                 seen.sort_by_key(|&(h, f)| (f, h));
                 seen.dedup();
                 for (shader, family) in seen {
                     let name = shaders.get(&shader).cloned().unwrap_or_else(|| format!("{shader:08x}"));
-                    ui.weak(format!("    {name} → {}", family.name()));
+                    ui.horizontal(|ui| {
+                        ui.add_space(18.0);
+                        ui.label(egui::RichText::new(name).monospace().size(11.5).color(p.muted));
+                        ui.label(egui::RichText::new(format!("\u{2192} {}", family.name())).size(11.5).color(p.dim));
+                    });
                 }
             }
         });
     }
 
     fn view_pane(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
+        kit::toolbar(ui, |ui| {
             self.view.controls(ui);
-            ui.checkbox(&mut self.view.flat, "Flat colours");
-            ui.separator();
-            ui.checkbox(&mut self.bones, "Bones").on_hover_text("The skeleton: a vehicle's body, a weapon's pieces, a character's whole skeleton");
-            ui.checkbox(&mut self.turntable, "Turntable");
-            egui::ComboBox::from_id_salt("assembled-bg").selected_text(BACKGROUNDS[self.background].0).show_ui(ui, |ui| {
-                for (n, (name, _)) in BACKGROUNDS.iter().enumerate() {
-                    ui.selectable_value(&mut self.background, n, *name);
-                }
-            });
-            if ui.button("Frame").clicked() {
+            kit::divider(ui);
+            kit::toggle(ui, &mut self.bones, kit::glyph::BONES, "Bones", "The skeleton: a vehicle's body, a weapon's pieces, a character's whole skeleton");
+            kit::toggle(ui, &mut self.turntable, kit::glyph::TURN, "Turntable", "Turn the assembly slowly about its middle");
+            if kit::icon(ui, kit::glyph::FRAME, "Frame the assembly: look at it whole").clicked() {
                 self.frame();
             }
         });
-        let [r, g, b] = BACKGROUNDS[self.background].1;
-        self.view.background = Some(egui::Color32::from_rgb(r, g, b));
+        ui.add_space(4.0);
         let instances = self.instances();
         let response = self.view.show(ui, &instances);
         if self.bones {

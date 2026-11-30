@@ -5,7 +5,9 @@
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
-use vg_content::raster::{Camera, SKY};
+use vg_content::raster::Camera;
+
+use super::theme::Backdrop;
 
 use super::gpu::{Frame, Gpu, INSTANCE};
 
@@ -83,11 +85,18 @@ pub struct View3d {
     pub seen_by: Vec<usize>,
     /// Metres a second a flight moves; 0 follows the orbit's distance.
     pub speed: f32,
-    /// What is behind the models; the sky's colour if none.
-    pub background: Option<egui::Color32>,
-    /// The sky as the theme's dusk (a gradient to the horizon) rather
-    /// than one colour.
-    pub dusk: bool,
+    /// What is painted behind the models.
+    pub backdrop: Backdrop,
+}
+
+/// How the models are drawn: textured, in their materials' plain
+/// colours, one flat colour per category or material, or as lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    Textured,
+    Plain,
+    Flat,
+    Wire,
 }
 
 /// A part of the gizmo the pointer can take.
@@ -349,8 +358,7 @@ impl View3d {
             hour: None,
             seen_by: Vec::new(),
             speed: 0.0,
-            background: None,
-            dusk: true,
+            backdrop: Backdrop::Dusk,
         }
     }
 
@@ -563,18 +571,10 @@ impl View3d {
             Mode::Orbit => self.orbit(ui, &response),
             Mode::Fly => self.fly(ui, &response),
         }
-        match self.background {
-            None if self.dusk => {
-                let camera = self.camera();
-                let [_, _, forward] = camera.axes();
-                let tilt = (-forward[2]).clamp(-1.0, 1.0).asin();
-                super::theme::sky(&ui.painter().with_clip_rect(rect), rect, tilt, camera.angle.max(0.1) * 0.5);
-            }
-            background => {
-                let sky = background.unwrap_or(egui::Color32::from_rgb(SKY[0], SKY[1], SKY[2]));
-                ui.painter().rect_filled(rect, 0.0, sky);
-            }
-        }
+        let camera = self.camera();
+        let [_, _, forward] = camera.axes();
+        let tilt = (-forward[2]).clamp(-1.0, 1.0).asin();
+        super::theme::backdrop(&ui.painter().with_clip_rect(rect), rect, self.backdrop, tilt, camera.angle.max(0.1) * 0.5);
         let frame = self.frame(instances, rect.width() / rect.height().max(1.0));
         let gpu = Arc::clone(&self.gpu);
         let callback = eframe::egui_glow::CallbackFn::new(move |_info, painter| {
@@ -589,26 +589,73 @@ impl View3d {
         response
     }
 
-    /// The row of switches above a view.
-    pub fn controls(&mut self, ui: &mut egui::Ui) {
-        super::gpu::shading_switch(ui);
+    /// How the models are drawn now.
+    pub fn look(&self) -> Look {
+        match (self.wire, self.flat, self.textured) {
+            (true, _, _) => Look::Wire,
+            (_, true, _) => Look::Flat,
+            (_, _, false) => Look::Plain,
+            _ => Look::Textured,
+        }
+    }
+
+    /// Draws the models as `look` says.
+    pub fn set_look(&mut self, look: Look) {
+        self.wire = look == Look::Wire;
+        self.flat = look == Look::Flat;
+        self.textured = look != Look::Plain;
+    }
+
+    /// The view's controls in a toolbar: orbit or fly, how the models
+    /// are drawn (the flat colours only where `flat` allows), the
+    /// families' shading and the backdrop. The look chosen, if it
+    /// changed (applied already unless the caller handles flat colours
+    /// itself).
+    pub fn controls(&mut self, ui: &mut egui::Ui) -> Option<Look> {
+        use super::kit;
         let mut mode = self.mode;
-        if super::theme::segment(ui, mode == Mode::Orbit, "Orbit")
-            .on_hover_text("Drag to turn, drag with another button to move, wheel for distance.")
-            .clicked()
-        {
-            mode = Mode::Orbit;
-        }
-        if super::theme::segment(ui, mode == Mode::Fly, "Fly")
-            .on_hover_text("W A S D to move, Q and E down and up, Shift faster; drag to look.")
-            .clicked()
-        {
-            mode = Mode::Fly;
-        }
+        kit::segmented(
+            ui,
+            &mut mode,
+            &[
+                (Mode::Orbit, "Orbit", "Drag to turn, drag with another button to move, wheel for distance"),
+                (Mode::Fly, "Fly", "W A S D to move, Q and E down and up, Shift faster; drag to look"),
+            ],
+        );
         self.set_mode(mode);
-        ui.checkbox(&mut self.wire, "Wireframe");
-        ui.add_enabled(!self.flat, egui::Checkbox::new(&mut self.textured, "Textures"));
-        ui.checkbox(&mut self.dusk, "Dusk sky").on_hover_text("The sky as the theme's dusk, else one plain colour.");
+        kit::divider(ui);
+        let mut look = self.look();
+        let changed = kit::segmented(
+            ui,
+            &mut look,
+            &[
+                (Look::Textured, "Textured", "The materials' textures"),
+                (Look::Plain, "Plain", "The materials' colours without textures"),
+                (Look::Flat, "Flat", "One colour per material or category, lit by the face"),
+                (Look::Wire, "Wire", "The triangles' edges"),
+            ],
+        );
+        if changed {
+            self.set_look(look);
+        }
+        kit::divider(ui);
+        super::gpu::shading_switch(ui);
+        self.backdrop_choice(ui);
+        changed.then_some(look)
+    }
+
+    /// The backdrop as a drop-down.
+    pub fn backdrop_choice(&mut self, ui: &mut egui::Ui) {
+        egui::ComboBox::from_id_salt(("backdrop", ui.scope_id()))
+            .selected_text(self.backdrop.name())
+            .width(110.0)
+            .show_ui(ui, |ui| {
+                for b in Backdrop::ALL {
+                    ui.selectable_value(&mut self.backdrop, b, b.name());
+                }
+            })
+            .response
+            .on_hover_text("What is behind the models");
     }
 }
 

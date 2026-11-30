@@ -51,6 +51,9 @@ pub struct Geometry {
     pub triangles: Words,
     /// Which of the drawable's materials it is drawn with.
     pub material: usize,
+    /// The number of its part in its level (whose palette its skin's
+    /// bones are numbers into, [`palette`]).
+    pub part: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +155,7 @@ fn words(bytes: &[u8], at: usize) -> Option<Words> {
     })
 }
 
-fn geometries(bytes: &[u8], part: usize, out: &mut Vec<Geometry>) -> Option<()> {
+fn geometries(bytes: &[u8], part: usize, number: u16, out: &mut Vec<Geometry>) -> Option<()> {
     let (start, count) = array(bytes, part + 8)?;
     let materials = pointer(bytes, part + 0x20);
     for i in 0..count {
@@ -169,6 +172,7 @@ fn geometries(bytes: &[u8], part: usize, out: &mut Vec<Geometry>) -> Option<()> 
                 vertices,
                 triangles,
                 material: usize::from(material.unwrap_or(0)),
+                part: number,
             });
         }
     }
@@ -223,7 +227,7 @@ pub fn drawable(bytes: &[u8], at: usize) -> Option<Drawable> {
         any = true;
         for i in 0..count {
             if let Some(part) = pointer(bytes, parts + 8 * i) {
-                geometries(bytes, part, out);
+                geometries(bytes, part, i as u16, out);
             }
         }
     }
@@ -245,6 +249,22 @@ pub fn drawable(bytes: &[u8], at: usize) -> Option<Drawable> {
         levels,
         materials,
     })
+}
+
+/// The palette of part `part` of level `level` of the drawable at `at`:
+/// the bones a skinned geometry's points name by number, each as the
+/// hash of its name in lower case (the public hash `schema.rs` uses),
+/// in ascending order. A part keeps at +0x14 the number of them and at
+/// +0x28 a pointer to them. Empty for a part that is not skinned.
+pub fn palette(bytes: &[u8], at: usize, level: usize, part: u16) -> Vec<u32> {
+    let read = || -> Option<Vec<u32>> {
+        let (parts, count) = array(bytes, pointer(bytes, at + 0x50 + 8 * level)?)?;
+        let part = pointer(bytes, parts + 8 * usize::from(part).min(count.checked_sub(1)?))?;
+        let n = usize::from(u16_at(bytes, part + 0x14)?);
+        let list = pointer(bytes, part + 0x28)?;
+        (n <= 1024).then(|| (0..n).filter_map(|i| u32_at(bytes, list + 4 * i)).collect())
+    };
+    read().unwrap_or_default()
 }
 
 /// The text the pointer at `at` leads to, if it is a name: printable

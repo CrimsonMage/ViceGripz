@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use eframe::egui;
 
 /// Kept as two lines in a file in the cache folder.
 pub struct State {
@@ -15,6 +14,8 @@ pub struct State {
     pub export: String,
     /// The theme's name.
     pub theme: String,
+    /// The dump's files at the left unfolded, once the user chose.
+    pub files: Option<bool>,
 }
 
 impl State {
@@ -30,6 +31,7 @@ impl State {
             folder: line("folder").map(PathBuf::from),
             export: line("export").unwrap_or_default().to_owned(),
             theme: line("theme").unwrap_or_default().to_owned(),
+            files: line("files").map(|v| v == "open"),
             file,
         }
     }
@@ -39,10 +41,11 @@ impl State {
     pub fn save(&self) {
         let folder = self.folder.as_deref().map(|p| p.display().to_string());
         let text = format!(
-            "folder={}\nexport={}\ntheme={}\n",
+            "folder={}\nexport={}\ntheme={}\nfiles={}\n",
             folder.unwrap_or_default(),
             self.export,
-            self.theme
+            self.theme,
+            self.files.map_or("", |open| if open { "open" } else { "folded" })
         );
         if let Some(dir) = self.file.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -61,17 +64,6 @@ impl State {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         self.save();
         Ok(dir.join(name))
-    }
-
-    /// A field for the export folder and a button; whether it was clicked.
-    pub fn export_row(&mut self, ui: &mut egui::Ui, what: &str) -> bool {
-        ui.horizontal(|ui| {
-            let clicked = ui.button(format!("Export {what}")).clicked();
-            ui.label("to folder");
-            ui.add(egui::TextEdit::singleline(&mut self.export).desired_width(360.0));
-            clicked
-        })
-        .inner
     }
 }
 

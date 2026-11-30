@@ -47,7 +47,7 @@ vicegripz texture-refs <file.rpf> --textures <dir>   # texture ids found in its 
 vicegripz check  <file | dir> [--every N]   # decode textures and audio, count failures
 vicegripz types  <file.rpf | dump dir> [--all] [--dump <type hash>]   # the types the directories describe
 vicegripz names  <file.rpf | dump dir>      # gather the dictionary of names; how much of the world it names
-vicegripz gui    [dump dir] [--patches <dir>] [--theme sunset|neon-night|ocean-dusk]   # the window (the folder is remembered)
+vicegripz gui    [dump dir] [--patches <dir>] [--theme sunset|neon-night|ocean-dusk] [--size WxH]   # the window (the folder is remembered)
 ```
 
 `export` and the window refuse a path inside the repository
@@ -61,6 +61,13 @@ is empty and the folder of the viewer ViceGripz was split from
 (`victory-view` beside it) exists, its indexes and dictionaries are
 copied (never moved), so the dump is not scanned again
 (`vg_content::migrate`; only files in the formats this version reads).
+What is kept for an archive is named by the archive's file name and a
+fingerprint of the file itself (its size, time of last change and first
+4 KiB; `vg_content::cachekey`), not by the folder it lies in, so a dump
+folder renamed or moved keeps its indexes; the dictionary of names is
+keyed by the archives' names, sizes and times the same way. Files kept
+under the names of earlier versions (a hash of the archive's whole path)
+are found and linked to the new names the first time they are asked for.
 
 The window: the dump's folders at the left. A `.ttpf` lists its textures
 as rows or as thumbnails (decoded as they come into view), with a filter
@@ -257,9 +264,12 @@ music) and streams without a format are listed but not decoded.
 | Audio streams of several interleaved channels | their block layout is not decoded |
 | Collision, animation, navigation | found as memory images; their structures are not decoded |
 | A material's values (layer tints, which set of coordinates and what scale a layer is read by) | their names answer, where their values lie is not settled (*Materials* below) |
-| Skin weights, a fragment's physics parts | not read; a fragment is shown as its one drawable; skinned parts are drawn in their bind pose |
+| A fragment's physics parts | not read; a fragment is shown as its one drawable |
+| Animation clips | `anim.rpf`'s payloads are memory images (22,823 with a directory, 62,521 without); their clip and compressed-animation structures are not decoded, so characters stand in a pose built from the skeleton (*Assembled models*) |
+| The colour and specular maps of skin | the skin materials name them, but no texture database lists their ids and no plain payload holds them (*Assembled models*) |
+| The bones of a garment's own rig | a garment's palette names bones (about two in three of a t-shirt's) that are in no skeleton of the plain payloads; their weight follows the nearest main bone |
 | What goes with what (a ped's variation data, a vehicle's kit and colours, a weapon's components), a tyre's size, garments' colours | not among the plain payloads; the Assembled mode joins by names and bones and offers colour pickers (*Assembled models*) |
-| Hair | the hair drawables are stand-ins of 12 triangles; the hair is in another resource |
+| Hair | the hair drawables are placeholders of one triangle at the crown; no other plain payload names them; five coarse distant shells are the only hair geometry (*Assembled models*) |
 | Scripts (missions, safe codes and other game logic) | see *Scripts* below: their payloads are found, their format is not read |
 | What a material's parameters other than its textures mean; which shader draws it | the hashes of their names are read, nothing more |
 | Most scenario types' and model sets' names; the names of most extension types | not in any plain payload (*Names* below): 12 of 1,638 scenario types are named |
@@ -316,10 +326,18 @@ paired by sizes any more.
   - texture coordinates: two floats, or two signed 16-bit numbers at
     8192 to one; v grows downward;
   - colours: 4 bytes (read, not drawn).
+  - the skin: in slots 6 and 7 the weights (four bytes each, out of 255,
+    the eight adding up to 255) and in slots 8 and 9 the bones (four
+    bytes each, tag `0x25`), numbers into the part's palette.
   Some blocks have a byte per vertex between two streams that the table
   does not list; a block's vertex count is what every stream has room
-  for. Tangents, a second normal stream's other tag, skin weights and
-  bone numbers are not read.
+  for. Tangents and a second normal stream's other tag are not read.
+- The **palette** of a part: at +0x14 the number of bones and at +0x28 a
+  pointer to as many 32-bit hashes of the bones' names in lower case, in
+  ascending order (the public hash `schema.rs` uses): the bones a skinned
+  geometry's points name by number. A character's body part names
+  bones of the body type's whole skeleton (all 199 of an upper body's
+  were found there by name); a garment names bones of its own rig too.
 - The **meshlet group**: counts (the first with flag bits on top), 16
   bytes per meshlet, a word per triangle (three 7-bit indices local to
   its meshlet and the meshlet's number), then 16-bit references into the
@@ -740,224 +758,71 @@ copies are dropped).
 ## The look of the window
 
 One theme module (`gui/theme.rs`) sets egui's style: a deep purple
-ground, panels a shade lighter with pink hairlines, ghost buttons
-(a faint fill and a hairline; under the pointer the accent's border and
-a pink wash), and a pink-orange-gold gradient, painted as a mesh with
-coloured vertices, for what is chosen and for the main actions: the
-chosen tab and segment (a pill of the gradient with dark text), the
-primary buttons (Load region, Fly the whole map) with a glow, badges,
-the compass's heading and the minimap's eye. Section titles are small,
-upper case, widely spaced and gold after a pink star; captions orange;
-the side panels' titles a heavy italic with a pink glow. The status
-line starts with a pill (Ready or Working, a glowing dot) and the
-theme's switch: **Sunset** (the default), **Neon Night** (cyan first)
-and **Ocean Dusk** (teal and blue), one structure of colours; the
-choice is remembered in the window's state and `--theme` overrides it.
+ground, panels a shade lighter with pink hairlines, ghost buttons (a
+faint fill and a hairline; under the pointer the accent's border and a
+pink wash; held, a stronger wash), and a pink-orange-gold gradient,
+painted as a mesh with coloured vertices, for what is chosen and for the
+main actions. On it a kit of parts (`gui/kit.rs`) that every view uses,
+on an 8 point grid:
+
+- **The app bar** across the top: the mark (a gradient tile and the
+  name, letter by letter in the gradient), the open file (an *i* button
+  shows an archive's header and table of contents), the views as one
+  segmented choice in the middle (*Payloads* or *Textures*, *Shaders*,
+  *World*, *Models*; greyed where the file has none), and at the right
+  the theme (**Sunset**, the default, **Neon Night**, **Ocean Dusk**;
+  remembered, `--theme` overrides it), **Settings** (the export folder,
+  studio shading, the frame times) and **Help** (the keys).
+- **Toolbars**: rounded strips of controls of one height (24 points),
+  grouped with thin dividers: segmented choices for modes (Map | Region
+  | Fly, Orbit | Fly, Textured | Plain | Flat | Wire, RGB | R | G | B |
+  A, Models | Assembled, Vehicles | Weapons | Characters, High | Low,
+  Relaxed | Bind pose), toggles that stay lit (Box, Bones, Turntable,
+  Minimap, Compass, LOD by distance, ...), buttons with a glyph and a
+  label, fields with placeholders, sliders and number fields with their
+  values. Every button with a glyph alone has a tooltip; the main
+  actions (*Load region*, *Fly the whole map*, *Build the world
+  index*, a scan) are the only gradient buttons.
+- **Inspectors**: the side panels are collapsible sections (a chevron,
+  the title in small spaced capitals, a count at the right). What is
+  picked is a property grid, names muted at the left and values at the
+  right, places and ids in a fixed-width face. The categories are rows
+  of an eye, a swatch, the name, the count in view at the right and an
+  arrow that flies to the next one.
+- **Lists** (models, textures, payloads, shader records, the regions'
+  models) have a header that stays put while the rows scroll, a click
+  on a column's title sorting by it where it sorts, rows 22 points high
+  with faint stripes, numbers right-aligned in a fixed-width face, and
+  the chosen row lit with an accent bar.
+- **The status bar**: a pill (Ready or Working, a glowing dot), a
+  short line whose whole text is its tooltip, and the median frame time
+  at the right (the whole readout in its tooltip).
+- **What floats over a view** (the map's buttons and readouts, the
+  scale, the compass, the minimap's frame) are glassy cards: a soft
+  shadow, the panel's colour let through, a sheen at the top and the
+  theme's border.
+
 Fonts are read from the system at run time, never shipped: Noto Sans
 (regular, medium for tabs, bold for buttons, black italic for titles),
-DejaVu Sans Mono for fixed-width text and DejaVu Sans behind them for
-signs Noto lacks; a face that is not installed falls back to egui's
-own. The 3D views' sky is the theme's dusk (high up to the horizon,
-where the view's tilt puts it), a switch beside the view's others
-(*Dusk sky*); the Models view's *sky* background is the same.
+DejaVu Sans Mono for fixed-width text, DejaVu Sans and Noto Sans
+Symbols (1 and 2) behind them for the glyphs; a face that is not
+installed falls back to egui's own.
 
-The dump's files at the left fold into a narrow strip (the chevron at
-its top, or **Ctrl+B**; the open file's name runs up the strip), and
-the side panel of the view shown, the region's flying and categories or
-the Models view's materials, folds the same way (**Ctrl+Shift+B**).
-Unfolded, the panels keep their size and can be resized. The folding
-lasts for the session.
+**Backdrops.** Every 3D view has one, chosen in its toolbar: **Dusk**
+(the default: the theme's dusk from high up to the horizon, where the
+view's tilt puts it), **Sky** (a clear day tinted by the theme),
+**Studio dark** and **Studio light** (a vertical sweep). *Studio* in the
+same toolbar is the families' shading (*Shading by families*); off, the
+plain path.
 
-## The map
-
-The World view's **Map** zooms from the whole world down to a few
-centimetres a point: the wheel (or a pinch) zooms about the pointer, a
-drag moves, a double-click zooms in about the click, **+** and **−**
-zoom about the middle and **Fit** shows the whole world again, easing
-there. A click picks the middle of the region at any zoom (the world's
-place under the pointer, from the map's own scale, not a picture's
-pixels). The middle and radius picked are drawn as a circle, the place
-under the pointer and the scale are read out, and a scale bar stands at
-the bottom left. With a region or a flight on, the eye is drawn as an
-arrow with its view cone, and the placement picked as a ring.
-
-**Tiles** (`tiles.rs`). The square about the world is cut into tiles of
-256 pixels, at levels that halve the metres a pixel stands for (level 0
-the whole world in one tile, level 11 about 4 cm a pixel); the map draws
-the level whose pixels are no larger than the screen's, so it stays
-sharp at any zoom. A tile is drawn on one of two threads from the
-placements in it (the world's grid of cells, `World::in_box`) and kept
-as a texture (420 at most, the least used dropped; two handed to the
-GPU a frame at most); what the map shows
-is asked for every frame, the tiles nearest the middle first, and
-until a tile is there the nearest coarser one kept stands in for it,
-stretched; the whole world's tile is always underneath. Far out (6 m a
-pixel or more) a tile is the density of the placements of the finest
-level, in the theme's gradient. Nearer each placement is its model's box
-seen from above, placed by its matrix, in its category's colour (the
-categories of *Flying the whole map*, without the names until they are
-gathered, then drawn again): wide low pieces (ground, roads, terrain
-tiles: over 50 m across and under a third of that high) faint and
-first, the others filled and outlined from the lowest top to the
-highest, what is under two pixels a dot; LOD stand-ins are left out,
-and the entities of interiors drawn only under 0.3 m a pixel (else
-they hide the buildings they stand in). Under 1.2 m a pixel the
-scenario points are dots too. Edits made in the window are not drawn
-on the map.
-
-## The minimap and the compass
-
-Over the 3D view of a region or a flight:
-
-- **The minimap** (bottom right) is the map about the eye, north up or
-  turned with the view (the buttons at its top: N or the turning
-  arrow; *Turn with the view* in the row above the view), drawn from the
-  same tiles. It shows the eye as an arrow of the gradient with its view
-  cone, the circle the region was chosen from, the placement picked and,
-  when turned, north on its rim. The wheel or + and − zoom it (60 m to
-  30 km across), the grip at its top left corner resizes it (120 to 640
-  points), × or **M** (the pointer over the view) hides it, and a small
-  button brings it back. A click goes there: a flight teleports to the
-  place at the eye's height, an orbit turns about it (the region about
-  it is loaded if it lies outside the one loaded).
-- **The compass** is a strip along the top: the headings 65 degrees to
-  either side, ticks every 5 degrees, degrees every 15 and N, NE, E ...
-  every 45 (N in the accent), the heading marked and written under it
-  (`030° NE`), and under that the eye's place, its height and its height
-  above the ground under it (the middle height of what is placed within
-  40 m, found again every 10 m). *Compass* switches it.
-
-Both are drawn by egui over the view: a few textured quads and lines a
-frame; the tiles are drawn, and made into egui's images, on their own
-threads, and at most two are handed to the GPU a frame. Measured with
-the self-test's `cruise:60:40` (headless compositor at 60 Hz, a 40 s
-flight from the same start, the minimap and compass on), against the
-build before them: flat colours p99 17.49 / max 25.74 ms (6 frames over
-20 ms) before, 17.14 / 19.54 ms (none) after; textured 17.29 / 26.96 ms
-(1) before, 17.13 / 18.64 ms (none) after; the window's mean work per
-frame 1.1 to 1.5 ms in all four, the peak resident memory of the
-textured flight 2.3 GB before and after. A run that handed six tiles a
-frame to the GPU, made into images on the window's thread, had textured
-frames of 25 to 33 ms where several tiles came at once.
-
-**The self-test's steps**: on the Map (`--world x,y,0` shows the map
-without loading a region), `mapat:x:y` (the map looks there),
-`mapzoom:<metres a point>`, `mappan:dx:dy` (a drag by points),
-`mapwheel:<n>` (the wheel at the middle), `mapfit`, `mapclick:fx:fy` (a
-click at that share of the map: picks the middle), `tab:region`; in the
-region, `tab:map`, `minimap:on|off|rotate|north`, `minimap:size:<points>`,
-`minimap:span:<metres>`, `minimapclick:fx:fy` (a click at that share of
-the minimap), `compass:on|off`; anywhere in the steps `foldfiles` and
-`foldside` fold the panels, and `records` (first) opens an archive's
-shader records. The picture is taken once the tiles shown are drawn.
-
-## Names
-
-The files keep names as hashes (one-at-a-time, content names over the
-name in lower case: a model's own name hashes to its archetype's hash,
-which is how placements find models). The names themselves are said in
-a few plain places, and **`vicegripz names <dir>`** (and the window,
-once the world is open, on two threads) gathers them into a
-dictionary (`names.rs`, `gather.rs`): every identifier-like token
-(letters, digits and `_ @ / . : -`, whole and split at those marks) of
-every plain XML and text payload of every scanned archive (a text
-payload only if it reads as text through and through: pixel data the
-scan calls text does not), and every drawable's stated name. Each is
-hashed as written (types and members) and in lower case (content); a
-model's name wins over an XML word, which wins over a text word. The
-pass also notes which archetype and scenario-type hashes each XML
-payload names and in which element, and what every archetype's and
-entity's extensions are (their types, and the scenario types of the
-points they hold). It is kept in the cache folder as
-`names-<fingerprint>.dict` (the archives' names, sizes and times), never
-in the repository; the first pass takes about 80 s, later opens read
-the file (about 29 MB).
-
-What it names, in the dump surveyed: 233,553 of the 263,584 placed
-archetypes; type and member names wherever the XML uses them
-(`vicegripz types` now names those, marked `?`: a 32-bit hash may
-name a wrong thing now and then); **12 of the 1,638 scenario types**,
-which hold 40,640 of the 381,075 points (10.7%; one of them, `stand`,
-38,716). The names of the other types, of the model sets and of the
-extension types are not in the plain payloads: the XML lists a few
-scenario types (a manager of dynamic scenarios, the schedules), and no
-task or type info file of scenario types is among them. Adding the
-strings of the memory images of `data.rpf` named one more type, by a
-collision; it is not done.
-
-## Scenario points by activity
-
-A point is coloured by its type's **activity group** (`activity.rs`),
-told from the type's name by keyword rules over its words (split at
-marks and case): animal, guard or police, vehicle or parking, music or
-dance, exercise, phone, smoke/drink/eat, shop or vend, work or labour
-(clipboard, hammer, sweep, ...), sleep or lie, sit, lean, idle or stand,
-the more particular first (a type that stands and smokes smokes); a
-named type no rule takes is *other*, and where a type's own name says
-nothing the names of the XML lists it stands in are asked. A type the
-dictionary does not name is *unnamed*: drawn in one of eight dull
-shades by its hash, so points of one type share a shade. Counted:
-idle or stand 38,717 points (2 types), smoke/drink/eat 1,280 (1), lean
-189 (6), sit 77 (2), other 377 (1), unnamed 340,435 (1,626 types,
-89.3%).
-
-The side panel lists the groups under *Scenario points*, each with a
-switch, its colour, how many are in view, its types and points in the
-world and **next**; **Only this type** shows only the points of the
-picked point's type (next then goes to those). Picking a point says
-its type's name (else its hash) and where the name was read, its group
-and how that was told, how many points of the type the world has, its
-**model set** (read from the point's own directory when picked; the
-index does not keep it), the XML that names the type, the objects whose
-extensions hold points of the type, the named objects placed within
-3 m (a hint, not a rule), its hours and place. Inferring an unnamed
-type's group from the objects that carry it or stand near it was
-measured and left out: the type 67,290 points share is carried by bike
-stands, yet 1% of its points stand near one.
-
-## Player interactables
-
-Objects the player may use are categories of their own
-(`usable.rs`, `category.rs`), after doors and ladders and before
-everything else, each pick saying why it counts and how firm that is:
-
-- **firm, defined by data**: a door or ladder extension, or named in a
-  plain XML payload whose root, list or element names a use
-  (interaction, pickup, door, climb, ...: the door interaction list's
-  keycards);
-- **a data mark, its meaning told by names**: it carries scenario
-  points (characters use it), or an extension of a type that, measured
-  over the world at run time, mostly objects named like usable things
-  carry (the types' own names are not in the plain payloads); and its
-  name says what it is. A mark alone counts for nothing: bottles and
-  pallets carry the same unnamed types as doors;
-- **a guess**: a whole word of its name (`atm`, `vending`, `payphone`,
-  `till`, `gaspump`; `safe`, `locker`, `mailbox`, `fridge`, `drawer`;
-  `toilet`, `shower`, `sink`, `bath`; `bench`, `chair`, `sofa`, `stool`,
-  `bed`; `door`, `gate`, `elevator`, `lift`, `hatch`; `bike`,
-  `workbench`, `toolbox`), not when the name also says it is a part, a
-  sign or a remnant (`sign`, `roll`, `wreck`, `post`, `switch`, ...),
-  only for models under 30 m across and of the finest level.
-
-Placements counted (`vicegripz names`):
-
-| Category | Firm | Data mark | Guess |
-|---|---|---|---|
-| Doors | 17,753 | | |
-| Ladders | 4,890 | | |
-| Machines and counters | | 2,387 | 2,046 |
-| Safes, lockers, storage | | 1,498 | 35,841 |
-| Toilets, showers, sinks | | 16 | 15,931 |
-| Seats and beds | | 127,979 | 22,786 |
-| Doors, gates, lifts (no door extension) | | 157 | 12,024 |
-| Bikes, workbenches, tools | | 1,525 | 8,687 |
-| Other usable (data) | 10 | | |
-
-No plain type of pickups or usable objects was found among the
-directories (as before); the unnamed extension types that correlate
-with usable names (one with ATMs and doors, one with safes and keypads,
-one with tools and weapons, one with drinks) cannot be told by name, so
-they only strengthen a name.
+**Folding.** The dump's files at the left are folded by default into a
+narrow strip (the open file's name runs up it) while a file is open,
+and unfolded while none is, so there is something to pick; the chevron
+or **Ctrl+B** folds or unfolds them, and that choice is remembered in
+the window's state. The inspector of the view shown (the region's, the
+Models view's) folds the same way with **Ctrl+Shift+B**, for the
+session. Unfolded, the panels keep their size within a range and can be
+resized.
 
 ## The Models view
 
@@ -983,19 +848,21 @@ thumbnails are. Names are read while the window runs and never kept.
   button scans the archives of the folder that are not scanned yet and
   opens the world again with them (in the dump surveyed every archive is
   scanned, so it says so).
-- **The pane**: the model alone, framed by its box; orbit or fly
-  (W A S D); textured, flat colours (one per material) and wireframe;
-  the level of detail (high, medium, low, very low, where it has them);
-  for a dictionary one part or all (a fragment is its one drawable);
-  each material with a switch, its shader's name (from the shader
-  archive) and its textures by parameter name, id and size, a click
-  opening the texture in the texture view; the box with its size in
-  metres; the skeleton as lines, where it has one; the fixed sun and a
-  turntable; the background (sky, grey, black, white); export as `.glb`
-  or `.obj` (the part or parts and level shown) into the remembered
-  folder, which may not lie in the repository; and **Show in world**,
-  which goes to the model's placement nearest the middle of the World
-  view's map, picked, in a region about it.
+- **The pane**: the model alone, framed by its box, under a toolbar:
+  orbit or fly (W A S D); textured, plain, flat colours (one per
+  material) or wireframe; studio shading; the backdrop; the level of
+  detail (high, medium, low, very low, where it has them); for a
+  dictionary one part or all (a fragment is its one drawable); the box
+  with its size, the skeleton as lines where it has one, a turntable,
+  and framing. At the right an **inspector**: the model's facts as a
+  property grid (kind, archive, payload, category, parts, triangles,
+  placements, size and corners, materials, skeleton, image), **Show in
+  world** (its placement nearest the middle of the World view's map,
+  picked, in a region about it), export as `.glb` or `.obj` (the part
+  or parts and level shown) into the remembered folder, which may not
+  lie in the repository, and each material with an eye, its shader's
+  name (from the shader archive) and its textures by parameter name, id
+  and size, a click opening the texture in the texture view.
 
 **Categories** (`catalogue.rs`), from data the plain payloads give and
 no list of names. The texture databases lie in folders named for what
@@ -1045,7 +912,7 @@ read; the categories by `building`, `terrain`, `interior`, `prop`,
 `door`, `standin`, `vehicle`, `human`, `animal`, `weapon`, `effect`,
 `unknown`), `filter:<text>`, `lod:<0-3>`, `part:<n>` (any other value:
 all), `wire`, `flat`, `textured`, `bones`, `nobox`, `turntable`,
-`bg:<0-3>`, `hide:<material>`, `fly`, `turn:<degrees>`,
+`bg:<0-3>` (the backdrop: dusk, sky, studio dark, studio light), `hide:<material>`, `fly`, `turn:<degrees>`,
 `tilt:<degrees>`, `closer:<share>`, `export:glb|obj[:<folder>]` (into
 the folder named, the remembered one left as it is), `world`, and
 `assembled` (the steps after it are the Assembled mode's, next
@@ -1081,7 +948,7 @@ What joins the pieces, and how firm it is:
 | Where an attachment goes | its root bone is `AAP_<slot>` (an anchor), and what it attaches to has a bone `WAP_<slot>`: the receiver `WAP_Barrel`, `WAP_Mag`, the barrel `WAP_Muzzle`; the anchor is placed on the point; a muzzle point also takes a suppressor (`AAP_Suppressor`) or a choke, an optics point a scope (`AAP_Scope`) | firm by the bone names; the muzzle and optics aliases a guess |
 | A character | the parts `<garment>_<body>_<NNN>_<words>`, `<body>` the body type (`mr1`, `fr1`, `mb1`, `fb1`, `mo1`, `fo1`, `mk1`, `mc1`, `fc1`, `mi1`, `msk1`, `fsk1`); a named character's `cs_<name>_...` or `hc_<name>_...` with the body type's parts where it has none of its own | names |
 | A slot | by the garment word: `head`, `hair*`, `beard*`/`brows*`/`lashes*`, `tshirt*`/`shirt*`/`tanktop*`, `hoodie*`/`jacket*`/`coat*`, `pants*`/`shorts*`/`skirt*`, `shoes*`/`boots*`, `hat*`/`helmet*`, `shades*`/`specs*`, ... (24 slots); the drawable is the garment and its number, the variant the words after (fit, length, `full`, `alt_00`, `cull_00`; `full` and the fewest words first: a head's own `m_full` before its eyes' `m_eyes_full`) | a guess from the words |
-| Where a part stands | where it is stored: the parts are skinned to one skeleton and stored in its bind pose, so they line up as they are | firm (they do line up) |
+| Where a part stands | where it is stored: the parts are skinned to one skeleton and stored in its bind pose, so they line up as they are; posed, each point moves with the bones its skin names (next list) | firm (they do line up) |
 | The skeleton | each part carries only its own few extra bones (a garment's, the face rig of the eyes); the whole one is the body type's `ambient_malebody` (560 bones), `ambient_femalebody` (596), `ambient_malebb`, `ambient_femalebb`, `ambient_kidbody`, `ambient_infantbody`, whose places stand where the parts' meshes are | a guess by the names, the places agree |
 | An animal | `cr<x>_<species>_<kind>_<sex>_<NN>`, its parts that name and `_body_00`, `_head_00`, `_eye_00`, `_teeth_00`, `_antler_00`, `_fur_body_short_00` (a slot per part word, `fur_body_short` and `fur_body_rare` two of one); the base is the skeleton | names |
 
@@ -1097,16 +964,74 @@ hide flags are applied.
 
 What the data gives and does not, for the characters:
 
-- **Hair is not drawn by these drawables**: every `hair*` and `beard*`
-  drawable is a stand-in of 12 triangles, a few millimetres across (the
-  title draws hair from another resource, not read). The hair tint has
-  nothing to colour but those.
+- **Posing.** The parts are skinned (*Models*: slots 6 to 9 of the
+  vertex block, the part's palette) and are drawn posed, on the CPU as
+  they are read: each point moves by the weighted sum of its bones'
+  moves from the bind pose, a bone found by the hash of its name in the
+  body type's skeleton, else through the part's own skeleton to the
+  nearest parent the body's has, and the weight of bones found in
+  neither (a garment's own rig: about two in three of a t-shirt's
+  palette, in no skeleton of the plain payloads) going to the main bone
+  nearest the point. The points and the skeleton share one space (the
+  pelvis at the origin; the boxes the drawables state stand a metre
+  higher, on the ground; the points do not). **Stance**: *Relaxed* (the
+  default) turns each upper arm down beside the body, a little out and
+  forward, bends the elbow forward by 16 degrees and the knees by 7,
+  the head level as bound, by bones of the usual names (`SKEL_L_UpperArm`,
+  `SKEL_R_Calf`, ...; `vg_content::pose`); *Bind pose* is the parts as
+  stored (arms out). Body, clothes and props move together; a posed
+  part is another model on the GPU than the part as stored. Animation
+  clips are not read (`anim.rpf`'s memory images are not decoded), so
+  no idle is played.
+- **Skin under clothes.** The body comes in sections, the upper body and
+  arms (`hand_...`) and the lower body and legs (`feet_...`), each in
+  variants cut to fit what is worn over them, named for it:
+  `_tshirt_a02` (the upper body without the skin a t-shirt covers),
+  `_croptop_a00`, `_pantshigh_a02` (the feet and ankles alone),
+  `_shortshigh_a02`, `_gstring_a00`, `_pantsrip_a00` (the knees, for
+  torn trousers), and the whole (`_nude_cull`, `_full`). The engine's
+  choice is in variation data that is not plain; **Hide skin under
+  clothes** (on at first) picks the cut named for the garment worn over
+  a section (`vg_content::dress`): a t-shirt, shirt, hoodie or jacket
+  the upper body's `tshirt` cut, a crop top its `croptop` cut, trousers
+  the lower body's `pantshigh` cut, shorts `shorts`, a skirt, a dress or
+  underwear `gstring`; long trousers over shoes with no cut that fits
+  hide the lower body whole (a man's body type has only `pantsrip` and
+  `shortsmid`; his `nude_cull` showed through the trousers before). A
+  tank top or a bra keeps the section as chosen. Of the three images of
+  one name the archive keeps (two levels of detail; one finer level;
+  one coarse), the largest is taken: an upper body's 13,534 triangles
+  against the first image's 5,168.
+- **Skin**: the skin materials (`ped_standard_skin`, `ped_standard_head`)
+  name a colour map, specular maps and a normal map; only the **normal
+  maps** are in a texture database (`ttdb_peds_*`, BC5 or BC7), and they
+  carry the relief: a female upper body's shows the folds under the
+  breasts, the lines of the abdomen and the navel, but no nipples
+  (they are painted in the colour map). The colour and specular maps' ids are in no database's
+  directory, no memory image of `packs.rpf`, `data.rpf`, `common.rpf`,
+  `textures.rpf` or the packs holds them in its system segment but the
+  drawables that name them, and a drawable's material group carries no
+  texture dictionary of its own (its pointer at +0x08 is 0): they are
+  not among the plain payloads (one id is shared by the hands and feet
+  of every body type, as a texture made at run time from a skin tone
+  would be). Skin is drawn in the picked tone with its normal map taken
+  nearly whole; heads name no texture at all.
+- **Hair**: every `hair*` and `beard*` drawable (`standard_rdp`) is a
+  placeholder of one triangle at the crown, its texture 16 by 16 texels.
+  Their names' hashes are in no other plain payload of `packs.rpf`,
+  `data.rpf`, the packs or `anim.rpf`, and no memory image near them in
+  the archive's order holds geometry; the real hair (a groom of strands
+  or cards, by the names' style, length and density words) is in a
+  resource that is not among the plain payloads or not recognised. The
+  only hair geometry is five coarse shells of the distant stand-ins
+  (`slod_hair<style>_fr1_<NNN>`, 78 to 100 triangles: bob, ponytail,
+  afro, straight): for a female body type the shell of the hair's style
+  (else the first) is drawn with the hair's tint, its face cut away (the
+  shell covers the whole head). Other body types draw no hair.
 - **No texture variations**: a garment's material has no colour texture
   (its `ped_standard_muv` shader takes a normal map, a mask and packed
   maps; the colours are the material's values, not read). Each slot has
   a colour picker instead, multiplied over the material's detail.
-  Heads name a colour texture that is in no database; the skin tone is
-  picked.
 - **Head blends and overlays**: no parent heads or overlay textures
   were found among the parts; not offered.
 - **Props** (hats, glasses, watches) are ordinary parts here, stored in
@@ -1167,8 +1092,9 @@ Decoded textures are kept between assemblies up to 384 MiB (read at
 `vpart:<name>`, `paint:<rrggbb>[:<rrggbb>]`, `radius:<m>`, `lights`,
 `dirt:<0-1>`; weapons `fit:<slot>:<name|#n|none>`; characters
 `slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
-`skin:<rrggbb>`, `hair:<rrggbb>`; the view `alod:high|low`, `abones`,
-`aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
+`skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind`, `dress:on|off`;
+the view `alod:high|low`, `abones`,
+`aflat`, `aturntable`, `abg:<0-3>` (the backdrop), `aturn:<degrees>`,
 `atilt:<degrees>`, `acloser:<share>`, `simple`, `studio`,
 `aexport:<folder>`. For example `vicegripz gui <dir> --open
 <dir>/levels.rpf --smoke models,assembled,weapon,pick:<weapon>,fit:muzzle:<suppressor>
@@ -1201,7 +1127,8 @@ shader archive and, in an assembly, by what it names:
 
 Common to all: a normal map (`bumptex`, else `lyr0normaltex`; its
 frame from the screen-space slopes of the surface and its coordinates,
-at 60% strength; not on skin, whose maps came out in blotches), a
+at 60% strength, on skin at 90%: its colour maps are not on disk and
+its relief is all the detail it shows), a
 specular term (on cloth and a weapon's body the packed map's red reads
 as cavities, elsewhere its green as the gloss), a key light, a fill and
 a hemisphere of light, a rim, two-sided faces. **Shading** in the row

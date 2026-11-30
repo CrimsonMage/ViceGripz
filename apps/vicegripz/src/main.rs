@@ -382,7 +382,20 @@ enum Command {
         /// (else the one chosen last in the window).
         #[arg(long)]
         theme: Option<String>,
+        /// The window's size in points, `WIDTHxHEIGHT` (default
+        /// 1500x900).
+        #[arg(long)]
+        size: Option<String>,
     },
+}
+
+/// A window's size as typed: `WIDTHxHEIGHT`.
+#[cfg(feature = "gui")]
+fn window_size(text: &str) -> Result<[f32; 2]> {
+    let (w, h) = text.split_once(['x', 'X']).ok_or_else(|| anyhow::anyhow!("--size takes WIDTHxHEIGHT"))?;
+    let (w, h): (f32, f32) = (w.trim().parse()?, h.trim().parse()?);
+    anyhow::ensure!(w >= 320.0 && h >= 240.0, "--size: at least 320x240");
+    Ok([w, h])
 }
 
 /// A region as typed: x,y,radius.
@@ -606,6 +619,7 @@ fn main() -> Result<()> {
             smoke,
             patches,
             theme,
+            size,
         } => gui::run(gui::Options {
             dir,
             cache: cache()?,
@@ -621,6 +635,7 @@ fn main() -> Result<()> {
             smoke: smoke.map_or_else(Vec::new, |s| s.split(',').map(str::to_owned).collect()),
             patches,
             theme: theme.map(|t| t.replace('-', "")),
+            size: size.map(|s| window_size(&s)).transpose()?,
         }),
     }
 }

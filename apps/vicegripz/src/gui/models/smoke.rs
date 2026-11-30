@@ -134,7 +134,7 @@ impl ModelsView {
             "bones" => pane.bones = true,
             "nobox" => pane.boxed = false,
             "turntable" => pane.turntable = true,
-            "bg" => pane.background = value.parse::<usize>().unwrap_or(0).min(3),
+            "bg" => pane.view.backdrop = crate::gui::theme::Backdrop::nth(value.parse::<usize>().unwrap_or(0)),
             "hide" => {
                 pane.hidden.insert((pane.piece.unwrap_or(0), value.parse().unwrap_or(0)));
             }

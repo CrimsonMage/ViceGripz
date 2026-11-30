@@ -26,6 +26,7 @@ use vg_content::catalogue::{Category, Facts};
 use vg_content::model::Root;
 use vg_content::world::ModelEntry;
 
+use super::kit::{self, Column, col, num};
 use super::state::State;
 use super::tree::size_text;
 use super::world::{Data, WorldView};
@@ -47,6 +48,29 @@ enum Sort {
     Across,
     Bytes,
 }
+
+/// The list's columns, and the order each sorts by (none for those
+/// that do not sort).
+const COLUMNS: [Column; 8] = [
+    col("Name", 160.0),
+    col("Archive", 92.0),
+    col("Kind", 44.0),
+    col("Category", 92.0),
+    num("Tris", 64.0),
+    num("LOD", 38.0),
+    num("Across", 58.0),
+    num("Image", 74.0),
+];
+const SORTS: [Option<Sort>; 8] = [
+    Some(Sort::Name),
+    Some(Sort::Archive),
+    Some(Sort::Kind),
+    Some(Sort::Category),
+    None,
+    None,
+    Some(Sort::Across),
+    Some(Sort::Bytes),
+];
 
 /// Archives being scanned, one after the other.
 struct ScanRest {
@@ -282,42 +306,41 @@ impl ModelsView {
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     }
 
-    fn row_text(&self, data: &Data, n: u32) -> String {
+    /// A model's cells in the list's columns ([`COLUMNS`]).
+    fn cells(&self, data: &Data, n: u32) -> [String; 8] {
         let m = &data.world.index.models[n as usize];
         let name = self.name(n).map_or_else(|| format!("{:08x}", m.name), str::to_owned);
         let facts = self.facts[n as usize].as_ref();
-        let lods = facts.map_or_else(|| "…".to_owned(), |f| f.lods().to_string());
+        let lods = facts.map_or_else(|| "\u{2026}".to_owned(), |f| f.lods().to_string());
         let tris = match self.triangles.get(&n) {
             Some(t) if t[0] == u32::MAX => "?".to_owned(),
             Some(t) => t.iter().find(|&&c| c > 0).map_or(0, |&c| c).to_string(),
-            None => "…".to_owned(),
+            None => "\u{2026}".to_owned(),
         };
-        let bytes = facts.map_or_else(|| "…".to_owned(), |f| size_text(f.bytes));
-        let category = self.category(n).map_or("…", Category::short);
-        let archive = Self::archive_name(data, m);
-        format!(
-            "{name:<38.38} {:<14.14} {} {category:<13.13} {tris:>8} {lods:>2} {:>7.1} {bytes:>10}",
-            archive.trim_end_matches(".rpf"),
-            kind_short(m.root),
-            across(m)
-        )
+        let bytes = facts.map_or_else(|| "\u{2026}".to_owned(), |f| size_text(f.bytes));
+        let category = self.category(n).map_or("\u{2026}", Category::short).to_owned();
+        let archive = Self::archive_name(data, m).trim_end_matches(".rpf").to_owned();
+        [name, archive, kind_short(m.root).to_owned(), category, tris, lods, format!("{:.1}", across(m)), bytes]
     }
 
+    /// The search field, the kind and the category, in a toolbar.
     fn filters(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label("Filter");
-            if ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("name or hash").desired_width(200.0)).changed() {
+        kit::toolbar(ui, |ui| {
+            if kit::search(ui, &mut self.filter, "Name or hash", 220.0).changed() {
                 self.stale = true;
             }
             let before = self.kind;
             egui::ComboBox::from_id_salt("model-kind")
-                .selected_text(self.kind.map_or("every kind", kind_name))
+                .selected_text(self.kind.map_or("Every kind", kind_name))
+                .width(110.0)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.kind, None, "every kind");
+                    ui.selectable_value(&mut self.kind, None, "Every kind");
                     for k in [Root::Drawable, Root::Fragment, Root::Dictionary] {
                         ui.selectable_value(&mut self.kind, Some(k), kind_name(k));
                     }
-                });
+                })
+                .response
+                .on_hover_text("Drawables, fragments (a drawable with physics) and dictionaries' entries");
             if before != self.kind {
                 self.stale = true;
             }
@@ -327,7 +350,7 @@ impl ModelsView {
 
     fn category_filter(&mut self, ui: &mut egui::Ui) {
         let Some(categories) = &self.categories else {
-            ui.weak("categories once every model is read");
+            kit::label(ui, "Categories once every model is read");
             return;
         };
         let mut counts = [0usize; Category::ALL.len()];
@@ -336,10 +359,10 @@ impl ModelsView {
         }
         let before = self.category;
         egui::ComboBox::from_id_salt("model-category")
-            .selected_text(self.category.map_or("every category", Category::name))
-            .width(220.0)
+            .selected_text(self.category.map_or("Every category", Category::name))
+            .width(170.0)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.category, None, format!("every category ({})", categories.len()));
+                ui.selectable_value(&mut self.category, None, format!("Every category ({})", categories.len()));
                 for c in Category::ALL {
                     ui.horizontal(|ui| {
                         swatch(ui, c.colour());
@@ -353,28 +376,16 @@ impl ModelsView {
         }
     }
 
+    /// The list's header: a click on a column sorts by it.
     fn header(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label("Sort by");
-            for (sort, label) in [
-                (Sort::Name, "name"),
-                (Sort::Archive, "archive"),
-                (Sort::Kind, "kind"),
-                (Sort::Category, "category"),
-                (Sort::Across, "size across"),
-                (Sort::Bytes, "bytes"),
-            ] {
-                if ui.selectable_label(self.sort == sort, label).clicked() && self.sort != sort {
-                    self.sort = sort;
-                    self.stale = true;
-                }
-            }
-        });
-        let head = format!(
-            "{:<38} {:<14} {} {:<13} {:>8} {:>2} {:>7} {:>10}",
-            "name (or hash)", "archive", "kind", "category", "tris", "LD", "across", "image"
-        );
-        ui.add(egui::Label::new(egui::RichText::new(head).monospace().strong()).extend());
+        let sorted = SORTS.iter().position(|s| *s == Some(self.sort));
+        if let Some(n) = kit::header(ui, &COLUMNS, sorted, 20.0)
+            && let Some(sort) = SORTS[n]
+            && sort != self.sort
+        {
+            self.sort = sort;
+            self.stale = true;
+        }
     }
 
     fn list(&mut self, ui: &mut egui::Ui) {
@@ -382,32 +393,32 @@ impl ModelsView {
             return;
         };
         self.filters(ui);
-        self.progress_line(ui, &data);
+        ui.add_space(2.0);
         self.header(ui);
-        let height = ui.text_style_height(&egui::TextStyle::Monospace);
-        let spacing = ui.spacing().item_spacing.y;
-        let mut area = egui::ScrollArea::both().auto_shrink(false).id_salt("model-rows");
+        let height = kit::LIST_ROW;
+        let mut area = egui::ScrollArea::vertical().auto_shrink(false).id_salt("model-rows");
         if std::mem::take(&mut self.scroll) {
             let row = self.selected.and_then(|s| self.rows.iter().position(|&r| r == s));
-            area = area.vertical_scroll_offset(row.unwrap_or(0) as f32 * (height + spacing));
+            area = area.vertical_scroll_offset((row.unwrap_or(0) as f32 - 4.0).max(0.0) * height);
         }
         let mut picked = None;
         let rows = std::mem::take(&mut self.rows);
+        ui.spacing_mut().item_spacing.y = 0.0;
         area.show_rows(ui, height, rows.len(), |ui, range| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            for &n in &rows[range] {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (k, &n) in rows[range.clone()].iter().enumerate() {
                 if self.asked.insert(n)
                     && let Some(details) = &self.details
                 {
                     details.ask(n);
                 }
-                let text = egui::RichText::new(self.row_text(&data, n)).monospace();
-                ui.horizontal(|ui| {
-                    swatch(ui, self.category(n).map_or([0.0, 0.0, 0.0, 0.0], Category::colour));
-                    if ui.selectable_label(self.selected == Some(n), text).clicked() {
-                        picked = Some(n);
-                    }
-                });
+                let cells = self.cells(&data, n);
+                let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
+                let [r, g, b, a] = self.category(n).map_or([0.0; 4], Category::colour).map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8);
+                let lead = Some(egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+                if kit::row(ui, range.start + k, self.selected == Some(n), &COLUMNS, &cells, lead).clicked() {
+                    picked = Some(n);
+                }
             }
         });
         self.rows = rows;
@@ -416,30 +427,19 @@ impl ModelsView {
         }
     }
 
-    fn progress_line(&mut self, ui: &mut egui::Ui, data: &Data) {
-        ui.horizontal(|ui| {
-            let models = data.world.index.models.len();
-            ui.weak(format!("{} of {models} models", self.rows.len()));
-            if let Some(pass) = &self.pass {
-                let share = pass.done.load(Ordering::Relaxed) as f32 / pass.total.max(1) as f32;
-                ui.add(egui::ProgressBar::new(share).desired_width(140.0).text(format!("reading {} images", pass.total)));
-            }
-            self.scan_button(ui);
-        });
-    }
-
     fn scan_button(&mut self, ui: &mut egui::Ui) {
         if let Some(scan) = &self.scan {
             ui.add(egui::ProgressBar::new(0.0).desired_width(120.0).text(format!("scanning, {}", size_text(scan.done.load(Ordering::Relaxed)))));
-            if ui.button("Stop").clicked() {
+            if kit::button(ui, kit::glyph::STOP, "Stop", "Stop scanning; what was scanned is kept").clicked() {
                 scan.stop.store(true, Ordering::Release);
             }
             return;
         }
         let rest = self.unscanned.get_or_insert_with(|| unscanned(&self.cache, &self.root));
         if rest.is_empty() {
-            ui.weak("every archive of the folder is scanned");
-        } else if ui.button(format!("Scan the other {} archives", rest.len())).clicked() {
+            ui.label(egui::RichText::new("\u{2713} all scanned").color(super::theme::palette().dim))
+                .on_hover_text("Every archive of the folder is scanned: every model is listed");
+        } else if kit::button(ui, kit::glyph::SCAN, &format!("Scan {} more", rest.len()), "Scan the archives of the folder not scanned yet; the world is opened again with them").clicked() {
             self.scan = Some(start_scan(&self.cache, rest.clone(), ui.ctx()));
         }
     }
@@ -480,21 +480,36 @@ impl ModelsView {
         self.poll();
         self.refilter(false);
         let mut action = self.smoke_step(world, state, &ctx);
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.assembling, false, "Models").on_hover_text("Every model, one at a time");
-            ui.selectable_value(&mut self.assembling, true, "Assembled")
-                .on_hover_text("Vehicles with their wheels and parts, weapons with attachments, characters and animals from their parts");
-        });
+        ui.add_space(2.0);
+        if self.assembling {
+            let cx = assembled::Context { data: &data, facts: &self.facts, categories: self.categories.as_deref(), shaders: &self.shaders };
+            kit::toolbar(ui, |ui| {
+                mode_switch(ui, &mut self.assembling);
+                self.assembled.top_row(ui, &cx, state);
+            });
+        } else {
+            kit::toolbar(ui, |ui| {
+                mode_switch(ui, &mut self.assembling);
+                ui.label(egui::RichText::new(format!("{} of {} models", self.rows.len(), data.world.index.models.len())).color(super::theme::palette().muted));
+                if let Some(pass) = &self.pass {
+                    let share = pass.done.load(Ordering::Relaxed) as f32 / pass.total.max(1) as f32;
+                    ui.add(egui::ProgressBar::new(share).desired_width(160.0).text(format!("reading {} images", pass.total)))
+                        .on_hover_text("Names, levels of detail and sizes are read from each model's image; categories once all are read");
+                }
+                self.scan_button(ui);
+                if !self.message.is_empty() {
+                    kit::message(ui, &self.message);
+                }
+            });
+        }
+        ui.add_space(4.0);
         if self.assembling {
             let cx = assembled::Context { data: &data, facts: &self.facts, categories: self.categories.as_deref(), shaders: &self.shaders };
             let line = self.assembled.show(ui, &cx, state);
             return (line, action);
         }
-        egui::Panel::left("model-list").resizable(true).default_size(600.0).show(ui, |ui| self.list(ui));
-        egui::CentralPanel::default().show(ui, |ui| {
-            if !self.message.is_empty() {
-                ui.label(&self.message);
-            }
+        egui::Panel::left("model-list").resizable(true).default_size((ui.available_width() * 0.42).clamp(520.0, 700.0)).size_range(360.0..=1000.0).frame(kit::panel_frame()).show(ui, |ui| self.list(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 0, top: 0, bottom: 0 })).show(ui, |ui| {
             let context = pane::Context {
                 data: &data,
                 facts: self.selected.and_then(|n| self.facts.get(n as usize)?.as_ref()),
@@ -530,12 +545,25 @@ impl ModelsView {
         let models = data.world.index.models.len();
         let unknown = self.categories.as_ref().map(|c| c.iter().filter(|&&c| c == Category::Unknown).count());
         format!(
-            "{models} models in {} archives (from what their images state; no table of contents); {} of them read{}.",
+            "{models} models in {} archives; {} of them read{}. (Found by what their images state; the table of contents is not read.)",
             data.archives.len(),
             self.read,
             unknown.map_or_else(String::new, |u| format!(", {u} of unknown category"))
         )
     }
+}
+
+/// Models one at a time, or assembled.
+fn mode_switch(ui: &mut egui::Ui, assembling: &mut bool) {
+    kit::segmented(
+        ui,
+        assembling,
+        &[
+            (false, "Models", "Every model, one at a time"),
+            (true, "Assembled", "Vehicles with their wheels and parts, weapons with attachments, characters and animals from their parts"),
+        ],
+    );
+    kit::divider(ui);
 }
 
 fn start_scan(cache: &Path, files: Vec<PathBuf>, ctx: &egui::Context) -> ScanRest {

@@ -72,7 +72,15 @@ pub struct Mesh {
     /// The second colour stream per point, which layered materials have
     /// (red: how much of the second layer shows); empty if none.
     pub blend: Vec<[u8; 4]>,
+    /// The skin per point: up to eight bones (numbers into the part's
+    /// palette, `model::palette`) and their weights out of 255 that add
+    /// up to 255; empty for a mesh that is not skinned.
+    pub skin: Vec<Influences>,
 }
+
+/// A point's bones and weights: the bones' numbers in the first eight
+/// bytes, their weights (out of 255) in the last eight.
+pub type Influences = [u8; 16];
 
 impl Mesh {
     /// The mesh of a vertex block and the triangles that index it.
@@ -86,6 +94,7 @@ impl Mesh {
             uvs2: block.uvs(1).unwrap_or_default(),
             colours: block.colours().unwrap_or_default(),
             blend: block.colours_in(slot::COLOUR2).unwrap_or_default(),
+            skin: block.skin().unwrap_or_default(),
             points,
             triangles,
             normals,
@@ -217,6 +226,12 @@ pub mod slot {
     pub const UV: usize = 3;
     /// A second colour stream (layered materials have it).
     pub const COLOUR2: usize = 12;
+    /// The skin's weights: four bytes per point out of 255, four more in
+    /// the slot after (eight bones in all, the weights adding up to 255).
+    pub const WEIGHTS: usize = 6;
+    /// The skin's bones: four numbers into the part's palette, four
+    /// more in the slot after.
+    pub const BONES: usize = 8;
 }
 
 /// Tags of streams this reader decodes.
@@ -233,6 +248,8 @@ pub mod tag {
     /// 4 bytes: texture coordinates as two signed 16-bit numbers, 8192
     /// to one.
     pub const SHORT_UV: u8 = 0x28;
+    /// 4 bytes: four small whole numbers (a skin's bones).
+    pub const BYTES: u8 = 0x25;
 }
 
 /// A vertex block with its table read: where each stream lies.
@@ -421,6 +438,31 @@ impl<'a> Block<'a> {
     /// The vertex colours (red, green, blue, alpha).
     pub fn colours(&self) -> Option<Vec<[u8; 4]>> {
         self.colours_in(slot::COLOUR)
+    }
+
+    /// The skin per point: the bones of [`slot::BONES`] and the slot after
+    /// (the second four, if there), the weights of [`slot::WEIGHTS`] and
+    /// the slot after. `None` if the block is not skinned.
+    pub fn skin(&self) -> Option<Vec<Influences>> {
+        let weights: Vec<[u8; 4]> = self.stream::<4>(slot::WEIGHTS, tag::COLOUR)?.collect();
+        let bones: Vec<[u8; 4]> = self.stream::<4>(slot::BONES, tag::BYTES)?.collect();
+        let more_weights: Option<Vec<[u8; 4]>> = self.stream::<4>(slot::WEIGHTS + 1, tag::COLOUR).map(Iterator::collect);
+        let more_bones: Option<Vec<[u8; 4]>> = self.stream::<4>(slot::BONES + 1, tag::BYTES).map(Iterator::collect);
+        let second = more_weights.zip(more_bones);
+        Some(
+            (0..self.count)
+                .map(|i| {
+                    let mut out = [0u8; 16];
+                    out[..4].copy_from_slice(&bones[i]);
+                    out[8..12].copy_from_slice(&weights[i]);
+                    if let Some((w, b)) = &second {
+                        out[4..8].copy_from_slice(&b[i]);
+                        out[12..].copy_from_slice(&w[i]);
+                    }
+                    out
+                })
+                .collect(),
+        )
     }
 
     /// The four bytes per vertex of a colour stream in `slot` (the

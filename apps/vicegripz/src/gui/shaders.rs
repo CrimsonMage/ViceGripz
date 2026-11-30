@@ -4,6 +4,8 @@
 use std::sync::Arc;
 
 use eframe::egui;
+
+use super::kit;
 use vg_content::shaders::{Program, SEARCH_LIMIT, ShaderFile};
 
 use super::tree::size_text;
@@ -76,43 +78,32 @@ impl ArchiveView {
     }
 
     fn list(&mut self, ui: &mut egui::Ui, worker: &mut Worker) {
-        ui.horizontal(|ui| {
-            ui.label("Filter");
-            if ui.text_edit_singleline(&mut self.filter).changed() {
+        kit::toolbar(ui, |ui| {
+            if kit::search(ui, &mut self.filter, "Filter by name", 220.0).changed() {
                 let filter = self.filter.to_lowercase();
                 self.rows = (0..self.programs().len())
                     .filter(|&i| name(&self.programs()[i]).to_lowercase().contains(&filter))
                     .map(|i| i as u32)
                     .collect();
             }
+            kit::label(ui, &format!("{} of {} records", self.rows.len(), self.programs().len()));
         });
-        ui.weak(format!(
-            "{} of {} shader records",
-            self.rows.len(),
-            self.programs().len()
-        ));
-        let height = ui.text_style_height(&egui::TextStyle::Monospace);
+        const COLUMNS: [kit::Column; 3] = [kit::num("#", 64.0), kit::num("Bytes", 80.0), kit::col("Name", 160.0)];
+        kit::header(ui, &COLUMNS, None, 0.0);
         let mut picked = None;
-        egui::ScrollArea::both().auto_shrink(false).show_rows(
-            ui,
-            height,
-            self.rows.len(),
-            |ui, range| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                for row in range {
-                    let index = self.rows[row] as usize;
-                    let p = &self.programs()[index];
-                    let text = format!("{index:>6}  {:>7} B  {}", p.unpacked, name(p));
-                    let text = egui::RichText::new(text).monospace();
-                    if ui
-                        .selectable_label(self.selected == Some(index), text)
-                        .clicked()
-                    {
-                        picked = Some(index);
-                    }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, kit::LIST_ROW, self.rows.len(), |ui, range| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for row in range {
+                let index = self.rows[row] as usize;
+                let p = &self.programs()[index];
+                let cells = [index.to_string(), p.unpacked.to_string(), name(p).to_owned()];
+                let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
+                if kit::row(ui, row, self.selected == Some(index), &COLUMNS, &cells, None).clicked() {
+                    picked = Some(index);
                 }
-            },
-        );
+            }
+        });
         if let Some(index) = picked {
             self.select(index, worker);
         }
@@ -128,7 +119,10 @@ impl ArchiveView {
             return;
         }
         if self.lines.is_empty() {
-            ui.weak("Pick a shader record from the list.");
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.4);
+                ui.label(egui::RichText::new("Pick a shader record from the list").color(super::theme::palette().dim).size(15.0));
+            });
             return;
         }
         let height = ui.text_style_height(&egui::TextStyle::Monospace);
@@ -170,10 +164,12 @@ impl ArchiveView {
     pub fn show(&mut self, ui: &mut egui::Ui, worker: &mut Worker) -> Option<String> {
         if !self.programs().is_empty() {
             egui::Panel::left("records")
-                .default_size(430.0)
+                .default_size(460.0)
+                .size_range(320.0..=900.0)
+                .frame(kit::panel_frame())
                 .show(ui, |ui| self.list(ui, worker));
         }
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 0, top: 0, bottom: 0 })).show(ui, |ui| {
             if !self.programs().is_empty() {
                 self.text_pane(ui);
             }

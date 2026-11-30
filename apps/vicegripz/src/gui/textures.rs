@@ -9,7 +9,9 @@ use vg_content::pixels::{self, Image};
 use vg_content::textures::TextureFile;
 use vg_game::ttpf::{Codec, Entry, Shape};
 
+use super::kit;
 use super::state::State;
+use super::theme;
 use super::tree::size_text;
 use super::worker::{Job, THUMB, Worker};
 
@@ -102,6 +104,14 @@ pub struct TextureView {
     thumbs_asked: HashSet<usize>,
     /// The last export, or why it failed.
     message: String,
+}
+
+/// The list's columns.
+const COLUMNS: [kit::Column; 5] = [kit::num("#", 60.0), kit::num("Size", 96.0), kit::col("Format", 150.0), kit::num("Mips", 56.0), kit::col("Id", 140.0)];
+
+/// An entry's cells in [`COLUMNS`].
+fn cells(index: usize, e: &Entry) -> [String; 5] {
+    [index.to_string(), format!("{}\u{d7}{}", e.width, e.height), pixels::format_name(e.format).to_owned(), format!("{}+{}", e.base_mips, e.streamed_mips), format!("{:016x}", e.id)]
 }
 
 fn row_text(index: usize, e: &Entry) -> String {
@@ -302,24 +312,17 @@ impl TextureView {
     }
 
     fn list(&mut self, ui: &mut egui::Ui, worker: &mut Worker) {
-        ui.horizontal(|ui| {
-            ui.label("Filter");
-            let field = egui::TextEdit::singleline(&mut self.filter)
-                .hint_text("size, format or id")
-                .desired_width(220.0);
-            if ui.add(field).changed() {
+        kit::toolbar(ui, |ui| {
+            if kit::search(ui, &mut self.filter, "Size, format or id", 200.0).changed() {
                 self.filter_changed();
             }
-            ui.checkbox(&mut self.grid, "thumbnails");
+            kit::segmented(ui, &mut self.grid, &[(false, "List", "The textures as rows"), (true, "Thumbnails", "The textures as pictures, decoded as they come into view")]);
         });
-        ui.weak(format!(
-            "{} of {} textures",
-            self.rows.len(),
-            self.file.entries().len()
-        ));
+        ui.label(egui::RichText::new(format!("{} of {} textures", self.rows.len(), self.file.entries().len())).color(theme::palette().muted));
         let picked = if self.grid {
             self.grid_rows(ui, worker)
         } else {
+            kit::header(ui, &COLUMNS, None, 0.0);
             self.text_rows(ui)
         };
         if let Some(index) = picked {
@@ -342,23 +345,21 @@ impl TextureView {
     }
 
     fn text_rows(&mut self, ui: &mut egui::Ui) -> Option<usize> {
-        let height = ui.text_style_height(&egui::TextStyle::Monospace);
+        let height = kit::LIST_ROW;
         let mut picked = None;
-        self.area(ui, height, 1)
-            .show_rows(ui, height, self.rows.len(), |ui, range| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                for row in range {
-                    let index = self.rows[row] as usize;
-                    let text = row_text(index, &self.file.entries()[index]);
-                    let text = egui::RichText::new(text).monospace();
-                    if ui
-                        .selectable_label(self.selected == Some(index), text)
-                        .clicked()
-                    {
-                        picked = Some(index);
-                    }
+        let area = self.area(ui, height, 1);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        area.show_rows(ui, height, self.rows.len(), |ui, range| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for row in range {
+                let index = self.rows[row] as usize;
+                let cells = cells(index, &self.file.entries()[index]);
+                let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
+                if kit::row(ui, row, self.selected == Some(index), &COLUMNS, &cells, None).clicked() {
+                    picked = Some(index);
                 }
-            });
+            }
+        });
         picked
     }
 
@@ -421,36 +422,47 @@ impl TextureView {
         response.on_hover_text(row_text(index, e)).clicked()
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, e: &Entry) {
+    fn controls(&mut self, ui: &mut egui::Ui, e: &Entry, state: &mut State) -> bool {
         let before = (self.mip, self.slice);
-        ui.horizontal(|ui| {
+        let export = kit::toolbar(ui, |ui| {
             if let Ok(plan) = self.file.plan(e) {
                 let mips = plan.mips();
-                self.mip = self
-                    .mip
-                    .clamp(mips.start, mips.end.saturating_sub(1).max(mips.start));
+                self.mip = self.mip.clamp(mips.start, mips.end.saturating_sub(1).max(mips.start));
                 if mips.len() > 1 {
-                    ui.add(egui::Slider::new(&mut self.mip, mips.start..=mips.end - 1).text("mip"));
+                    kit::label(ui, "Mip");
+                    ui.add(egui::Slider::new(&mut self.mip, mips.start..=mips.end - 1)).on_hover_text("The mip shown: 0 is the largest");
                 }
             }
             let count = slices(e, self.mip);
             self.slice = self.slice.min(count - 1);
             if count > 1 {
-                ui.add(egui::Slider::new(&mut self.slice, 0..=count - 1).text("slice"));
+                kit::label(ui, "Slice");
+                ui.add(egui::Slider::new(&mut self.slice, 0..=count - 1)).on_hover_text("The slice of an array, a cube's face or a volume's layer");
             }
-            ui.add_enabled(self.channel == Channel::Rgb, egui::Checkbox::new(&mut self.alpha, "alpha"));
-            ui.separator();
-            for (name, channel) in [("RGB", Channel::Rgb), ("R", Channel::One(0)), ("G", Channel::One(1)), ("B", Channel::One(2)), ("A", Channel::One(3))] {
-                ui.selectable_value(&mut self.channel, channel, name)
-                    .on_hover_text("Show the colour, or one channel as grey (packed textures keep masks or data in single channels).");
-            }
+            kit::divider(ui);
+            kit::segmented(
+                ui,
+                &mut self.channel,
+                &[
+                    (Channel::Rgb, "RGB", "The colour"),
+                    (Channel::One(0), "R", "The red channel as grey (packed textures keep masks or data in single channels)"),
+                    (Channel::One(1), "G", "The green channel as grey"),
+                    (Channel::One(2), "B", "The blue channel as grey"),
+                    (Channel::One(3), "A", "The alpha channel as grey"),
+                ],
+            );
+            kit::toggle_enabled(ui, self.channel == Channel::Rgb, &mut self.alpha, "", "Alpha", "Blend the colour over a checkerboard by its alpha");
+            kit::divider(ui);
+            kit::field(ui, &mut state.export, "export folder", 220.0);
+            kit::button(ui, kit::glyph::EXPORT, "Export PNG", "The picture on screen as PNG, into the folder named").clicked()
         });
         if let Some(note) = self.shown.as_ref().and_then(|s| packed_note(s.constant)) {
-            ui.weak(note);
+            kit::note(ui, &note);
         }
         if before != (self.mip, self.slice) {
             self.error = None;
         }
+        export
     }
 
     fn facts(&self, ui: &mut egui::Ui, e: &Entry) {
@@ -468,31 +480,22 @@ impl TextureView {
             }
         }
         let packed: u64 = chunks.iter().map(|c| c.packed).sum();
-        ui.monospace(format!(
-            "id {:016x}   {}x{}   {}   {:?}{}   mips {} + {} streamed",
-            e.id,
-            e.width,
-            e.height,
-            pixels::format_name(e.format),
-            e.shape,
-            if e.depth > 1 {
-                format!(" x{}", e.depth)
-            } else {
-                String::new()
-            },
-            e.base_mips,
-            e.streamed_mips
-        ));
-        ui.monospace(format!(
-            "{} unpacked, {} packed in {} chunks ({})   mip {}: {}x{}",
-            size_text(e.span),
-            size_text(packed),
-            chunks.len(),
-            codecs.join(", "),
-            self.mip,
-            (e.width >> self.mip).max(1),
-            (e.height >> self.mip).max(1)
-        ));
+        let depth = if e.depth > 1 { format!(" \u{d7} {}", e.depth) } else { String::new() };
+        let left = [
+            ("Id", kit::Value::Mono(format!("{:016x}", e.id))),
+            ("Size", kit::Value::Mono(format!("{} \u{d7} {}{depth}", e.width, e.height))),
+            ("Format", kit::Value::Text(format!("{}, {:?}", pixels::format_name(e.format), e.shape))),
+            ("Mips", kit::Value::Text(format!("{} kept + {} streamed", e.base_mips, e.streamed_mips))),
+        ];
+        let right = [
+            ("Bytes", kit::Value::Text(format!("{} unpacked, {} packed", size_text(e.span), size_text(packed)))),
+            ("Chunks", kit::Value::Text(format!("{} ({})", chunks.len(), codecs.join(", ")))),
+            ("Shown", kit::Value::Mono(format!("mip {}: {} \u{d7} {}", self.mip, (e.width >> self.mip).max(1), (e.height >> self.mip).max(1)))),
+        ];
+        ui.columns(2, |cols| {
+            kit::props(&mut cols[0], "texture-a", &left);
+            kit::props(&mut cols[1], "texture-b", &right);
+        });
     }
 
     fn picture_area(&self, ui: &mut egui::Ui) {
@@ -542,26 +545,30 @@ impl TextureView {
         state: &mut State,
     ) -> Option<String> {
         egui::Panel::left("entries")
-            .default_size(430.0)
+            .default_size(500.0)
+            .size_range(320.0..=900.0)
+            .frame(kit::panel_frame())
             .show(ui, |ui| self.list(ui, worker));
         let entry = self
             .selected
             .and_then(|i| self.file.entries().get(i).copied());
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 0, top: 0, bottom: 0 })).show(ui, |ui| {
             let Some(e) = entry else {
-                ui.weak("Pick a texture from the list.");
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.4);
+                    ui.label(egui::RichText::new("Pick a texture from the list").color(theme::palette().dim).size(15.0));
+                });
                 return;
             };
-            self.controls(ui, &e);
-            self.refresh(ui.ctx(), worker);
-            self.facts(ui, &e);
-            if state.export_row(ui, "picture as PNG") {
+            if self.controls(ui, &e, state) {
                 self.export(state);
             }
+            self.refresh(ui.ctx(), worker);
+            self.facts(ui, &e);
             if !self.message.is_empty() {
-                ui.label(&self.message);
+                kit::note(ui, &self.message);
             }
-            ui.separator();
+            ui.add_space(4.0);
             self.picture_area(ui);
         });
         entry.map(|e| match self.file.plan(&e) {

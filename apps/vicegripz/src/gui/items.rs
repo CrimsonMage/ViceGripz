@@ -13,6 +13,8 @@ use vg_content::audio::Sound;
 use vg_content::map::Mapped;
 use vg_content::scan::{self, Index, Item, Kind};
 
+use super::kit;
+use super::theme;
 use super::state::{Player, State};
 use super::tree::size_text;
 use super::view3d::{Instance, View3d};
@@ -90,6 +92,21 @@ pub struct ItemsView {
 /// pages are among them.
 const IMAGE_ITEMS: usize = 512;
 
+/// The list's columns.
+const COLUMNS: [kit::Column; 4] = [kit::num("#", 72.0), kit::col("Kind", 90.0), kit::num("Size", 90.0), kit::col("What", 120.0)];
+
+/// A payload's cells in [`COLUMNS`].
+fn cells(index: usize, item: &Item) -> [String; 4] {
+    let what = match item.kind {
+        Kind::AudioBank => format!("{} streams", item.count),
+        Kind::Video => format!("{} frames", item.count),
+        Kind::Tagged => item.head_text(),
+        _ => String::new(),
+    };
+    [index.to_string(), item.kind.name().to_owned(), size_text(item.unpacked), what]
+}
+
+#[cfg(test)]
 fn row_text(index: usize, item: &Item) -> String {
     let what = match item.kind {
         Kind::AudioBank => format!("{} streams", item.count),
@@ -283,7 +300,7 @@ impl ItemsView {
                         .desired_width(240.0)
                         .show_percentage(),
                 );
-                if ui.button("Stop").clicked() {
+                if kit::button(ui, kit::glyph::STOP, "Stop", "Stop scanning; what was scanned is kept").clicked() {
                     scan.stop.store(true, Ordering::Release);
                 }
                 return;
@@ -297,7 +314,7 @@ impl ItemsView {
                 ),
                 None => format!("Scan for payloads ({})", size_text(total)),
             };
-            if ui.button(label).clicked() {
+            if theme::primary(ui, &label).on_hover_text("Find the payloads by what marks them (the table of contents is not readable)").clicked() {
                 self.scan = Some(start_scan(&self.cache, &self.path, &self.file, ui.ctx()));
             }
         });
@@ -306,9 +323,10 @@ impl ItemsView {
     fn kind_filter(&mut self, ui: &mut egui::Ui) {
         let before = self.kind;
         egui::ComboBox::from_id_salt("kind")
-            .selected_text(self.kind.map_or("every kind", Kind::name))
+            .selected_text(self.kind.map_or("Every kind", Kind::name))
+            .width(130.0)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.kind, None, "every kind");
+                ui.selectable_value(&mut self.kind, None, "Every kind");
                 for kind in Kind::ALL {
                     ui.selectable_value(&mut self.kind, Some(kind), kind.name());
                 }
@@ -320,33 +338,26 @@ impl ItemsView {
 
     fn list(&mut self, ui: &mut egui::Ui, worker: &mut Worker) {
         self.scan_bar(ui);
-        ui.horizontal(|ui| {
+        kit::toolbar(ui, |ui| {
             self.kind_filter(ui);
-            ui.weak(format!(
-                "{} of {} payloads",
-                self.rows.len(),
-                self.items().len()
-            ));
+            kit::label(ui, &format!("{} of {} payloads", self.rows.len(), self.items().len()));
         });
-        let height = ui.text_style_height(&egui::TextStyle::Monospace);
-        let spacing = ui.spacing().item_spacing.y;
+        kit::header(ui, &COLUMNS, None, 0.0);
+        let height = kit::LIST_ROW;
         let mut area = egui::ScrollArea::vertical().auto_shrink(false);
         if std::mem::take(&mut self.scroll) {
-            let row = self
-                .selected
-                .and_then(|s| self.rows.iter().position(|&r| r as usize == s));
-            area = area.vertical_scroll_offset(row.unwrap_or(0) as f32 * (height + spacing));
+            let row = self.selected.and_then(|s| self.rows.iter().position(|&r| r as usize == s));
+            area = area.vertical_scroll_offset((row.unwrap_or(0) as f32 - 4.0).max(0.0) * height);
         }
         let mut picked = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
         area.show_rows(ui, height, self.rows.len(), |ui, range| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.spacing_mut().item_spacing.y = 0.0;
             for row in range {
                 let index = self.rows[row] as usize;
-                let text = egui::RichText::new(row_text(index, &self.items()[index])).monospace();
-                if ui
-                    .selectable_label(self.selected == Some(index), text)
-                    .clicked()
-                {
+                let cells = cells(index, &self.items()[index]);
+                let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
+                if kit::row(ui, row, self.selected == Some(index), &COLUMNS, &cells, None).clicked() {
                     picked = Some(index);
                 }
             }
@@ -358,18 +369,17 @@ impl ItemsView {
     }
 
     fn facts(&self, ui: &mut egui::Ui, item: &Item) {
-        ui.monospace(format!(
-            "{} at {:#x}: {} in the file, {} unpacked{}",
-            item.kind.name(),
-            item.offset,
-            size_text(item.size),
-            size_text(item.unpacked),
-            if item.packed {
-                format!(", {} zlib streams", item.count)
-            } else {
-                ", stored".into()
-            }
-        ));
+        let stored = if item.packed { format!("{} zlib streams", item.count) } else { "stored".into() };
+        kit::props(
+            ui,
+            "payload",
+            &[
+                ("Kind", kit::Value::Text(item.kind.name().to_owned())),
+                ("Offset", kit::Value::Mono(format!("{:#x}", item.offset))),
+                ("Size", kit::Value::Text(format!("{} in the file, {} unpacked", size_text(item.size), size_text(item.unpacked)))),
+                ("Stored as", kit::Value::Text(stored)),
+            ],
+        );
     }
 
     fn bank(&mut self, ui: &mut egui::Ui, worker: &mut Worker, item: Item) {
@@ -378,16 +388,13 @@ impl ItemsView {
         };
         ui.horizontal(|ui| {
             let ready = self.stream.is_some();
-            if ui.add_enabled(ready, egui::Button::new("Play")).clicked() {
+            if kit::button_enabled(ui, ready, kit::glyph::PLAY, "Play", "Play the stream picked through the system's player").clicked() {
                 self.sound = self.stream.map(|stream| {
                     let file = Arc::clone(&self.file);
                     (worker.send(Job::Sound { file, item, stream }), Wanted::Play)
                 });
             }
-            if ui
-                .add_enabled(self.player.playing(), egui::Button::new("Stop"))
-                .clicked()
-            {
+            if kit::button_enabled(ui, self.player.playing(), kit::glyph::STOP, "Stop", "Stop playing").clicked() {
                 self.player.stop();
             }
         });
@@ -432,8 +439,8 @@ impl ItemsView {
 
     fn content(&mut self, ui: &mut egui::Ui, item: &Item) {
         if !self.instances.is_empty() {
-            ui.weak(&self.facts);
-            ui.horizontal(|ui| self.view.controls(ui));
+            kit::note(ui, &self.facts);
+            kit::toolbar(ui, |ui| self.view.controls(ui));
             self.view.show(ui, &self.instances);
             return;
         }
@@ -515,27 +522,32 @@ impl ItemsView {
     ) -> Option<String> {
         self.poll_scan();
         egui::Panel::left("payloads")
-            .default_size(430.0)
+            .default_size(460.0)
+            .size_range(320.0..=900.0)
+            .frame(kit::panel_frame())
             .show(ui, |ui| self.list(ui, worker));
         let picked = self.selected.and_then(|i| Some((i, *self.items().get(i)?)));
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 0, top: 0, bottom: 0 })).show(ui, |ui| {
             let Some((index, item)) = picked else {
-                ui.weak("Pick a payload from the list.");
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.4);
+                    ui.label(egui::RichText::new("Pick a payload from the list").color(theme::palette().dim).size(15.0));
+                });
                 return;
             };
-            self.facts(ui, &item);
-            let what = if self.stream.is_some() {
-                "stream as WAV"
-            } else {
-                "payload"
-            };
-            if state.export_row(ui, what) {
+            let what = if self.stream.is_some() { "stream as WAV" } else { "payload" };
+            let export = kit::toolbar(ui, |ui| {
+                kit::field(ui, &mut state.export, "export folder", 260.0);
+                kit::button(ui, kit::glyph::EXPORT, &format!("Export {what}"), "Write it into the folder named").clicked()
+            });
+            if export {
                 self.export(worker, index, item, state);
             }
+            self.facts(ui, &item);
             if !self.message.is_empty() {
-                ui.label(&self.message);
+                kit::note(ui, &self.message);
             }
-            ui.separator();
+            ui.add_space(4.0);
             self.bank(ui, worker, item);
             self.content(ui, &item);
         });

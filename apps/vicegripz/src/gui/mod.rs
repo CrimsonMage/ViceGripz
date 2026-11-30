@@ -4,9 +4,11 @@
 //! line that says what is not read and why. Files are opened and decoded
 //! on a background thread; pictures are kept up to a fixed amount.
 
+mod chrome;
 mod frames;
 mod gpu;
 mod items;
+mod kit;
 mod models;
 mod places;
 mod shaders;
@@ -73,26 +75,6 @@ impl ArchivePane {
         worker: &mut Worker,
         state: &mut State,
     ) -> Option<String> {
-        egui::Panel::top("archive").frame(theme::bar_frame()).show_separator_line(false).show(ui, |ui| {
-            theme::bar_background(ui.painter(), ui.max_rect().expand2(egui::vec2(14.0, 6.0)));
-            self.records.header(ui);
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                if theme::tab(ui, self.tab == PaneTab::Payloads, "Payloads").clicked() {
-                    self.tab = PaneTab::Payloads;
-                }
-                if theme::tab_enabled(ui, self.tab == PaneTab::Records, self.records.has_records(), "Shader records").clicked() {
-                    self.tab = PaneTab::Records;
-                }
-                if theme::tab_enabled(ui, self.tab == PaneTab::World, self.items.has_items(), "World").clicked() {
-                    self.open_world(ui.ctx());
-                }
-                if theme::tab_enabled(ui, self.tab == PaneTab::Models, self.items.has_items(), "Models").clicked() {
-                    self.tab = PaneTab::Models;
-                }
-            });
-            ui.add_space(4.0);
-        });
         match self.tab {
             PaneTab::Records => self.records.show(ui, worker),
             PaneTab::Payloads => self.items.show(ui, worker, state),
@@ -130,8 +112,12 @@ pub struct App {
     status: String,
     /// The last frames' times, in a line (`frames.rs`).
     pub frames: String,
-    /// The files' panel is unfolded (Ctrl+B).
-    pub files_open: bool,
+    /// The files' panel unfolded or folded this session (Ctrl+B, its
+    /// chevron); else the choice remembered, else folded once a file is
+    /// open and unfolded before.
+    pub files_open: Option<bool>,
+    /// The frame times are shown in the status bar.
+    show_frames: bool,
     /// An entry to pick once the file is open.
     then_entry: Option<usize>,
     /// Texture databases open as thumbnails.
@@ -168,7 +154,8 @@ impl App {
             opening: None,
             content: Content::Nothing,
             frames: String::new(),
-            files_open: true,
+            files_open: None,
+            show_frames: true,
             status: "Pick a file. Texture databases (.ttpf) and archives (.rpf) are read.".into(),
             then_entry: None,
             thumbnails: false,
@@ -239,7 +226,7 @@ impl App {
         // the steps).
         let fold_side = self.smoke.iter().any(|s| s == "foldside");
         if self.smoke.iter().any(|s| s == "foldfiles") {
-            self.files_open = false;
+            self.files_open = Some(false);
         }
         self.smoke.retain(|s| s != "foldfiles" && s != "foldside");
         let mut pane = ArchivePane {
@@ -326,24 +313,19 @@ impl App {
         self.poll(ui.ctx());
         self.start_world(ui.ctx());
         let settled = self.settled();
-        egui::Panel::bottom("status").frame(theme::status_frame()).show_separator_line(false).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                theme::status_pill(ui, if settled { "Ready" } else { "Working" }, !settled);
-                self.theme_switch(ui);
-                ui.weak(&self.frames);
-                ui.label(egui::RichText::new(&self.status).color(theme::palette().muted));
-            });
-        });
+        self.app_bar(ui);
+        self.status_bar(ui, settled);
         self.folding_keys(ui.ctx());
-        let clicked = if self.files_open {
+        let clicked = if self.files_shown() {
             egui::Panel::left("files")
                 .default_size(320.0)
+                .size_range(200.0..=600.0)
                 .frame(theme::side_frame())
                 .show_separator_line(false)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if theme::chevron(ui, "\u{2039}", "Fold the files (Ctrl+B)") {
-                            self.files_open = false;
+                            self.choose_files(false);
                         }
                         theme::section(ui, "Dump");
                     });
@@ -354,7 +336,7 @@ impl App {
             let name = self.selected.as_ref().and_then(|p| p.file_name()).map_or_else(|| "files".to_owned(), |n| n.to_string_lossy().into_owned());
             egui::Panel::left("files-folded").exact_size(30.0).resizable(false).frame(theme::strip_frame()).show(ui, |ui| {
                 if theme::folded_strip(ui, "\u{203a}", &name, "Show the files (Ctrl+B)") {
-                    self.files_open = true;
+                    self.choose_files(true);
                 }
             });
             None
@@ -379,6 +361,26 @@ impl App {
         }
     }
 
+    /// Whether the dump's files are unfolded at the left: as chosen this
+    /// session, else as remembered, else only while no file is open (so
+    /// there is something to pick).
+    fn files_shown(&self) -> bool {
+        let nothing_open = self.selected.is_none();
+        match self.files_open {
+            Some(open) => open,
+            None if nothing_open => true,
+            None => self.state.files.unwrap_or(false),
+        }
+    }
+
+    /// The user folded or unfolded the files: kept for the session and
+    /// remembered.
+    fn choose_files(&mut self, open: bool) {
+        self.files_open = Some(open);
+        self.state.files = Some(open);
+        self.state.save();
+    }
+
     /// Ctrl+B folds or unfolds the files, Ctrl+Shift+B the side panel
     /// of the view shown (the World's flying and categories, the Models
     /// view's materials).
@@ -388,7 +390,7 @@ impl App {
             (side, i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::B)))
         });
         if files {
-            self.files_open = !self.files_open;
+            self.choose_files(!self.files_shown());
         }
         if side && let Content::Archive(pane) = &mut self.content {
             match pane.tab {
@@ -396,24 +398,6 @@ impl App {
                 PaneTab::Models => pane.models.pane.materials_open = !pane.models.pane.materials_open,
                 _ => {}
             }
-        }
-    }
-
-    /// The theme's switch: Sunset, Neon Night, Ocean Dusk (remembered).
-    fn theme_switch(&mut self, ui: &mut egui::Ui) {
-        let mut chosen = theme::current();
-        egui::ComboBox::from_id_salt("theme")
-            .selected_text(theme::THEMES[chosen].name)
-            .width(110.0)
-            .show_ui(ui, |ui| {
-                for (n, t) in theme::THEMES.iter().enumerate() {
-                    ui.selectable_value(&mut chosen, n, t.name);
-                }
-            });
-        if chosen != theme::current() {
-            theme::set(ui.ctx(), chosen);
-            self.state.theme = theme::THEMES[chosen].name.to_owned();
-            self.state.save();
         }
     }
 
@@ -528,6 +512,8 @@ pub struct Options {
     pub patches: Option<PathBuf>,
     /// The theme by name (else the one remembered, else Sunset).
     pub theme: Option<String>,
+    /// The window's size in points (else 1500 by 900).
+    pub size: Option<[f32; 2]>,
 }
 
 pub fn run(options: Options) -> Result<()> {
@@ -541,7 +527,7 @@ pub fn run(options: Options) -> Result<()> {
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ViceGripz")
-            .with_inner_size([1500.0, 900.0]),
+            .with_inner_size(options.size.unwrap_or([1500.0, 900.0])),
         // The 3D views draw with a depth buffer.
         depth_buffer: 24,
         ..Default::default()

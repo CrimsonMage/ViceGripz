@@ -199,6 +199,8 @@ const TITLE_FACES: [&str; 3] = [
 ];
 const MONO_FACE: &str = "/usr/share/fonts/TTF/DejaVuSansMono.ttf";
 const SIGNS_FACE: &str = "/usr/share/fonts/TTF/DejaVuSans.ttf";
+/// The system's symbol faces behind those, for the window's glyphs.
+const SYMBOL_FACES: [&str; 2] = ["/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf", "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf"];
 
 /// egui's fonts with the system's faces put before them (egui's stay
 /// behind as the fallback). `read` reads a font file, `None` where
@@ -215,7 +217,9 @@ pub fn fonts(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> egui::FontDefinitions {
     let bold_face = first(&BOLD_FACES, "noto-bold");
     let title_face = first(&TITLE_FACES, "noto-title");
     let mono = first(&[MONO_FACE], "dejavu-mono");
-    let signs = first(&[SIGNS_FACE], "dejavu");
+    let mut signs: Vec<String> = first(&[SIGNS_FACE], "dejavu").into_iter().collect();
+    signs.extend(first(&SYMBOL_FACES[..1], "noto-symbols-2"));
+    signs.extend(first(&SYMBOL_FACES[1..], "noto-symbols"));
     let proportional = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let monospace = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
     let list = |faces: &[&Option<String>], rest: &[String]| -> Vec<String> {
@@ -443,43 +447,6 @@ pub fn heading(ui: &mut egui::Ui, text: &str) -> egui::Response {
     response
 }
 
-/// A tab of a tab bar: medium muted text, white under the pointer; the
-/// chosen one a pill of the gradient with dark text.
-pub fn tab(ui: &mut egui::Ui, chosen: bool, text: &str) -> egui::Response {
-    tab_enabled(ui, chosen, true, text)
-}
-
-/// A tab that may be greyed out.
-pub fn tab_enabled(ui: &mut egui::Ui, chosen: bool, enabled: bool, text: &str) -> egui::Response {
-    let p = palette();
-    let font = FontId::new(14.0, if chosen { bold() } else { medium() });
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE);
-    let (rect, response) = ui.allocate_exact_size(galley.size() + egui::vec2(26.0, 10.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
-    let colour = if chosen {
-        p.on_gradient
-    } else if !enabled {
-        faded(p.dim, 0.6)
-    } else if response.hovered() {
-        Color32::WHITE
-    } else {
-        p.muted
-    };
-    if chosen {
-        glow(ui.painter(), rect, rect.height() * 0.5, p.accent, 0.35);
-        gradient_rect(ui.painter(), rect, rect.height() * 0.5);
-    } else if enabled && response.hovered() {
-        ui.painter().rect_filled(rect, rect.height() * 0.5, faded(p.accent, 0.14));
-    }
-    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, colour);
-    if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
-}
-
-/// A segment of a group of choices (Orbit or Fly, Map or Region): the
-/// same pills, smaller.
-pub fn segment(ui: &mut egui::Ui, chosen: bool, text: &str) -> egui::Response {
-    tab(ui, chosen, text)
-}
-
 /// The tab bar across the top of a view: a dark vertical gradient and a
 /// hairline under it. Paint it behind what a panel holds.
 pub fn bar_background(painter: &egui::Painter, rect: egui::Rect) {
@@ -559,22 +526,91 @@ pub fn overlay_fill() -> Color32 {
     faded(palette().panel, 0.82)
 }
 
-/// Paints the sky behind a 3D view: dusk from high up to the horizon
-/// (where the view's tilt puts it), darker below it.
-pub fn sky(painter: &egui::Painter, rect: egui::Rect, tilt: f32, half_angle: f32) {
+/// What is painted behind a 3D view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Backdrop {
+    /// The theme's dusk, from high up to the horizon.
+    #[default]
+    Dusk,
+    /// A clear day's sky, tinted by the theme.
+    Sky,
+    /// A dark studio: the theme's ground lit from above.
+    StudioDark,
+    /// A light studio: a pale grey sweep.
+    StudioLight,
+}
+
+impl Backdrop {
+    pub const ALL: [Backdrop; 4] = [Backdrop::Dusk, Backdrop::Sky, Backdrop::StudioDark, Backdrop::StudioLight];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Backdrop::Dusk => "Dusk",
+            Backdrop::Sky => "Sky",
+            Backdrop::StudioDark => "Studio dark",
+            Backdrop::StudioLight => "Studio light",
+        }
+    }
+
+    /// The backdrop numbered `n` in [`Backdrop::ALL`] (the self-test's
+    /// `bg:<n>`).
+    pub fn nth(n: usize) -> Backdrop {
+        Backdrop::ALL[n.min(Backdrop::ALL.len() - 1)]
+    }
+}
+
+/// Paints `which` behind a 3D view looking `tilt` up from level (the
+/// horizon where the view's tilt puts it), `half_angle` half its
+/// height's angle.
+pub fn backdrop(painter: &egui::Painter, rect: egui::Rect, which: Backdrop, tilt: f32, half_angle: f32) {
     let p = palette();
-    // Where the horizon crosses the view: above the middle when looking
-    // down.
     let horizon = rect.center().y - tilt.tan() / half_angle.tan() * rect.height() * 0.5;
-    let ground = mix(p.bg, p.sky_horizon, 0.16);
+    match which {
+        Backdrop::Dusk => sky_bands(painter, rect, horizon, p.sky_top, p.sky_horizon, mix(p.bg, p.sky_horizon, 0.16)),
+        Backdrop::Sky => {
+            let top = mix(Color32::from_rgb(52, 98, 176), p.sky_top, 0.18);
+            let low = mix(Color32::from_rgb(196, 214, 236), p.sky_horizon, 0.18);
+            sky_bands(painter, rect, horizon, top, low, mix(Color32::from_rgb(92, 96, 104), p.bg, 0.3))
+        }
+        Backdrop::StudioDark => {
+            let top = mix(p.bg, Color32::WHITE, 0.07);
+            let middle = mix(p.panel, p.accent, 0.06);
+            let bottom = mix(p.bg, Color32::BLACK, 0.45);
+            sweep(painter, rect, &[(0.0, top), (0.55, middle), (1.0, bottom)]);
+        }
+        Backdrop::StudioLight => {
+            let top = mix(Color32::from_rgb(242, 238, 244), p.accent_3, 0.04);
+            let middle = mix(Color32::from_rgb(222, 216, 226), p.accent, 0.03);
+            let bottom = Color32::from_rgb(178, 172, 184);
+            sweep(painter, rect, &[(0.0, top), (0.6, middle), (1.0, bottom)]);
+        }
+    }
+}
+
+/// A vertical gradient through `stops` (a share of the height, a
+/// colour) over `rect`.
+fn sweep(painter: &egui::Painter, rect: egui::Rect, stops: &[(f32, Color32)]) {
+    let stops: Vec<(f32, Color32)> = stops.iter().map(|&(t, c)| (rect.top() + t * rect.height(), c)).collect();
+    bands(painter, rect, &stops);
+}
+
+/// A sky from `top` high up through `horizon` at the horizon's line to
+/// `ground` below it.
+fn sky_bands(painter: &egui::Painter, rect: egui::Rect, horizon: f32, top: Color32, low: Color32, ground: Color32) {
     let high = horizon - rect.height() * 0.9;
     let stops = [
-        (high, p.sky_top),
-        (horizon - rect.height() * 0.18, mix(p.sky_top, p.sky_horizon, 0.55)),
-        (horizon, p.sky_horizon),
-        (horizon + rect.height() * 0.05, mix(p.sky_horizon, ground, 0.7)),
+        (high, top),
+        (horizon - rect.height() * 0.18, mix(top, low, 0.55)),
+        (horizon, low),
+        (horizon + rect.height() * 0.05, mix(low, ground, 0.7)),
         (horizon + rect.height() * 0.6, ground),
     ];
+    bands(painter, rect, &stops);
+}
+
+/// Bands of colour between stops at heights on the screen (in order),
+/// as one mesh; above the first and below the last the end colours.
+fn bands(painter: &egui::Painter, rect: egui::Rect, stops: &[(f32, Color32)]) {
     let mut mesh = egui::Mesh::default();
     let colour_at = |y: f32| {
         if y <= stops[0].0 {

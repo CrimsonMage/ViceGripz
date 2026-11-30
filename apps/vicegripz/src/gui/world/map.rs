@@ -247,7 +247,7 @@ pub fn heading_name(degrees: f32) -> &'static str {
 fn card_text(painter: &egui::Painter, at: Pos2, anchor: egui::Align2, text: &str, colour: Color32) -> Rect {
     let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.5), colour);
     let rect = anchor.anchor_size(at, galley.size() + egui::vec2(16.0, 8.0));
-    painter.rect(rect, 9.0, theme::overlay_fill(), Stroke::new(1.0, theme::palette().line), egui::StrokeKind::Inside);
+    crate::gui::kit::card(painter, rect, 9.0);
     painter.galley(rect.min + egui::vec2(8.0, 4.0), galley, colour);
     rect
 }
@@ -274,15 +274,22 @@ impl WorldView {
         let (low, high) = data.world.extent();
         let mut fit = false;
         let mut zoom_by: Option<f32> = None;
-        ui.horizontal(|ui| {
-            fit = ui.button("Fit").on_hover_text("The whole world").clicked();
-            if ui.button("+").on_hover_text("Zoom in").clicked() {
-                zoom_by = Some(0.5);
-            }
-            if ui.button("\u{2212}").on_hover_text("Zoom out").clicked() {
-                zoom_by = Some(2.0);
-            }
-            ui.weak("Wheel to zoom, drag to move, double-click to zoom in, click to pick the middle.");
+        // The map's own buttons float over its top-left corner.
+        let corner = ui.available_rect_before_wrap().left_top() + egui::vec2(12.0, 12.0);
+        egui::Area::new(ui.scope_id().with("map-buttons")).fixed_pos(corner).order(egui::Order::Middle).show(ui.ctx(), |ui| {
+            crate::gui::kit::card_frame().inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    use crate::gui::kit::{self, glyph};
+                    fit = kit::icon(ui, glyph::FRAME, "Fit: the whole world").clicked();
+                    if kit::icon(ui, "+", "Zoom in (wheel, pinch)").clicked() {
+                        zoom_by = Some(0.5);
+                    }
+                    if kit::icon(ui, "\u{2212}", "Zoom out (wheel, pinch)").clicked() {
+                        zoom_by = Some(2.0);
+                    }
+                    kit::icon(ui, glyph::INFO, "Wheel to zoom about the pointer, drag to move, double-click to zoom in, click to pick the middle of the region");
+                });
+            });
         });
         let size = ui.available_size().max(egui::vec2(64.0, 64.0));
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
@@ -403,6 +410,7 @@ impl WorldView {
         theme::glow(ui.painter(), rect, 12.0, Color32::from_rgb(10, 0, 25), 0.9);
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 12.0, p.map_bg());
+        painter.rect_stroke(rect.expand(1.0), 13.0, Stroke::new(1.0, p.line_strong), egui::StrokeKind::Outside);
         draw_tiles(&painter, &mut self.tiles, &grid, &plane, rect.shrink(1.0), ui.ctx().pixels_per_point());
         // The loaded region's circle.
         if let Some(shown) = &self.shown {
@@ -510,7 +518,7 @@ impl WorldView {
         }
         let strip = Rect::from_center_size(egui::pos2(view.center().x, view.top() + 26.0), egui::vec2(width, 30.0));
         let painter = ui.painter().with_clip_rect(view);
-        painter.rect(strip, 15.0, theme::overlay_fill(), Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
+        crate::gui::kit::card(&painter, strip, 15.0);
         let heading = self.view.turn.to_degrees().rem_euclid(360.0);
         let per_degree = width / 130.0;
         let inner = painter.with_clip_rect(strip.shrink2(egui::vec2(14.0, 0.0)));
@@ -605,7 +613,7 @@ fn scale_bar(painter: &egui::Painter, at: Pos2, per_point: f32) {
     let metres = nice_length(per_point * 140.0);
     let length = metres / per_point;
     let back = Rect::from_min_max(at + egui::vec2(-8.0, -28.0), at + egui::vec2(length + 8.0, 8.0));
-    painter.rect(back, 9.0, theme::overlay_fill(), Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
+    crate::gui::kit::card(painter, back, 9.0);
     let y = at.y;
     painter.line_segment([egui::pos2(at.x, y), egui::pos2(at.x + length, y)], Stroke::new(2.5, p.accent_3));
     for x in [at.x, at.x + length * 0.5, at.x + length] {

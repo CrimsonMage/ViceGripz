@@ -43,7 +43,7 @@ pub static STUDIO: AtomicBool = AtomicBool::new(true);
 /// row above every 3D view.
 pub fn shading_switch(ui: &mut eframe::egui::Ui) {
     let mut studio = STUDIO.load(Ordering::Relaxed);
-    if ui.checkbox(&mut studio, "Shading").on_hover_text("Shading by the materials' families (paint, glass, skin, ...); off: the plain path.").changed() {
+    if super::kit::toggle(ui, &mut studio, super::kit::glyph::LIGHT, "Studio", "Studio shading by the materials' families (paint, glass, skin, ...); off: the plain path") {
         STUDIO.store(studio, Ordering::Relaxed);
     }
 }
@@ -421,7 +421,7 @@ void main() {
     vec3 n = normalize(v_normal);
     // Two-sided: a face seen from behind is lit as its back.
     if (!gl_FrontFacing) n = -n;
-    if (u_has_normal != 0 && f != SKIN) {
+    if (u_has_normal != 0) {
         // The normal map's frame from the slopes of the surface and of
         // its coordinates across the screen.
         vec3 dp1 = dFdx(v_world), dp2 = dFdy(v_world);
@@ -434,8 +434,10 @@ void main() {
         float z = sqrt(max(1.0 - dot(xy, xy), 0.0));
         vec3 bent = normalize(t * scale * xy.x - b * scale * xy.y + n * z);
         // At part strength: the frame from the slopes is rough where the
-        // coordinates are stretched.
-        if (dot(bent, bent) > 0.5) n = normalize(mix(n, bent, 0.6));
+        // coordinates are stretched. Skin, whose colour maps are not on
+        // disk, takes its map nearly whole: its relief is all the detail
+        // it shows.
+        if (dot(bent, bent) > 0.5) n = normalize(mix(n, bent, f == SKIN ? 0.9 : 0.6));
     }
     float cavity = 1.0;
     float glossy = 1.0;

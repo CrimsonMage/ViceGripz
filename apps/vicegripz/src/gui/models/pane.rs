@@ -10,6 +10,7 @@ use std::sync::mpsc::Receiver;
 
 use eframe::egui;
 
+use crate::gui::kit::{self, Value};
 use crate::gui::theme;
 use vg_content::catalogue::{Category, Facts};
 use vg_content::model::{LEVELS, Root};
@@ -29,8 +30,6 @@ pub struct Context<'a> {
 }
 
 const LEVEL_NAMES: [&str; LEVELS] = ["high", "medium", "low", "very low"];
-/// Backgrounds to choose from.
-const BACKGROUNDS: [(&str, [u8; 3]); 4] = [("sky", [150, 185, 225]), ("grey", [64, 64, 68]), ("black", [0, 0, 0]), ("white", [235, 235, 235])];
 /// Colours of the materials in the flat mode.
 const PALETTE: [[f32; 4]; 8] = [
     [0.85, 0.45, 0.35, 1.0],
@@ -57,7 +56,6 @@ pub struct Pane {
     pub bones: bool,
     pub boxed: bool,
     pub turntable: bool,
-    pub background: usize,
     started: std::time::Instant,
     exporting: Option<Receiver<String>>,
     message: String,
@@ -90,7 +88,6 @@ impl Pane {
             bones: false,
             boxed: true,
             turntable: false,
-            background: 0,
             started: std::time::Instant::now(),
             exporting: None,
             message: String::new(),
@@ -226,18 +223,24 @@ impl Pane {
         self.pieces().into_iter().filter_map(|p| shown.pieces[p].skeleton.as_ref()).collect()
     }
 
+    /// The toolbar above the view: the view's own controls, the level
+    /// of detail and the part, the overlays, the turntable, framing.
     fn controls(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
+        kit::toolbar(ui, |ui| {
             self.view.controls(ui);
-            ui.checkbox(&mut self.view.flat, "Flat colours").on_hover_text("One colour per material, lit by the face.");
-            ui.separator();
+            kit::divider(ui);
             let before = (self.level, self.piece);
-            egui::ComboBox::from_id_salt("model-lod").selected_text(format!("LOD: {}", LEVEL_NAMES[self.level])).show_ui(ui, |ui| {
-                for (l, name) in LEVEL_NAMES.iter().enumerate() {
-                    let enabled = self.has_level(l);
-                    ui.add_enabled_ui(enabled, |ui| ui.selectable_value(&mut self.level, l, *name));
-                }
-            });
+            egui::ComboBox::from_id_salt("model-lod")
+                .selected_text(format!("LOD  {}", LEVEL_NAMES[self.level]))
+                .width(120.0)
+                .show_ui(ui, |ui| {
+                    for (l, name) in LEVEL_NAMES.iter().enumerate() {
+                        let enabled = self.has_level(l);
+                        ui.add_enabled_ui(enabled, |ui| ui.selectable_value(&mut self.level, l, *name));
+                    }
+                })
+                .response
+                .on_hover_text("The level of detail shown");
             self.piece_choice(ui);
             if before.1 != self.piece && !self.has_level(self.level) {
                 self.level = self.first_level();
@@ -245,17 +248,12 @@ impl Pane {
             if before != (self.level, self.piece) {
                 self.frame();
             }
-            ui.separator();
-            ui.checkbox(&mut self.boxed, "Box");
+            kit::divider(ui);
+            kit::toggle(ui, &mut self.boxed, kit::glyph::BOX, "Box", "The model's box with its size");
             let skeleton = self.shown.as_ref().is_some_and(|s| self.pieces().iter().any(|&p| s.pieces[p].skeleton.is_some()));
-            ui.add_enabled(skeleton, egui::Checkbox::new(&mut self.bones, "Bones"));
-            ui.checkbox(&mut self.turntable, "Turntable");
-            egui::ComboBox::from_id_salt("model-bg").selected_text(BACKGROUNDS[self.background].0).show_ui(ui, |ui| {
-                for (n, (name, _)) in BACKGROUNDS.iter().enumerate() {
-                    ui.selectable_value(&mut self.background, n, *name);
-                }
-            });
-            if ui.button("Frame").clicked() {
+            kit::toggle_enabled(ui, skeleton, &mut self.bones, kit::glyph::BONES, "Bones", "The skeleton as lines, where the model has one");
+            kit::toggle(ui, &mut self.turntable, kit::glyph::TURN, "Turntable", "Turn the model slowly about its middle");
+            if kit::icon(ui, kit::glyph::FRAME, "Frame the model: look at it whole").clicked() {
                 self.frame();
             }
         });
@@ -278,70 +276,70 @@ impl Pane {
         });
     }
 
-    /// What the model is, in a few lines.
+    /// What the model is, as a property grid.
     fn facts(&self, ui: &mut egui::Ui, cx: &Context) {
         let Some(shown) = &self.shown else {
             return;
         };
         let entry = &cx.data.world.index.models[shown.model as usize];
         let piece = &shown.pieces[self.piece.unwrap_or(shown.chosen).min(shown.pieces.len() - 1)];
-        let name = piece.name.clone().unwrap_or_else(|| format!("{:08x} (no name stated)", piece.hash));
+        let name = piece.name.clone().unwrap_or_else(|| format!("{:08x}", piece.hash));
         let triangles: usize = self.pieces().iter().flat_map(|&p| &shown.pieces[p].levels[self.level]).map(|s| s.triangles).sum();
         let unread: usize = self.pieces().iter().map(|&p| shown.pieces[p].unread[self.level]).sum();
-        ui.strong(name);
+        ui.add(egui::Label::new(egui::RichText::new(&name).size(15.0).strong().color(theme::palette().text)).wrap())
+            .on_hover_text(if piece.name.is_some() { "The name the image states" } else { "No name stated: the hash of its name" });
         let placed = cx.data.counts.get(&piece.hash).copied().unwrap_or(0);
-        ui.label(format!(
-            "{} in {}, payload {}; {}; {} parts; {triangles} triangles at this level{}; placed {placed} times in the world.",
-            super::kind_name(shown.root),
-            super::ModelsView::archive_name(cx.data, entry),
-            entry.item,
-            cx.category.map_or_else(|| "category not known yet".to_owned(), |c| format!("category: {}", c.name())),
-            shown.pieces.len(),
-            if unread > 0 { format!(" ({unread} geometries did not read)") } else { String::new() },
-        ));
+        let mut rows = vec![
+            ("Kind", Value::Text(super::kind_name(shown.root).to_owned())),
+            ("Archive", Value::Text(super::ModelsView::archive_name(cx.data, entry))),
+            ("Payload", Value::Mono(entry.item.to_string())),
+            ("Category", Value::Text(cx.category.map_or_else(|| "not known yet".to_owned(), |c| c.name().to_owned()))),
+            ("Parts", Value::Mono(shown.pieces.len().to_string())),
+            ("Triangles", Value::Mono(if unread > 0 { format!("{triangles} ({unread} geometries unread)") } else { triangles.to_string() })),
+            ("Placed", Value::Text(format!("{placed} times in the world"))),
+        ];
         if let Some((low, high)) = self.bounds() {
-            ui.label(format!(
-                "Box: {:.2} × {:.2} × {:.2} m (x, y, z), from ({:.2}, {:.2}, {:.2}) to ({:.2}, {:.2}, {:.2}).",
-                high[0] - low[0],
-                high[1] - low[1],
-                high[2] - low[2],
-                low[0],
-                low[1],
-                low[2],
-                high[0],
-                high[1],
-                high[2]
-            ));
+            rows.push(("Size", Value::Mono(format!("{:.2} \u{d7} {:.2} \u{d7} {:.2} m", high[0] - low[0], high[1] - low[1], high[2] - low[2]))));
+            rows.push(("From", Value::Mono(format!("{:.2}, {:.2}, {:.2}", low[0], low[1], low[2]))));
+            rows.push(("To", Value::Mono(format!("{:.2}, {:.2}, {:.2}", high[0], high[1], high[2]))));
         }
         if let Some(f) = cx.facts {
-            let skeleton = piece.skeleton.as_ref().map_or_else(|| "no skeleton".to_owned(), |s| format!("a skeleton of {} bones", s.bones.len()));
-            ui.weak(format!("{} materials, {skeleton}, image {}.", f.materials, super::size_text(f.bytes)));
+            rows.push(("Materials", Value::Mono(f.materials.to_string())));
+            rows.push(("Skeleton", Value::Text(piece.skeleton.as_ref().map_or_else(|| "none".to_owned(), |s| format!("{} bones", s.bones.len())))));
+            rows.push(("Image", Value::Mono(super::size_text(f.bytes))));
         }
+        kit::props(ui, "model-facts", &rows);
     }
 
     /// The textures of a material as rows; a click on one in a database
     /// asks for it in the texture view.
     fn texture_rows(ui: &mut egui::Ui, material: &load::Material) -> Option<Action> {
+        let p = theme::palette();
         let mut action = None;
         for t in &material.textures {
             let role = vg_content::look::parameter_name(t.parameter).map_or_else(|| format!("{:08x}", t.parameter), str::to_owned);
-            let size = t.size.map_or_else(|| "in no database".to_owned(), |(w, h)| format!("{w}×{h}{}", if t.srgb { " sRGB" } else { "" }));
-            let text = format!("      {role}: {:016x} {size}", t.id);
-            match &t.file {
-                Some((path, n)) => {
-                    if ui.link(text).on_hover_text("Show it in the texture view").clicked() {
-                        action = Some(Action::Texture(path.clone(), *n));
+            let size = t.size.map_or_else(|| "in no database".to_owned(), |(w, h)| format!("{w}\u{d7}{h}{}", if t.srgb { " sRGB" } else { "" }));
+            ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                ui.label(egui::RichText::new(&role).color(p.dim).size(12.0));
+                let id = egui::RichText::new(format!("{:016x}", t.id)).monospace().size(11.5);
+                match &t.file {
+                    Some((path, n)) => {
+                        if ui.link(id).on_hover_text("Show it in the texture view").clicked() {
+                            action = Some(Action::Texture(path.clone(), *n));
+                        }
+                    }
+                    None => {
+                        ui.label(id.color(p.dim));
                     }
                 }
-                None => {
-                    ui.weak(text);
-                }
-            }
+                ui.label(egui::RichText::new(size).color(p.dim).size(12.0));
+            });
         }
         action
     }
 
-    /// The materials of the pieces shown: a switch each, the shader's
+    /// The materials of the pieces shown: an eye each, the shader's
     /// name, the textures; a click on a texture shows it.
     fn materials(&mut self, ui: &mut egui::Ui, cx: &Context) -> Option<Action> {
         let shown = self.shown.as_ref()?;
@@ -352,29 +350,30 @@ impl Pane {
             .into_iter()
             .flat_map(|p| (0..shown.pieces[p].materials.len()).map(move |k| (p, k)))
             .collect();
-        egui::ScrollArea::vertical().id_salt("model-materials").show(ui, |ui| {
-            for (p, k) in rows {
-                let piece = &shown.pieces[p];
-                let subs: Vec<_> = piece.levels[self.level].iter().filter(|s| s.material == k).collect();
-                if subs.is_empty() {
-                    continue;
-                }
-                let triangles: usize = subs.iter().map(|s| s.triangles).sum();
-                let material = &piece.materials[k];
-                let shader = cx.shaders.get(&material.shader).cloned().unwrap_or_else(|| format!("{:08x}", material.shader));
-                let mut on = !self.hidden.contains(&(p, k));
-                ui.horizontal(|ui| {
-                    if ui.checkbox(&mut on, "").changed() {
-                        toggled = Some((p, k));
-                    }
-                    super::swatch(ui, PALETTE[k % PALETTE.len()]);
-                    ui.label(format!("{k}: {shader}, {} meshes, {triangles} triangles", subs.len()));
-                });
-                if let Some(a) = Self::texture_rows(ui, material) {
-                    action = Some(a);
-                }
+        for (p, k) in rows {
+            let piece = &shown.pieces[p];
+            let subs: Vec<_> = piece.levels[self.level].iter().filter(|s| s.material == k).collect();
+            if subs.is_empty() {
+                continue;
             }
-        });
+            let triangles: usize = subs.iter().map(|s| s.triangles).sum();
+            let material = &piece.materials[k];
+            let shader = cx.shaders.get(&material.shader).cloned().unwrap_or_else(|| format!("{:08x}", material.shader));
+            let mut on = !self.hidden.contains(&(p, k));
+            ui.horizontal(|ui| {
+                if kit::eye(ui, &mut on, "Show or hide this material") {
+                    toggled = Some((p, k));
+                }
+                super::swatch(ui, PALETTE[k % PALETTE.len()]);
+                ui.label(egui::RichText::new(format!("{k}  {shader}")).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(format!("{} meshes \u{b7} {triangles} tris", subs.len())).monospace().size(11.5).color(theme::palette().dim));
+                });
+            });
+            if let Some(a) = Self::texture_rows(ui, material) {
+                action = Some(a);
+            }
+        }
         if let Some(t) = toggled
             && !self.hidden.remove(&t)
         {
@@ -393,11 +392,10 @@ impl Pane {
             .and_then(|p| shown.pieces[p].name.clone())
             .map(|n| n.split('.').next().unwrap_or_default().to_owned())
             .unwrap_or_else(|| format!("model-{model}"));
+        kit::field(ui, &mut state.export, "export folder (outside the repository)", ui.available_width());
         ui.horizontal(|ui| {
-            let glb = ui.button("Export .glb").clicked();
-            let obj = ui.button("Export .obj").clicked();
-            ui.label("to folder");
-            ui.add(egui::TextEdit::singleline(&mut state.export).desired_width(260.0));
+            let glb = kit::button(ui, kit::glyph::EXPORT, "glTF .glb", "The part or parts and level shown, with textures, into the folder above").clicked();
+            let obj = kit::button(ui, kit::glyph::EXPORT, "OBJ", "The part or parts and level shown as OBJ, into the folder above").clicked();
             let ending = match (glb, obj) {
                 (true, _) => "glb",
                 (_, true) => "obj",
@@ -439,9 +437,6 @@ impl Pane {
     }
 
     fn view(&mut self, ui: &mut egui::Ui) {
-        let [r, g, b] = BACKGROUNDS[self.background].1;
-        // The sky is the view's own (the theme's dusk, or its plain sky).
-        self.view.background = (self.background != 0).then(|| egui::Color32::from_rgb(r, g, b));
         let instances = self.instances();
         let response = self.view.show(ui, &instances);
         let rect = response.rect;
@@ -464,50 +459,70 @@ impl Pane {
     pub fn show(&mut self, ui: &mut egui::Ui, cx: &Context, world: &mut WorldView, state: &mut State) -> Option<Action> {
         self.poll();
         if self.shown.is_none() {
-            if self.reading.is_some() {
-                ui.spinner();
-            } else {
-                ui.weak("Pick a model from the list.");
-            }
-            ui.label(&self.message);
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.4);
+                if self.reading.is_some() {
+                    ui.spinner();
+                } else {
+                    ui.label(egui::RichText::new("Pick a model from the list").color(theme::palette().dim).size(15.0));
+                }
+                ui.label(&self.message);
+            });
             return None;
         }
-        self.facts(ui, cx);
+        let mut action = None;
+        if self.materials_open {
+            egui::Panel::right("model-inspector").resizable(true).default_size((ui.available_width() * 0.36).clamp(280.0, 400.0)).size_range(260.0..=560.0).frame(kit::panel_frame()).show(ui, |ui| {
+                action = self.inspector(ui, cx, world, state);
+            });
+        } else {
+            egui::Panel::right("model-inspector-folded").exact_size(30.0).resizable(false).frame(theme::strip_frame()).show(ui, |ui| {
+                if theme::folded_strip(ui, "\u{2039}", "Inspector", "Show the inspector (Ctrl+Shift+B)") {
+                    self.materials_open = true;
+                }
+            });
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 0))).show(ui, |ui| {
+            self.controls(ui);
+            ui.add_space(4.0);
+            self.view(ui);
+        });
+        action
+    }
+
+    /// The inspector at the right: what the model is, the way to the
+    /// world, export, the materials.
+    fn inspector(&mut self, ui: &mut egui::Ui, cx: &Context, world: &mut WorldView, state: &mut State) -> Option<Action> {
         let mut action = None;
         ui.horizontal(|ui| {
-            if ui.button("Show in world").on_hover_text("Its placement nearest the middle of the World view's map").clicked() {
-                action = self.show_in_world(world, ui.ctx());
+            if theme::chevron(ui, "\u{203a}", "Fold the inspector (Ctrl+Shift+B)") {
+                self.materials_open = false;
             }
+            theme::heading(ui, "Inspector");
             if self.reading.is_some() || self.exporting.is_some() {
                 ui.spinner();
             }
-            ui.label(&self.message);
         });
-        self.export_row(ui, cx, state);
-        self.controls(ui);
-        if self.materials_open {
-            egui::Panel::bottom("model-materials-panel").resizable(true).default_size(190.0).frame(theme::side_frame()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if theme::chevron(ui, "\u{25be}", "Fold the materials (Ctrl+Shift+B)") {
-                        self.materials_open = false;
-                    }
-                    ui.strong("Materials (a switch shows or hides one; a texture opens in the texture view)");
-                });
+        egui::ScrollArea::vertical().id_salt("model-inspector-scroll").auto_shrink([false, false]).show(ui, |ui| {
+            kit::section(ui, "model-facts", "Model", "", true, |ui| {
+                self.facts(ui, cx);
+                ui.add_space(kit::GAP);
+                if kit::button(ui, kit::glyph::WORLD, "Show in world", "Its placement nearest the middle of the World view's map").clicked() {
+                    action = self.show_in_world(world, ui.ctx());
+                }
+            });
+            if !self.message.is_empty() {
+                kit::note(ui, &self.message);
+            }
+            kit::section(ui, "model-export", "Export", "", false, |ui| self.export_row(ui, cx, state));
+            let count = self.shown.as_ref().map_or(0, |s| self.pieces().iter().map(|&p| s.pieces[p].materials.len()).sum());
+            kit::section(ui, "model-materials", "Materials", &count.to_string(), true, |ui| {
+                kit::note(ui, "The eye shows or hides a material; a texture in a database opens in the texture view.");
                 if let Some(a) = self.materials(ui, cx) {
                     action = Some(a);
                 }
             });
-        } else {
-            egui::Panel::bottom("model-materials-folded").resizable(false).frame(theme::strip_frame()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if theme::chevron(ui, "\u{25b4}", "Show the materials (Ctrl+Shift+B)") {
-                        self.materials_open = true;
-                    }
-                    theme::caption(ui, "Materials");
-                });
-            });
-        }
-        egui::CentralPanel::default().show(ui, |ui| self.view(ui));
+        });
         action
     }
 }
