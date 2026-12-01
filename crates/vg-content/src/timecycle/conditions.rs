@@ -95,6 +95,45 @@ pub struct Exposure {
     pub adaptation: f32,
 }
 
+impl Atmosphere {
+    /// The extinction per km at `height` km above the ground, by colour.
+    pub fn extinction(&self, height: f32) -> [f32; 3] {
+        let rayleigh = (-height / self.rayleigh_height).exp();
+        let mie = (-height / self.mie_height).exp();
+        let (a, b) = if height < self.ozone_width { self.ozone_low } else { self.ozone_high };
+        let ozone = (a + b * height).max(0.0);
+        std::array::from_fn(|i| self.rayleigh[i] * rayleigh + (self.mie_scattering[i] + self.mie_absorption[i]) * mie + self.ozone[i] * ozone)
+    }
+
+    /// The share of light that comes through the air from its top to a
+    /// point `height` km above the ground, from a direction whose cosine
+    /// to the zenith is `cos_zenith` (none from below the horizon).
+    pub fn transmittance(&self, height: f32, cos_zenith: f32) -> [f32; 3] {
+        let r = self.planet_radius + height.max(0.0);
+        let top = self.planet_radius + self.thickness;
+        // Where the ray from the point toward the light meets the ground
+        // or leaves the top.
+        let b = r * cos_zenith;
+        let ground = b * b - r * r + self.planet_radius * self.planet_radius;
+        if cos_zenith < 0.0 && ground > 0.0 {
+            return [0.0; 3];
+        }
+        let length = -b + (b * b - r * r + top * top).max(0.0).sqrt();
+        const STEPS: usize = 40;
+        let step = length / STEPS as f32;
+        let mut depth = [0.0f32; 3];
+        for k in 0..STEPS {
+            let t = (k as f32 + 0.5) * step;
+            let at = (r * r + t * t + 2.0 * r * t * cos_zenith).sqrt() - self.planet_radius;
+            let e = self.extinction(at);
+            for i in 0..3 {
+                depth[i] += e[i] * step;
+            }
+        }
+        depth.map(|d| (-d).exp())
+    }
+}
+
 impl Exposure {
     /// The correction in stops for a scene of `ev` stops.
     pub fn compensation_at(&self, ev: f32) -> f32 {
@@ -175,7 +214,13 @@ impl At<'_> {
 
     /// The variables `<prefix>_r`, `_g`, `_b`.
     fn rgb(&self, prefix: &str, default: f32) -> [f32; 3] {
-        ["r", "g", "b"].map(|c| self.get(&format!("{prefix}_{c}"), default))
+        self.colour(prefix, [default; 3])
+    }
+
+    /// As [`At::rgb`] with a default per channel.
+    fn colour(&self, prefix: &str, default: [f32; 3]) -> [f32; 3] {
+        let channels = ["r", "g", "b"];
+        std::array::from_fn(|i| self.get(&format!("{prefix}_{}", channels[i]), default[i]))
     }
 }
 
@@ -224,7 +269,7 @@ impl Conditions {
 }
 
 fn atmosphere(at: &At) -> Atmosphere {
-    let rayleigh = scaled(at.rgb("sky_new_ray_scattering_col", 0.9131), RAYLEIGH_PER_UNIT * at.get("sky_new_ray_scattering_intensity", 1.0));
+    let rayleigh = scaled(at.colour("sky_new_ray_scattering_col", [0.1598, 0.3738, 0.9131]), RAYLEIGH_PER_UNIT * at.get("sky_new_ray_scattering_intensity", 1.0));
     // The aerosols' density through the day (hazier at dusk) scales the
     // Mie layer: a guess at what `sky_scattering_aerosol_density_scale`
     // does in the title's own sky.
@@ -240,7 +285,7 @@ fn atmosphere(at: &At) -> Atmosphere {
         mie_absorption: scaled(at.rgb("sky_new_mie_absorption_col", 0.5767), mie_absorption),
         mie_height: at.get("sky_new_mie_density_scale", 1.2),
         mie_g: at.get("sky_new_mie_phase_eccentricity", 0.8),
-        ozone: scaled(at.rgb("sky_new_ozo_extinction_col", 0.9434), OZONE_PER_UNIT * at.get("sky_new_ozo_extinction_intensity", 1.0)),
+        ozone: scaled(at.colour("sky_new_ozo_extinction_col", [0.3262, 0.9434, 0.0427]), OZONE_PER_UNIT * at.get("sky_new_ozo_extinction_intensity", 1.0)),
         ozone_width: at.get("sky_new_ozo_0_width", 25.0),
         ozone_low: (at.get("sky_new_ozo_0_constant", -2.0 / 3.0), at.get("sky_new_ozo_0_linear", 1.0 / 15.0)),
         ozone_high: (at.get("sky_new_ozo_1_constant", 8.0 / 3.0), at.get("sky_new_ozo_1_linear", -1.0 / 15.0)),
@@ -305,6 +350,19 @@ mod tests {
         let files = cycle(&[("sky_new_ray_scattering_col_r", [0.1598; KEYFRAMES]), ("sky_new_ray_scattering_col_g", [0.3738; KEYFRAMES])]);
         let air = Conditions::new(&files, "GLOBAL", 12.0, 200.0, 26.0).atmosphere;
         assert!((air.rayleigh[0] - 0.0058).abs() < 1e-4 && (air.rayleigh[1] - 0.01356).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_air_lets_the_high_sun_through_and_reddens_the_low_one() {
+        let air = Conditions::new(&cycle(&[]), "GLOBAL", 12.0, 200.0, 26.0).atmosphere;
+        let overhead = air.transmittance(0.0, 1.0);
+        // Earth's air at the zenith: about 0.75 in blue, 0.9 in red.
+        assert!(overhead[0] > 0.85 && overhead[2] > 0.6 && overhead[2] < overhead[0], "{overhead:?}");
+        let low = air.transmittance(0.0, 0.05);
+        assert!(low[0] > low[2] * 3.0 && low[0] < overhead[0], "{low:?}");
+        assert_eq!(air.transmittance(0.0, -0.2), [0.0; 3]);
+        // Higher up, more comes through.
+        assert!(air.transmittance(3.0, 0.05)[2] > low[2]);
     }
 
     #[test]

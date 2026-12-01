@@ -7,6 +7,7 @@
 mod audio_out;
 mod capture;
 mod chrome;
+mod daylight;
 mod frames;
 mod gpu;
 mod items;

@@ -27,10 +27,26 @@ pub struct Instance {
     pub kind: u32,
     /// The row of its models' tint palettes (a placement's `tintValue`).
     pub tint: u8,
+    /// It stands inside an interior (lit less by the sky).
+    pub indoors: bool,
 }
 
-/// The height of the sea's surface in the world's space, in metres.
-pub const SEA_LEVEL: f32 = 0.0;
+/// Added to an instance's palette row for the GPU when it stands indoors
+/// (`scene.wgsl`'s `INDOORS`).
+const INDOORS_ROW: f32 = 256.0;
+
+/// The fourth of an instance's colour for the GPU: its palette row, and
+/// whether it stands indoors.
+fn palette_row(instance: &Instance) -> f32 {
+    f32::from(instance.tint) + if instance.indoors { INDOORS_ROW } else { 0.0 }
+}
+
+/// How far from the eye water quads are drawn, seen from above (metres).
+const WATER_REACH: f32 = 8000.0;
+
+/// The height of the sea's surface in the world's space, in metres: the
+/// water quads' sea (`vg_content::water`).
+pub const SEA_LEVEL: f32 = 0.3;
 
 /// Every hour of the day.
 pub const ALWAYS: u32 = (1 << 24) - 1;
@@ -47,6 +63,7 @@ impl Instance {
             hours: ALWAYS,
             kind: 0,
             tint: 0,
+            indoors: false,
         }
     }
 }
@@ -103,6 +120,12 @@ pub struct View3d {
     /// The world's lights about what is shown, drawn at night
     /// (`lamps.rs`).
     pub lights: Vec<vg_content::lights::Light>,
+    /// The timecycle's hour and weather the view is lit by, once read
+    /// (`daylight.rs`).
+    pub daylight: super::daylight::Daylight,
+    /// The level's visible water quads (`vg_content::water`), shaded under
+    /// the timecycle in place of the flat sea.
+    pub water: Vec<vg_content::water::Quad>,
 }
 
 /// How the models are drawn: textured, in their materials' plain
@@ -410,6 +433,8 @@ impl View3d {
             night: false,
             sea: false,
             lights: Vec::new(),
+            daylight: super::daylight::Daylight::default(),
+            water: Vec::new(),
         }
     }
 
@@ -575,7 +600,17 @@ impl View3d {
         !tiny && self.shows(instance) && in_view(planes, &instance.matrix, instance.low, instance.high)
     }
 
+    /// The timecycle's conditions at the view's hour, if it is there (the
+    /// night follows its sun).
+    fn daylight(&mut self) -> Option<vg_content::timecycle::Conditions> {
+        if self.daylight.ready() {
+            self.night = self.daylight.night();
+        }
+        self.daylight.conditions()
+    }
+
     fn frame(&mut self, layers: &[&[Instance]], aspect: f32) -> Frame {
+        let daylight = self.daylight();
         let camera = self.camera();
         let clip = camera.clip_matrix(aspect);
         let planes = planes(&clip);
@@ -598,6 +633,8 @@ impl View3d {
             occlusion_radius: if orbit { (self.distance * 0.04).clamp(0.03, 3.0) } else { 1.2 },
             night: self.night,
             sea: self.sea.then_some(SEA_LEVEL),
+            daylight,
+            water: self.water_near(camera.eye),
             ..Frame::default()
         };
         self.seen_by = vec![0; self.palette.len().max(1)];
@@ -619,7 +656,7 @@ impl View3d {
                     // The colour's fourth is the palette row (the flat mode
                     // takes the colour alone).
                     let colour = self.palette.get(category).unwrap_or(&GREY);
-                    frame.instances.extend([colour[0], colour[1], colour[2], f32::from(instance.tint)]);
+                    frame.instances.extend([colour[0], colour[1], colour[2], palette_row(instance)]);
                     if let Some(n) = self.seen_by.get_mut(category) {
                         *n += 1;
                     }
@@ -727,9 +764,37 @@ impl View3d {
         }
         kit::divider(ui);
         super::gpu::shading_switch(ui);
-        kit::toggle(ui, &mut self.night, kit::glyph::MOON, "Night", "Night: a moon for the sun, the lamps and signs lit");
-        self.backdrop_choice(ui);
+        let mut night = self.night;
+        if kit::toggle(ui, &mut night, kit::glyph::MOON, "Night", "Night: a moon for the sun, the lamps and signs lit") {
+            self.set_night(night);
+        }
+        self.daylight.controls(ui);
+        if !self.daylight.ready() {
+            self.backdrop_choice(ui);
+        }
         changed.then_some(look)
+    }
+
+    /// The water quads within [`WATER_REACH`] of `eye`, as the GPU takes
+    /// them (the rectangle, the height, the kind), when the sea is drawn.
+    fn water_near(&self, eye: [f32; 3]) -> Vec<[f32; 8]> {
+        if !self.sea {
+            return Vec::new();
+        }
+        let at = [eye[0], eye[1]];
+        self.water
+            .iter()
+            .filter(|q| q.distance_from(at) < WATER_REACH)
+            .map(|q| [q.min[0], q.min[1], q.max[0], q.max[1], q.height, f32::from(q.kind), 0.0, 0.0])
+            .collect()
+    }
+
+    /// Night or day: under the timecycle its night's or day's hour.
+    pub fn set_night(&mut self, night: bool) {
+        if self.daylight.ready() {
+            self.daylight.set_night(night);
+        }
+        self.night = night;
     }
 
     /// The backdrop as a drop-down.

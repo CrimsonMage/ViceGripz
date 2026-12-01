@@ -131,6 +131,8 @@ pub struct Shared {
     pub blur: wgpu::ComputePipeline,
     /// The lights' glows (`vs_glow`, `fs_glow`).
     pub glow: wgpu::RenderPipeline,
+    /// The timecycle's sky, atmosphere, exposure and tone curve.
+    pub atmosphere: super::atmosphere::Programs,
     pub sky: Sky,
     /// The GPU's time for the passes, where the device can tell it.
     pub timer: Option<super::timer::Timer>,
@@ -145,7 +147,7 @@ fn texture_entry(binding: u32, dimension: wgpu::TextureViewDimension, sample_typ
     }
 }
 
-fn plain_texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn plain_texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
     texture_entry(binding, wgpu::TextureViewDimension::D2, wgpu::TextureSampleType::Float { filterable: true })
 }
 
@@ -154,7 +156,7 @@ fn sampler_entry(binding: u32, kind: wgpu::SamplerBindingType) -> wgpu::BindGrou
 }
 
 /// A program of one triangle over its target (`vs_main` of `module`).
-fn fullscreen(device: &wgpu::Device, label: &str, module: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, target: wgpu::ColorTargetState) -> wgpu::RenderPipeline {
+pub(super) fn fullscreen(device: &wgpu::Device, label: &str, module: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, target: wgpu::ColorTargetState) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -271,11 +273,11 @@ pub fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
             | super::timer::features())
 }
 
-fn module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
+pub(super) fn module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
 }
 
-fn compute(device: &wgpu::Device, module: &wgpu::ShaderModule, entry: &str) -> wgpu::ComputePipeline {
+pub(super) fn compute(device: &wgpu::Device, module: &wgpu::ShaderModule, entry: &str) -> wgpu::ComputePipeline {
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some(entry),
         layout: None,
@@ -509,6 +511,7 @@ impl Shared {
             occlusion: compute(device, &ssao, "cs_occlusion"),
             blur: compute(device, &ssao, "cs_blur"),
             glow: glow_pipeline(device, &scene, &frame_layout),
+            atmosphere: super::atmosphere::Programs::new(device, target),
             sky: bake_sky(device, queue),
             timer: super::timer::Timer::new(device, queue),
             frame_layout,

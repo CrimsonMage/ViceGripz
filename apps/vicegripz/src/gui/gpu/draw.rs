@@ -18,7 +18,7 @@ use vg_content::look::{Family, tint};
 use vg_content::pixels::Image;
 use wgpu::util::DeviceExt as _;
 
-use super::device::{self, CASCADES, Pass, SHADOW_SIZE, Shared};
+use super::device::{self, CASCADES, Pass, SHADOW_SIZE, Shared, Sky};
 use super::shadow::{self, Cascade};
 use super::{CpuModel, FLAT_VERTEX, Frame, Gpu, GpuModel, GpuTexture, INSTANCE, Part, STUDIO, UPLOAD_PER_FRAME, UPLOAD_TIME, bytes_of, coverage_mips, cuts_holes};
 
@@ -33,6 +33,15 @@ struct Daylight {
 
 const DAY: Daylight = Daylight { sun: 3.2, colour: [1.0, 0.95, 0.88], sky: 1.0, exposure: 0.9 };
 const NIGHT: Daylight = Daylight { sun: 0.12, colour: [0.55, 0.65, 1.0], sky: 0.035, exposure: 3.0 };
+/// Under the timecycle: candela per unit of a light's colour, and
+/// cd/m² per unit of an emissive material's (`light_scale`,
+/// `emissive_scale`).
+const LIGHT_CANDELA: f32 = 150.0;
+const EMISSIVE_NITS: f32 = 25.0;
+/// Under the timecycle, the share of the sky's light that reaches what
+/// stands indoors (the rest is cut off by the walls the title's probes
+/// see; here a constant).
+const INDOOR_SKY: f32 = 0.15;
 
 /// The key of the sea's model (a square laid at sea level under the
 /// eye), apart from every model's key (the World view's marker is
@@ -81,6 +90,10 @@ pub struct ViewTargets {
     frame_bind: wgpu::BindGroup,
     frame_bare: wgpu::BindGroup,
     shadow_layers: Vec<wgpu::TextureView>,
+    /// The cascades as one array (what the atmosphere's shafts read).
+    shadow_all: wgpu::TextureView,
+    /// Whether the frame binds the timecycle's own light on surfaces.
+    timecycle_sky: bool,
     occlusion: wgpu::Buffer,
     occlusion_bind: wgpu::BindGroup,
     blur_bind: wgpu::BindGroup,
@@ -116,7 +129,7 @@ fn uniform(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
 }
 
-fn frame_bind(device: &wgpu::Device, shared: &Shared, (frame, lights): (&wgpu::Buffer, &wgpu::Buffer), shadow: &wgpu::TextureView, occlusion: &wgpu::TextureView) -> wgpu::BindGroup {
+fn frame_bind(device: &wgpu::Device, shared: &Shared, sky: &Sky, (frame, lights): (&wgpu::Buffer, &wgpu::Buffer), shadow: &wgpu::TextureView, occlusion: &wgpu::TextureView) -> wgpu::BindGroup {
     use wgpu::BindingResource as R;
     let entries = [
         wgpu::BindGroupEntry { binding: 0, resource: frame.as_entire_binding() },
@@ -124,9 +137,9 @@ fn frame_bind(device: &wgpu::Device, shared: &Shared, (frame, lights): (&wgpu::B
         wgpu::BindGroupEntry { binding: 2, resource: R::Sampler(&shared.clamp) },
         wgpu::BindGroupEntry { binding: 3, resource: R::Sampler(&shared.compare) },
         wgpu::BindGroupEntry { binding: 4, resource: R::TextureView(shadow) },
-        wgpu::BindGroupEntry { binding: 5, resource: R::TextureView(&shared.sky.irradiance) },
-        wgpu::BindGroupEntry { binding: 6, resource: R::TextureView(&shared.sky.prefiltered) },
-        wgpu::BindGroupEntry { binding: 7, resource: R::TextureView(&shared.sky.table) },
+        wgpu::BindGroupEntry { binding: 5, resource: R::TextureView(&sky.irradiance) },
+        wgpu::BindGroupEntry { binding: 6, resource: R::TextureView(&sky.prefiltered) },
+        wgpu::BindGroupEntry { binding: 7, resource: R::TextureView(&sky.table) },
         wgpu::BindGroupEntry { binding: 8, resource: R::TextureView(occlusion) },
         wgpu::BindGroupEntry { binding: 9, resource: lights.as_entire_binding() },
     ];
@@ -134,7 +147,10 @@ fn frame_bind(device: &wgpu::Device, shared: &Shared, (frame, lights): (&wgpu::B
 }
 
 impl ViewTargets {
-    fn new(device: &wgpu::Device, shared: &Shared, size: [u32; 2]) -> ViewTargets {
+    /// `timecycle_sky`: the light on surfaces of the timecycle's sky
+    /// (else the shared procedural one).
+    fn new(device: &wgpu::Device, shared: &Shared, size: [u32; 2], timecycle_sky: Option<&Sky>) -> ViewTargets {
+        let sky = timecycle_sky.unwrap_or(&shared.sky);
         use wgpu::TextureUsages as U;
         let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
         let colour = view(&target(device, "view colour", size, 1, device::HDR, device::SAMPLES, U::RENDER_ATTACHMENT));
@@ -188,8 +204,10 @@ impl ViewTargets {
             mapped_at_creation: false,
         });
         ViewTargets {
-            frame_bind: frame_bind(device, shared, (&frame, &lights), &shadow_all, &ao),
-            frame_bare: frame_bind(device, shared, (&frame, &lights), &shared.no_shadow, &shared.no_occlusion),
+            frame_bind: frame_bind(device, shared, sky, (&frame, &lights), &shadow_all, &ao),
+            frame_bare: frame_bind(device, shared, sky, (&frame, &lights), &shared.no_shadow, &shared.no_occlusion),
+            shadow_all,
+            timecycle_sky: timecycle_sky.is_some(),
             lights,
             size,
             colour,
@@ -264,18 +282,41 @@ fn inverse(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
     std::array::from_fn(|r| std::array::from_fn(|c| inv[r * 4 + c] as f32))
 }
 
+/// The direction toward the light that casts the shadows: the
+/// timecycle's sun or moon, else the fixed sun.
+fn light_direction(frame: &Frame) -> [f32; 3] {
+    match &frame.daylight {
+        Some(conditions) => super::air::direct(conditions, frame.eye[2]).toward,
+        None => {
+            let sun = vg_content::raster::SUN;
+            let length = (sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]).sqrt();
+            sun.map(|v| v / length)
+        }
+    }
+}
+
+/// The light of the frame: the fixed day or night, or the timecycle's
+/// direct light in lux with the exposure the GPU puts in its place
+/// (`atmosphere.rs`) and the sky's light in the view's own cubes.
+fn daylight_of(frame: &Frame) -> Daylight {
+    let Some(conditions) = &frame.daylight else {
+        return if frame.night { NIGHT } else { DAY };
+    };
+    let direct = super::air::direct(conditions, frame.eye[2]);
+    Daylight { sun: 1.0, colour: direct.light, sky: 1.0, exposure: 1e-4 }
+}
+
 /// The frame's values for the program (`FrameUniforms`).
 fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], size: [u32; 2], occlusion: f32) -> Vec<u8> {
-    let sun = vg_content::raster::SUN;
-    let length = (sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]).sqrt();
+    let sun = light_direction(frame);
     let mut floats: Vec<f32> = columns(&reversed(&frame.clip)).collect();
     for k in 0..CASCADES as usize {
         let m = cascades.get(k).map_or([[0.0; 4]; 4], |c| c.matrix);
         floats.extend(columns(&m));
     }
-    let light = if frame.night { &NIGHT } else { &DAY };
+    let light = daylight_of(frame);
     floats.extend([frame.eye[0], frame.eye[1], frame.eye[2], light.exposure]);
-    floats.extend([sun[0] / length, sun[1] / length, sun[2] / length, light.sun]);
+    floats.extend([sun[0], sun[1], sun[2], light.sun]);
     floats.extend([light.colour[0], light.colour[1], light.colour[2], light.sky]);
     let far = |k: usize| cascades.get(k).map_or(f32::MAX, |c| c.far);
     floats.extend([far(0), far(1), far(2), cascades.len() as f32]);
@@ -284,8 +325,37 @@ fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], size: [u
     let f = frame.axes[2];
     floats.extend([f[0], f[1], f[2], occlusion]);
     let lights = frame.lights.len().min(device::MAX_LIGHTS as usize);
-    floats.extend([frame.lit_by.min(lights as u32) as f32, lights as f32, 0.0, 0.0]);
+    let indoor_sky = if frame.daylight.is_some() { INDOOR_SKY } else { 1.0 };
+    floats.extend([frame.lit_by.min(lights as u32) as f32, lights as f32, light_scale(frame), indoor_sky]);
     bytes_of(&floats).to_vec()
+}
+
+/// What the lights' colours (`lamps.rs`: light at a metre in the fixed
+/// day's units) are multiplied by: 1, or under the timecycle candela per
+/// unit (a street lamp of the maps' middle intensity some 135 cd).
+fn light_scale(frame: &Frame) -> f32 {
+    if frame.daylight.is_some() { LIGHT_CANDELA } else { 1.0 }
+}
+
+/// The emissive materials' scale: lit or not under the fixed day and
+/// night, under the timecycle candela per square metre per unit of the
+/// material's emissive colour times its multiplier, always on (the sun
+/// outshines them by day), times the timecycle's emissive scale.
+fn emissive_scale(frame: &Frame, lamps: bool) -> f32 {
+    match &frame.daylight {
+        Some(conditions) => EMISSIVE_NITS * conditions.emissive,
+        None => f32::from(u8::from(lamps)),
+    }
+}
+
+/// The atmosphere's uniforms for `frame` under `conditions` (`air.rs`).
+fn air_floats(conditions: &vg_content::timecycle::Conditions, frame: &Frame, cascades: &[Cascade], size: [u32; 2], number: u32) -> Vec<f32> {
+    let unclip: Vec<f32> = columns(&inverse(&reversed(&frame.clip))).collect();
+    let unclip: [f32; 16] = unclip.try_into().unwrap_or([0.0; 16]);
+    let clip: Vec<f32> = columns(&reversed(&frame.clip)).collect();
+    let clip: [f32; 16] = clip.try_into().unwrap_or([0.0; 16]);
+    let view = super::air::View { eye: frame.eye, forward: frame.axes[2], unclip: &unclip, clip: &clip, size, cascades, number, sea: frame.sea, quads: !frame.water.is_empty() };
+    super::air::air_floats(conditions, &view)
 }
 
 /// The ambient occlusion's values (`Params` of `ssao.wgsl`).
@@ -675,7 +745,9 @@ impl Gpu {
     /// The colour pass: the solid parts against the depth pass's depth
     /// (or a depth of their own in the flat and wire modes), then the
     /// blended ones. The triangles drawn.
-    fn colour_pass(&self, encoder: &mut wgpu::CommandEncoder, shared: &Shared, frame: &Frame, view: &ViewTargets, (solid, blended): (&[Draw], &[Draw]), depth_pass: bool) -> u64 {
+    /// `keep_depth`: the depth is kept for the passes after (the
+    /// atmosphere's).
+    fn colour_pass(&self, encoder: &mut wgpu::CommandEncoder, shared: &Shared, frame: &Frame, view: &ViewTargets, (solid, blended): (&[Draw], &[Draw]), (depth_pass, keep_depth): (bool, bool)) -> u64 {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("view"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -686,7 +758,10 @@ impl Gpu {
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &view.depth,
-                depth_ops: Some(wgpu::Operations { load: if depth_pass { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(0.0) }, store: wgpu::StoreOp::Discard }),
+                depth_ops: Some(wgpu::Operations {
+                    load: if depth_pass { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(0.0) },
+                    store: if keep_depth { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
+                }),
                 stencil_ops: None,
             }),
             ..Default::default()
@@ -720,7 +795,7 @@ impl Gpu {
                 first: frame.shadow_first,
                 range: frame.shadow_range,
             };
-            shadow::cascades(&view, vg_content::raster::SUN)
+            shadow::cascades(&view, light_direction(frame))
         } else {
             Vec::new()
         };
@@ -728,7 +803,10 @@ impl Gpu {
         let shadow_draws = self.shadow_draws(&lists, frame, studio);
         // The sea: drawn first of what is blended, its one instance after
         // the cascades'.
-        let sea = frame.sea.filter(|_| studio).map(|level| SeaDraw { level, first: ((frame.instances.len() + extra.len()) / INSTANCE) as u32 });
+        // Under the timecycle the water quads are shaded by the atmosphere
+        // pass instead (`atmosphere.rs`).
+        let quads_instead = frame.daylight.is_some() && !frame.water.is_empty();
+        let sea = frame.sea.filter(|_| studio && !quads_instead).map(|level| SeaDraw { level, first: ((frame.instances.len() + extra.len()) / INSTANCE) as u32 });
         let mut blended = blended;
         if let Some(sea) = &sea {
             self.ensure_sea(device);
@@ -743,7 +821,7 @@ impl Gpu {
         view.frames = view.frames.wrapping_add(1);
         let occlusion = studio && frame.occlusion_radius > 0.0;
         let lamps = self.shading.lights || frame.night;
-        let switches = [f32::from(u8::from(studio)), f32::from(u8::from(lamps)), self.shading.dirt, f32::from(u8::from(frame.flat))];
+        let switches = [f32::from(u8::from(studio)), emissive_scale(frame, lamps), self.shading.dirt, f32::from(u8::from(frame.flat))];
         queue.write_buffer(&view.frame, 0, &frame_bytes(frame, &cascades, switches, view.size, if occlusion { 1.0 } else { 0.0 }));
         queue.write_buffer(&view.occlusion, 0, &occlusion_bytes(frame, view.size, view.frames));
         let mut bytes = bytes_of(&frame.instances).to_vec();
@@ -766,13 +844,26 @@ impl Gpu {
         };
         let depth_pass = !frame.flat && !frame.wire;
         let timed = shared.timer.as_ref().is_some_and(|t| t.begin(encoder));
+        // The timecycle's atmosphere: its uniforms and tables first (the
+        // exposure handed to the frame's uniforms), its passes after the
+        // colour pass.
+        let air = frame.daylight.as_ref().filter(|_| lit && depth_pass && view.timecycle_sky).map(|c| air_floats(c, frame, &cascades, view.size, view.frames));
+        if let (Some(floats), Some(atmosphere)) = (&air, self.atmosphere.as_mut()) {
+            atmosphere.prepare(device, queue, encoder, &shared.atmosphere, floats, &view.frame);
+        }
         if lit {
             self.shadow_passes(encoder, shared, frame, view, &shadow_draws);
         }
         if depth_pass {
             self.depth_and_occlusion(encoder, shared, frame, view, &solid, occlusion);
         }
-        let triangles = self.colour_pass(encoder, shared, frame, view, (&solid, &blended), depth_pass);
+        let triangles = self.colour_pass(encoder, shared, frame, view, (&solid, &blended), (depth_pass, air.is_some()));
+        self.graded = false;
+        if let (Some(_), Some(atmosphere)) = (&air, self.atmosphere.as_mut()) {
+            let targets = super::atmosphere::Targets { size: view.size, resolved: &view.resolved, depth: &view.depth, shadow: &view.shadow_all, compare: &shared.compare };
+            atmosphere.after(device, queue, encoder, &shared.atmosphere, &targets, &frame.water);
+            self.graded = true;
+        }
         if let Some(timer) = &shared.timer {
             timer.end(encoder, timed);
         }
@@ -801,9 +892,13 @@ impl Gpu {
         self.upload(device, queue, encoder, shared);
         crate::gui::frames::note(crate::gui::frames::Part::Upload, started);
         let started = std::time::Instant::now();
-        if self.view.as_ref().is_none_or(|v| v.size != size) {
+        if frame.daylight.is_some() && self.atmosphere.is_none() {
+            self.atmosphere = Some(super::atmosphere::Atmosphere::new(device, shared));
+        }
+        let timecycle_sky = self.atmosphere.as_ref().filter(|_| frame.daylight.is_some()).map(|a| &a.sky);
+        if self.view.as_ref().is_none_or(|v| v.size != size || v.timecycle_sky != timecycle_sky.is_some()) {
             let instances = self.view.take().map(|v| v.instances);
-            let mut view = ViewTargets::new(device, shared, size);
+            let mut view = ViewTargets::new(device, shared, size, timecycle_sky);
             if let Some(instances) = instances {
                 view.instances = instances;
             }
@@ -847,6 +942,9 @@ impl egui_wgpu::CallbackTrait for ViewCallback {
         let (Some(shared), Ok(gpu)) = (resources.get::<Shared>(), self.gpu.lock()) else {
             return;
         };
+        if gpu.graded && gpu.atmosphere.as_ref().is_some_and(|a| a.paint(pass, &shared.atmosphere)) {
+            return;
+        }
         if let Some(view) = &gpu.view {
             pass.set_pipeline(&shared.composite);
             pass.set_bind_group(0, &view.composite, &[]);

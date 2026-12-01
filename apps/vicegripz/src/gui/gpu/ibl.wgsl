@@ -1,6 +1,7 @@
-// The sky as light, made once on the GPU: a procedural clear sky (the
-// sun's disc left out: the sun is drawn as its own light), its
-// irradiance, its reflection prefiltered for each roughness, and the
+// The sky as light, made on the GPU: a procedural clear sky (the sun's
+// disc left out: the sun is drawn as its own light), or the timecycle's
+// sky and lit ground (`sky.wgsl`'s surroundings, the `_table` entry
+// points, made again as the hour changes), its irradiance, its reflection prefiltered for each roughness, and the
 // table of the environment's reflectance by the integrator the title's
 // own (`PS_IntegrateEnvBRDF`) uses: GGX samples with the
 // height-correlated Smith visibility, Schlick's Fresnel split into a
@@ -20,6 +21,9 @@ struct Params {
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var cube_out: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(2) var table_out: texture_storage_2d<rgba16float, write>;
+// The surroundings as a latitude-longitude table (`sky.wgsl`).
+@group(0) @binding(3) var surroundings: texture_2d<f32>;
+@group(0) @binding(4) var surroundings_sampler: sampler;
 
 const PI: f32 = 3.14159265;
 
@@ -81,6 +85,30 @@ fn ggx_half(xi: vec2<f32>, a: f32) -> vec3<f32> {
     return vec3<f32>(s * cos(phi), s * sin(phi), c);
 }
 
+// The `i`th of `n` directions about the third axis of `basis`, spread by
+// the cosine.
+fn cosine_direction(basis: mat3x3<f32>, i: u32, n: u32) -> vec3<f32> {
+    let xi = hammersley(i, n);
+    let r = sqrt(xi.y);
+    let phi = 2.0 * PI * xi.x;
+    return basis * vec3<f32>(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - xi.y)));
+}
+
+// The `i`th of `n` directions of light about the mirror direction `n_dir`
+// for roughness `a` (= roughness²), and its weight (zero below).
+fn mirror_direction(n_dir: vec3<f32>, basis: mat3x3<f32>, i: u32, n: u32, a: f32) -> vec4<f32> {
+    let h = basis * ggx_half(hammersley(i, n), a);
+    let l = 2.0 * dot(n_dir, h) * h - n_dir;
+    return vec4<f32>(l, max(dot(n_dir, l), 0.0));
+}
+
+// The timecycle's surroundings toward `d`.
+fn surroundings_toward(d: vec3<f32>) -> vec3<f32> {
+    let u = fract(atan2(d.y, d.x) / (2.0 * PI) + 1.0);
+    let v = 0.5 - asin(clamp(d.z, -1.0, 1.0)) / PI;
+    return textureSampleLevel(surroundings, surroundings_sampler, vec2<f32>(u, v), 0.0).rgb;
+}
+
 // The mean of the sky's radiance over the hemisphere about the texel's
 // direction, weighted by the cosine (what a white Lambert surface sends
 // back).
@@ -93,11 +121,22 @@ fn cs_irradiance(@builtin(global_invocation_id) id: vec3<u32>) {
     let basis = frame_of(n);
     var sum = vec3<f32>(0.0);
     for (var i = 0u; i < params.samples; i++) {
-        let xi = hammersley(i, params.samples);
-        let r = sqrt(xi.y);
-        let phi = 2.0 * PI * xi.x;
-        let local = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - xi.y)));
-        sum += sky(basis * local);
+        sum += sky(cosine_direction(basis, i, params.samples));
+    }
+    textureStore(cube_out, id.xy, id.z, vec4<f32>(sum / f32(params.samples), 1.0));
+}
+
+// As `cs_irradiance`, of the timecycle's surroundings.
+@compute @workgroup_size(8, 8, 1)
+fn cs_irradiance_table(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= params.size || id.y >= params.size {
+        return;
+    }
+    let n = cube_direction(id.z, id.xy, params.size);
+    let basis = frame_of(n);
+    var sum = vec3<f32>(0.0);
+    for (var i = 0u; i < params.samples; i++) {
+        sum += surroundings_toward(cosine_direction(basis, i, params.samples));
     }
     textureStore(cube_out, id.xy, id.z, vec4<f32>(sum / f32(params.samples), 1.0));
 }
@@ -119,13 +158,32 @@ fn cs_prefilter(@builtin(global_invocation_id) id: vec3<u32>) {
     var sum = vec3<f32>(0.0);
     var weight = 0.0;
     for (var i = 0u; i < params.samples; i++) {
-        let h = basis * ggx_half(hammersley(i, params.samples), a);
-        let l = 2.0 * dot(n, h) * h - n;
-        let nol = dot(n, l);
-        if nol > 0.0 {
-            sum += sky(l) * nol;
-            weight += nol;
-        }
+        let l = mirror_direction(n, basis, i, params.samples, a);
+        sum += sky(l.xyz) * l.w;
+        weight += l.w;
+    }
+    textureStore(cube_out, id.xy, id.z, vec4<f32>(sum / max(weight, 1e-4), 1.0));
+}
+
+// As `cs_prefilter`, of the timecycle's surroundings.
+@compute @workgroup_size(8, 8, 1)
+fn cs_prefilter_table(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= params.size || id.y >= params.size {
+        return;
+    }
+    let n = cube_direction(id.z, id.xy, params.size);
+    if params.roughness < 0.01 {
+        textureStore(cube_out, id.xy, id.z, vec4<f32>(surroundings_toward(n), 1.0));
+        return;
+    }
+    let basis = frame_of(n);
+    let a = max(0.001, params.roughness * params.roughness);
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var i = 0u; i < params.samples; i++) {
+        let l = mirror_direction(n, basis, i, params.samples, a);
+        sum += surroundings_toward(l.xyz) * l.w;
+        weight += l.w;
     }
     textureStore(cube_out, id.xy, id.z, vec4<f32>(sum / max(weight, 1e-4), 1.0));
 }

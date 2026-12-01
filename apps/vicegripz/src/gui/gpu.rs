@@ -29,6 +29,8 @@ use vg_content::look::{Look, tint};
 use vg_content::pixels::Image;
 use vg_content::scene::Loaded;
 
+mod air;
+mod atmosphere;
 pub mod device;
 mod draw;
 mod shadow;
@@ -283,6 +285,14 @@ pub struct Frame {
     /// `lit_by` light the surfaces too.
     pub lights: Vec<[f32; 8]>,
     pub lit_by: u32,
+    /// The timecycle's weather at an hour: the sky, the sun or the moon,
+    /// the fog and the exposure are its (`atmosphere.rs`); `None` keeps
+    /// the fixed day and night.
+    pub daylight: Option<vg_content::timecycle::Conditions>,
+    /// The level's water quads near the eye (`atmosphere::WATER_QUAD`
+    /// floats each: the rectangle seen from above, the height, the kind),
+    /// shaded under the timecycle in place of the flat sea.
+    pub water: Vec<[f32; 8]>,
 }
 
 /// Bytes uploaded in one frame at most, and the time spent uploading
@@ -319,6 +329,10 @@ pub struct Gpu {
     pub drawn: (u64, u64),
     /// The tints, lamps and grime the families' shading takes.
     pub shading: Shading,
+    /// The timecycle's atmosphere, made at the first frame with daylight,
+    /// and whether the last frame went through it (and its tone curve).
+    atmosphere: Option<atmosphere::Atmosphere>,
+    graded: bool,
 }
 
 impl Gpu {
