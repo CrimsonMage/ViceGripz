@@ -7,8 +7,8 @@
 //!   names a `Drawable`, an `Albedo`, a `Normal` and a `Material`, each
 //!   by a 64-bit **asset key**;
 //! * **the asset databases**: maps by asset key of `drawables` (with
-//!   `properties`: tag words by their hash), `normals` and `materials`
-//!   (each with a small map of texture ids by a parameter's hash).
+//!   tag words), `normals` and `materials` (each with a small map of
+//!   texture ids by a parameter's hash).
 //!
 //! An asset key is the hash of the asset's name ([`asset_key`]); a
 //! texture's id in the texture databases is the same hash of its name,
@@ -19,10 +19,12 @@
 //! names under 256 bytes). Measured on a dump: 98.6% of the drawables'
 //! keys are the key of a drawable name the images state.
 //!
-//! A garment found in no variant has no textures this knows (measured: a
-//! quarter of the drawables have variants); a guess (off by default,
-//! labelled as one) takes the variant of the catalogue drawable whose
-//! tag words are most like its own ([`Wardrobe::guess`]).
+//! What a variant's textures hold (looked at on a dump): the `Normal` is
+//! the garment's normal map; the `Albedo` of a layered garment (shader
+//! `ped_standard_muv`) is a mask of its fabric layers in pure colours, or
+//! one black texture most variants share, and the colour comes from the
+//! fabric records the pixel program reads by it (not drawn yet); other
+//! garments' albedo is their colour.
 
 use std::collections::HashMap;
 
@@ -105,8 +107,6 @@ pub struct Wardrobe {
     pub normals: HashMap<u64, Vec<u64>>,
     /// The `materials` entries' texture ids by parameter hash.
     pub materials: HashMap<u64, Vec<(u32, u64)>>,
-    /// The drawables' tag words (hashes), by drawable key.
-    pub tags: HashMap<u64, Vec<u32>>,
 }
 
 impl Wardrobe {
@@ -200,15 +200,10 @@ impl Wardrobe {
     }
 
     fn add_database(&mut self, pso: &Pso) {
-        let Some(root) = pso.having(&["drawables", "normals", "materials"]) else {
+        let Some(root) = pso.having(&["normals", "materials"]) else {
             return;
         };
         for at in pso.instances(root) {
-            for (map, item) in entries(pso, root, at, "drawables") {
-                if let Some(tags) = tag_words(pso, item.0, item.1) {
-                    self.tags.insert(map, tags);
-                }
-            }
             for (key, item) in entries(pso, root, at, "normals") {
                 self.normals.insert(key, texture_ids(pso, item.0, item.1).into_iter().map(|(_, id)| id).collect());
             }
@@ -226,33 +221,12 @@ impl Wardrobe {
         }
     }
 
-    /// The variants of the drawable named `name`.
+    /// The variants of the drawable named `name` (its stem, without the
+    /// `.#dr` ending).
     pub fn of(&self, name: &str) -> &[Variant] {
         self.variants.get(&asset_key(name)).map_or(&[], Vec::as_slice)
     }
 
-    /// A guess where the drawable has no variant: the first variant
-    /// with a colour of the catalogue drawable whose tag words are most
-    /// like its own (the most shared over all of both), at least half
-    /// alike. A guess only: a garment's texture fits its own drawable's
-    /// coordinates, and another drawable's may not.
-    pub fn guess(&self, name: &str) -> Option<Variant> {
-        let own = self.tags.get(&asset_key(name))?;
-        let alike = |tags: &[u32]| {
-            let shared = tags.iter().filter(|w| own.contains(w)).count();
-            let all = own.len() + tags.len() - shared;
-            if all == 0 { 0.0 } else { shared as f32 / all as f32 }
-        };
-        self.variants
-            .iter()
-            .filter_map(|(key, variants)| {
-                let variant = variants.iter().find(|v| v.albedo != 0)?;
-                Some((alike(self.tags.get(key)?), *key, *variant))
-            })
-            .filter(|(score, ..)| *score >= 0.5)
-            .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
-            .map(|(.., v)| v)
-    }
 }
 
 /// A map's entries in the struct at `at`: each key and its item (the
@@ -270,17 +244,6 @@ fn entries<'p>(pso: &'p Pso, owner: &Struct, at: usize, name: &str) -> Vec<(u64,
     // The entry is the key (8 bytes) then the item.
     let item_at = entry - item.size;
     pso.hash_map(at + map.offset, entry).into_iter().filter_map(|e| Some((pso.u64_at(e)?, (item, e + item_at)))).collect()
-}
-
-/// The tag words of a drawable's `properties`: every word of every
-/// property (u32 hash to an array of u32 hashes).
-fn tag_words(pso: &Pso, item: &Struct, at: usize) -> Option<Vec<u32>> {
-    let properties = item.member("properties").filter(|m| m.kind == kind::SMALL_MAP)?;
-    let words = pso.small_map(at + properties.offset, 0x18).into_iter().flat_map(|pair| {
-        let values = pso.array(pair + 8, 4);
-        values.into_iter().filter_map(|v| pso.u32_at(v))
-    });
-    Some(words.collect())
 }
 
 /// The texture ids of an asset database item: its small map of a u32

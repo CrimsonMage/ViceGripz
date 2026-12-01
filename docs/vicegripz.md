@@ -1370,18 +1370,19 @@ What the data gives and does not, for the characters:
   title's executable: MurmurHash3 (x64, 128 bits, seed 0) of the name
   lower-cased with `\` as `/`, the low half, with only the low byte of
   the length mixed in at the end. A texture database's id is the same
-  hash of the texture's name, so an `Albedo` key is a texture id: the
-  colour (BC1, 512 by 512) and the normal map (BC5 or BC1) are drawn
-  from the database directly. Measured on a dump: 98.6% of the asset
+  hash of the texture's name, so the variant's keys are texture ids.
+  What they hold (looked at on a dump): the `Normal` is the garment's
+  normal map (BC5 or BC1, 512 or 1024 a side), drawn; the `Albedo` of a
+  layered garment (shader `ped_standard_muv`: jeans, boots, the
+  jumpsuits) is a mask of its fabric layers in pure colours (green,
+  orange, blue), or one black texture 2,698 variants share, so it is
+  not drawn as a colour; other garments' albedo is their colour (a camo
+  vest's print, wood, a chain). Measured on a dump: 98.6% of the asset
   databases' drawable keys are keys of drawable names the images state;
   the characters' archive gives variants for 6,224 drawables (2,170 from
   the payload catalogue, the rest from page directories, some of which
   are read whole as their page maps do not read) and reads in about 0.8
-  s, when a character is first dressed. `fb1`'s jeans and
-  boots, and the jumpsuits, have their variants there. A garment with
-  none can take the variant of the catalogue garment whose tags are
-  most like its own: a guess (another drawable's texture may not fit),
-  off by default, behind its own switch. `data.rpf` holds a library of
+  s, when a character is first dressed. `data.rpf` holds a library of
   fabrics (some 8,000 records of `tiletint` colours, `sheencolor`,
   `tilescale`, `tilerotation`, `tilemetallic`, tile textures,
   translucency profiles): the stuff of the layered garment the
@@ -1448,7 +1449,7 @@ side), the least recently used dropped first.
 `vpart:<name>`, `paint:<rrggbb>[:<rrggbb>]`, `radius:<m>`, `lights`,
 `dirt:<0-1>`; weapons `fit:<slot>:<name|#n|none>`; characters
 `slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
-`skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind`, `dress:on|off`, `garmentguess:on|off` (garments with no catalogue variant guessed by tags), `style:<n|none|default>` (the n-th style that fits the head, from 0), `layer:<k>:off|on`, `curls:off|on`;
+`skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind`, `dress:on|off`, `style:<n|none|default>` (the n-th style that fits the head, from 0), `layer:<k>:off|on`, `curls:off|on`;
 the view `alod:high|low`, `abones`,
 `aflat`, `aturntable`, `abg:<0-3>` (the backdrop), `aturn:<degrees>`,
 `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the head, from that far), `simple`, `studio`,

@@ -165,9 +165,6 @@ pub struct Assembled {
     pub style: hair::StyleChoice,
     pub hidden_layers: HashSet<u32>,
     pub curls: bool,
-    /// Garments with no catalogue variant take the variant of the one
-    /// most like them by tags (a guess, off by default).
-    pub guess_garments: bool,
     /// The styles that fit the last character read, and its strands.
     head_styles: Vec<vg_content::groom::Style>,
     strands: Option<hair::Grown>,
@@ -242,7 +239,6 @@ impl Assembled {
             style: hair::StyleChoice::Default,
             hidden_layers: HashSet::new(),
             curls: true,
-            guess_garments: false,
             head_styles: Vec::new(),
             strands: None,
             found: Found::default(),
@@ -518,7 +514,6 @@ impl Assembled {
             hidden: self.hidden_layers.clone(),
             curls: self.curls,
         };
-        let guess_garments = self.guess_garments;
         let on_gpu = self.on_gpu.clone();
         let textures_on_gpu: HashSet<u64> = self.view.gpu.lock().map(|g| g.texture_ids().collect()).unwrap_or_default();
         let data = Arc::clone(cx.data);
@@ -530,7 +525,7 @@ impl Assembled {
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
             let (placed, slot_tints, skeleton, found) = plan(&data);
-            let request = build::Request { kind, placed, low, slot_tints, skeleton, stance, shells_skeleton, hair, guess_garments, on_gpu, textures_on_gpu };
+            let request = build::Request { kind, placed, low, slot_tints, skeleton, stance, shells_skeleton, hair, on_gpu, textures_on_gpu };
             let built = build::read(&data, &cache, &request);
             let _ = send.send((built, found));
             ctx2.request_repaint();
@@ -959,9 +954,6 @@ impl Assembled {
         });
         self.strands_row(ui);
         if kit::toggle(ui, &mut self.dress, "", "Hide skin under clothes", "The upper and lower body take the cut named for the garment over them (a t-shirt's, trousers'), so skin a garment hides is not drawn; long trousers over shoes hide the legs whole") {
-            self.stale = true;
-        }
-        if kit::toggle(ui, &mut self.guess_garments, "", "Guess garment textures by tags (a guess)", "A garment the catalogue gives no variant takes the textures of the catalogue garment whose tags are most like its own; another drawable's texture may not fit its coordinates") {
             self.stale = true;
         }
     }
