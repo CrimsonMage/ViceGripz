@@ -238,6 +238,16 @@ pub fn unpack(codec: Codec, packed: &[u8], out: &mut [u8]) -> Result<(), Error> 
     }
 }
 
+/// Most threads one read unpacks its chunks on.
+pub const UNPACK_THREADS: usize = 8;
+
+/// Where an unpacked chunk goes: straight into the read's buffer, or into
+/// a buffer of its own when it reaches past the range read.
+enum Target<'a> {
+    Inside(&'a mut [u8]),
+    Beside(Vec<u8>),
+}
+
 pub struct TextureFile {
     file: Mapped,
     container: Container,
@@ -297,33 +307,86 @@ impl TextureFile {
             .covering(entry.address, entry.address + entry.span)
     }
 
-    /// `size` bytes of the address space from `address`, unpacked.
+    /// `size` bytes of the address space from `address`, unpacked. The
+    /// chunks are unpacked side by side on up to [`UNPACK_THREADS`]
+    /// threads: one chunk's stream is sequential, but a large mip spans
+    /// several.
     pub fn read(&self, address: u64, size: u64) -> Result<Vec<u8>, Error> {
         let mut out = vec![0u8; size as usize];
         let end = address + size;
-        let mut whole = Vec::new();
-        for chunk in self.container.covering(address, end) {
-            let packed = self
-                .file
-                .range(chunk.offset, chunk.packed)
-                .ok_or(Error::Corrupt("a chunk lies outside the file"))?;
+        let chunks = self.container.covering(address, end);
+        // Chunks that lie inside the range unpack straight into it; one
+        // that reaches past it unpacks beside it and is copied in.
+        let mut jobs: Vec<(&Chunk, Target)> = Vec::with_capacity(chunks.len());
+        let mut rest: &mut [u8] = &mut out;
+        let mut rest_start = address;
+        for chunk in chunks {
             let chunk_end = chunk.address + chunk.size;
             if chunk.address >= address && chunk_end <= end {
-                let at = (chunk.address - address) as usize;
-                unpack(chunk.codec, packed, &mut out[at..at + chunk.size as usize])?;
-                continue;
+                let (_, after_gap) = std::mem::take(&mut rest).split_at_mut((chunk.address - rest_start) as usize);
+                let (inside, after) = after_gap.split_at_mut(chunk.size as usize);
+                rest = after;
+                rest_start = chunk_end;
+                jobs.push((chunk, Target::Inside(inside)));
+            } else {
+                jobs.push((chunk, Target::Beside(Vec::new())));
             }
-            // A chunk that reaches past the range: unpack it beside.
-            whole.clear();
-            whole.resize(chunk.size as usize, 0);
-            unpack(chunk.codec, packed, &mut whole)?;
+        }
+        self.unpack_all(&mut jobs)?;
+        let beside: Vec<(&Chunk, Vec<u8>)> = jobs
+            .into_iter()
+            .filter_map(|(chunk, target)| match target {
+                Target::Beside(whole) => Some((chunk, whole)),
+                Target::Inside(_) => None,
+            })
+            .collect();
+        for (chunk, whole) in beside {
             let from = address.max(chunk.address);
-            let to = end.min(chunk_end);
+            let to = end.min(chunk.address + chunk.size);
             out[(from - address) as usize..(to - address) as usize].copy_from_slice(
                 &whole[(from - chunk.address) as usize..(to - chunk.address) as usize],
             );
         }
         Ok(out)
+    }
+
+    /// Unpacks every job's chunk into its target, in parallel when there
+    /// are several.
+    fn unpack_all(&self, jobs: &mut [(&Chunk, Target<'_>)]) -> Result<(), Error> {
+        let threads = UNPACK_THREADS
+            .min(std::thread::available_parallelism().map_or(1, |n| n.get()))
+            .min(jobs.len());
+        if threads <= 1 {
+            return jobs.iter_mut().try_for_each(|(chunk, target)| self.unpack_into(chunk, target));
+        }
+        let per_thread = jobs.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = jobs
+                .chunks_mut(per_thread)
+                .map(|group| {
+                    scope.spawn(move || {
+                        group.iter_mut().try_for_each(|(chunk, target)| self.unpack_into(chunk, target))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .try_for_each(|handle| handle.join().unwrap_or(Err(Error::Corrupt("an unpacking thread failed"))))
+        })
+    }
+
+    fn unpack_into(&self, chunk: &Chunk, target: &mut Target<'_>) -> Result<(), Error> {
+        let packed = self
+            .file
+            .range(chunk.offset, chunk.packed)
+            .ok_or(Error::Corrupt("a chunk lies outside the file"))?;
+        match target {
+            Target::Inside(out) => unpack(chunk.codec, packed, out),
+            Target::Beside(whole) => {
+                whole.resize(chunk.size as usize, 0);
+                unpack(chunk.codec, packed, whole)
+            }
+        }
     }
 
     /// Mip `mip` (0 the largest) of `entry` as pixels: array slice, cube
