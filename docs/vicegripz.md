@@ -1916,7 +1916,11 @@ in the part's material uniform):
   by the float4 0x10 before that, between `heightblendmin` and
   `heightblendmax`) wins against the vertices' alpha, both sides raised
   to 1 + 19 `blendsoftness`. Not drawn yet: the per-target normal and
-  roughness opacities.
+  roughness opacities as such: drawn in one pass at the colour's opacity,
+  a blending decal's normal is drawn back toward the surface's by the
+  normal's share of that (its scale 0xc after `decalblendmode`, its power
+  0x1c); its roughness's (0x10, 0x20) would blend against the surface's,
+  which the pass does not know.
 - **Dirt** (`standard_dirt*`): the dirt map (`diffusetex2`) on the second
   set (`dirtuvscale`, `dirtuvbias`); how much shows is its alpha times the
   vertices' alpha times `dirtfactor` (past a threshold with
@@ -1936,8 +1940,13 @@ in the part's material uniform):
   one and its palette colour mixed by `lyr0tint` / `lyr1tint`, the colour
   the palette's row gives by the first stream's blue, or the next row's
   by the second stream's alpha (a value whose name is not known, 0x24
-  after `lyr0tint`, 0x28 after `lyr1tint`, says which). Not drawn yet:
-  the blend mask, the material maps' alpha masking the tint.
+  after `lyr0tint`, 0x28 after `lyr1tint`, says which). Each tint is
+  masked by its layer's material map's alpha (`lyr0materialbtex`,
+  `lyr1materialbtex`), and a blend mask (the texture after
+  `lyr1normaltex`) raises the share: the red times one and the mask's
+  channels weighed, inverted where asked (the values stand by
+  `blendsoftness`: the weights 0x10 before it, the invert 0x18 before, the
+  mask's set 0x1c before, the tints' masking 0x70 after).
 - **Four layers**: the mask's weights move toward the second colour
   stream's by its alpha (the vertex carries the whole second stream now);
   each layer is tinted by the first colour stream (a scale and an amount
@@ -1945,6 +1954,20 @@ in the part's material uniform):
   alpha where asked) and the overlay (the sixteenth texture) is laid over
   it by an intensity and an amount per layer, the first stream's alpha
   taking it away. Not drawn yet: the parallax, the detail array.
+- **Standard's surface** (`standard` and the shaders laid out like it):
+  the colour is the colour map times one moved toward the tint palette's
+  colour and then toward a tint colour, by amounts the packed map's alpha
+  gives (a mask and a hardening, the hardening also the tint colour's
+  amount); before, the palette's colour was multiplied in outright. The
+  roughness takes an antialiasing term from how fast the normal turns
+  across the pixel. These values have no names; they are found by their
+  places (the tint colour the first three-float value after
+  `hardalphablend`, the mask and the hardening the two single values
+  before it, the antialiasing 0x14 before the mask). The roughness is
+  raised at grazing angles too (times one and a value times
+  (1 - n.v)^10; that value has no name and no fixed place, so it is found
+  by its hash). `translucency` is handed to the lighting per part
+  (`more.w`, every part but a garment).
 - **Microdetail** (`standard` and the shaders laid out like it): a layer
   of the title's detail atlas (a global 2D array of 64 layers, not one of
   the material's textures; found as the one such array with a blue

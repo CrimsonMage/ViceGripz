@@ -126,6 +126,16 @@ struct UberValues {
     tint_scale: vec4<f32>,
     tint_amount: vec4<f32>,
     switches: vec4<f32>,
+    // A two-layer material's blend mask weights; whether to invert it,
+    // its coordinate set, how much the material maps mask the tints,
+    // whether the blend mask is there.
+    masks: vec4<f32>,
+    mask_switches: vec4<f32>,
+    // A standard-like material's tint colour (as stored, sRGB) and the
+    // packed map's mask of the tint; the hardening, the specular
+    // antialiasing, the grazing roughening.
+    surface_tint: vec4<f32>,
+    surface_terms: vec4<f32>,
 }
 @group(1) @binding(23) var<uniform> uber: UberValues;
 var<immediate> part: PartUniforms;
@@ -734,7 +744,8 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             discard;
         }
         if has(1u) {
-            colour = vec4<f32>(layer_mix(colour.rgb, t.layer.rgb, layer_share(in.shade.x), in.stream, in.second, in.colour.w % INDOORS), colour.a);
+            let share = layer_share(layer_input(in.shade.x, in.uv, in.uv2));
+            colour = vec4<f32>(layer_mix(colour.rgb, t.layer.rgb, share, in.stream, in.second, in.colour.w % INDOORS, uv, in.uv2), colour.a);
         }
         if has(2u) && !has(12u) {
             let level = select(1.0, frame.switches.z, studio && f == PAINT);
@@ -749,7 +760,9 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     if has(10u) {
         albedo = garment_palette(to_srgb(t.colour.rgb));
     } else if has(9u) && !has(17u) {
-        albedo *= palette_tint(in.stream.b, in.colour.w % INDOORS);
+        albedo *= surface_tint(palette_tint(in.stream.b, in.colour.w % INDOORS), t.packed.a);
+    } else if has(22u) {
+        albedo *= surface_tint(vec3<f32>(1.0), t.packed.a);
     }
     let dirt = dirt_cover(in.uv2, in.stream.a);
     albedo = dirt_colour(albedo, dirt);
@@ -764,6 +777,9 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
         // Seen from behind the normal is turned; the bitangent stays.
         let frame_tangent = vec4<f32>(in.tangent.xyz, in.tangent.w * select(-1.0, 1.0, front));
         n = mapped_normal(n, frame_tangent, t.normal, dp1, dp2, duv1, duv2);
+    }
+    if has(20u) {
+        n = decal_target_normal(n, geometric, decal_alpha(select(0.0, colour.a, textured), in.stream.a, in.uv, in.uv2));
     }
 
     var s: Surface;
@@ -912,7 +928,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             }
         }
     }
-    roughness = clamp(roughness + dirt_roughness(dirt), 0.02, 1.0);
+    roughness = clamp(surface_roughness(roughness, n, v) + dirt_roughness(dirt), 0.02, 1.0);
     s.albedo = albedo * (1.0 - metal);
     s.f0 = mix(dielectric_f0(albedo, part.values.z, part.values.y), albedo, metal);
     s.roughness = roughness;

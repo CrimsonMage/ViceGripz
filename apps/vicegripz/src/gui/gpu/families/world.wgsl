@@ -264,12 +264,13 @@ fn decal_alpha(colour_alpha: f32, vertex_alpha: f32, uv: vec2<f32>, uv2: vec2<f3
 // traced in `standard_2lyr`'s programs): times one and its palette colour
 // mixed by its tint (`softness.xy`), the colour the palette's row gives
 // by the first colour stream's blue, or (`softness.zw` 2) the next row's
-// by the second stream's alpha.
-fn layer_mix(first: vec3<f32>, second: vec3<f32>, share: f32, stream: vec4<f32>, second_stream: vec4<f32>, row: f32) -> vec3<f32> {
+// by the second stream's alpha. With masks (bit 21) each tint is masked by
+// its layer's material map's alpha (`layer_tint_amounts`).
+fn layer_mix(first: vec3<f32>, second: vec3<f32>, share: f32, stream: vec4<f32>, second_stream: vec4<f32>, row: f32, uv: vec2<f32>, uv2: vec2<f32>) -> vec3<f32> {
     if !has(17u) {
         return mix(first, second, share);
     }
-    let tints = uber.softness;
+    let tints = vec4<f32>(layer_tint_amounts(uber.softness.xy, uv, uv2), uber.softness.zw);
     let by_first = palette_tint(stream.b, row);
     let by_second = palette_tint(second_stream.a, row + 1.0);
     let t0 = select(by_first, by_second, tints.z >= 1.1);
@@ -342,3 +343,73 @@ fn detail_texel(uv: vec2<f32>, layer: i32, against_tiling: bool) -> vec3<f32> {
     return mix(a, b, t);
 }
 
+
+// A blending decal's normal where its normal is written at another
+// opacity than its colour (bit 20, `look::decal_targets`: each target a
+// scale times the alpha `a` to a power, `tint_amount.xy` the normal's):
+// drawn in one pass at the colour's opacity, its normal is drawn back
+// toward the surface's by the normal's share of it. (The roughness's,
+// `tint_amount.zw`, would blend against the surface's roughness, which a
+// pass drawn over it does not know.)
+fn decal_target_normal(n: vec3<f32>, geometric: vec3<f32>, a: f32) -> vec3<f32> {
+    let p = max(a, 1e-4);
+    let colour = part.more.y * pow(p, part.more.z);
+    let normal = uber.tint_amount.x * pow(p, uber.tint_amount.y);
+    return normalize(mix(geometric, n, clamp(normal / max(colour, 1e-4), 0.0, 1.0)));
+}
+
+// The two layers' tint amounts masked by their material maps' alpha (bit
+// 21, `look::LayerMasks`): times one less `mask_switches.z` of what the
+// alpha lacks of one.
+fn layer_tint_amounts(amounts: vec2<f32>, uv: vec2<f32>, uv2: vec2<f32>) -> vec2<f32> {
+    if !has(21u) {
+        return amounts;
+    }
+    let alpha = vec2<f32>(textureSample(t_surface0, linear_repeat, uv).a, textureSample(t_surface1, linear_repeat, uv2).a);
+    return amounts * (1.0 - uber.mask_switches.z * (1.0 - alpha));
+}
+
+// The second layer's share before its hardening (`layer_share`): the
+// second colour stream's red, times one and the blend mask's channels
+// weighed (`masks`; inverted, read by the first set or the second, as
+// `mask_switches` says) where the material has the mask (bit 21).
+fn layer_input(red: f32, uv: vec2<f32>, uv2: vec2<f32>) -> f32 {
+    if !has(21u) || uber.mask_switches.w == 0.0 {
+        return red;
+    }
+    let m = dot(textureSample(t_mask, linear_repeat, select(uv2, uv, uber.mask_switches.y == 1.0)), uber.masks);
+    return clamp(red * (1.0 + select(m, 1.0 - m, uber.mask_switches.x != 0.0)), 0.0, 1.0);
+}
+
+// A standard-like material's tint (bit 22, `look::standard_surface`,
+// traced in `standard`'s program): one moved toward the palette's colour
+// and then toward the tint colour, by amounts the packed map's alpha
+// gives: m = 1 - (1 - alpha) mask, the palette's share m hardened toward
+// smoothstep(2m) by the hardening, the colour's share the hardening times
+// smoothstep(2 (1/2 - (1 - alpha) mask)). Others take the palette's colour
+// outright.
+fn surface_tint(palette: vec3<f32>, packed_alpha: f32) -> vec3<f32> {
+    if !has(22u) {
+        return palette;
+    }
+    let lack = (1.0 - packed_alpha) * uber.surface_tint.w;
+    let m = 1.0 - lack;
+    let hardening = uber.surface_terms.x;
+    let a = m + hardening * (smoothstep(0.0, 1.0, clamp(2.0 * m, 0.0, 1.0)) - m);
+    let b = hardening * smoothstep(0.0, 1.0, clamp((0.5 - lack) * 2.0, 0.0, 1.0));
+    return mix(mix(vec3<f32>(1.0), palette, a), to_linear(uber.surface_tint.rgb), b);
+}
+
+// A standard-like material's roughness (bit 22): raised at grazing angles
+// by the grazing roughening (times one and it times (1 - n.v)^10), then
+// by an antialiasing term from how fast the normal turns across the pixel
+// (the square root of at most 0.18 of the antialiasing over 2 pi times
+// the normal's variance).
+fn surface_roughness(roughness: f32, n: vec3<f32>, v: vec3<f32>) -> f32 {
+    let variance = dot(dpdx(n), dpdx(n)) + dot(dpdy(n), dpdy(n));
+    if !has(22u) {
+        return roughness;
+    }
+    let grazing = roughness * (1.0 + uber.surface_terms.z * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 10.0));
+    return grazing + sqrt(min(0.18, uber.surface_terms.y * 0.15915494 * variance));
+}
