@@ -127,12 +127,36 @@ pub fn decode(library: &Library, id: u64, side: u32, reach: Reach) -> Option<Dec
     library.decode(id, side).ok().map(Decoded::Rgba)
 }
 
+/// A tint palette's strip read whole (its mip 0; a smaller mip is no
+/// palette, so it is never streamed), folded into its grid where its
+/// width is not a multiple of 8 or is past the device's limit
+/// (`gpu::palette_grid`); a strip of rows of 256 that fits is kept as it
+/// is.
+fn palette_strip(id: u64, library: &Library, mip: BcMip, entries: u32, rows: u32) -> Option<PlainTexture> {
+    let width = mip.width;
+    let (width, height) = if width & 7 == 0 && width <= super::gpu::LARGEST_SIDE { (width, 1) } else { (entries, rows) };
+    let bytes = mip.bytes.get(..(entries * rows * 4) as usize)?.to_vec();
+    if height > 1 {
+        let file = library.find(id).map(|(file, _)| file.path().display().to_string()).unwrap_or_default();
+        eprintln!("texture {id:016x} ({file}): a tint palette {} wide folded into {rows} rows of {entries}", mip.width);
+    }
+    let mip = PlainMip { level: 0, width, height, row_bytes: width * 4, rows: height, bytes };
+    Some(PlainTexture { format: PlainFormat::Rgba8, width, height, levels: 1, mips: vec![mip] })
+}
+
 fn decode_plain(library: &Library, id: u64, reach: Reach) -> Option<Decoded> {
     let layout = library.bc_layout(id)?;
     let format = plain_format(layout.format)?;
     let side = format.unit_side();
     if !layout.width.is_multiple_of(side) || !layout.height.is_multiple_of(side) {
         return None;
+    }
+    if format == PlainFormat::Rgba8
+        && let Some((entries, rows)) = super::gpu::palette_grid(layout.width, layout.height)
+    {
+        let part = layout.part_holding(0)?;
+        let mip = library.decode_bc(id, part).ok()?.mips.into_iter().find(|m| m.level == 0)?;
+        return palette_strip(id, library, mip, entries, rows).map(|texture| Decoded::Plain { texture, streams: false });
     }
     // The parts run from the base (the smallest mips) to mip 0's.
     let (parts, top, streams) = match reach {
