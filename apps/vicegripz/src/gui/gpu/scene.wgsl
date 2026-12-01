@@ -101,6 +101,7 @@ struct PartUniforms {
 @group(1) @binding(20) var t_surface3: texture_2d<f32>;
 @group(1) @binding(21) var t_mask: texture_2d<f32>;
 @group(1) @binding(22) var t_overlay: texture_2d<f32>;
+@group(1) @binding(24) var t_atlas: texture_2d_array<f32>;
 
 // A four-layer material's values (one component per layer where not
 // said): two coordinate transforms (scale xy, offset zw), which a layer
@@ -189,6 +190,8 @@ struct Varyings {
     @location(6) tangent: vec4<f32>,
     @location(7) stream: vec4<f32>,
     @location(8) second: vec4<f32>,
+    // The object's scale (the length of its transform's first row).
+    @location(9) scale: f32,
 }
 
 fn place(i: Instance, p: vec3<f32>) -> vec3<f32> {
@@ -224,6 +227,7 @@ fn vs_main(v: Vertex, i: Instance) -> Varyings {
     out.tangent = vec4<f32>(turn(i, v.tangent.xyz), v.tangent.w);
     out.stream = v.colour;
     out.second = v.second;
+    out.scale = length(i.row0.xyz);
     if v.shade.x < 0.0 {
         let faced = facing_strand(world, out.normal, v.uv2.x, normalize(frame.eye.xyz - world));
         world = faced[0];
@@ -694,6 +698,9 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     var t = sample_all(uv, in.uv2);
     if has(11u) {
         t = uber_sample(t, in.uv, in.uv2, in.second, in.stream);
+    }
+    if has(19u) {
+        t = with_detail(t, uv, in.scale);
     }
     let dp1 = dpdx(in.world);
     let dp2 = dpdy(in.world);

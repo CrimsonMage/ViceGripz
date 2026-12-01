@@ -1895,6 +1895,17 @@ in the part's material uniform):
   alpha where asked) and the overlay (the sixteenth texture) is laid over
   it by an intensity and an amount per layer, the first stream's alpha
   taking it away. Not drawn yet: the parallax, the detail array.
+- **Microdetail** (`standard` and the shaders laid out like it): a layer
+  of the title's detail atlas (a global 2D array of 64 layers, not one of
+  the material's textures; found as the one such array with a blue
+  channel) read by the coordinates turned and scaled, times the object's
+  scale; its red and green bend the normal map's xy, its blue around one
+  half brightens or darkens the colour and moves the roughness, all by a
+  mask (a value, or the packed map's red). The layer is a value or picked
+  by the packed map's green from a table of 2-bit fields. The values have
+  no names; they stand at fixed places after `bumpiness` (a scale of 24
+  both ways is none). Not drawn yet: the anti-tiling second sample, the
+  four-layer materials' detail.
 - **Emissive layers** (`standard_emissive_layer*` and kin): the glow is
   the emissive map times `emissivecolormultiplier` (a colour).
 - **Parallax** (`*_pxm*`): the coordinates marched over `speculartex2`'s

@@ -387,6 +387,11 @@ pub struct Look {
     /// and its kin), as f32 bits: the glow's colour is the emissive map's
     /// times it.
     pub emissive_colour: Option<[u32; 3]>,
+    /// A material's microdetail (`detail_values`), as f32 bits: the
+    /// intensity, the coordinates' scale, the mask; the layer, the
+    /// rotation, the colour's amount, the roughness's amount down; its
+    /// amount up, the layer table's three words.
+    pub microdetail: Option<[[u32; 4]; 3]>,
     /// A dirt shader's values (`with_dirt`), as f32 bits in the layout of
     /// the GPU's material values: the dirt coordinates' bias xy, the
     /// factor, the colour's intensity; the roughness, the overlay switch,
@@ -820,6 +825,7 @@ pub fn look(material: &Material, mesh: &Mesh, library: &Library, own: Option<&Pa
         layer_scale,
         layer_blend: layer_blend(material).filter(|_| layer.is_some()),
         layer_tints: layer_tints(material).filter(|_| layer.is_some()),
+        microdetail: detail_values(material),
         emissive_colour: material.value(hash("emissivecolormultiplier")).filter(|v| v.count >= 3).map(|v| [v.value[0], v.value[1], v.value[2]].map(f32::to_bits)),
         dirt: in_role(material, library, own, Role::Dirt).map(|(id, _)| id),
         ..Look::default()
@@ -856,6 +862,35 @@ fn layer_tints(material: &Material) -> Option<[u32; 4]> {
     let which = |v: Option<&crate::model::Value>, after: u16| v.and_then(|v| at(v.offset + after)).filter(|&s| s == 1.0 || s == 2.0).unwrap_or(1.0);
     let amount = |v: Option<&crate::model::Value>| v.map_or(0.0, |v| v.value[0]);
     Some([amount(first), amount(second), which(first, 0x24), which(second, 0x28)].map(f32::to_bits))
+}
+
+/// A material's microdetail (traced in `standard`'s deferred pixel
+/// program): a layer of the title's detail atlas (a global array, not one
+/// of the material's textures) read by the coordinates turned and scaled,
+/// times the object's scale; its red and green bend the normal, its blue
+/// brightens or darkens the colour and moves the roughness, by a mask.
+/// Its values' names are not known; they stand at fixed places after
+/// `bumpiness` (the same in the shaders that have them): a float4 0x44
+/// after it (its y the intensity, zw the coordinates' scale; a scale of
+/// 24 both ways is no detail), then at 0x54 the mask (below 0: the packed
+/// map's red), 0x58 the layer (below 0: picked by the packed map's green
+/// from a table of three words of 2-bit fields at 0x84), 0x60 the rotation
+/// in degrees, 0x64 the colour's amount, 0x68 and 0x6c the roughness's
+/// amounts down and up. None without them.
+fn detail_values(material: &Material) -> Option<[[u32; 4]; 3]> {
+    let bump = material.value(hash("bumpiness"))?;
+    let at = |after: u16, count: u8| material.values.iter().find(|v| v.offset == bump.offset + after && v.count >= count);
+    let [_, intensity, u, v] = at(0x44, 4)?.value;
+    if u == 24.0 && v == 24.0 {
+        return None;
+    }
+    let one = |after: u16| at(after, 1).map(|v| v.value[0]);
+    let table = at(0x84, 3)?.value;
+    Some([
+        [intensity, u, v, one(0x54)?].map(f32::to_bits),
+        [one(0x58)?, one(0x60).unwrap_or(0.0), one(0x64).unwrap_or(0.0), one(0x68).unwrap_or(0.0)].map(f32::to_bits),
+        [one(0x6c).unwrap_or(0.0).to_bits(), table[0].to_bits(), table[1].to_bits(), table[2].to_bits()],
+    ])
 }
 
 /// A two-layer material's blend values (`Look::layer_blend`), as f32
@@ -943,6 +978,32 @@ mod tests {
         };
         assert_eq!(layer_tints(&material).map(|t| t.map(f32::from_bits)), Some([0.0, 1.0, 1.0, 2.0]));
         assert_eq!(layer_tints(&Material::default()), None);
+    }
+
+    #[test]
+    fn the_microdetail_is_read_after_the_bumpiness_and_24_both_ways_is_none() {
+        use crate::model::Value;
+        let one = |parameter: u32, offset: u16, v: f32| Value { parameter, offset, count: 1, value: [v, 0.0, 0.0, 0.0] };
+        let four = |offset: u16, value: [f32; 4]| Value { parameter: 1, offset, count: 4, value };
+        let with = |scale: f32| Material {
+            values: vec![
+                one(hash("bumpiness"), 0x6c, 1.0),
+                four(0xb0, [0.0, 0.7, scale, 8.0]),
+                one(2, 0xc0, -1.0),
+                one(3, 0xc4, 5.0),
+                one(4, 0xcc, 90.0),
+                four(0xf0, [f32::from_bits(0b1101), f32::from_bits(0), f32::from_bits(2), 0.0]),
+            ],
+            ..Material::default()
+        };
+        let rows = detail_values(&with(4.0)).map(|r| r.map(|v| v.map(f32::from_bits)));
+        let rows = rows.expect("the detail's values");
+        assert_eq!((rows[0], rows[1][..2].to_vec()), ([0.7, 4.0, 8.0, -1.0], vec![5.0, 90.0]));
+        assert_eq!(rows[2][1].to_bits(), 0b1101);
+        // The scale both ways 24 is no detail; nor is a material without it.
+        let mut none = with(24.0);
+        none.values[1].value[3] = 24.0;
+        assert_eq!((detail_values(&none), detail_values(&Material::default())), (None, None));
     }
 
     #[test]

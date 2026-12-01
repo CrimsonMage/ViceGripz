@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use vg_content::bc::BcMip;
 use vg_content::pixels::Image;
 use vg_content::textures::Library;
+use vg_game::ttpf::Shape;
 
 use super::gpu::Gpu;
 use super::gpu::upload::{PlainFormat, PlainMip, PlainTexture};
@@ -142,6 +143,33 @@ fn palette_strip(id: u64, library: &Library, mip: BcMip, entries: u32, rows: u32
     }
     let mip = PlainMip { level: 0, width, height, row_bytes: width * 4, rows: height, bytes };
     Some(PlainTexture { format: PlainFormat::Rgba8, width, height, levels: 1, mips: vec![mip] })
+}
+
+/// The title's microdetail atlas, read once (a later call gives the same):
+/// the 2D array its standard programs read the detail of (traced: a layer
+/// picked by a 6-bit number, its red, green and blue read), found as the
+/// one array of 64 layers whose format has a blue channel (the other is
+/// of two channels). None where there is none.
+pub fn detail_atlas(library: &Library) -> Option<Arc<super::gpu::DetailAtlas>> {
+    static ATLAS: std::sync::OnceLock<Option<Arc<super::gpu::DetailAtlas>>> = std::sync::OnceLock::new();
+    ATLAS.get_or_init(|| read_atlas(library).map(Arc::new)).clone()
+}
+
+fn read_atlas(library: &Library) -> Option<super::gpu::DetailAtlas> {
+    let two_channels = |format: u32| matches!(vg_content::pixels::format_name(format).get(..3), Some("BC4" | "BC5"));
+    let (file, entry) = library.files().iter().find_map(|file| {
+        file.entries().iter().find(|e| e.shape == Shape::Array && e.depth == 64 && !two_channels(e.format) && file.plan(e).is_ok_and(|p| p.complete)).map(|e| (file, e))
+    })?;
+    let mut levels = Vec::new();
+    for mip in 0..entry.mips() {
+        let mut texels = Vec::new();
+        for slice in 0..entry.depth {
+            texels.extend_from_slice(&file.decode(entry, mip, slice).ok()?.rgba);
+        }
+        levels.push(texels);
+    }
+    eprintln!("detail atlas: texture {:016x}, {}x{}, {} layers, {} levels", entry.id, entry.width, entry.height, entry.depth, levels.len());
+    Some(super::gpu::DetailAtlas { width: entry.width, height: entry.height, layers: entry.depth, levels })
 }
 
 fn decode_plain(library: &Library, id: u64, reach: Reach) -> Option<Decoded> {
