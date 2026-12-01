@@ -5,6 +5,7 @@
 mod catalogue;
 mod census;
 mod check;
+mod clips;
 mod export;
 mod gltf;
 #[cfg(feature = "gui")]
@@ -333,6 +334,19 @@ enum Command {
         /// An archive, or the dump's folder.
         path: PathBuf,
     },
+    /// The clip dictionaries of an animation archive (listed once into
+    /// the cache folder), and what a clip's animations hold. Prints to
+    /// the terminal only.
+    Clips {
+        /// The animation archive (`anim.rpf`), scanned.
+        file: PathBuf,
+        /// Only dictionaries whose name contains this, with their clips.
+        #[arg(long)]
+        filter: Option<String>,
+        /// A clip to look into: `<dictionary>/<clip>`.
+        #[arg(long)]
+        clip: Option<String>,
+    },
     /// Browse a dump in a window: its files, textures and shader records.
     #[cfg(feature = "gui")]
     Gui {
@@ -618,6 +632,7 @@ fn main() -> Result<()> {
             types::run(&path, &cache()?, all, dump)
         }
         Command::Names { path } => names::run(&path, &cache()?),
+        Command::Clips { file, filter, clip } => clips::run(&file, &cache()?, filter.as_deref(), clip.as_deref()),
         Command::Check { path, every } => check::run(&path, every, &cache()?),
         #[cfg(feature = "gui")]
         Command::Gui {

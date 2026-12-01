@@ -8,6 +8,7 @@
 //! caller's concern, checked by [`ensure_outside_repo`] ([`policy`]).
 
 pub mod activity;
+pub mod anim;
 pub mod assembly;
 pub mod archive;
 pub mod audio;

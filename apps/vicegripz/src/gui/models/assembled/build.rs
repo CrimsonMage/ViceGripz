@@ -161,7 +161,10 @@ fn damaged_panel(role: &Role, body: &Skeleton) -> Option<usize> {
 
 struct Posing {
     rig: Rig,
+    /// Every bone's frame posed, and its move from the bind pose.
+    posed: Vec<vg_content::assembly::Matrix>,
     skins: Vec<vg_content::assembly::Matrix>,
+    /// The stance as the GPU's keys take it (a clip's by the clip).
     stance: Stance,
     /// The skin of the body sections, for garments to follow.
     body: pose::SkinField,
@@ -224,9 +227,16 @@ pub fn key(model: u32, level: usize, sub: usize) -> u64 {
     1 << 63 | u64::from(model) << 24 | (level as u64) << 20 | sub as u64
 }
 
-/// [`key`] of a part posed in `stance` (the bind pose's is [`key`]'s).
+/// [`key`] of a part posed in `stance` (the bind pose's is [`key`]'s):
+/// bits 56 to 62 say the stance (1 relaxed, 2 and up a clip by its
+/// number).
 pub(super) fn posed_key(model: u32, level: usize, sub: usize, stance: Option<Stance>) -> u64 {
-    key(model, level, sub) | u64::from(stance == Some(Stance::Relaxed)) << 62
+    let code = match stance {
+        None | Some(Stance::Bind) => 0,
+        Some(Stance::Relaxed) => 1,
+        Some(Stance::Clip(n)) => 2 + u64::from(n) % 126,
+    };
+    key(model, level, sub) | code << 56
 }
 
 /// The level of a drawable read: the finest it has, or for `low` the
@@ -372,7 +382,8 @@ fn dressed(mut look: Look, variant: Option<&Variant>, palette: Option<([u8; 3], 
 /// The rows and the texture of the tint palette a garment's variant is
 /// read through: the catalogue item's (or its parents') `Palette` and
 /// rows, else the albedo's `tintpalette` with the rows picked; the rows
-/// picked replace the catalogue's. None where no row is given or the
+/// picked replace the catalogue's. None (the slot's colour drawn) where
+/// no row is picked and the catalogue's are none or all 0, or the
 /// palette is in no dictionary. The catalogue's rows go to the program's
 /// bytes last first (as the title's code reads; with rows of one value,
 /// as the garments looked at have, the order does not show).
@@ -384,10 +395,10 @@ fn garment_palette(shade: &Shade, placed: &Placed, variant: &Variant) -> Option<
     let wardrobe = data.wardrobe(archive);
     let catalogue = wardrobe.palette_of(variant).map(|(palette, [a, b, c])| (palette, [c, b, a]));
     let (palette, rows) = catalogue.or_else(|| Some((*wardrobe.palettes.get(&variant.albedo)?, [u8::MAX; 3])))?;
-    let rows = shade.palette_rows.unwrap_or(rows);
-    if rows[0] == u8::MAX {
-        return None;
-    }
+    // Rows all 0 on a palette are not authored (the title picks them per
+    // character while it runs): the slot's colour stays, as with none.
+    let authored = Some(rows).filter(|r| r[0] != u8::MAX && *r != [0; 3]);
+    let rows = shade.palette_rows.or(authored)?;
     let key = library.key(&vg_content::model::TextureRef { parameter: 0, id: 0, name_hash: Some(palette) }, None)?;
     Some((rows, key))
 }
@@ -406,6 +417,8 @@ pub struct Request {
     pub skeleton: Option<u32>,
     /// How a character stands.
     pub stance: Stance,
+    /// The clip a clip stance stands in (`super::clips`).
+    pub clip: Option<(Arc<super::clips::Clips>, super::clips::Offered)>,
     /// The skeleton a character's borrowed hair shells were made for.
     pub shells_skeleton: Option<u32>,
     /// The hair as strands (`super::hair`): the grooms, the style asked
@@ -439,7 +452,8 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
             let (image, drawable, _) = found.as_ref()?;
             model::drawable_name(&image.system, drawable.at)
         });
-        super::hair::grow_style(data, &request.hair, &p.rig, p.stance, hair_name.as_deref(), &request.on_gpu, &mut built);
+        let head_move = p.rig.named("SKEL_Head").and_then(|h| p.skins.get(h)).copied().unwrap_or(vg_content::assembly::IDENTITY);
+        super::hair::grow_style(data, &request.hair, &p.rig, (p.stance, head_move), hair_name.as_deref(), &request.on_gpu, &mut built);
     }
     let strands_drawn = built.strands.is_some();
     let mut ids = Vec::new();
@@ -462,7 +476,7 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
         built.pieces.push(piece);
     }
     built.skeleton = match &posing {
-        Some(p) => Some(p.rig.skeleton(&p.rig.posed(p.stance))),
+        Some(p) => Some(p.rig.skeleton(&p.posed)),
         None => whole,
     };
     ids.sort_unstable();
@@ -504,7 +518,18 @@ fn note_place(data: &Data, e: &vg_content::world::ModelEntry) {
 /// body sections' skin (from `images`, as read for `request.placed`).
 fn posing(whole: &Skeleton, request: &Request, images: &[Option<Loaded3>]) -> Posing {
     let rig = Rig::of(whole, 0.0);
-    let skins = rig.skins(&rig.posed(request.stance));
+    // A clip stance stands in its clip's first frame; where the clip does
+    // not read, relaxed.
+    let clip_pose = match (request.stance, &request.clip) {
+        (Stance::Clip(_), Some((clips, offered))) => clips.pose(offered, 0.0),
+        _ => None,
+    };
+    let posed = match (&clip_pose, request.stance) {
+        (Some(pose), _) => rig.posed_by(pose),
+        (None, Stance::Clip(_)) => rig.posed(Stance::Relaxed),
+        (None, stance) => rig.posed(stance),
+    };
+    let skins = rig.skins(&posed);
     let mut body = pose::SkinField::default();
     for (placed, found) in request.placed.iter().zip(images) {
         let Some((image, drawable, _)) = found.as_ref().filter(|_| is_body_section(&placed.role)) else {
@@ -519,7 +544,14 @@ fn posing(whole: &Skeleton, request: &Request, images: &[Option<Loaded3>]) -> Po
             }
         }
     }
-    Posing { rig, skins, stance: request.stance, body }
+    // The GPU's keys tell clips apart by the clip itself (two characters
+    // share parts, and each stands in its own first clip).
+    let stance = match (&clip_pose, &request.clip) {
+        (Some(_), Some((_, offered))) => Stance::Clip((vg_content::schema::hash_lower(&offered.clip) ^ offered.item) as u16),
+        (None, _) if matches!(request.stance, Stance::Clip(_)) => Stance::Relaxed,
+        _ => request.stance,
+    };
+    Posing { rig, posed, skins, stance, body }
 }
 
 /// Whether a character's piece is a section of the body itself (skin).
