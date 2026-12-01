@@ -58,6 +58,10 @@ pub fn run(path: &Path, cache: &Path) -> Result<()> {
     }
     let named_archetypes = archetypes.keys().filter(|h| names.dictionary.lower(**h).is_some()).count();
     println!("Archetypes placed: {} of {} named", named_archetypes, archetypes.len());
+    let [model, xml, text, composed, member] = names.dictionary.by_source();
+    println!("  names by source (lower case): models {model}, XML {xml}, text {text}, composed {composed}, native table members {member}");
+    let types: std::collections::HashSet<u32> = names.carried.iter().flat_map(|c| c.extensions.iter().copied()).collect();
+    println!("  extension types carried: {}, named {}", types.len(), types.iter().filter(|h| names.dictionary.exact(**h).is_some()).count());
     print_points(&opened.world, &names);
     print_references(&names);
     let uses = usable::usables(&names, archetypes.keys().copied());

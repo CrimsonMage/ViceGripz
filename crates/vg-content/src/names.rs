@@ -37,6 +37,9 @@ pub enum Source {
     Text = 2,
     /// Composed of the words of the plain payloads (`compose.rs`).
     Composed = 3,
+    /// A member of an archive the scan has no payload at, decoded by the
+    /// native table reader (`gather.rs`, harvest).
+    Member = 4,
 }
 
 impl Source {
@@ -45,6 +48,7 @@ impl Source {
             0 => Source::Model,
             1 => Source::Xml,
             3 => Source::Composed,
+            4 => Source::Member,
             _ => Source::Text,
         }
     }
@@ -55,6 +59,7 @@ impl Source {
             Source::Xml => "a plain XML payload",
             Source::Text => "a plain text payload",
             Source::Composed => "words of the plain payloads, composed",
+            Source::Member => "a member the native tables give",
         }
     }
 }
@@ -239,6 +244,15 @@ impl Dictionary {
         self.entries.iter().filter(|e| e.how & 3 == LOWER).map(|e| self.text_of(e))
     }
 
+    /// Names kept by their lower-case hash from each source, by source.
+    pub fn by_source(&self) -> [usize; 5] {
+        let mut out = [0; 5];
+        for e in self.entries.iter().filter(|e| e.how & 3 == LOWER) {
+            out[Source::of(e.how >> 4) as usize] += 1;
+        }
+        out
+    }
+
     /// Whether composed names were added (`add_composed`).
     pub fn has_composed(&self) -> bool {
         self.entries.iter().any(|e| Source::of(e.how >> 4) == Source::Composed)
@@ -261,6 +275,18 @@ impl Dictionary {
         for (h, name) in names.iter().filter(|(h, _)| self.find(*h, how).is_none()) {
             rows.push((*h, how | (Source::Composed as u8) << 4, name.clone()));
         }
+        rows.sort_by_key(|r| (r.0, r.1 & 3));
+        let mut out = Dictionary::default();
+        for (h, how, name) in rows {
+            out.push(h, how, &name);
+        }
+        *self = out;
+    }
+
+    /// Takes in the names of `other` where none is kept for their hash.
+    pub fn absorb(&mut self, other: &Dictionary) {
+        let mut rows: Vec<(u32, u8, String)> = self.entries.iter().map(|e| (e.hash, e.how, self.text_of(e).to_owned())).collect();
+        rows.extend(other.entries.iter().filter(|e| self.find(e.hash, e.how & 3).is_none()).map(|e| (e.hash, e.how, other.text_of(e).to_owned())));
         rows.sort_by_key(|r| (r.0, r.1 & 3));
         let mut out = Dictionary::default();
         for (h, how, name) in rows {
