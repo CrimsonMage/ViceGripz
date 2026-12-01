@@ -97,7 +97,21 @@ pub struct Variant {
     pub normal: u64,
     /// The material's key (a `materials` entry's).
     pub material: u64,
+    /// The key of the catalogue item it is a variant of (0 unknown).
+    pub item: u32,
 }
+
+/// A catalogue item as far as its colour goes: its parent's key (an item
+/// takes what it does not state from it), and its tint palette (the hash
+/// of the palette texture's name, `Palette`; 0 none) with the three rows
+/// (the bytes after it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CatalogueItem {
+    pub parent: u32,
+    pub palette: u32,
+    pub rows: [u8; 3],
+}
+
 
 /// What the payloads say of garments, by asset key.
 #[derive(Debug, Default)]
@@ -108,6 +122,12 @@ pub struct Wardrobe {
     pub normals: HashMap<u64, Vec<u64>>,
     /// The `materials` entries' texture ids by parameter hash.
     pub materials: HashMap<u64, Vec<(u32, u64)>>,
+    /// The catalogue's items by key.
+    pub items: HashMap<u32, CatalogueItem>,
+    /// The tint palette an albedo is read through (the hash of the
+    /// palette texture's name, which the shared texture dictionaries
+    /// know it by), by the albedo's key: its `tintpalette` property.
+    pub palettes: HashMap<u64, u32>,
 }
 
 impl Wardrobe {
@@ -151,6 +171,7 @@ impl Wardrobe {
         };
         let blocks = crate::image::blocks_in(system).unwrap_or_default();
         let word = |at: usize| system.get(at..at + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap_or_default()));
+        let item_of = self.add_directory_items(system, &structs, &blocks);
         for holder in &structs {
             let Some(at) = holder.offset("Asset", k::STRUCT).filter(|_| holder.size > 0) else {
                 continue;
@@ -164,10 +185,57 @@ impl Wardrobe {
                 let asset_at = start + at;
                 let drawable = word(asset_at + d);
                 if drawable != 0 {
-                    self.keep(drawable, Variant { albedo: word(asset_at + a), normal: word(asset_at + n), material: word(asset_at + m) });
+                    let item = item_of.get(&start).copied().unwrap_or(0);
+                    self.keep(drawable, Variant { albedo: word(asset_at + a), normal: word(asset_at + n), material: word(asset_at + m), item });
                 }
             }
         }
+    }
+
+    /// The items of a directory (structs with a `Palette` and a list of
+    /// variants): each kept; the places of their variants with their keys.
+    fn add_directory_items(&mut self, system: &[u8], structs: &[crate::schema::Struct], blocks: &[crate::image::Block]) -> HashMap<usize, u32> {
+        use crate::schema::{self, Element, kind as k};
+        let mut item_of = HashMap::new();
+        let word = |at: usize| system.get(at..at + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap_or_default()));
+        for item in structs.iter().filter(|s| s.has("Palette") && s.size > 0) {
+            let Some(palette) = item.offset("Palette", k::NAME) else {
+                continue;
+            };
+            let holder = item.lists().find_map(|(_, at, element)| match element {
+                Element::Struct(of) => structs.iter().find(|s| s.name == of && s.has("Asset")).map(|s| (at, s)),
+                Element::Pointer => None,
+            });
+            let size = item.size as usize;
+            let starts = blocks.iter().filter(|b| b.kind == item.name && b.segment == crate::image::Segment::System).flat_map(|b| (0..b.size as usize / size).map(move |i| b.offset + i * size));
+            for at in starts {
+                let bytes = |n: usize| system.get(at + palette + 4 + n).copied().unwrap_or(u8::MAX);
+                let key = word(at);
+                self.items.insert(key, CatalogueItem { parent: word(at + 4), palette: word(at + palette), rows: [bytes(0), bytes(1), bytes(2)] });
+                if let Some((list, holder)) = holder {
+                    for (_, variant) in schema::elements(system, at + list, true, Element::Struct(holder.name), holder.size as usize) {
+                        item_of.insert(variant, key);
+                    }
+                }
+            }
+        }
+        item_of
+    }
+
+    /// The tint palette and rows a variant is read through: those of its
+    /// item, or of the first of the item's parents that names one (as the
+    /// title resolves a worn variant). An item that says it has none names
+    /// a palette no dictionary holds.
+    pub fn palette_of(&self, variant: &Variant) -> Option<(u32, [u8; 3])> {
+        let mut key = variant.item;
+        for _ in 0..16 {
+            let item = self.items.get(&key)?;
+            if item.palette != 0 {
+                return Some((item.palette, item.rows));
+            }
+            key = item.parent;
+        }
+        None
     }
 
     /// Adds what one payload holds (a catalogue, an asset database, or
@@ -186,16 +254,49 @@ impl Wardrobe {
         };
         let offset = |name: &str| asset.member(name).map_or(0, |m| m.offset);
         let fields = [offset("Drawable"), offset("Albedo"), offset("Normal"), offset("Material")];
-        let holders = pso.structs.iter().filter_map(|s| {
-            let m = s.member("Asset").filter(|m| m.kind == kind::STRUCT && m.more == asset.name)?;
-            Some((s, m.offset))
-        });
+        let holders: Vec<(&Struct, usize)> = pso
+            .structs
+            .iter()
+            .filter_map(|s| {
+                let m = s.member("Asset").filter(|m| m.kind == kind::STRUCT && m.more == asset.name)?;
+                Some((s, m.offset))
+            })
+            .collect();
+        let mut item_of = HashMap::new();
+        for &(holder, _) in &holders {
+            self.add_payload_items(pso, holder, &mut item_of);
+        }
         for (variant, at) in holders {
             for start in pso.instances(variant) {
                 let [d, a, n, m] = fields.map(|f| pso.u64_at(start + at + f).unwrap_or(0));
                 if d != 0 {
-                    self.keep(d, Variant { albedo: a, normal: n, material: m });
+                    let item = item_of.get(&start).copied().unwrap_or(0);
+                    self.keep(d, Variant { albedo: a, normal: n, material: m, item });
                 }
+            }
+        }
+    }
+
+    /// The items of a payload whose lists hold `holder` variants: each
+    /// kept, and the place of each of its variants noted with its key.
+    fn add_payload_items(&mut self, pso: &Pso, holder: &Struct, item_of: &mut HashMap<usize, u32>) {
+        let Some(item) = pso.having(&["Palette"]) else {
+            return;
+        };
+        let Some(palette) = item.member("Palette").map(|m| m.offset) else {
+            return;
+        };
+        let list = item.members.iter().find(|m| m.kind == kind::ARRAY && item.members.get(usize::from(m.reference)).is_some_and(|e| e.more == holder.name));
+        let Some(list) = list else {
+            return;
+        };
+        for at in pso.instances(item) {
+            let bytes = |k: usize| pso.bytes.get(at + palette + 4 + k).copied().unwrap_or(u8::MAX);
+            let entry = CatalogueItem { parent: pso.u32_at(at + 4).unwrap_or(0), palette: pso.u32_at(at + palette).unwrap_or(0), rows: [bytes(0), bytes(1), bytes(2)] };
+            let key = pso.u32_at(at).unwrap_or(0);
+            self.items.insert(key, entry);
+            for variant in pso.array(at + list.offset, holder.size) {
+                item_of.insert(variant, key);
             }
         }
     }
@@ -210,6 +311,16 @@ impl Wardrobe {
             }
             for (key, item) in entries(pso, root, at, "materials") {
                 self.materials.insert(key, texture_ids(pso, item.0, item.1));
+            }
+            // The albedos' map has no name this knows: any map whose
+            // items state a `tintpalette`.
+            let maps = root.members.iter().filter(|m| m.kind == kind::HASH_MAP);
+            for map in maps {
+                for (key, (item, item_at)) in map_entries(pso, root, at, map) {
+                    if let Some(&palette) = property(pso, item, item_at, "tintpalette").first() {
+                        self.palettes.insert(key, palette);
+                    }
+                }
             }
         }
     }
@@ -233,9 +344,14 @@ impl Wardrobe {
 /// A map's entries in the struct at `at`: each key and its item (the
 /// item's struct and where it is).
 fn entries<'p>(pso: &'p Pso, owner: &Struct, at: usize, name: &str) -> Vec<(u64, (&'p Struct, usize))> {
-    let Some(map) = owner.member(name).filter(|m| m.kind == kind::HASH_MAP) else {
-        return Vec::new();
-    };
+    match owner.member(name).filter(|m| m.kind == kind::HASH_MAP) {
+        Some(map) => map_entries(pso, owner, at, map),
+        None => Vec::new(),
+    }
+}
+
+/// The entries of the hash map member `map` of the struct at `at`.
+fn map_entries<'p>(pso: &'p Pso, owner: &Struct, at: usize, map: &vg_game::pso::Member) -> Vec<(u64, (&'p Struct, usize))> {
     let Some(value) = owner.members.get((map.more >> 16) as usize) else {
         return Vec::new();
     };
@@ -245,6 +361,20 @@ fn entries<'p>(pso: &'p Pso, owner: &Struct, at: usize, name: &str) -> Vec<(u64,
     // The entry is the key (8 bytes) then the item.
     let item_at = entry - item.size;
     pso.hash_map(at + map.offset, entry).into_iter().filter_map(|e| Some((pso.u64_at(e)?, (item, e + item_at)))).collect()
+}
+
+/// The words of the property `name` of an item's `properties` (a small
+/// map of a name's hash to an array of hashes); none without it.
+fn property(pso: &Pso, item: &Struct, at: usize, name: &str) -> Vec<u32> {
+    let Some(properties) = item.member("properties").filter(|m| m.kind == kind::SMALL_MAP) else {
+        return Vec::new();
+    };
+    let wanted = vg_game::pso::hash(name);
+    pso.small_map(at + properties.offset, 0x18)
+        .into_iter()
+        .find(|&pair| pso.u32_at(pair) == Some(wanted))
+        .map(|pair| pso.array(pair + 8, 4).into_iter().filter_map(|v| pso.u32_at(v)).collect())
+        .unwrap_or_default()
 }
 
 /// The texture ids of an asset database item: its small map of a u32
@@ -262,6 +392,18 @@ fn texture_ids(pso: &Pso, item: &Struct, at: usize) -> Vec<(u32, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_variant_takes_the_palette_of_the_first_item_up_its_parents_that_names_one() {
+        let mut wardrobe = Wardrobe::default();
+        wardrobe.items.insert(1, CatalogueItem { parent: 2, palette: 0, rows: [9, 9, 9] });
+        wardrobe.items.insert(2, CatalogueItem { parent: 3, palette: 0xabc, rows: [1, 2, 3] });
+        wardrobe.items.insert(3, CatalogueItem { parent: 0, palette: 0xdef, rows: [4, 5, 6] });
+        let variant = |item| Variant { albedo: 0, normal: 0, material: 0, item };
+        assert_eq!(wardrobe.palette_of(&variant(1)), Some((0xabc, [1, 2, 3])));
+        assert_eq!(wardrobe.palette_of(&variant(3)), Some((0xdef, [4, 5, 6])));
+        assert_eq!(wardrobe.palette_of(&variant(7)), None);
+    }
 
     #[test]
     fn the_asset_key_is_murmur3_low_of_the_folded_name() {

@@ -207,6 +207,14 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
     out
 }
 
+/// A part's last four values: the emissive multiplier, then the rows of
+/// a garment's tint palette (-1 for none).
+fn more_values(part: &Part) -> [f32; 4] {
+    let [emissive, ..] = part.look.values.more();
+    let rows = part.look.palette_rows.unwrap_or([u8::MAX; 3]).map(|r| if r == u8::MAX { -1.0 } else { f32::from(r) });
+    [emissive, rows[0], rows[1], rows[2]]
+}
+
 /// A matrix given rows first as floats columns first.
 fn columns(m: &[[f32; 4]; 4]) -> impl Iterator<Item = f32> + '_ {
     (0..4).flat_map(move |c| (0..4).map(move |r| m[r][c]))
@@ -445,6 +453,9 @@ impl Gpu {
         // marks hair cards.
         let flags = ids.iter().enumerate().fold(0u32, |f, (slot, id)| f | (u32::from(id.is_some()) << if slot == 8 { 9 } else { slot }));
         let flags = flags | u32::from(part.look.strands) << 8;
+        // Bit 10: the colour is read through the tint palette by rows.
+        let garment = part.look.palette_rows.is_some() && ids[0].is_some() && ids[8].is_some();
+        let flags = flags | u32::from(garment) << 10;
         (ids.map(|id| id.unwrap_or(0)), flags)
     }
 
@@ -575,7 +586,7 @@ impl Gpu {
                 _ => 0,
             };
             let words = [part.look.family as u32, d.flags, number, u32::from(frame.wire) | u32::from(part.look.stack) << 8];
-            let values = part_bytes(self.tint(part, frame), part.look.values.floats(), words, part.look.values.more());
+            let values = part_bytes(self.tint(part, frame), part.look.values.floats(), words, more_values(part));
             if bound_values != Some(values) {
                 pass.set_immediates(0, &values);
                 bound_values = Some(values);

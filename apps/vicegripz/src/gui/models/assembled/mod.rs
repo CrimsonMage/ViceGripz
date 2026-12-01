@@ -169,6 +169,9 @@ pub struct Assembled {
     pub style: hair::StyleChoice,
     pub hidden_layers: HashSet<u32>,
     pub curls: bool,
+    /// The rows of each character slot's tint palette, where picked
+    /// (`build::Request::palette_rows`).
+    pub palette_rows: HashMap<usize, [u8; 3]>,
     /// The styles that fit the last character read, and its strands.
     head_styles: Vec<vg_content::groom::Style>,
     strands: Option<hair::Grown>,
@@ -252,6 +255,7 @@ impl Assembled {
             style: hair::StyleChoice::Default,
             hidden_layers: HashSet::new(),
             curls: true,
+            palette_rows: HashMap::new(),
             head_styles: Vec::new(),
             strands: None,
             found: Found::default(),
@@ -535,6 +539,7 @@ impl Assembled {
             curls: self.curls,
         };
         let panels = self.vchoice.panels;
+        let palette_rows = self.palette_rows.iter().map(|(&k, &rows)| (tint::SLOTS + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS)) as u8, rows)).collect();
         let on_gpu = self.on_gpu.clone();
         let textures_on_gpu: HashSet<u64> = self.view.gpu.lock().map(|g| g.texture_ids().collect()).unwrap_or_default();
         let data = Arc::clone(cx.data);
@@ -546,7 +551,7 @@ impl Assembled {
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
             let (placed, slot_tints, skeleton, found) = plan(&data);
-            let request = build::Request { kind, placed, low, slot_tints, skeleton, stance, clip, shells_skeleton, hair, panels, on_gpu, textures_on_gpu };
+            let request = build::Request { kind, placed, low, slot_tints, palette_rows, skeleton, stance, clip, shells_skeleton, hair, panels, on_gpu, textures_on_gpu };
             let built = build::read(&data, &cache, &request);
             let _ = send.send((built, found));
             ctx2.request_repaint();
@@ -997,6 +1002,22 @@ impl Assembled {
         }
     }
 
+    /// The row of slot `k`'s tint palette, picked in place of the
+    /// catalogue's (a layered garment's colour is read from its palette).
+    fn palette_row(&mut self, ui: &mut egui::Ui, k: usize) -> bool {
+        let mut row = self.palette_rows.get(&k).map_or(-1, |r| i32::from(r[0]));
+        let picker = egui::DragValue::new(&mut row).range(-1..=255).custom_formatter(|v, _| if v < 0.0 { "no row".to_owned() } else { format!("row {v}") });
+        let response = ui.add(picker).on_hover_text("The row of the garment's tint palette its colour is read from (a layered garment's colour texture says where in the row), in place of the catalogue's; \"no row\" keeps the catalogue's");
+        if !response.changed() {
+            return false;
+        }
+        match u8::try_from(row) {
+            Ok(row) => self.palette_rows.insert(k, [row, u8::MAX, u8::MAX]),
+            Err(_) => self.palette_rows.remove(&k),
+        };
+        true
+    }
+
     fn slot_row(&mut self, ui: &mut egui::Ui, k: usize, slot: &assembly::PedSlot, animal: bool) -> bool {
         let tint_at = usize::from(tint::SLOTS) + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS));
         let mut changed = false;
@@ -1005,7 +1026,8 @@ impl Assembled {
             ui.label(egui::RichText::new(slot.drawables.len().to_string()).color(theme::palette().dim).size(11.5));
             if !animal {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.color_edit_button_rgb(&mut self.shading.tints[tint_at]).on_hover_text("The colour of this slot's cloth (its colours are a material's values, not read)");
+                    ui.color_edit_button_rgb(&mut self.shading.tints[tint_at]).on_hover_text("The colour of this slot's cloth where no palette row is picked");
+                    changed |= self.palette_row(ui, k);
                 });
             }
         });

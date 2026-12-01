@@ -1477,23 +1477,40 @@ What the data gives and does not, for the characters:
   jumpsuits) is in pure colours (green, orange, blue), or one black
   texture 2,698 variants share, so it is not drawn as a colour: the
   characters' pixel program (`PS_DeferredPedTexturedNC`, traced) reads
-  it as the coordinates of a tint palette (green the column, red and
-  blue the weights of three rows the draw names) whose colour replaces
-  it, then lays up to a draw's count of fabric layers over it (128-byte
-  records: two colours, a tile texture tiled with a random hexagonal
-  scatter, a mask, a tile normal, weights for albedo and material); the
-  palette, the rows and the records come from data not yet found; other garments' albedo is their colour (a camo
+  it as the coordinates of a tint palette and replaces it by the
+  palette's colour: green the column, the rows three bytes of the draw
+  (a point sample; the second row's texel blended in by red, the third's
+  by blue, a byte of 255 none), then lays a draw's fabric layers over it
+  (128-byte records built from a library of patterns, colourways, tiles
+  and colours in `data.rpf`, picked by catalogue items' properties: the
+  items that have them are hair, brows and lashes; not drawn yet). The
+  palette and its rows are the catalogue item's: a `Palette` (the hash
+  of a texture's name in the shared dictionaries, `ped_tint_generic_clean`
+  and the like, 64 by 256 texels, each row a ramp) and the three bytes
+  after it, taken from the first of the item and its parents (an item's
+  key at +0, its parent's at +4) that names one, as the title resolves a
+  worn variant (read in its executable). Rows all 0 (`fb1`'s jeans and
+  boots, the boiler suit: `ped_tint_generic_clean` row 0, a neutral ramp
+  that comes out near black) are taken as not authored, the rows being
+  picked per character while the title runs: such a garment keeps the
+  slot's colour. A row can be picked per slot in place of the
+  catalogue's (the slot's row field, step `prow:<slot>:<row>[:<row>:<row>]`);
+  `fb1`'s jeans at row 119 of their palette are navy denim.
+  The albedo database's own `tintpalette` (`proxytint_palette`) is used
+  only where the catalogue names none. Not found: the orange and the
+  lettering of the protagonist's prison suit (its stand-in, a boiler
+  suit, has the black albedo and row 0: drawn in the slot's colour); other garments' albedo is their colour (a camo
   vest's print, wood, a chain). Measured on a dump: 98.6% of the asset
   databases' drawable keys are keys of drawable names the images state;
   the characters' archive gives variants for 6,224 drawables (2,170 from
   the payload catalogue, the rest from page directories, some of which
   are read whole as their page maps do not read) and reads in about 0.8
-  s, when a character is first dressed. `data.rpf` holds a library of
-  fabrics (some 8,000 records of `tiletint` colours, `sheencolor`,
-  `tilescale`, `tilerotation`, `tilemetallic`, tile textures,
-  translucency profiles): the stuff of the layered garment the
-  characters' pixel program builds from a material's map of material
-  numbers; not drawn yet.
+  s, when a character is first dressed. `data.rpf` also holds a second
+  library of fabrics (some 8,000 records of `tiletint` colours,
+  `sheencolor`, `tilescale`, `tilerotation`, `tilemetallic`, tile
+  textures, translucency profiles): the title builds blocks of eight
+  layers of these for layered materials (read in its executable), not
+  the layers of the program above; not drawn yet.
 - **Head blends and overlays**: no parent heads or overlay textures
   were found among the parts; not offered.
 - **Props** (hats, glasses, watches) are ordinary parts here, stored in
@@ -1561,7 +1578,7 @@ side), the least recently used dropped first.
 `slot:<slot>:<#drawable|name|none>[:<#variant|words>]` (a name: a part
 of the drawable's label, `fullbodyboilersuit 003`), `tint:<slot>:<rrggbb>`,
 `skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind|clip<n>` (the n-th
-idle offered), `dress:on|off`, `style:<n|item<n>|none|default>` (the n-th style that fits the head, from 0; or the one with a groom at that item), `layer:<k>:off|on`, `curls:off|on`;
+idle offered), `dress:on|off`, `prow:<slot>:<row>[:<row>:<row>]|none` (the rows of the garment's tint palette), `style:<n|item<n>|none|default>` (the n-th style that fits the head, from 0; or the one with a groom at that item), `layer:<k>:off|on`, `curls:off|on`;
 the view `alod:high|low`, `abones`,
 `aflat`, `aturntable`, `abg:<0-3>` (the backdrop), `aturn:<degrees>`,
 `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the head, from that far), `simple`, `studio`,
