@@ -108,18 +108,7 @@ impl Assembled {
             // `style:<n>` the n-th style that fits the head (from 0), `style:none`
             // none, `style:default` the default; `layer:<k>:off|on` its k-th
             // layer (from 0); `curls:off|on`.
-            "style" => {
-                self.style = match first {
-                    "none" => super::hair::StyleChoice::None,
-                    "default" => super::hair::StyleChoice::Default,
-                    // `item<n>`: the style one of whose grooms is at item n.
-                    n => match n.strip_prefix("item").and_then(|i| i.parse::<u32>().ok()) {
-                        Some(item) => self.head_styles.iter().position(|s| s.grooms.iter().any(|g| g.item == item)).map_or(super::hair::StyleChoice::Default, super::hair::StyleChoice::Pick),
-                        None => n.parse().map_or(super::hair::StyleChoice::Default, super::hair::StyleChoice::Pick),
-                    },
-                };
-                self.stale = true;
-            }
+            "style" => self.style_step(first),
             "layer" => self.layer_step(first, rest.get(1).copied().unwrap_or("off")),
             "snap" => self.snap = Some(first.to_owned()),
             "curls" => {
@@ -161,6 +150,20 @@ impl Assembled {
 
     /// Turns the orbit about the top of the assembly (a character's head),
     /// `distance` metres away.
+    /// `style:<n|item<n>|none|default>`: the style worn as strands.
+    fn style_step(&mut self, value: &str) {
+        self.style = match value {
+            "none" => super::hair::StyleChoice::None,
+            "default" => super::hair::StyleChoice::Default,
+            // `item<n>`: the style one of whose grooms is at item n.
+            n => match n.strip_prefix("item").and_then(|i| i.parse::<u32>().ok()) {
+                Some(item) => self.head_styles.iter().position(|s| s.grooms.iter().any(|g| g.item == item)).map_or(super::hair::StyleChoice::Default, super::hair::StyleChoice::Pick),
+                None => n.parse().map_or(super::hair::StyleChoice::Default, super::hair::StyleChoice::Pick),
+            },
+        };
+        self.stale = true;
+    }
+
     /// Turns layer `k` (from 0) of the style shown off or on.
     fn layer_step(&mut self, k: &str, state: &str) {
         let item = k.parse::<usize>().ok().and_then(|k| self.strands.as_ref().and_then(|g| self.head_styles.get(g.style)).and_then(|s| s.grooms.get(k)).map(|g| g.item));
