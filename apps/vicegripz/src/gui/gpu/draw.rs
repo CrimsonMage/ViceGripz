@@ -22,11 +22,24 @@ use super::device::{self, CASCADES, Pass, SHADOW_SIZE, Shared};
 use super::shadow::{self, Cascade};
 use super::{CpuModel, FLAT_VERTEX, Frame, Gpu, GpuModel, GpuTexture, INSTANCE, Part, STUDIO, UPLOAD_PER_FRAME, UPLOAD_TIME, bytes_of, coverage_mips, cuts_holes};
 
-/// The sun's strength and colour, the sky light's strength, the exposure.
-const SUN: f32 = 3.2;
-const SUN_COLOUR: [f32; 3] = [1.0, 0.95, 0.88];
-const SKY: f32 = 1.0;
-const EXPOSURE: f32 = 0.9;
+/// The light of a time of day: the sun's (or the moon's) strength and
+/// colour, the sky light's strength, the exposure.
+struct Daylight {
+    sun: f32,
+    colour: [f32; 3],
+    sky: f32,
+    exposure: f32,
+}
+
+const DAY: Daylight = Daylight { sun: 3.2, colour: [1.0, 0.95, 0.88], sky: 1.0, exposure: 0.9 };
+const NIGHT: Daylight = Daylight { sun: 0.12, colour: [0.55, 0.65, 1.0], sky: 0.035, exposure: 3.0 };
+
+/// The key of the sea's model (a square laid at sea level under the
+/// eye), apart from every model's key (the World view's marker is
+/// `u64::MAX - 1`).
+const SEA: u64 = u64::MAX - 2;
+/// Half the sea's side, in metres.
+const SEA_REACH: f32 = 8000.0;
 
 /// One part of a model drawn for a run of instances: the model, the
 /// part's number, the instances, the textures bound and the flags.
@@ -170,13 +183,16 @@ impl ViewTargets {
 }
 
 /// A part's values for the program (`PartUniforms`).
-fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4]) -> [u8; device::PART_BYTES as usize] {
+fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4]) -> [u8; device::PART_BYTES as usize] {
     let mut out = [0u8; device::PART_BYTES as usize];
     for (k, v) in tint.iter().chain(&values).enumerate() {
         out[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes());
     }
     for (k, v) in words.iter().enumerate() {
         out[32 + 4 * k..36 + 4 * k].copy_from_slice(&v.to_le_bytes());
+    }
+    for (k, v) in more.iter().enumerate() {
+        out[48 + 4 * k..52 + 4 * k].copy_from_slice(&v.to_le_bytes());
     }
     out
 }
@@ -224,9 +240,10 @@ fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], size: [u
         let m = cascades.get(k).map_or([[0.0; 4]; 4], |c| c.matrix);
         floats.extend(columns(&m));
     }
-    floats.extend([frame.eye[0], frame.eye[1], frame.eye[2], EXPOSURE]);
-    floats.extend([sun[0] / length, sun[1] / length, sun[2] / length, SUN]);
-    floats.extend([SUN_COLOUR[0], SUN_COLOUR[1], SUN_COLOUR[2], SKY]);
+    let light = if frame.night { &NIGHT } else { &DAY };
+    floats.extend([frame.eye[0], frame.eye[1], frame.eye[2], light.exposure]);
+    floats.extend([sun[0] / length, sun[1] / length, sun[2] / length, light.sun]);
+    floats.extend([light.colour[0], light.colour[1], light.colour[2], light.sky]);
     let far = |k: usize| cascades.get(k).map_or(f32::MAX, |c| c.far);
     floats.extend([far(0), far(1), far(2), cascades.len() as f32]);
     floats.extend(switches);
@@ -295,7 +312,34 @@ fn cascade_draws(frame: &Frame, cascades: &[Cascade], models: &std::collections:
     (all, extra)
 }
 
+/// Where the sea is drawn this frame: its height, and its instance.
+struct SeaDraw {
+    level: f32,
+    first: u32,
+}
+
+/// The sea's instance: its square under the eye at `level`, a grey
+/// colour.
+fn sea_instance(frame: &Frame, level: f32) -> [f32; INSTANCE] {
+    let r = SEA_REACH;
+    [r, 0.0, 0.0, frame.eye[0], 0.0, r, 0.0, frame.eye[1], 0.0, 0.0, 1.0, level, 0.7, 0.7, 0.7, 1.0]
+}
+
 impl Gpu {
+    /// Puts the sea's model (a square of side 2, flat, facing up) on the
+    /// GPU if it is not there.
+    fn ensure_sea(&mut self, device: &wgpu::Device) {
+        if self.models.contains_key(&SEA) {
+            return;
+        }
+        let mut mesh = vg_content::mesh::Mesh::plain(vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], vec![[0, 1, 2], [2, 1, 3]]);
+        mesh.normals = vec![[0.0, 0.0, 1.0]; 4];
+        let model = vg_content::scene::Loaded { parts: vec![vg_content::scene::Part { mesh, material: 0 }], ..Default::default() };
+        let look = vg_content::look::Look { family: Family::Water, ..Default::default() };
+        let gpu = Self::upload_model(device, &CpuModel::new(&model, &[look]));
+        self.models.insert(SEA, gpu);
+    }
+
     fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, shared: &Shared, image: &Image) -> (wgpu::TextureView, wgpu::TextureView) {
         let (width, height) = (image.width.max(1), image.height.max(1));
         let levels = 32 - width.max(height).leading_zeros();
@@ -516,7 +560,7 @@ impl Gpu {
                 _ => 0,
             };
             let words = [part.look.family as u32, d.flags, number, u32::from(frame.wire) | u32::from(part.look.stack) << 8];
-            let values = part_bytes(self.tint(part, frame), part.look.values.floats(), words);
+            let values = part_bytes(self.tint(part, frame), part.look.values.floats(), words, part.look.values.more());
             if bound_values != Some(values) {
                 pass.set_immediates(0, &values);
                 bound_values = Some(values);
@@ -619,6 +663,14 @@ impl Gpu {
         };
         let (lists, extra) = cascade_draws(frame, &cascades, &self.models);
         let shadow_draws = self.shadow_draws(&lists, frame, studio);
+        // The sea: drawn first of what is blended, its one instance after
+        // the cascades'.
+        let sea = frame.sea.filter(|_| studio).map(|level| SeaDraw { level, first: ((frame.instances.len() + extra.len()) / INSTANCE) as u32 });
+        let mut blended = blended;
+        if let Some(sea) = &sea {
+            self.ensure_sea(device);
+            blended.insert(0, Draw { key: SEA, part: 0, first: sea.first, count: 1, ids: [0; 8], flags: 0 });
+        }
         for d in solid.iter().chain(&blended).chain(shadow_draws.iter().flatten()) {
             self.material(device, shared, d.ids);
         }
@@ -627,11 +679,15 @@ impl Gpu {
         };
         view.frames = view.frames.wrapping_add(1);
         let occlusion = studio && frame.occlusion_radius > 0.0;
-        let switches = [f32::from(u8::from(studio)), f32::from(u8::from(self.shading.lights)), self.shading.dirt, f32::from(u8::from(frame.flat))];
+        let lamps = self.shading.lights || frame.night;
+        let switches = [f32::from(u8::from(studio)), f32::from(u8::from(lamps)), self.shading.dirt, f32::from(u8::from(frame.flat))];
         queue.write_buffer(&view.frame, 0, &frame_bytes(frame, &cascades, switches, view.size, if occlusion { 1.0 } else { 0.0 }));
         queue.write_buffer(&view.occlusion, 0, &occlusion_bytes(frame, view.size, view.frames));
         let mut bytes = bytes_of(&frame.instances).to_vec();
         bytes.extend_from_slice(bytes_of(&extra));
+        if let Some(sea) = &sea {
+            bytes.extend_from_slice(bytes_of(&sea_instance(frame, sea.level)));
+        }
         if bytes.len() as u64 > view.instances.size() {
             view.instances = instance_buffer(device, (bytes.len() as u64).next_power_of_two());
         }
@@ -748,7 +804,7 @@ mod tests {
         // The reversed depth: the near plane at 1, the far at 0.
         let r = reversed(&[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 2.0, -1.0], [0.0, 0.0, 1.0, 0.0]]);
         assert_eq!(r[2], [0.0, 0.0, -1.0, 1.0]);
-        let bytes = part_bytes([1.0; 4], [0.5; 4], [7, 8, 9, 10]);
+        let bytes = part_bytes([1.0; 4], [0.5; 4], [7, 8, 9, 10], [2.0; 4]);
         assert_eq!(&bytes[32..36], &7u32.to_le_bytes());
     }
 }

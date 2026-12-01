@@ -63,6 +63,8 @@ impl WorldView {
         };
         match step.as_str() {
             "wire" => self.view.wire = true,
+            "night" => self.view.night = true,
+            "day" => self.view.night = false,
             "lists" => self.lists_open = true,
             "lod" => {
                 self.by_distance = true;

@@ -270,6 +270,10 @@ pub struct Frame {
     pub shadow_first: f32,
     pub shadow_range: f32,
     pub occlusion_radius: f32,
+    /// Night: a moon for the sun, the lamps lit.
+    pub night: bool,
+    /// The sea's height, where the sea is drawn.
+    pub sea: Option<f32>,
 }
 
 /// Bytes uploaded in one frame at most, and the time spent uploading

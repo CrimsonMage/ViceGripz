@@ -45,6 +45,8 @@ struct PartUniforms {
     pass_: u32,
     // Bit 0 the wireframe; bits 8 to 15 a garment's layer.
     wire: u32,
+    // x the material's emissive multiplier.
+    more: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -80,6 +82,9 @@ const CLOTH: u32 = 10u;
 const JEWEL: u32 = 11u;
 const GUN: u32 = 12u;
 const LENS: u32 = 13u;
+const FOLIAGE: u32 = 14u;
+const COAT: u32 = 15u;
+const WATER: u32 = 16u;
 
 const PI: f32 = 3.14159265;
 const AMBIENT: f32 = 0.38;
@@ -395,6 +400,24 @@ fn mapped_normal(n: vec3<f32>, t: vec4<f32>, texel: vec4<f32>, dp1: vec3<f32>, d
     return normalize(bent);
 }
 
+// The sea's normal: a few travelling waves across the flat surface.
+fn water_normal(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let p = world.xy;
+    var slope = vec2<f32>(0.0);
+    let waves = array<vec4<f32>, 4>(
+        vec4<f32>(0.8, 0.6, 0.35, 0.020),
+        vec4<f32>(-0.4, 0.9, 0.9, 0.012),
+        vec4<f32>(0.95, -0.3, 2.3, 0.006),
+        vec4<f32>(-0.7, -0.7, 5.1, 0.003),
+    );
+    for (var k = 0; k < 4; k++) {
+        let w = waves[k];
+        let phase = dot(p, w.xy) * w.z;
+        slope += w.xy * w.z * w.w * cos(phase) * 6.0;
+    }
+    return normalize(vec3<f32>(-slope, 1.0) * select(1.0, -1.0, n.z < 0.0));
+}
+
 // A cheap hash for the paint's flakes.
 fn hash2(p: vec2<f32>) -> vec2<f32> {
     let q = vec2<f32>(dot(p, vec2<f32>(127.1, 311.7)), dot(p, vec2<f32>(269.5, 183.3)));
@@ -588,7 +611,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             roughness = 0.2;
             if frame.switches.y > 0.5 {
                 let glow = select(albedo, to_linear(t.emissive.rgb), has(5u));
-                s.emissive = glow * 12.0;
+                s.emissive = glow * 12.0 * max(part.more.x, 0.05);
             }
         }
         case 5u: { // rubber
@@ -630,31 +653,57 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             roughness = 0.82;
             sheen = 0.5;
             if has(6u) {
-                // The second packed map: red the occlusion of the folds.
-                s.occlusion *= mix(0.4, 1.0, t.packed.r);
+                // The second packed map (as the garment program reads it):
+                // blue a brightness offset about a half, green how much of
+                // it applies; red masks a per-character tint not read.
+                let offset = clamp(albedo + vec3<f32>(2.0 * t.packed.b - 1.0), vec3<f32>(0.0), vec3<f32>(1.0));
+                albedo = mix(albedo, offset, t.packed.g);
             }
+        }
+        case 14u: { // foliage: cut out, two-sided, lit through (below)
+            roughness = 0.7;
+            if has(4u) {
+                roughness = clamp(t.specular.g, 0.05, 1.0);
+            }
+        }
+        case 15u: { // a clear coat over the colour
+            roughness = 0.4;
+            coat = 1.0;
+            coat_roughness = 0.04;
+        }
+        case 16u: { // water: dark, smooth, waves in its normal
+            albedo = vec3<f32>(0.004, 0.018, 0.022);
+            roughness = 0.04;
+            s.normal = water_normal(in.world, geometric);
         }
         case 11u: { // jewellery
             albedo = select(vec3<f32>(0.9, 0.75, 0.45), albedo, textured);
             metal = 1.0;
             roughness = 0.22;
         }
-        case 12u: { // a weapon: the finish over the cavities
-            let finish = select(vec3<f32>(0.08), tint, tinted);
-            albedo = select(finish, albedo * finish * 3.0, textured);
-            if has(4u) {
-                s.occlusion *= mix(0.5, 1.0, t.specular.r);
+        case 12u: { // a weapon: `weapon_standard` as `standard` (its colour,
+            // the specular map's red the metalness and green the
+            // roughness); the `weapon` shader (its first map an index into
+            // per-weapon colours not read) in the picked finish
+            if !textured {
+                albedo = select(vec3<f32>(0.03), tint, tinted);
             }
             metal = 0.6;
             roughness = 0.38;
+            if has(4u) {
+                metal = t.specular.r;
+                roughness = clamp(t.specular.g, 0.02, 1.0);
+            }
             if has(5u) {
                 s.emissive = to_linear(t.emissive.rgb) * 4.0;
             }
         }
         default: { // plain, decals: the colour; the specular map's
-            // green is taken as the gloss
+            // red is the metalness and its green the perceptual
+            // roughness, as the `standard` program reads them
             if has(4u) {
-                roughness = clamp(1.0 - t.specular.g * 0.9, 0.1, 1.0);
+                metal = t.specular.r;
+                roughness = clamp(t.specular.g, 0.02, 1.0);
             }
         }
     }
@@ -668,6 +717,11 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     let nov = clamp(abs(dot(s.normal, v)), 1e-4, 1.0);
     let lobes = sun_light(s, l, v, wrap);
     var direct = (s.albedo * lobes.diffuse + lobes.specular) * sun * shadow;
+    // Leaves let the sun through from behind.
+    if f == FOLIAGE {
+        let through = clamp(-dot(geometric, l), 0.0, 1.0);
+        direct += s.albedo * through * 0.35 * sun * shadow;
+    }
     // Skin lets the light through where it is thin, reddened.
     if f == SKIN {
         let back = clamp(dot(-s.normal, l) * 0.5 + 0.5, 0.0, 1.0);
@@ -718,7 +772,10 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     }
 
     var alpha = 1.0;
-    if f == GLASS || f == LENS {
+    if f == WATER {
+        let fv = 0.02 + 0.98 * pow(1.0 - nov, 5.0);
+        alpha = clamp(0.75 + fv, 0.0, 1.0);
+    } else if f == GLASS || f == LENS {
         let fv = 0.04 + 0.96 * pow(1.0 - nov, 5.0);
         alpha = clamp(0.18 + fv, 0.0, 0.95);
         let tinted_glass = select(vec3<f32>(0.55, 0.62, 0.66), tint, tinted);

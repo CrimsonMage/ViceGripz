@@ -27,6 +27,9 @@ pub struct Instance {
     pub kind: u32,
 }
 
+/// The height of the sea's surface in the world's space, in metres.
+pub const SEA_LEVEL: f32 = 0.0;
+
 /// Every hour of the day.
 pub const ALWAYS: u32 = (1 << 24) - 1;
 
@@ -87,6 +90,10 @@ pub struct View3d {
     pub speed: f32,
     /// What is painted behind the models.
     pub backdrop: Backdrop,
+    /// Night: a moon for a sun, the lamps and signs lit.
+    pub night: bool,
+    /// The sea is drawn at sea level (the world's views).
+    pub sea: bool,
 }
 
 /// How the models are drawn: textured, in their materials' plain
@@ -374,6 +381,8 @@ impl View3d {
             seen_by: Vec::new(),
             speed: 0.0,
             backdrop: Backdrop::Dusk,
+            night: false,
+            sea: false,
         }
     }
 
@@ -553,6 +562,8 @@ impl View3d {
             shadow_first: if orbit { self.distance * 2.5 } else { 24.0 },
             shadow_range: if orbit { self.distance * 2.5 } else { 1500.0 },
             occlusion_radius: if orbit { (self.distance * 0.04).clamp(0.03, 3.0) } else { 1.2 },
+            night: self.night,
+            sea: self.sea.then_some(SEA_LEVEL),
             ..Frame::default()
         };
         self.seen_by = vec![0; self.palette.len().max(1)];
@@ -658,6 +669,7 @@ impl View3d {
         }
         kit::divider(ui);
         super::gpu::shading_switch(ui);
+        kit::toggle(ui, &mut self.night, kit::glyph::MOON, "Night", "Night: a moon for the sun, the lamps and signs lit");
         self.backdrop_choice(ui);
         changed.then_some(look)
     }

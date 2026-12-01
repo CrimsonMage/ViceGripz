@@ -1249,19 +1249,32 @@ into a G-buffer and lights it later; the window shades forward with the
 same quantities (albedo, reflectance, roughness, normal, occlusion).
 
 A material is drawn by its **family** (`look.rs`), chosen by its
-shader's name and, in an assembly, by what it names: paint (the picked
-colour, flakes, a clear coat of reflectance 0.02), chrome, glass (blended,
-its reflection by Fresnel), lamps (emissive when lit), rubber, decals,
-skin (the picked tone, light wrapped round the terminator, red the
-farthest, some light through where it is thin), hair (the strands of
-the previous section), eyes (a wet cornea: a sharp lobe of reflectance
-0.02 over the iris), cloth (the slot's colour, a sheen, the second
-packed map's red as the occlusion of its folds: a guess), jewellery and
-a weapon's metal, and the plain path for the world (its colour, layers
-and grime, the specular map's green as gloss: a guess). **Studio** in
-the row above every view turns the families off for the plain path
-(`VG_SHADING=simple` starts with it off); the flat and wire modes draw
-as before.
+shader's name and, in an assembly, by what it names. The shader archive
+names only the shaders that have programs of their own (their
+ray-traced resolve programs); a variant's name (`standard_decal`,
+`standard_vehicle_glass`, `standard_dirt_alpha`) is found by its hash
+among the archive's names with one of a few words (decal, alpha,
+emissive, cutout, doublesided, ground, cloth, secmo, lod, batch, glass)
+put in at a word boundary. The families:
+
+| Family | Shaders | Drawn as | Read from the title's programs |
+|---|---|---|---|
+| plain | `standard*`, `prop*`, `cable`, `trunk*`, `signs`, the layered and `uber` ground shaders, unnamed ones | colour (layers, grime), normal map, the specular map's red as metalness and green as perceptual roughness | `standard`: colour, normal, metal/roughness slots traced; the fourth map's alpha is a wetness/porosity term (not drawn) |
+| paint | a vehicle's material whose colour is in no database | the picked colour, a clear coat of reflectance 0.02, flakes | colour from a per-vehicle buffer (traced: the picker stands for it); flakes are a tiled three-channel texture there, procedural here; the coat's parameters were not found |
+| chrome, rubber | vehicle wheels, brake discs; tyres | metal, rough | guessed |
+| glass | `*glass*`, `*window*` (`standard_vehicle_glass`) | blended by Fresnel, tinted | no glass program to read (forward-only) |
+| lamp | `*emissive*`, `*reflector*`, `signs_emissive` | the emissive map times `emissivemultiplier`, lit with the lights switch or at night | `standard_emissive_layer`: emissive colour times a material value times a day/night fade (traced) |
+| decal | `*decal*`, `*licenseplate*`, `*advert*`, `*_alpha` | blended by its alpha | guessed |
+| skin, eye, hair, cloth | the characters' shaders | as before; a garment's second packed map's blue a brightness offset weighted by its green | `ped_standard_muv`, `ped_standard_skin`, `ped_standard_head` slots partly traced (the garment's red is a per-character tint mask, not occlusion) |
+| jewel | `*iridescence*`, `*sheen*`, `*diffraction*` | bright metal | guessed |
+| gun | `weapon*` | `weapon_standard` as `standard`; `weapon` (its first map an index into per-weapon colours) in the picked finish | both traced in part |
+| foliage | `trees*`, `*grass*`, `*leaves*`, `*foliage*` | cut out, two-sided, the sun through from behind | guessed |
+| coat | `*clearcoat*` | colour under a clear coat | the ray-traced path ignores the coat (guessed) |
+| water | the sea | a plane at sea level (0 m) under the eye: dark, waves in its normal, reflecting the sky by Fresnel | the title's water is its own system (ocean simulation, tessellation programs) from data not read: a stand-in |
+
+The world's views draw the sea, and every 3D view has a **Night**
+switch (☽, smoke step `night`): a dim blue moon for the sun, the sky
+light at a thirtieth, a higher exposure, and the lamps and signs lit.
 
 What is not the title's: the sun and sky (its time of day, weather,
 light probes, ray-traced shadows and global illumination are not read),

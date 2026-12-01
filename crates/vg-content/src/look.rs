@@ -126,11 +126,14 @@ pub struct Values {
     pub specular: i16,
     pub fresnel: i16,
     pub hard_alpha: i16,
+    /// `emissivemultiplier`: how bright an emissive surface glows (1 as
+    /// stored).
+    pub emissive: i16,
 }
 
 impl Default for Values {
     fn default() -> Values {
-        Values { bumpiness: 1000, specular: 1000, fresnel: 0, hard_alpha: 0 }
+        Values { bumpiness: 1000, specular: 1000, fresnel: 0, hard_alpha: 0, emissive: 1000 }
     }
 }
 
@@ -146,12 +149,18 @@ impl Values {
             specular: get("specularcolor", d.specular),
             fresnel: get("fresnel", d.fresnel),
             hard_alpha: get("hardalphablend", d.hard_alpha),
+            emissive: get("emissivemultiplier", d.emissive),
         }
     }
 
     /// As floats: bumpiness, specular, fresnel, hard alpha.
     pub fn floats(&self) -> [f32; 4] {
         [self.bumpiness, self.specular, self.fresnel, self.hard_alpha].map(|v| f32::from(v) / 1000.0)
+    }
+
+    /// The rest as floats: the emissive multiplier, then nothing yet.
+    pub fn more(&self) -> [f32; 4] {
+        [f32::from(self.emissive) / 1000.0, 0.0, 0.0, 0.0]
     }
 }
 
@@ -270,10 +279,16 @@ pub enum Family {
     Gun,
     /// A scope's lens: blended.
     Lens,
+    /// Leaves, grass and the like: cut out, two-sided, lit through.
+    Foliage,
+    /// A coloured surface under a clear coat (not a vehicle's paint).
+    Coat,
+    /// Water: the sea's surface the window lays at sea level.
+    Water,
 }
 
 impl Family {
-    pub const ALL: [Family; 14] = [
+    pub const ALL: [Family; 17] = [
         Family::Plain,
         Family::Paint,
         Family::Chrome,
@@ -288,6 +303,9 @@ impl Family {
         Family::Jewel,
         Family::Gun,
         Family::Lens,
+        Family::Foliage,
+        Family::Coat,
+        Family::Water,
     ];
 
     pub fn name(self) -> &'static str {
@@ -306,12 +324,15 @@ impl Family {
             Family::Jewel => "jewel",
             Family::Gun => "gun",
             Family::Lens => "lens",
+            Family::Foliage => "foliage",
+            Family::Coat => "coat",
+            Family::Water => "water",
         }
     }
 
     /// Drawn blended, after everything solid, farthest first.
     pub fn blended(self) -> bool {
-        matches!(self, Family::Glass | Family::Decal | Family::Hair | Family::Lens)
+        matches!(self, Family::Glass | Family::Decal | Family::Hair | Family::Lens | Family::Water)
     }
 
     /// The family a shader's name says, by its words (`None` where the
@@ -332,19 +353,25 @@ impl Family {
 /// Words of shaders' names and the family they say, the first that
 /// applies taken: (family, one of these, all of these, none of these).
 type ShaderWords = (Family, &'static [&'static str], &'static [&'static str], &'static [&'static str]);
-const SHADER_WORDS: [ShaderWords; 12] = [
+const SHADER_WORDS: [ShaderWords; 17] = [
     (Family::Glass, &["glass", "window"], &[], &[]),
     (Family::Hair, &["hair"], &[], &["accessory"]),
     (Family::Eye, &["eye"], &[], &["eyewear"]),
     (Family::Rubber, &["tyre", "tire", "rubber"], &[], &[]),
-    (Family::Decal, &["decal", "sign", "licenseplate", "advert"], &["vehicle"], &[]),
+    (Family::Decal, &["decal", "licenseplate", "advert"], &[], &[]),
     (Family::Lamp, &["emissive", "reflector", "lightbulb"], &[], &[]),
     (Family::Chrome, &["wheel", "brakedisc", "chrome"], &["vehicle"], &[]),
     (Family::Skin, &["skin", "head"], &["ped"], &[]),
-    (Family::Jewel, &["iridescence", "sheen", "jewel"], &[], &[]),
+    (Family::Jewel, &["iridescence", "sheen", "jewel", "diffraction"], &[], &[]),
     (Family::Gun, &["weapon"], &[], &[]),
     (Family::Cloth, &["muv", "cloth", "secmo"], &["ped"], &[]),
     (Family::Cloth, &["ped_standard_lod"], &[], &[]),
+    (Family::Cloth, &["fabric", "_cloth"], &[], &[]),
+    (Family::Foliage, &["trees", "grass", "leaves", "foliage", "bush"], &[], &["trunk"]),
+    (Family::Coat, &["clearcoat"], &[], &[]),
+    // A surface blended by its texture's alpha, as a decal is.
+    (Family::Decal, &["_alpha"], &[], &[]),
+    (Family::Plain, &["standard", "prop", "cable", "trunk", "signs"], &[], &["ped_"]),
 ];
 
 /// The families of the materials' shaders by the hash a material names
@@ -358,7 +385,28 @@ pub fn shader_families(library: &Library) -> &'static std::collections::HashMap<
         if root.as_os_str().is_empty() {
             return std::collections::HashMap::new();
         }
-        crate::shaders::names(root).into_iter().filter_map(|(h, n)| Some((h, Family::of_shader(&n)?))).collect()
+        let names = crate::shaders::names(root);
+        let mut families: std::collections::HashMap<u32, Family> = variants(names.values()).filter_map(|n| Some((hash(&n), Family::of_shader(&n)?))).collect();
+        families.extend(names.into_iter().filter_map(|(h, n)| Some((h, Family::of_shader(&n)?))));
+        families
+    })
+}
+
+/// Words a material shader's name is varied by (`standard` and
+/// `standard_decal`, `standard_dirt` and `standard_dirt_alpha`).
+const VARIANT_WORDS: [&str; 11] = ["decal", "alpha", "emissive", "cutout", "doublesided", "ground", "cloth", "secmo", "lod", "batch", "glass"];
+
+/// Names the shader archive's names give with one of [`VARIANT_WORDS`]
+/// put in at a word boundary or added to the end: the archive names
+/// only the shaders that have programs of their own, and a variant's
+/// name is found by its hash among these.
+fn variants<'a>(names: impl Iterator<Item = &'a String>) -> impl Iterator<Item = String> {
+    names.flat_map(|name| {
+        let parts: Vec<&str> = name.split('_').collect();
+        VARIANT_WORDS.iter().flat_map(move |word| {
+            let parts = parts.clone();
+            (1..=parts.len()).map(move |at| [&parts[..at], &[*word], &parts[at..]].concat().join("_"))
+        })
     })
 }
 
@@ -490,8 +538,18 @@ mod tests {
         assert_eq!(Family::of_shader("ped_standard_muv"), Some(Family::Cloth));
         assert_eq!(Family::of_shader("ped_standard"), Some(Family::Cloth));
         assert_eq!(Family::of_shader("weapon"), Some(Family::Gun));
-        assert_eq!(Family::of_shader("standard_hair_accessory"), None);
-        assert_eq!(Family::of_shader("standard_2lyr"), None);
+        assert_eq!(Family::of_shader("standard_hair_accessory"), Some(Family::Plain));
+        assert_eq!(Family::of_shader("standard_2lyr"), Some(Family::Plain));
+        assert_eq!(Family::of_shader("trees_standard_wind"), Some(Family::Foliage));
+        assert_eq!(Family::of_shader("trunk_wind"), Some(Family::Plain));
+        assert_eq!(Family::of_shader("standard_dirt_alpha"), Some(Family::Decal));
+        assert_eq!(Family::of_shader("signs_emissive"), Some(Family::Lamp));
+        assert_eq!(Family::of_shader("standard_fabric_secmo"), Some(Family::Cloth));
+        assert_eq!(Family::of_shader("standard_clearcoat"), Some(Family::Coat));
+        let names = ["standard".to_owned()];
+        assert!(variants(names.iter()).any(|n| n == "standard_decal"));
+        let vehicle = ["standard_vehicle".to_owned()];
+        assert!(variants(vehicle.iter()).any(|n| n == "standard_vehicle_glass"));
         assert!(Family::Glass.blended() && !Family::Paint.blended());
     }
 

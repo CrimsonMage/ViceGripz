@@ -14,7 +14,7 @@ pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Samples a pixel of a view takes.
 pub const SAMPLES: u32 = 4;
 /// Bytes of a drawn part's immediate data (`PartUniforms` in the shader).
-pub const PART_BYTES: u32 = 48;
+pub const PART_BYTES: u32 = 64;
 /// Bytes of a frame's uniforms (`FrameUniforms`).
 pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 7;
 /// Bytes of the ambient occlusion's uniforms.
