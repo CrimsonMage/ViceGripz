@@ -1095,7 +1095,7 @@ Decoded textures are kept between assemblies up to 384 MiB (read at
 `skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind`, `dress:on|off`;
 the view `alod:high|low`, `abones`,
 `aflat`, `aturntable`, `abg:<0-3>` (the backdrop), `aturn:<degrees>`,
-`atilt:<degrees>`, `acloser:<share>`, `simple`, `studio`,
+`atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the head, from that far), `simple`, `studio`,
 `aexport:<folder>`. For example `vicegripz gui <dir> --open
 <dir>/levels.rpf --smoke models,assembled,weapon,pick:<weapon>,fit:muzzle:<suppressor>
 --screenshot <png>`. Measured: the window with an assembly open stays

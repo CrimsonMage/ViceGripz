@@ -10,7 +10,8 @@
 //! `slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
 //! `skin:<rrggbb>`, `hair:<rrggbb>`; the view: `alod:high|low`, `abones`,
 //! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
-//! `atilt:<degrees>`, `acloser:<share>`, `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed`,
+//! `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the top of the
+//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed`,
 //! `aexport:<folder>`.
 
 use std::sync::atomic::Ordering;
@@ -108,6 +109,7 @@ impl Assembled {
             "aturn" => self.view.turn += number.to_radians(),
             "atilt" => self.view.tilt = (self.view.tilt + number.to_radians()).clamp(-1.55, 1.55),
             "acloser" => self.view.distance *= number.max(0.01),
+            "ahead" => self.aim_at_head(if number > 0.0 { number } else { 0.8 }),
             "simple" => STUDIO.store(false, Ordering::Relaxed),
             "studio" => STUDIO.store(true, Ordering::Relaxed),
             "aexport" => {
@@ -122,6 +124,16 @@ impl Assembled {
                 }
             }
             _ => self.message = format!("unknown step {what}"),
+        }
+    }
+
+    /// Turns the orbit about the top of the assembly (a character's head),
+    /// `distance` metres away.
+    fn aim_at_head(&mut self, distance: f32) {
+        if let Some((low, high)) = self.bounds() {
+            let height = high[2] - low[2];
+            self.view.target = [(low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5, high[2] - height * 0.1];
+            self.view.distance = distance;
         }
     }
 
