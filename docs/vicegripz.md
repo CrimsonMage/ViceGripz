@@ -335,7 +335,26 @@ paired by sizes any more.
   Some blocks have a byte per vertex between two streams that the table
   does not list; a block's vertex count is what every stream has room
   for. Slots 11, 14 to 19 (more coordinates, a 16-byte stream in 17)
-  are not read.
+  are not read. What slot 17 is, from the programs that read it (the
+  skinned mesh programs `MSNC_VS_TransformSkinD`, `..._PedTransformSkinAlpha`,
+  `..._PedTransformSkin_Decals` and the skinned shadow programs read the
+  header's word for it at +0x44):
+  - in garments and other skinned parts (8 bytes): the vertex's place in
+    a deformation lattice: a cell's number (15 bits; bit 15 set: none)
+    and three 16-bit fractions, by which the shadow program blends the
+    eight corners of a lattice cell whose displacements are made at run
+    time (none in a part's rest pose);
+  - in heads (16 bytes, tag 0x84, non-neutral on two in five of a head's
+    points, all in the face): a half float scale and fourteen signed
+    bytes (byte / 255 - 128 / 255, times the scale) that the programs
+    multiply into the vertex's bone matrices, so they act through the
+    face rig's bones; read off one program, not tried against an
+    animation. Neither is shape data with weights of its own (no morph
+    targets, no wrinkle maps), so no sliders are offered.
+  The textures the eight-bone skinning programs sample are world-space
+  fields (3D volumes and 2D maps placed by a box: wind, water, trails),
+  made at run time; the face's blendshape weights come from the
+  animation graph at run time (`CS_BlendshapeTranslationsHSSGraphOutputExtract`).
 
   This is how the title's own mesh programs read a block (`MS_VS_TransformD`
   and its kin, read from the shader archive's native programs): a

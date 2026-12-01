@@ -4,6 +4,7 @@
 //! line that says what is not read and why. Files are opened and decoded
 //! on a background thread; pictures are kept up to a fixed amount.
 
+mod capture;
 mod chrome;
 mod frames;
 mod gpu;
@@ -436,6 +437,7 @@ struct Window {
     app: App,
     shot: Option<Shot>,
     frames: frames::Frames,
+    capture: Option<capture::Capture>,
 }
 
 impl Drop for Window {
@@ -485,6 +487,9 @@ impl eframe::App for Window {
         self.app.frames = self.frames.readout();
         self.app.show(ui);
         self.shoot(ui.ctx());
+        if let Some(capture) = &mut self.capture {
+            capture.tick(ui.ctx());
+        }
         self.frames.end();
     }
 }
@@ -585,7 +590,7 @@ pub fn run(options: Options) -> Result<()> {
                 asked: false,
                 done: Arc::default(),
             });
-            Ok(Box::new(Window { app, shot, frames: frames::Frames::new() }))
+            Ok(Box::new(Window { app, shot, frames: frames::Frames::new(), capture: capture::Capture::from_env() }))
         }),
     )
     .map_err(|e| anyhow!("the window could not be opened: {e}"))

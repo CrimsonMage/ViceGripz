@@ -211,6 +211,7 @@ impl WorldView {
             selected = place.get(&wanted).copied().into_iter().collect();
         }
         let wanted: HashSet<u64> = instances.iter().map(|i| i.model).collect();
+        let outgoing = self.outgoing(&numbers);
         let (present, asked, texture_bytes, dropped) = self.make_room(&wanted, eye);
         let new = wanted.iter().filter(|k| !present.contains(k) && **k != MARKER).count();
         let point_count = numbers.iter().filter(|&&n| n >= POINT_BASE).count();
@@ -252,7 +253,25 @@ impl WorldView {
             circle,
             loaded: 0,
             failed: 0,
+            outgoing,
         });
+    }
+
+    /// What the plan drawn now draws and a plan of the placements
+    /// `numbers` does not, to draw on while the new plan loads (not the
+    /// scenario points' markers), with what it still drew on itself.
+    fn outgoing(&self, numbers: &[u32]) -> Vec<Instance> {
+        let Some(old) = &self.shown else {
+            return Vec::new();
+        };
+        let kept: HashSet<u32> = numbers.iter().copied().collect();
+        let mut out: Vec<Instance> = old.instances.iter().zip(&old.placements).filter(|&(i, p)| *p < POINT_BASE && i.model != MARKER && !kept.contains(p)).map(|(i, _)| *i).collect();
+        // What the plan before that left, if its models are not all there
+        // yet either (plans may come faster than models load).
+        if old.loading.running.load(std::sync::atomic::Ordering::Acquire) > 0 {
+            out.extend_from_slice(&old.outgoing);
+        }
+        out
     }
 
     /// Drops the models on the GPU no longer wanted, the farthest from
