@@ -93,6 +93,17 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &
         }
         built.strands = Some(grown);
     }
+    // The face's own hair: brows and lashes, as fine strands (the
+    // brows' and lashes' drawables are placeholders like the hair's).
+    // A brow holds some 250 hairs, a lid's lashes some 100: as many
+    // strands, a fifth of a millimetre wide.
+    let [brows, lashes] = groom::face_grooms(&hair.grooms, head);
+    for (g, most) in [(brows, 2_500), (lashes, 400)] {
+        if let Some(g) = g {
+            let fine = Growth { segments: 40 * most, most, width: 0.0002, styling: hair.curls, ..Growth::default() };
+            grow_layer(data, &g, &fine, rig, posing, on_gpu, built);
+        }
+    }
     built.styles = fitting;
 }
 

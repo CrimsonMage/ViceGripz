@@ -113,6 +113,25 @@ pub fn styles(entries: &[Entry]) -> Vec<Style> {
     groups.into_iter().map(Style::of).collect()
 }
 
+/// The grooms that make a face's brows and lashes, for a head whose
+/// bone stands at height `head`: of the grooms whose kind word is the
+/// hash of `brows` (or `lashes`), centred left to right, in front of the
+/// head bone and whose box starts at the height a brow (some 4.5 cm over
+/// the head bone) or a lash line (some 2.5 cm) has on that head, the
+/// densest. Their roots lie on a head's skin (2 to 3 mm from its
+/// nearest point on the heads measured).
+pub fn face_grooms(entries: &[Entry], head: f32) -> [Option<Entry>; 2] {
+    let pick = |kind: &str, above: f32| {
+        let kind = crate::schema::hash_lower(kind);
+        entries
+            .iter()
+            .filter(|g| g.kind == kind && ((g.low[0] + g.high[0]) * 0.5).abs() < 0.02 && g.high[1] < 0.0 && (g.low[2] - (head + above)).abs() < 0.015)
+            .max_by_key(|g| g.bytes)
+            .copied()
+    };
+    [pick("brows", 0.045), pick("lashes", 0.025)]
+}
+
 /// The length class a hair drawable's name states (`..._l02_...`: 2),
 /// if any: the names count lengths from 1 (cropped) upwards.
 pub fn length_class(name: &str) -> Option<u32> {
@@ -226,6 +245,22 @@ mod tests {
         assert_eq!(default_style(&curled, 0.55, Wanted { length: None, curly: Some(false), tail: false }), Some(2));
         assert_eq!(Wanted::of("hairafro_fr1_000_curly_l02_non_non_n_full.#dr"), Wanted { length: Some(2), curly: Some(true), tail: false });
         assert_eq!(curly("hairbob_fr1_000_straight_l03"), Some(false));
+    }
+
+    #[test]
+    fn brows_and_lashes_are_the_densest_at_their_heights() {
+        let head = 0.556;
+        let mut brows = groom(1, 0, [-0.07, -0.13, 0.60], [0.07, -0.07, 0.64], 30);
+        brows.kind = crate::schema::hash_lower("brows");
+        let mut denser = Entry { item: 2, bytes: 50, ..brows };
+        let tall = Entry { item: 3, low: [-0.07, -0.13, 0.70], high: [0.07, -0.07, 0.74], bytes: 90, ..brows };
+        let mut lashes = groom(4, 0, [-0.06, -0.12, 0.58], [0.06, -0.08, 0.62], 10);
+        lashes.kind = crate::schema::hash_lower("lashes");
+        let [b, l] = face_grooms(&[brows, denser, tall, lashes], head);
+        assert_eq!(b.map(|g| g.item), Some(2));
+        assert_eq!(l.map(|g| g.item), Some(4));
+        denser.kind = 0;
+        assert_eq!(face_grooms(&[denser], head), [None, None]);
     }
 
     #[test]

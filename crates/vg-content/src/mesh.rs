@@ -449,6 +449,15 @@ impl<'a> Block<'a> {
         )
     }
 
+    /// The bytes of the stream in `slot` as stored (its elements' size
+    /// is its tag's top three bits times four), for streams not decoded
+    /// here (a head's slot 17).
+    pub fn slot_bytes(&self, slot: usize) -> Option<&'a [u8]> {
+        let (start, tag) = *self.streams.get(slot)?;
+        let size = usize::from(tag >> 5) * 4;
+        self.bytes.get(start..start + size * self.count)
+    }
+
     pub fn points(&self) -> Vec<[f32; 3]> {
         if let Some(floats) = self.stream::<12>(slot::POSITION, tag::FLOATS) {
             return floats.map(|v| floats3(&v)).collect();
