@@ -161,7 +161,7 @@ fn bounds(strands: &[groom::Strand]) -> ([f32; 3], [f32; 3]) {
 ///   which strand by its number) and v from root (0) to tip (1);
 /// * uv2: x the signed half width (metres, - one side, + the other), y v;
 /// * shade: x -1 (the mark of a facing ribbon), y 1 (open);
-/// * no tangent, a white colour stream.
+/// * no tangent, a white colour stream, no second colour stream.
 ///
 /// The vertex program moves each vertex its half width across the strand,
 /// square to the strand and to the line to the eye (to the sun in a
@@ -186,7 +186,7 @@ fn facing_ribbons(strands: &[groom::Strand], width: f32, look: Look) -> CpuModel
             let half = 0.5 * width * widths[k];
             for side in [0.0f32, 1.0] {
                 let p = points[k];
-                vertices.extend_from_slice(&[p[0], p[1], p[2], tangent[0], tangent[1], tangent[2], (column + side) / 7.0, v, (side * 2.0 - 1.0) * half, v, -1.0, 1.0, 0.0, 0.0, 0.0, 0.0, white]);
+                vertices.extend_from_slice(&[p[0], p[1], p[2], tangent[0], tangent[1], tangent[2], (column + side) / 7.0, v, (side * 2.0 - 1.0) * half, v, -1.0, 1.0, 0.0, 0.0, 0.0, 0.0, white, 0.0]);
             }
         }
         for k in 0..count as u32 - 1 {

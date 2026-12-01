@@ -28,7 +28,7 @@ pub const SSAO_BYTES: u64 = 64 * 2 + 16;
 pub const SHADOW_SIZE: u32 = 2048;
 pub const CASCADES: u32 = 3;
 /// Bytes a vertex of a full model and of a model of points take.
-const VERTEX_BYTES: u64 = 17 * 4;
+const VERTEX_BYTES: u64 = super::VERTEX as u64 * 4;
 const POINT_BYTES: u64 = 3 * 4;
 /// Bytes an instance takes: three rows of four, then its colour.
 pub const INSTANCE_BYTES: u64 = 16 * 4;
@@ -172,8 +172,8 @@ pub(super) fn fullscreen(device: &wgpu::Device, label: &str, module: &wgpu::Shad
 }
 
 const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
-const FULL_ATTRIBUTES: [wgpu::VertexAttribute; 7] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x2, 9 => Float32x4, 10 => Unorm8x4];
+const FULL_ATTRIBUTES: [wgpu::VertexAttribute; 8] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x2, 9 => Float32x4, 10 => Unorm8x4, 11 => Unorm8x4];
 const POINT_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
 
 /// Colour and alpha blended over what is there, the alpha kept as the

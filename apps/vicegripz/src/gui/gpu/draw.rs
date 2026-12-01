@@ -241,11 +241,15 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 }
 
 /// A part's last four values: the emissive multiplier, then the rows of
-/// a garment's tint palette (-1 for none).
+/// a garment's tint palette (-1 for none), or else a decal's colour
+/// opacity scale and power (`Values::more`).
 fn more_values(part: &Part) -> [f32; 4] {
-    let [emissive, ..] = part.look.values.more();
-    let rows = part.look.palette_rows.unwrap_or([u8::MAX; 3]).map(|r| if r == u8::MAX { -1.0 } else { f32::from(r) });
-    [emissive, rows[0], rows[1], rows[2]]
+    let more = part.look.values.more();
+    let Some(rows) = part.look.palette_rows else {
+        return more;
+    };
+    let rows = rows.map(|r| if r == u8::MAX { -1.0 } else { f32::from(r) });
+    [more[0], rows[0], rows[1], rows[2]]
 }
 
 /// A matrix given rows first as floats columns first.
@@ -550,7 +554,27 @@ impl Gpu {
         // Bit 11: the four layers (slots 9 on), which give the colour,
         // the normal and the roughness the plain path takes (bits 0, 3, 4).
         let flags = flags | if uber.is_some() { 1 << 11 | 1 << 0 | 1 << 3 | 1 << 4 } else { 0 };
-        let key = MaterialKey { ids: ids.map(|id| id.unwrap_or(0)), uber: uber.map_or([[0; 4]; 7], |u| u.values) };
+        // Bit 12: a dirt shader's dirt (its values where the layers' are).
+        let dirt = part.look.dirt_values.filter(|_| uber.is_none() && ids[2].is_some());
+        let flags = flags | u32::from(dirt.is_some()) << 12;
+        // Bit 13: holes cut by the colour's alpha (cut-out shaders,
+        // leaves and hair; others are drawn whole, as the title draws them).
+        let cut = part.look.cutout || matches!(part.look.family, Family::Foliage | Family::Hair);
+        let flags = flags | u32::from(cut) << 13;
+        let mut values = uber.map(|u| u.values).or(dirt).unwrap_or_default();
+        // Bit 14: a two-layer material's blend (its values third).
+        let blend = part.look.layer_blend.filter(|_| uber.is_none() && ids[1].is_some());
+        if let Some([softness, intensity, offset]) = blend {
+            values[2] = [softness, intensity, offset, 0];
+        }
+        let flags = flags | u32::from(blend.is_some()) << 14;
+        // Bit 15: parallax over the packed map's blue (its values fourth).
+        let parallax = part.look.parallax.filter(|_| uber.is_none() && ids[6].is_some());
+        if let Some([scale, bias]) = parallax {
+            values[3] = [scale, bias, 0, 0];
+        }
+        let flags = flags | u32::from(parallax.is_some()) << 15;
+        let key = MaterialKey { ids: ids.map(|id| id.unwrap_or(0)), uber: values };
         (key, flags)
     }
 

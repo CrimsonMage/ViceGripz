@@ -154,6 +154,9 @@ struct Vertex {
     // none); the first colour stream.
     @location(9) tangent: vec4<f32>,
     @location(10) colour: vec4<f32>,
+    // The second colour stream (red how much of a second layer shows; a
+    // four-layer material's weights with their share in alpha).
+    @location(11) second: vec4<f32>,
 }
 
 struct Instance {
@@ -173,6 +176,7 @@ struct Varyings {
     @location(5) colour: vec4<f32>,
     @location(6) tangent: vec4<f32>,
     @location(7) stream: vec4<f32>,
+    @location(8) second: vec4<f32>,
 }
 
 fn place(i: Instance, p: vec3<f32>) -> vec3<f32> {
@@ -207,6 +211,7 @@ fn vs_main(v: Vertex, i: Instance) -> Varyings {
     out.normal = turn(i, v.normal);
     out.tangent = vec4<f32>(turn(i, v.tangent.xyz), v.tangent.w);
     out.stream = v.colour;
+    out.second = v.second;
     if v.shade.x < 0.0 {
         let faced = facing_strand(world, out.normal, v.uv2.x, normalize(frame.eye.xyz - world));
         world = faced[0];
@@ -233,6 +238,7 @@ fn vs_shadow(v: Vertex, i: Instance) -> Varyings {
     out.normal = turn(i, v.normal);
     out.tangent = vec4<f32>(0.0);
     out.stream = v.colour;
+    out.second = v.second;
     if v.shade.x < 0.0 {
         let faced = facing_strand(world, out.normal, v.uv2.x, normalize(frame.sun.xyz));
         world = faced[0];
@@ -255,6 +261,7 @@ fn vs_points(@location(0) position: vec3<f32>, i: Instance) -> Varyings {
     out.normal = vec3<f32>(0.0, 0.0, 1.0);
     out.tangent = vec4<f32>(0.0);
     out.stream = vec4<f32>(1.0);
+    out.second = vec4<f32>(0.0);
     out.uv = vec2<f32>(0.0);
     out.uv2 = vec2<f32>(0.0);
     out.shade = vec2<f32>(1.0);
@@ -512,7 +519,7 @@ fn uber_layer_uv(k: u32, uv: vec2<f32>, uv2: vec2<f32>) -> vec2<f32> {
     return uv2 * uber.transform_b.xy + uber.transform_b.zw;
 }
 
-fn uber_sample(t: Sampled, uv: vec2<f32>, uv2: vec2<f32>) -> Sampled {
+fn uber_sample(t: Sampled, uv: vec2<f32>, uv2: vec2<f32>, second: vec4<f32>) -> Sampled {
     let uv0 = uber_layer_uv(0u, uv, uv2);
     let uv1 = uber_layer_uv(1u, uv, uv2);
     let uv2_ = uber_layer_uv(2u, uv, uv2);
@@ -535,8 +542,12 @@ fn uber_sample(t: Sampled, uv: vec2<f32>, uv2: vec2<f32>) -> Sampled {
         textureSample(t_normal2, linear_repeat, uv2_),
         textureSample(t_normal3, linear_repeat, uv3),
     );
+    // The mask's weights, toward the second colour stream's by its alpha.
     let m = textureSample(t_mask, linear_repeat, uv).rgb;
-    let mask = vec4<f32>(m, clamp(1.0 - m.r - m.g - m.b, 0.0, 1.0));
+    let from_mask = vec4<f32>(m, clamp(1.0 - m.r - m.g - m.b, 0.0, 1.0));
+    let c = second.rgb;
+    let from_vertices = vec4<f32>(c, clamp(1.0 - c.r - c.g - c.b, 0.0, 1.0));
+    let mask = mix(from_mask, from_vertices, second.a);
     var sharpened = vec4<f32>(0.0);
     for (var k = 0u; k < 4u; k++) {
         sharpened[k] = clamp(max(0.01, (surface[k].b - uber.threshold[k]) * uber.contrast[k]) * mask[k], 0.0, 1.0);
@@ -562,6 +573,96 @@ fn uber_sample(t: Sampled, uv: vec2<f32>, uv2: vec2<f32>) -> Sampled {
     out.normal = vec4<f32>(clamp(slope * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0, 1.0);
     out.specular = vec4<f32>(0.0, roughness, 0.0, 1.0);
     return out;
+}
+
+// Parallax (bit 15, the `pxm` shaders; traced in their pixel programs):
+// the coordinates are marched along the view in the tangent frame over the
+// height in the packed map's blue, from the top down in up to fifteen
+// even steps (fewer as the view stands up from the surface), stopping at
+// the first height above the ray; the shift is the height scale times
+// the view's slope (the material's values fourth: bumpiness.x scale,
+// .y bias), faded out from 3 to 18 metres away.
+fn parallax_uv(uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>, tangent: vec4<f32>) -> vec2<f32> {
+    if !has(15u) || tangent.w == 0.0 {
+        return uv;
+    }
+    let n = normalize(normal);
+    let t = normalize(tangent.xyz - n * dot(n, tangent.xyz));
+    let b = cross(n, t) * tangent.w;
+    let to_eye = frame.eye.xyz - world;
+    let fade = 1.0 - clamp((length(to_eye) - 3.0) / 15.0, 0.0, 1.0);
+    let v = normalize(to_eye);
+    let along = vec3<f32>(dot(v, t), dot(v, b), dot(v, n));
+    let steps = floor(15.0 - 14.0 * clamp(abs(along.z), 0.0, 1.0));
+    // v grows down the texture, against the bitangent.
+    let shift = vec2<f32>(along.x, -along.y) / max(along.z, 0.1) * uber.bumpiness.x * fade;
+    let dx = dpdx(uv);
+    let dy = dpdy(uv);
+    var height = 1.0;
+    var at = uv;
+    for (var k = 0; k < 15; k++) {
+        if f32(k) >= steps || fade <= 0.0 {
+            break;
+        }
+        if textureSampleGrad(t_packed, linear_repeat, at, dx, dy).b >= height {
+            break;
+        }
+        height -= 1.0 / steps;
+        at -= shift / steps;
+    }
+    // The bias as further depth along the view (the trace leaves its
+    // exact use open).
+    return at - shift * uber.bumpiness.y;
+}
+
+// A two-layer material's second layer's share (traced in standard_2lyr's
+// programs): the second colour stream's red, hardened by the softness
+// (1 / softness², toward a step), scaled by the intensity (at most 3) and
+// offset (bit 14; the material's values third: uv_set = softness,
+// intensity, offset). Without bit 14 the red as it is.
+fn layer_share(red: f32) -> f32 {
+    if !has(14u) {
+        return red;
+    }
+    let softness = uber.uv_set.x;
+    let k = 1.0 / max(softness * softness, 0.001);
+    let hardened = clamp(red / max(0.01, k + (1.0 - k) * red), 0.0, 1.0);
+    return clamp(hardened * min(uber.uv_set.y, 3.0) + uber.uv_set.z, 0.0, 1.0);
+}
+
+// A dirt shader's dirt (bit 12; `look::with_dirt`; the material's values
+// where a four-layer material's are: transform_a = bias xy, factor,
+// colour intensity; transform_b.xyz = roughness, overlay, threshold).
+// What it gives: the dirt's colour (rgb) and how much shows (a).
+fn dirt_cover(uv2: vec2<f32>, vertex_alpha: f32) -> vec4<f32> {
+    if !has(12u) {
+        return vec4<f32>(0.0);
+    }
+    let d = textureSample(t_dirt, linear_repeat, uv2 + uber.transform_a.xy);
+    let level = uber.transform_a.z;
+    let m = d.a * vertex_alpha;
+    var amount = m * level;
+    if uber.transform_b.z != 0.0 {
+        amount = clamp(m - 1.0 + level, 0.0, 1.0);
+    }
+    return vec4<f32>(d.rgb, amount);
+}
+
+fn dirt_colour(albedo: vec3<f32>, dirt: vec4<f32>) -> vec3<f32> {
+    if !has(12u) {
+        return albedo;
+    }
+    let w = clamp(uber.transform_a.w * dirt.a, 0.0, 1.0);
+    var toward = dirt.rgb;
+    if uber.transform_b.y != 0.0 {
+        let base = mix(albedo, vec3<f32>(luminance(albedo)), w);
+        toward = select(1.0 - 2.0 * (1.0 - toward) * (1.0 - base), 2.0 * toward * base, toward < vec3<f32>(0.5));
+    }
+    return mix(albedo, toward, w);
+}
+
+fn dirt_roughness(dirt: vec4<f32>) -> f32 {
+    return select(0.0, uber.transform_b.x * dirt.a, has(12u));
 }
 
 // The normal map: x and y from its first two channels, z made from
@@ -715,11 +816,34 @@ fn strand_cover(uv: vec2<f32>) -> vec2<f32> {
 // The cut a texture's alpha makes: hair and decals keep their soft
 // edges for the blended pass; the rest is cut at 0.19 (or half for a
 // material whose alpha is hard).
-fn cut_level(f: u32) -> f32 {
-    if f == HAIR {
-        return 0.5;
+// Whether a cut-out surface's pixel is cut away (the title's alpha test,
+// traced in its programs): `hardalphablend` (values.w) eases the colour's
+// alpha toward a hard step at one half, less so where the texture is read
+// at a coarser level, and the pixel goes where an interleaved gradient
+// noise stands above that alpha (screen-door coverage for a soft cut, a
+// clean edge for a hard one; the title moves the noise each frame, here
+// it stays). Hair is cut at one half; parts without bit 13 (shaders that
+// are not cut-outs) are not cut.
+fn cut_away(f: u32, alpha: f32, uv: vec2<f32>, pixel: vec2<f32>) -> bool {
+    if !has(13u) {
+        return false;
     }
-    return select(0.19, 0.5, part.values.w > 0.5);
+    if f == HAIR {
+        return alpha < 0.5;
+    }
+    var a = alpha;
+    let hard = part.values.w;
+    if hard > 0.0 {
+        let texels = uv * vec2<f32>(textureDimensions(t_colour));
+        let dx = dpdx(texels);
+        let dy = dpdy(texels);
+        let level = max(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8)), 0.0);
+        let t = hard * clamp(1.0 - level, 0.0, 1.0);
+        let width = max(1.0 - t, 1e-3);
+        a = mix(a, clamp((a - (0.5 - width)) / (2.0 * width), 0.0, 1.0), t);
+    }
+    let noise = fract(52.98292 * fract(0.0671106 * pixel.x + 0.0058372 * pixel.y));
+    return noise > a;
 }
 
 // Depth only (the depth pass and the shadows): holes are cut.
@@ -727,7 +851,7 @@ fn cut_level(f: u32) -> f32 {
 fn fs_depth(in: Varyings) {
     let c = textureSample(t_colour, linear_repeat, in.uv);
     let f = part.family;
-    if has(0u) && f != DECAL && f != GLASS && c.a < cut_level(f) {
+    if has(0u) && f != DECAL && f != GLASS && cut_away(f, c.a, in.uv, in.position.xy) {
         discard;
     }
     if has(8u) && strand_cover(in.uv).x < 0.3 {
@@ -767,9 +891,10 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     let f = part.family;
     // Every texture is read up front, where the flow is uniform (the
     // part's flags are the same over a draw).
-    var t = sample_all(in.uv, in.uv2);
+    let uv = parallax_uv(in.uv, in.world, in.normal, in.tangent);
+    var t = sample_all(uv, in.uv2);
     if has(11u) {
-        t = uber_sample(t, in.uv, in.uv2);
+        t = uber_sample(t, in.uv, in.uv2, in.second);
     }
     let dp1 = dpdx(in.world);
     let dp2 = dpdy(in.world);
@@ -796,16 +921,16 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     if textured {
         colour = t.colour;
         let soft = studio && (f == HAIR || f == DECAL);
-        if !soft && colour.a < cut_level(f) {
+        if !soft && cut_away(f, colour.a, in.uv, in.position.xy) {
             discard;
         }
         if studio && f == HAIR && ((part.pass_ == 0u) != (colour.a >= 0.5)) {
             discard;
         }
         if has(1u) {
-            colour = vec4<f32>(mix(colour.rgb, t.layer.rgb, in.shade.x), colour.a);
+            colour = vec4<f32>(mix(colour.rgb, t.layer.rgb, layer_share(in.shade.x)), colour.a);
         }
-        if has(2u) {
+        if has(2u) && !has(12u) {
             let level = select(1.0, frame.switches.z, studio && f == PAINT);
             colour = vec4<f32>(colour.rgb * mix(vec3<f32>(1.0), t.dirt.rgb, level), colour.a);
         }
@@ -820,6 +945,8 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     } else if has(9u) {
         albedo *= palette_tint(in.stream.b, in.colour.w % INDOORS);
     }
+    let dirt = dirt_cover(in.uv2, in.stream.a);
+    albedo = dirt_colour(albedo, dirt);
 
     let v = normalize(frame.eye.xyz - in.world);
     var n = normalize(in.normal);
@@ -979,6 +1106,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             }
         }
     }
+    roughness = clamp(roughness + dirt_roughness(dirt), 0.02, 1.0);
     s.albedo = albedo * (1.0 - metal);
     s.f0 = mix(dielectric_f0(albedo, part.values.z, part.values.y), albedo, metal);
     s.roughness = roughness;
@@ -1066,7 +1194,12 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
         let tinted_glass = select(vec3<f32>(0.55, 0.62, 0.66), tint, tinted);
         lit = lit + sky_specular(r, 0.03) * fv * sky + tinted_glass * 0.02 * sky;
     } else if f == DECAL {
-        alpha = select(0.0, colour.a, textured);
+        // The title's decal programs: the colour's alpha times the
+        // vertices' alpha, raised to a power and scaled (`more.yz`: a
+        // blending decal's colour opacity; a scale of 0 is a decal of the
+        // normal alone, not drawn here).
+        let a = select(0.0, colour.a, textured) * in.stream.a;
+        alpha = part.more.y * pow(max(a, 1e-4), part.more.z);
     } else if f == HAIR && strands {
         alpha = select(cover.x, clamp((cover.x - 0.3) / 0.25 + 0.25, 0.0, 1.0), part.pass_ == 0u);
     } else if f == HAIR {

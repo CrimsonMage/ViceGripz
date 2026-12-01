@@ -45,7 +45,7 @@ pub use draw::ViewCallback;
 /// ambient occlusion, the tangent with the bitangent's sign (zero where
 /// the mesh has none), and the first colour stream's four bytes in the
 /// bits of one float; in the flat mode the position alone.
-pub const VERTEX: usize = 17;
+pub const VERTEX: usize = 18;
 pub const FLAT_VERTEX: usize = 3;
 /// Floats an instance takes: three rows of four, then its colour.
 pub const INSTANCE: usize = 16;
@@ -160,8 +160,9 @@ impl CpuModel {
                 let open = mesh.colours.get(i).filter(|_| occludes).map_or(1.0, |c| f32::from(c[0]) / 255.0);
                 let t = mesh.tangents.get(i).copied().unwrap_or([0.0; 4]);
                 let colour = f32::from_bits(u32::from_le_bytes(mesh.colours.get(i).copied().unwrap_or([255; 4])));
+                let second = f32::from_bits(u32::from_le_bytes(mesh.blend.get(i).copied().unwrap_or([0; 4])));
                 out.vertices.extend_from_slice(&[
-                    p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], uv2[0], uv2[1], share, open, t[0], t[1], t[2], t[3], colour,
+                    p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], uv2[0], uv2[1], share, open, t[0], t[1], t[2], t[3], colour, second,
                 ]);
             }
             out.indices
@@ -583,11 +584,11 @@ mod tests {
         // Position, normal, both sets (the second the first's here), no
         // second layer, open to the sky.
         assert_eq!(
-            &cpu.vertices[VERTEX..2 * VERTEX - 1],
+            &cpu.vertices[VERTEX..2 * VERTEX - 2],
             &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
         );
         // No colour stream: white.
-        assert_eq!(cpu.vertices[2 * VERTEX - 1].to_bits(), u32::MAX);
+        assert_eq!((cpu.vertices[2 * VERTEX - 2].to_bits(), cpu.vertices[2 * VERTEX - 1].to_bits()), (u32::MAX, 0));
         assert_eq!(bytes_of(&[1u32, 2]), [1, 0, 0, 0, 2, 0, 0, 0]);
         // The flat mode's: points only, all meshes as one part.
         let flat = CpuModel::flat(&model);
