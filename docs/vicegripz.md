@@ -85,13 +85,16 @@ cyan sheet of handwritten notes is such a texture: R near 0, B 255,
 the writing in G. An `.rpf` shows its header and two lists: its
 payloads as a scan found them (a button scans, with progress and a stop),
 filtered by kind, each shown as text, as a hex view or, for an audio bank,
-as its streams with play and stop; and its shader records with the text of
+as its streams with play, pause, stop and a seek bar; and its shader records with the text of
 the one picked. Export buttons write the picture, a payload or a stream
 into a folder the window remembers. The line at the bottom says what is
 not read and why. Files are opened and decoded on background threads,
 files are mapped and never read whole, pictures are kept up to 256 MiB and
-1,024 thumbnails. Sound is played by the system's player program
-(`pw-play`, `paplay` or `aplay`), given a WAV written to the cache folder.
+1,024 thumbnails. Sound plays in the window on the default output device
+(`cpal`: ALSA, PipeWire through it): any stream the reader decodes (Opus,
+XMA, PCM, the interleaved multichannel ones), its channels folded down to
+the device's and its rate converted. Without a device (a headless run) it
+plays silently, keeping time, and nothing fails.
 `vicegripz gui <dir> --open <file> --entry N --screenshot <png>` draws,
 writes a picture of the window and closes: the self-test (it prints
 the seconds from the window's opening to the picture and the status
