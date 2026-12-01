@@ -814,6 +814,18 @@ GPU as what is drawn is. The models load on the machine's threads less
 two (three to six); what the plan before drew stays drawn while the new
 plan's models load. Textures are still decoded by those threads as a
 model first names them (no texture residency of their own here).
+
+**Measuring holes.** `VG_CAPTURE=<folder>` keeps every
+`VG_CAPTURE_EVERY`-th frame of a run as a small grey picture (and some
+as PNGs). For comparing two runs along one path: `VG_CRUISE_STEP=<s>`
+moves the steady flight (`cruise:<m/s>:<seconds>`, whose speed the
+panel's Speed then shows) a fixed time a frame, `VG_CAPTURE_BY_STEP`
+names the pictures by the flight's steps, and `VG_CRUISE_WAIT` holds
+the flight at each step until the region is wholly loaded: a reference
+with nothing missing. Holes are then the pixels in the background's
+colour in a run that are geometry in the reference (water, which the
+viewer does not draw, is background in both). `VG_NO_AHEAD` turns the
+streaming ahead off (three loading threads), to measure against.
 ## The look of the window
 
 One theme module (`gui/theme.rs`) sets egui's style: a deep purple

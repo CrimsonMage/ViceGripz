@@ -159,6 +159,10 @@ impl WorldView {
     /// Where the eye will be [`LEAD`] seconds from now at its speed, if it
     /// moves faster than [`MOVING`].
     fn ahead(&self) -> Option<[f32; 3]> {
+        // `VG_NO_AHEAD`: no streaming ahead (to measure against).
+        if std::env::var_os("VG_NO_AHEAD").is_some() {
+            return None;
+        }
         let speed = self.velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
         let eye = self.view.camera().eye;
         (speed > MOVING).then(|| std::array::from_fn(|a| eye[a] + self.velocity[a] * LEAD))
