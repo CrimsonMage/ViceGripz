@@ -1904,6 +1904,20 @@ in the part's material uniform):
   alpha where asked) and the overlay (the sixteenth texture) is laid over
   it by an intensity and an amount per layer, the first stream's alpha
   taking it away. Not drawn yet: the parallax, the detail array.
+- **Standard's surface** (`standard` and the shaders laid out like it):
+  the colour is the colour map times one moved toward the tint palette's
+  colour and then toward a tint colour, by amounts the packed map's alpha
+  gives (a mask and a hardening, the hardening also the tint colour's
+  amount); before, the palette's colour was multiplied in outright. The
+  roughness takes an antialiasing term from how fast the normal turns
+  across the pixel. These values have no names; they are found by their
+  places (the tint colour the first three-float value after
+  `hardalphablend`, the mask and the hardening the two single values
+  before it, the antialiasing 0x14 before the mask). The roughness is
+  raised at grazing angles too (times one and a value times
+  (1 - n.v)^10; that value has no name and no fixed place, so it is found
+  by its hash). `translucency` is handed to the lighting per part
+  (`more.w`, every part but a garment).
 - **Microdetail** (`standard` and the shaders laid out like it): a layer
   of the title's detail atlas (a global 2D array of 64 layers, not one of
   the material's textures; found as the one such array with a blue

@@ -380,3 +380,36 @@ fn layer_input(red: f32, uv: vec2<f32>, uv2: vec2<f32>) -> f32 {
     let m = dot(textureSample(t_mask, linear_repeat, select(uv2, uv, uber.mask_switches.y == 1.0)), uber.masks);
     return clamp(red * (1.0 + select(m, 1.0 - m, uber.mask_switches.x != 0.0)), 0.0, 1.0);
 }
+
+// A standard-like material's tint (bit 22, `look::standard_surface`,
+// traced in `standard`'s program): one moved toward the palette's colour
+// and then toward the tint colour, by amounts the packed map's alpha
+// gives: m = 1 - (1 - alpha) mask, the palette's share m hardened toward
+// smoothstep(2m) by the hardening, the colour's share the hardening times
+// smoothstep(2 (1/2 - (1 - alpha) mask)). Others take the palette's colour
+// outright.
+fn surface_tint(palette: vec3<f32>, packed_alpha: f32) -> vec3<f32> {
+    if !has(22u) {
+        return palette;
+    }
+    let lack = (1.0 - packed_alpha) * uber.surface_tint.w;
+    let m = 1.0 - lack;
+    let hardening = uber.surface_terms.x;
+    let a = m + hardening * (smoothstep(0.0, 1.0, clamp(2.0 * m, 0.0, 1.0)) - m);
+    let b = hardening * smoothstep(0.0, 1.0, clamp((0.5 - lack) * 2.0, 0.0, 1.0));
+    return mix(mix(vec3<f32>(1.0), palette, a), to_linear(uber.surface_tint.rgb), b);
+}
+
+// A standard-like material's roughness (bit 22): raised at grazing angles
+// by the grazing roughening (times one and it times (1 - n.v)^10), then
+// by an antialiasing term from how fast the normal turns across the pixel
+// (the square root of at most 0.18 of the antialiasing over 2 pi times
+// the normal's variance).
+fn surface_roughness(roughness: f32, n: vec3<f32>, v: vec3<f32>) -> f32 {
+    let variance = dot(dpdx(n), dpdx(n)) + dot(dpdy(n), dpdy(n));
+    if !has(22u) {
+        return roughness;
+    }
+    let grazing = roughness * (1.0 + uber.surface_terms.z * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 10.0));
+    return grazing + sqrt(min(0.18, uber.surface_terms.y * 0.15915494 * variance));
+}

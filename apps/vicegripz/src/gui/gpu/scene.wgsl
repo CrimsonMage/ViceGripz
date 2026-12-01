@@ -131,6 +131,11 @@ struct UberValues {
     // whether the blend mask is there.
     masks: vec4<f32>,
     mask_switches: vec4<f32>,
+    // A standard-like material's tint colour (as stored, sRGB) and the
+    // packed map's mask of the tint; the hardening, the specular
+    // antialiasing, the grazing roughening.
+    surface_tint: vec4<f32>,
+    surface_terms: vec4<f32>,
 }
 @group(1) @binding(23) var<uniform> uber: UberValues;
 var<immediate> part: PartUniforms;
@@ -755,7 +760,9 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     if has(10u) {
         albedo = garment_palette(to_srgb(t.colour.rgb));
     } else if has(9u) && !has(17u) {
-        albedo *= palette_tint(in.stream.b, in.colour.w % INDOORS);
+        albedo *= surface_tint(palette_tint(in.stream.b, in.colour.w % INDOORS), t.packed.a);
+    } else if has(22u) {
+        albedo *= surface_tint(vec3<f32>(1.0), t.packed.a);
     }
     let dirt = dirt_cover(in.uv2, in.stream.a);
     albedo = dirt_colour(albedo, dirt);
@@ -921,7 +928,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             }
         }
     }
-    roughness = clamp(roughness + dirt_roughness(dirt), 0.02, 1.0);
+    roughness = clamp(surface_roughness(roughness, n, v) + dirt_roughness(dirt), 0.02, 1.0);
     s.albedo = albedo * (1.0 - metal);
     s.f0 = mix(dielectric_f0(albedo, part.values.z, part.values.y), albedo, metal);
     s.roughness = roughness;

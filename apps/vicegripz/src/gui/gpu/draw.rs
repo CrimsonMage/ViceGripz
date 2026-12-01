@@ -278,6 +278,10 @@ fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::T
     if let Some(targets) = look.decal_targets.filter(|_| look.family == Family::Decal) {
         put(20, &[(12, targets)]);
     }
+    // 22: a standard-like material's tint and roughness terms.
+    if let Some([first, second]) = look.surface {
+        put(22, &[(16, first), (17, second)]);
+    }
     // 21: a two-layer material's masks (the last word whether the blend
     // mask is there).
     if let Some(masks) = look.layer_masks.filter(|_| ids[1].is_some()) {
@@ -290,7 +294,8 @@ fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::T
 
 /// A part's last four values: the emissive multiplier, then the rows of
 /// a garment's tint palette (-1 for none), or else a decal's colour
-/// opacity scale and power (`Values::more`).
+/// opacity scale and power and the translucency (`Values::more`: `more.w`
+/// is the translucency for every part but a garment).
 fn more_values(part: &Part) -> [f32; 4] {
     let more = part.look.values.more();
     let Some(rows) = part.look.palette_rows else {

@@ -127,7 +127,7 @@ pub const UBER_TEXTURES: usize = 14;
 
 /// Rows of four values a part's material uniform holds (`Uber::values`,
 /// `Look::dirt_values`, ...), as f32 bits.
-pub const MATERIAL_ROWS: usize = 16;
+pub const MATERIAL_ROWS: usize = 18;
 
 /// A part's material values (`MATERIAL_ROWS` rows of four), as f32 bits.
 pub type MaterialValues = [[u32; 4]; MATERIAL_ROWS];
@@ -213,6 +213,8 @@ impl Uber {
             switches,
             [0; 4],
             [0; 4],
+            [0; 4],
+            [0; 4],
         ]
     }
 
@@ -258,11 +260,14 @@ pub struct Values {
     /// is raised to (`decal_opacity`).
     pub decal_scale: i16,
     pub decal_power: i16,
+    /// `translucency`: how much light a surface lets through from behind
+    /// (0 as stored where it is not stated).
+    pub translucency: i16,
 }
 
 impl Default for Values {
     fn default() -> Values {
-        Values { bumpiness: 1000, specular: 1000, fresnel: 0, hard_alpha: 0, emissive: 1000, decal_scale: 1000, decal_power: 1000 }
+        Values { bumpiness: 1000, specular: 1000, fresnel: 0, hard_alpha: 0, emissive: 1000, decal_scale: 1000, decal_power: 1000, translucency: 0 }
     }
 }
 
@@ -282,6 +287,7 @@ impl Values {
             emissive: get("emissivemultiplier", d.emissive),
             decal_scale,
             decal_power,
+            translucency: get("translucency", d.translucency),
         }
     }
 
@@ -291,10 +297,10 @@ impl Values {
     }
 
     /// The rest as floats: the emissive multiplier, a blending decal's
-    /// colour opacity scale and power.
+    /// colour opacity scale and power, the translucency.
     pub fn more(&self) -> [f32; 4] {
         let float = |v: i16| f32::from(v) / 1000.0;
-        [float(self.emissive), float(self.decal_scale), float(self.decal_power), 0.0]
+        [float(self.emissive), float(self.decal_scale), float(self.decal_power), float(self.translucency)]
     }
 }
 
@@ -314,6 +320,38 @@ fn decal_opacity(material: &Material) -> [f32; 2] {
         (Some(scale), Some(power)) => [scale, power],
         _ => [1.0, 1.0],
     }
+}
+
+/// A standard-like material's surface (traced in `standard`'s deferred
+/// program; `prop_batch` shares it): its colour is the colour map times
+/// one moved toward the tint palette's colour and then toward a tint
+/// colour, by amounts the packed map's alpha gives (masked by one value,
+/// hardened by another, which is also the colour's amount); its roughness
+/// takes an antialiasing term from how fast the normal turns across the
+/// pixel. The values' names are not known; they are found by their places,
+/// the same in the shaders laid out like `standard`: the colour is the
+/// first three-float value after `hardalphablend`, the mask and the
+/// hardening the two single values right before it, the antialiasing 0x14
+/// before the mask; the grazing roughening by its hash
+/// ([`GRAZING_ROUGHENING`]). None without them.
+/// The hash of the name of `standard`'s grazing roughening (its roughness
+/// times one and this times (1 - n.v)^10, traced in its deferred program):
+/// a value whose name is not known and whose place is not the same from
+/// one shader laid out like `standard` to another, so it is found by its
+/// hash alone.
+const GRAZING_ROUGHENING: u32 = 0x8f29_6ec1;
+
+fn standard_surface(material: &Material) -> Option<[[u32; 4]; 2]> {
+    let alpha = material.value(hash("hardalphablend"))?.offset;
+    let colour = material.values.iter().filter(|v| v.count == 3 && v.offset > alpha).min_by_key(|v| v.offset)?;
+    let single = |offset: u16| material.values.iter().find(|v| v.offset == offset && v.count == 1);
+    let near = |before: &crate::model::Value| (1..=3u16).find_map(|k| before.offset.checked_sub(4 * k).and_then(single));
+    let hardening = near(colour)?;
+    let mask = near(hardening)?;
+    let antialiasing = mask.offset.checked_sub(0x14).and_then(single).map_or(0.0, |v| v.value[0]);
+    let grazing = material.value(GRAZING_ROUGHENING).map_or(0.0, |v| v.value[0]);
+    let [r, g, b, _] = colour.value;
+    Some([[r, g, b, mask.value[0]].map(f32::to_bits), [hardening.value[0], antialiasing, grazing, 0.0].map(f32::to_bits)])
 }
 
 /// A two-layer material's masks ([`LayerMasks`]), known by its
@@ -421,6 +459,11 @@ pub struct Look {
     pub decal_targets: Option<[u32; 4]>,
     /// A two-layer material's masks (`layer_masks`).
     pub layer_masks: Option<LayerMasks>,
+    /// A standard-like material's surface (`standard_surface`), as f32
+    /// bits: the tint colour and how much the packed map's alpha masks the
+    /// tint; the tint's hardening (and the colour's amount), the specular
+    /// antialiasing, the grazing roughening.
+    pub surface: Option<[[u32; 4]; 2]>,
     /// A dirt shader's values (`with_dirt`), as f32 bits in the layout of
     /// the GPU's material values: the dirt coordinates' bias xy, the
     /// factor, the colour's intensity; the roughness, the overlay switch,
@@ -884,6 +927,7 @@ pub fn look(material: &Material, mesh: &Mesh, library: &Library, own: Option<&Pa
         microdetail: detail_values(material),
         decal_targets: decal_targets(material),
         layer_masks: layer_masks(material, library, own).filter(|_| layer.is_some()),
+        surface: standard_surface(material).filter(|_| layer.is_none()),
         emissive_colour: material.value(hash("emissivecolormultiplier")).filter(|v| v.count >= 3).map(|v| [v.value[0], v.value[1], v.value[2]].map(f32::to_bits)),
         dirt: in_role(material, library, own, Role::Dirt).map(|(id, _)| id),
         ..Look::default()
@@ -1069,6 +1113,23 @@ mod tests {
         let mut none = with(24.0);
         none.values[1].value[3] = 24.0;
         assert_eq!((detail_values(&none), detail_values(&Material::default())), (None, None));
+    }
+
+    #[test]
+    fn a_standard_surface_is_found_by_its_places_in_either_layout() {
+        use crate::model::Value;
+        let one = |offset: u16, v: f32| Value { parameter: u32::from(offset), offset, count: 1, value: [v, 0.0, 0.0, 0.0] };
+        let three = |offset: u16| Value { parameter: 3, offset, count: 3, value: [0.2, 0.4, 0.6, 0.0] };
+        let alpha = |offset: u16| Value { parameter: hash("hardalphablend"), offset, count: 1, value: [0.0; 4] };
+        // standard: the mask and the hardening just before the colour.
+        let standard = Material { values: vec![alpha(0x74), one(0x84, 0.3), one(0x98, 0.5), one(0x9c, 0.25), three(0xa0)], ..Material::default() };
+        // standard_emissive_layer: a gap before the colour (its alignment).
+        let emissive = Material { values: vec![alpha(0xb4), one(0xc0, 0.3), one(0xd4, 0.5), one(0xd8, 0.25), three(0xe0)], ..Material::default() };
+        for material in [standard, emissive] {
+            let rows = standard_surface(&material).map(|r| r.map(|v| v.map(f32::from_bits)));
+            assert_eq!(rows, Some([[0.2, 0.4, 0.6, 0.5], [0.25, 0.3, 0.0, 0.0]]));
+        }
+        assert_eq!(standard_surface(&Material::default()), None);
     }
 
     #[test]
