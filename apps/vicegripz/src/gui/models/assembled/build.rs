@@ -559,7 +559,7 @@ fn posing(whole: &Skeleton, request: &Request, images: &[Option<Loaded3>]) -> Po
         let level = level_of(&drawable.levels, request.low);
         for geometry in &drawable.levels[level] {
             if let Some(mesh) = model::mesh(image, geometry) {
-                let map = pose::map_palette(&rig, &model::palette(&image.system, drawable.at, level, geometry.part), own.as_ref());
+                let map = pose::map_palette(&rig, &model::palette(&image.system, drawable.at, level, geometry.part), own.as_ref(), true);
                 body.add(&mesh, &map);
             }
         }
@@ -687,10 +687,11 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
             mesh = hair_over_shell(shade, p, mesh, piece.name.as_deref().unwrap_or_default(), &mut cards);
         }
         if let Some(p) = shade.posing {
-            let mut map = pose::map_palette(&p.rig, &model::palette(&image.system, drawable.at, level, geometry.part), piece.skeleton.as_ref());
             // A garment's own bones follow the body's skin beneath where
-            // there is a body, else the main bone nearest their points.
+            // there is a body, else the main bone their name or their
+            // points say.
             let under = Some(&p.body).filter(|f| !f.is_empty() && !is_body_section(&placed.role));
+            let mut map = pose::map_palette(&p.rig, &model::palette(&image.system, drawable.at, level, geometry.part), piece.skeleton.as_ref(), under.is_none());
             if under.is_none() {
                 pose::settle_by_place(&mut map, &p.rig, &mesh);
             }
