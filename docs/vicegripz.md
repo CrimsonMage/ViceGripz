@@ -1997,6 +1997,17 @@ in the part's material uniform):
 - **Parallax** (`*_pxm*`): the coordinates marched over `speculartex2`'s
   blue in up to fifteen steps by `heightscale` (and `heightbias`, as
   depth), faded out from 3 to 18 m.
+- **Batched props, the lowest level** (`prop_batch_slod*`; the `prop`
+  family, `gpu/families/props.wgsl`, values in `look::props`): read from
+  its pixel program's translation. It has no maps: its colour is the tint
+  palette's (the texel the mesh program fetches and hands over as its
+  `COLOR1`), its metalness and roughness two values of its own (value
+  hashes `2ebbbd7c`, `7327db0c`); the roughness then grows toward grazing
+  angles and by the normal's spread as a standard material's does. The
+  higher levels (`prop_batch`, `_lod`, `_dirt`) are `standard` programs
+  and draw as `standard`. Not drawn: the levels' dithered cross-fade,
+  per-instance overrides of the lowest level's values, the region tint of
+  `_regiontint` (a colour the mesh program makes from data not read).
 
 The families:
 
@@ -2013,6 +2024,7 @@ The families:
 | gun | `weapon*` | `weapon_standard` as `standard`; `weapon` (its first map an index into per-weapon colours) in the picked finish | both traced in part |
 | foliage | `trees*`, `*grass*`, `*leaves*`, `*foliage*` | cut out, two-sided, the sun through from behind | guessed |
 | coat | `*clearcoat*` | colour under a clear coat | the ray-traced path ignores the coat (guessed) |
+| prop | `prop_batch_slod*` (the batched props' lowest level) | the tint palette's colour, the level's own metalness and roughness | traced in its pixel program's translation (above) |
 | water | the level's water quads (`vg_content::water`); without them or the timecycle the sea | under the timecycle each quad's surface, shaded after the colour pass over what lies under it (*Time of day, weather and the atmosphere*); else a plane at sea level under the eye | the title's water is its own system (ocean simulation, tessellation programs) from data not read: a stand-in |
 
 The world's views draw the sea, and every 3D view has a **Night**

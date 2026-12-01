@@ -42,6 +42,8 @@
 //! layers blended by the stream and the grime multiplied in are what
 //! breaks the repeat up again.
 
+pub mod props;
+
 use std::path::Path;
 
 use crate::mesh::Mesh;
@@ -100,6 +102,7 @@ fn by_name(material: &Material, library: &Library, own: Option<&Path>, names: &[
 /// values, and its shader's family.
 fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>) -> Look {
     let families = shader_families(library);
+    let lowest = (families.get(material.shader) == Some(Family::Prop)).then(|| props::lowest(material)).flatten();
     Look {
         normal: by_name(material, library, own, &["bumptex", "lyr0normaltex"]),
         // The two-layer shaders' metal and roughness map is their first
@@ -117,6 +120,8 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
         palette: by_name(material, library, own, &["tintpalettetex"]),
         values: Values::of(material),
         family: families.get(material.shader).unwrap_or_default(),
+        prop: lowest.map(|(row, _)| row),
+        surface: lowest.map(|(_, surface)| surface).or(look.surface),
         ..look
     }
 }
@@ -484,6 +489,9 @@ pub struct Look {
     /// (the second blended in by the colour's red, the third by its blue;
     /// 255 none), and the palette's colour is the albedo.
     pub palette_rows: Option<[u8; 3]>,
+    /// The batched props' lowest level's metalness and roughness
+    /// (`props::lowest`; the `prop` family only), as f32 bits.
+    pub prop: Option<[u32; 4]>,
 }
 
 /// The GPU's texture slots of a look: the nine of every material, then a
@@ -616,10 +624,13 @@ pub enum Family {
     Coat,
     /// Water: the sea's surface the window lays at sea level.
     Water,
+    /// The batched props' lowest level (`prop_batch_slod*`): no maps, the
+    /// tint palette's colour and values of its own (`props.rs`).
+    Prop,
 }
 
 impl Family {
-    pub const ALL: [Family; 17] = [
+    pub const ALL: [Family; 18] = [
         Family::Plain,
         Family::Paint,
         Family::Chrome,
@@ -637,6 +648,7 @@ impl Family {
         Family::Foliage,
         Family::Coat,
         Family::Water,
+        Family::Prop,
     ];
 
     pub fn name(self) -> &'static str {
@@ -658,6 +670,7 @@ impl Family {
             Family::Foliage => "foliage",
             Family::Coat => "coat",
             Family::Water => "water",
+            Family::Prop => "prop",
         }
     }
 
@@ -684,7 +697,7 @@ impl Family {
 /// Words of shaders' names and the family they say, the first that
 /// applies taken: (family, one of these, all of these, none of these).
 type ShaderWords = (Family, &'static [&'static str], &'static [&'static str], &'static [&'static str]);
-const SHADER_WORDS: [ShaderWords; 17] = [
+const SHADER_WORDS: [ShaderWords; 18] = [
     (Family::Glass, &["glass", "window"], &[], &[]),
     (Family::Hair, &["hair"], &[], &["accessory"]),
     (Family::Eye, &["eye"], &[], &["eyewear"]),
@@ -702,6 +715,8 @@ const SHADER_WORDS: [ShaderWords; 17] = [
     (Family::Coat, &["clearcoat"], &[], &[]),
     // A surface blended by its texture's alpha, as a decal is.
     (Family::Decal, &["_alpha"], &[], &[]),
+    // The batched props' lowest level (the higher ones are `standard`).
+    (Family::Prop, &["prop_batch"], &["slod"], &[]),
     (Family::Plain, &["standard", "prop", "cable", "trunk", "signs"], &[], &["ped_"]),
 ];
 
@@ -1183,6 +1198,8 @@ mod tests {
     #[test]
     fn shader_names_choose_a_family() {
         assert_eq!(Family::of_shader("standard_vehicle_2lyr_tyre_inst"), Some(Family::Rubber));
+        assert_eq!(Family::of_shader("prop_batch_slod_regiontint"), Some(Family::Prop));
+        assert_eq!(Family::of_shader("prop_batch_lod"), Some(Family::Plain));
         assert_eq!(Family::of_shader("standard_vehicle_emissive_layer"), Some(Family::Lamp));
         assert_eq!(Family::of_shader("standard_vehicle_2lyr_decal"), Some(Family::Decal));
         assert_eq!(Family::of_shader("standard_vehicle_2lyr_wheel_inst"), Some(Family::Chrome));
