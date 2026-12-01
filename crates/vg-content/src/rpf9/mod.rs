@@ -76,10 +76,54 @@ pub struct EntryId {
 }
 
 impl EntryId {
+    /// The entry reached from a root archive through these table slots.
+    pub fn new(root: Root, slots: Vec<u32>) -> Result<Self, Error> {
+        check_slots(&slots)?;
+        Ok(Self { root, slots })
+    }
+
     /// The root archive of this entry.
     pub fn root(&self) -> Root {
         self.root
     }
+
+    /// The table slots from the root archive down to the entry.
+    pub fn slots(&self) -> &[u32] {
+        &self.slots
+    }
+}
+
+/// Parses `3/4/5`: the table slots from an archive down to one of its entries.
+pub fn parse_slots(value: &str) -> Result<Vec<u32>, Error> {
+    let slots = value
+        .split('/')
+        .map(str::parse)
+        .collect::<Result<Vec<u32>, _>>()
+        .map_err(|_| Error("expected decimal TOC slots".into()))?;
+    check_slots(&slots)?;
+    Ok(slots)
+}
+
+fn check_slots(slots: &[u32]) -> Result<(), Error> {
+    if slots.is_empty() {
+        return Err(Error("empty catalog ID".into()));
+    }
+    if slots.len() > usize::from(MAX_DEPTH) + 1 {
+        return Err(Error("too many nested archive levels".into()));
+    }
+    Ok(())
+}
+
+/// The native 32-bit name hash of an entry name (case and slash folded).
+pub fn name_hash32(name: &str) -> u32 {
+    names::hash32(name.as_bytes())
+}
+
+/// The native 64-bit name hash of an entry name (case and slash folded).
+/// Tables key their entries by this hash of the name, without the extension
+/// when the extension names the entry's type.
+pub fn name_hash64(name: &str) -> u64 {
+    names::hash64(name.as_bytes())
 }
 
 impl FromStr for EntryId {
@@ -89,16 +133,10 @@ impl FromStr for EntryId {
         let (root, slots) = value
             .split_once('/')
             .ok_or_else(|| Error("expected an archive and TOC slots".into()))?;
-        let root = root.parse()?;
-        let slots = slots
-            .split('/')
-            .map(str::parse)
-            .collect::<Result<Vec<u32>, _>>()
-            .map_err(|_| Error("expected decimal TOC slots".into()))?;
-        if slots.len() > usize::from(MAX_DEPTH) + 1 {
-            return Err(Error("too many nested archive levels".into()));
-        }
-        Ok(Self { root, slots })
+        Ok(Self {
+            root: root.parse()?,
+            slots: parse_slots(slots)?,
+        })
     }
 }
 
@@ -124,32 +162,40 @@ pub struct Reader {
 impl Reader {
     /// Opens a workspace and loads its native runtime input.
     pub fn open(workspace: &Path) -> Result<Self, Error> {
+        Self::open_with(workspace, None, &[])
+    }
+
+    /// Opens a workspace, reading the keys from `executable` when given
+    /// instead of the workspace's own copy. `extra_names` are more candidate
+    /// paths (`mount:/path` or plain names) for naming entries; like the
+    /// executable's own strings, each is used only where its hashes match.
+    pub fn open_with(
+        workspace: &Path,
+        executable: Option<&Path>,
+        extra_names: &[String],
+    ) -> Result<Self, Error> {
         let input = workspace.join("input");
-        let materials = Materials::load(&input.join(MATERIALS_FILE)).map_err(Error)?;
+        let executable = executable.map_or_else(|| input.join(MATERIALS_FILE), Path::to_path_buf);
+        let materials = Materials::load(&executable, extra_names).map_err(Error)?;
         Ok(Self { input, materials })
     }
 
     /// Opens a root through its native table.
     pub fn archive(&self, root: Root) -> Result<Archive, Error> {
-        let path = self.input.join(root.relative_path());
-        let size = std::fs::metadata(&path)
+        self.archive_at(&self.input.join(root.relative_path()))
+    }
+
+    /// Opens any RPF9 file through its native table, wherever it lies.
+    pub fn archive_at(&self, path: &Path) -> Result<Archive, Error> {
+        let size = std::fs::metadata(path)
             .map_err(|error| Error(format!("opening {}: {error}", path.display())))?
             .len();
-        Archive::open(path, 0, size, 0, &self.materials)
+        Archive::open(path.to_path_buf(), 0, size, 0, &self.materials)
     }
 
     /// Opens the containing archive and resolves the final slot in an ID.
     pub fn resolve(&self, id: &EntryId) -> Result<(Archive, usize), Error> {
-        let mut archive = self.archive(id.root)?;
-        let (leaf, parents) = id
-            .slots
-            .split_last()
-            .ok_or_else(|| Error("empty catalog ID".into()))?;
-        for &slot in parents {
-            archive = archive.open_child(slot as usize)?;
-        }
-        archive.entry(*leaf as usize)?;
-        Ok((archive, *leaf as usize))
+        self.archive(id.root)?.descend(&id.slots)
     }
 }
 
@@ -224,6 +270,38 @@ impl Archive {
             .ok_or_else(|| Error("entry offset overflow".into()))
     }
 
+    /// Opens the nested archives along `slots` and checks the last slot:
+    /// the archive holding the entry, and the entry's slot in it.
+    pub fn descend(self, slots: &[u32]) -> Result<(Self, usize), Error> {
+        let (leaf, parents) = slots
+            .split_last()
+            .ok_or_else(|| Error("empty catalog ID".into()))?;
+        let mut archive = self;
+        for &slot in parents {
+            archive = archive.open_child(slot as usize)?;
+        }
+        archive.entry(*leaf as usize)?;
+        Ok((archive, *leaf as usize))
+    }
+
+    /// The slots of this table's entries whose name hashes match `name`,
+    /// a path relative to the archive. The name may carry its extension.
+    pub fn find(&self, name: &str) -> Vec<usize> {
+        let matches = |entry: &&Entry| {
+            names::candidate_keys(name, entry.type_id).any(|key| {
+                entry.name_hash64 == Some(names::hash64(key.as_bytes()))
+                    && entry
+                        .name_hash32
+                        .is_none_or(|hash| hash == names::hash32(key.as_bytes()))
+            })
+        };
+        self.entries()
+            .iter()
+            .filter(matches)
+            .map(|entry| entry.slot)
+            .collect()
+    }
+
     /// Opens a nested archive in place.
     pub fn open_child(&self, slot: usize) -> Result<Self, Error> {
         let entry = self.entry(slot)?;
@@ -251,6 +329,11 @@ impl Archive {
 }
 
 impl Entry {
+    /// The extension the entry's type is shown with (`#dr`, `rpf`, ...).
+    pub fn type_extension(&self) -> String {
+        names::type_extension(self.type_id)
+    }
+
     /// Whether this entry is a nested RPF9.
     pub fn is_archive(&self) -> bool {
         self.type_id == 0

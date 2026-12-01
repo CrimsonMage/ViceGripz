@@ -269,7 +269,20 @@ The `vicegripz rpf9` commands open native tables in the ViceGripz process.
 with the World view, use the same sidecar patch folder for
 `rpf9 edit --world-patches` and `gui --patches`. This requires the entry to
 match a map in the World view's scan. Pass `rpf9 --workspace` to select
-the input workspace. The reader incorporates code from OpenRAGE v0.7.0
+the input workspace.
+
+`list`, `verify`, `find` and `read` take `--archive` for one staged root,
+or `--file` for any RPF9 file wherever it lies. A file's entry IDs are its
+slots alone (`3/42`), and reading one gives the raw bytes, without
+overlays. Tables key entries by name hashes, not names. `rpf9 hash` prints
+the 32-bit and 64-bit hashes of a path. `rpf9 find` lists the entries, at
+any depth, whose hashes match a path given with or without its type's
+extension. `rpf9 read --name` reads the one entry that matches. Entries
+take their names from paths in the executable. `--names` adds more
+candidates from a text file, one per line, and a line only names an entry
+whose hashes it matches. Such lists stay outside the repository.
+`--executable` reads the keys from an executable other than the
+workspace's. The reader incorporates code from OpenRAGE v0.7.0
 under GPL-3.0-only.
 
 ## Payloads without the table of contents (`scan`)

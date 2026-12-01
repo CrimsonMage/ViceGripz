@@ -11,7 +11,7 @@ use vg_content::{
 };
 
 use super::{
-    EntryId, Resource, open_overlay,
+    EntryId, Reader, Resource, open_overlay,
     placements::{Change, Kind, lock_overlay, save_change, validate_layout},
 };
 
@@ -103,6 +103,7 @@ pub(super) fn apply(
 }
 
 pub(super) fn save(
+    reader: &Reader,
     workspace: &Path,
     id: &EntryId,
     change: Change,
@@ -113,7 +114,7 @@ pub(super) fn save(
         matches!(change.kind, Kind::Entity),
         "World view patches address map entities; use the native overlay for interior instances"
     );
-    let resource = Resource::open(workspace, id)?;
+    let resource = Resource::open(reader, id)?;
     ensure!(
         world::placements(resource.system()).is_some_and(|map| map.world),
         "World view patches require a map; use the native overlay for interior definitions"
