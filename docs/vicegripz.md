@@ -1081,6 +1081,30 @@ What the data gives and does not, for the characters:
   samples and the faint fringes blended after, lit with two shifted
   strand highlights (Kajiya and Kay). A look of hair over the right
   volume, not the title's grooms. Male body types still have no hair.
+  **Strand grooms** (`vg_content::groom`) are among the plain payloads
+  after all: 714 images in `packs.rpf` of two items each (a system page
+  of a few hundred bytes, one graphics page), found by their root's type
+  word, without a page directory or a name. Their buffer is laid out as
+  the hair programs read it (`CS_PreSkinSimGuides`,
+  `CS_InterpolateStrands`, `VS_HairStrandGeometry`): guide curves of 4
+  to 50 points (half floats: the place and a number that falls from
+  root to tip, the width's profile), each skinned to eight bones, and a
+  scalp of triangles whose corners are guides. Most are animals' fur;
+  some fifty sit on a human head (their boxes top out 15 cm over
+  `fr1`'s head bone, 17 over `mr1`'s), three are beards, three brows,
+  fifteen body hair. Which groom a `hair*` drawable stands for is in
+  the variation data that is not plain, so **Strands** in the
+  Characters panel steps through the grooms that fit the head
+  (`groom::fits_head`; none: the shell and its cards as before). The
+  groom drawn is grown as the interpolation program grows it: roots at
+  random places on the scalp's triangles (by area and the guides'
+  density byte), each strand the blend of its triangle's three guides
+  by the root's barycentric weights, its tip straying a little
+  (the program's styling pass, clumps and curls, is not ported), drawn
+  as ribbons facing out from the head, v from root to tip, in the
+  hair's family and tint (up to 400,000 segments). Its guides are not
+  skinned: the head does not move in either stance. Male body types
+  have hair now.
 - **No texture variations**: a garment's material has no colour texture.
   Its `ped_standard_muv` program (as read from the title's pixel
   programs) samples four slots: the first map's red as an index (63
@@ -1156,7 +1180,7 @@ Decoded textures are kept between assemblies up to 384 MiB (read at
 `vpart:<name>`, `paint:<rrggbb>[:<rrggbb>]`, `radius:<m>`, `lights`,
 `dirt:<0-1>`; weapons `fit:<slot>:<name|#n|none>`; characters
 `slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
-`skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind`, `dress:on|off`;
+`skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind`, `dress:on|off`, `groom:<n|none>` (the n-th groom that fits the head, from 0);
 the view `alod:high|low`, `abones`,
 `aflat`, `aturntable`, `abg:<0-3>` (the backdrop), `aturn:<degrees>`,
 `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the head, from that far), `simple`, `studio`,

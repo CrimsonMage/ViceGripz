@@ -359,8 +359,9 @@ pub fn settle_by_place(map: &mut [Option<usize>], rig: &Rig, mesh: &Mesh) {
 /// (`CS_PedStandardSkinning_*`), each weight over the sum of the point's
 /// weights. The share of bones the rig lacks (a garment's own, whose
 /// skeleton is in no plain payload) goes to the main bone nearest the
-/// point. A mesh without a skin stays as it is.
-pub fn skin_mesh(mesh: &mut Mesh, rig: &Rig, bones: &[Option<usize>], skins: &[Matrix]) {
+/// point, or, with `under` (the skin of the body beneath), follows the
+/// body's skin nearest the point. A mesh without a skin stays as it is.
+pub fn skin_mesh(mesh: &mut Mesh, rig: &Rig, bones: &[Option<usize>], skins: &[Matrix], under: Option<&SkinField>) {
     if mesh.skin.len() != mesh.points.len() {
         return;
     }
@@ -372,8 +373,17 @@ pub fn skin_mesh(mesh: &mut Mesh, rig: &Rig, bones: &[Option<usize>], skins: &[M
         let (mut m, total) = blend(influences, bones, skins);
         let rest = 1.0 - total;
         if rest > 1e-4 {
-            let nearest = rig.nearest(mesh.points[i]).and_then(|b| skins.get(b));
-            add_scaled(&mut m, nearest.unwrap_or(&IDENTITY), rest);
+            match under.and_then(|f| f.nearest(mesh.points[i])) {
+                Some(skin) => {
+                    for &(bone, weight) in skin {
+                        add_scaled(&mut m, skins.get(bone).unwrap_or(&IDENTITY), rest * weight);
+                    }
+                }
+                None => {
+                    let nearest = rig.nearest(mesh.points[i]).and_then(|b| skins.get(b));
+                    add_scaled(&mut m, nearest.unwrap_or(&IDENTITY), rest);
+                }
+            }
         }
         mesh.points[i] = apply(&m, mesh.points[i]);
         if let Some(n) = mesh.normals.get_mut(i) {
@@ -383,6 +393,71 @@ pub fn skin_mesh(mesh: &mut Mesh, rig: &Rig, bones: &[Option<usize>], skins: &[M
             let turned = unit(apply_direction(&m, [t[0], t[1], t[2]])).unwrap_or([t[0], t[1], t[2]]);
             *t = [turned[0], turned[1], turned[2], t[3]];
         }
+    }
+}
+
+/// The body's skin as a field a garment's points can follow: each point
+/// of the body sections (in the bind pose) with its bones on the rig and
+/// their shares, found by the nearest point. A garment is made over the
+/// body; where its own bones are in no skeleton of the plain payloads,
+/// following the skin beneath keeps it on the body when the body moves
+/// (a sleeve with the arm in it), as the title's garment rig does.
+#[derive(Debug, Clone, Default)]
+pub struct SkinField {
+    cells: HashMap<[i32; 3], Vec<usize>>,
+    points: Vec<[f32; 3]>,
+    skins: Vec<Vec<(usize, f32)>>,
+}
+
+/// The side of a cell of the field, and how far a point looks for skin.
+const CELL: f32 = 0.04;
+const REACH: f32 = 0.12;
+
+fn cell_of(p: [f32; 3]) -> [i32; 3] {
+    p.map(|c| (c / CELL).floor() as i32)
+}
+
+impl SkinField {
+    /// Adds the points of a body section whose bones all map onto the rig.
+    pub fn add(&mut self, mesh: &Mesh, bones: &[Option<usize>]) {
+        for (p, influences) in mesh.points.iter().zip(&mesh.skin) {
+            let sum: f32 = influences[8..].iter().map(|&w| f32::from(w)).sum();
+            let skin: Option<Vec<(usize, f32)>> =
+                (0..8).filter(|&k| influences[8 + k] > 0).map(|k| Some((bones.get(usize::from(influences[k])).copied().flatten()?, f32::from(influences[8 + k]) / sum))).collect();
+            let Some(skin) = skin.filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            self.cells.entry(cell_of(*p)).or_default().push(self.points.len());
+            self.points.push(*p);
+            self.skins.push(skin);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.points.is_empty()
+    }
+
+    /// The bones and shares of the body's point nearest `p`, within reach.
+    pub fn nearest(&self, p: [f32; 3]) -> Option<&[(usize, f32)]> {
+        let centre = cell_of(p);
+        let span = (REACH / CELL).ceil() as i32;
+        let mut best: Option<(f32, usize)> = None;
+        for dx in -span..=span {
+            for dy in -span..=span {
+                for dz in -span..=span {
+                    let Some(list) = self.cells.get(&[centre[0] + dx, centre[1] + dy, centre[2] + dz]) else {
+                        continue;
+                    };
+                    for &i in list {
+                        let d = dot(sub(self.points[i], p), sub(self.points[i], p));
+                        if d < REACH * REACH && best.is_none_or(|b| d < b.0) {
+                            best = Some((d, i));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, i)| self.skins[i].as_slice())
     }
 }
 
@@ -474,7 +549,7 @@ mod tests {
         let mut half = [0u16; 16];
         (half[1], half[8], half[9]) = (1, 128, 127);
         mesh.skin = vec![wrist, half, [0u16; 16]];
-        skin_mesh(&mut mesh, &rig, &map, &skins);
+        skin_mesh(&mut mesh, &rig, &map, &skins, None);
         assert!(close(mesh.points[0], place(&posed[3]), 1e-4), "{:?} {:?}", mesh.points[0], place(&posed[3]));
         assert!(mesh.points[1][2] < 0.4);
         // Weighted to nothing: not skinned, it stays.
@@ -521,8 +596,31 @@ mod tests {
         let mut wrist = [0u16; 16];
         (wrist[0], wrist[8]) = (0, 200);
         mesh.skin = vec![wrist];
-        skin_mesh(&mut mesh, &rig, &[Some(3)], &skins);
+        skin_mesh(&mut mesh, &rig, &[Some(3)], &skins, None);
         assert!(close(mesh.points[0], place(&posed[3]), 1e-4), "{:?}", mesh.points[0]);
+    }
+
+    #[test]
+    fn a_point_on_no_known_bone_follows_the_skin_beneath() {
+        let rig = Rig::of(&figure(), 0.0);
+        let posed = rig.posed(Stance::Relaxed);
+        let skins = rig.skins(&posed);
+        // The body: a point on the forearm bound to it.
+        let mut body = Mesh::plain(vec![[0.6, 0.0, 0.5]], vec![]);
+        let mut forearm = [0u16; 16];
+        (forearm[0], forearm[8]) = (0, 255);
+        body.skin = vec![forearm];
+        let mut field = SkinField::default();
+        field.add(&body, &[Some(2)]);
+        // A sleeve's point 2 cm over it, on a bone no skeleton has.
+        let mut sleeve = Mesh::plain(vec![[0.6, 0.0, 0.52]], vec![]);
+        sleeve.skin = vec![forearm];
+        skin_mesh(&mut sleeve, &rig, &[None], &skins, Some(&field));
+        let mut alone = body.clone();
+        skin_mesh(&mut alone, &rig, &[Some(2)], &skins, None);
+        assert!(close(sub(sleeve.points[0], alone.points[0]), apply_direction(&skins[2], [0.0, 0.0, 0.02]), 1e-4));
+        // Out of reach: no skin to follow.
+        assert!(field.nearest([0.6, 0.0, 1.0]).is_none());
     }
 
     #[test]

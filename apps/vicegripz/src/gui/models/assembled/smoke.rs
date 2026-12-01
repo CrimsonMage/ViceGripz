@@ -11,7 +11,7 @@
 //! `skin:<rrggbb>`, `hair:<rrggbb>`; the view: `alod:high|low`, `abones`,
 //! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
 //! `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the top of the
-//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed`,
+//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed`, `groom:<n|none>`,
 //! `aexport:<folder>`.
 
 use std::sync::atomic::Ordering;
@@ -103,6 +103,11 @@ impl Assembled {
             }
             "abones" => self.bones = true,
             "stance" | "dress" => self.person_step(what, first),
+            // `groom:<n>` grows the n-th groom that fits the head (from 0), `groom:none` none.
+            "groom" => {
+                self.groom = first.parse().ok();
+                self.stale = true;
+            }
             "aflat" | "aturntable" | "abg" | "aturn" | "atilt" | "acloser" | "ahead" => self.view_step(what, first),
             "simple" => STUDIO.store(false, Ordering::Relaxed),
             "studio" => STUDIO.store(true, Ordering::Relaxed),
