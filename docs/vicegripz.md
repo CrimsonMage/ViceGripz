@@ -347,7 +347,7 @@ music) and streams without a format are listed but not decoded.
 | Hair | the hair drawables are placeholders of one triangle at the crown; no other plain payload names them; five coarse distant shells are the only hair geometry (*Assembled models*) |
 | Scripts (missions, safe codes and other game logic) | see *Scripts* below: their payloads are found, their format is not read |
 | What a material's parameters other than its textures mean; which shader draws it | the hashes of their names are read, nothing more |
-| Most scenario types' and model sets' names; the names of most extension types | not in any plain payload (*Names* below): 12 of 1,638 scenario types are named there; 96 with names composed of their words (`compose.rs`), 24.4% of the points; 102 (28.0%) with the names of the members only the native tables give (below) |
+| Most scenario types' and model sets' names; the names of most extension types | not in any plain payload (*Names* below): 12 of 1,638 scenario types are named there; 96 with names composed of their words (`compose.rs`), 24.4% of the points; 102 (28.0%) with the names of the members only the native tables give (below); grouped by the scenario info file that defines them (`scenario_info.rs`: 1,277 types, 54% of the points), 66% of the points have a group |
 
 ## Memory images
 
@@ -753,6 +753,17 @@ are per character and not among the plain payloads.
   of the drawable dictionaries; few maps and texture databases, whose
   names the dictionary lacks); the names it gives are the dictionary's,
   so they name no more archetypes.
+- **Scenario info files.** The members it so names include the files
+  that define the scenario types, one per kind (`data/scenario/info/`
+  `sit`, `lean`, `stand`, `carry`, `animals_bird`, ... in `data.rpf` and
+  the story pack): PSIN payloads whose definitions (a struct of 384 bytes
+  with a `Name` at +8 and `Models` at +12) name the types by hash.
+  `vg-content/src/scenario_info.rs` reads them once (kept with the names,
+  after the rest of the file) and a type whose own name says nothing is
+  grouped by the name of the file that defines it (`activity.rs`, the same
+  keyword rules; a file whose name tells the activity first). Measured:
+  1,277 of the 1,638 types of the world's points are defined there, 54% of
+  the points; with the names, 66% of the points have a group (from 28%).
 - **One world from all archives.** A pack archive's maps mostly place
   models of the world archive, so `world`, `render-region` and the
   window take the dump's folder: every scanned archive's index is read

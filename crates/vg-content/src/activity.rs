@@ -140,7 +140,7 @@ pub fn shade_colour(n: usize) -> [f32; 4] {
 /// (a type that stands and smokes is a smoker).
 const RULES: &[(Group, &[&str])] = &[
     (Group::Animal, &["animal", "dog", "cat", "bird", "pigeon", "seagull", "gull", "crow", "horse", "deer", "chicken", "hen", "cow", "pig", "gator", "alligator", "fish", "boar", "coyote", "rat", "perch", "flock"]),
-    (Group::Guard, &["guard", "police", "cop", "security", "patrol", "bouncer", "soldier", "sheriff", "sentry", "lookout"]),
+    (Group::Guard, &["guard", "police", "cop", "security", "patrol", "bouncer", "soldier", "sheriff", "sentry", "lookout", "weapon"]),
     (Group::Vehicle, &["vehicle", "car", "park", "parking", "parked", "drive", "driver", "bike", "bicycle", "boat", "taxi", "truck", "bus", "motorbike"]),
     (Group::Music, &["music", "dance", "dancing", "guitar", "drum", "sing", "busk", "busker", "dj", "band", "piano", "musician"]),
     (Group::Exercise, &["exercise", "jog", "jogging", "gym", "yoga", "pushup", "pullup", "situp", "muscle", "workout", "stretch", "weights", "swim"]),
@@ -149,7 +149,7 @@ const RULES: &[(Group, &[&str])] = &[
     (Group::Shop, &["shop", "vend", "vending", "atm", "buy", "store", "cashier", "till", "market", "stall", "vendor", "customer", "kiosk", "sell"]),
     (Group::Work, &["work", "worker", "labour", "labor", "clipboard", "hammer", "sweep", "broom", "clean", "cleaner", "mop", "weld", "drill", "dig", "shovel", "garden", "gardener", "rake", "leaf", "leafblower", "build", "construct", "construction", "repair", "mechanic", "janitor", "maid", "staff", "wash", "paint", "carry", "fishing", "farm", "farmer", "host", "waiter", "bartender", "chef", "cook"]),
     (Group::Sleep, &["sleep", "sleeping", "lie", "lying", "lay", "bed", "nap", "rest", "sunbathe", "tan"]),
-    (Group::Sit, &["sit", "sitting", "seat", "seated", "bench", "chair", "sofa", "couch", "stool"]),
+    (Group::Sit, &["sit", "sitting", "seat", "seated", "bench", "chair", "sofa", "couch", "stool", "squat"]),
     (Group::Lean, &["lean", "leaning", "railing"]),
     (Group::Idle, &["stand", "standing", "idle", "wait", "waiting", "loiter", "hang", "hangout", "impatient", "watch", "chat", "talk", "gather", "crowd"]),
 ];
@@ -203,6 +203,9 @@ pub enum How {
     /// A keyword of the XML list or element it is defined in (named in
     /// words).
     Defined(&'static str, String),
+    /// Not named, or named without a keyword: a keyword of the name of
+    /// the scenario info file that defines it (`scenario_info.rs`).
+    File(&'static str, String),
     /// Named, no keyword.
     NoKeyword,
     Unnamed,
@@ -218,8 +221,18 @@ pub struct Activity {
 
 /// The activity of the scenario type `scenario`.
 pub fn of(scenario: u32, names: &Names) -> Activity {
+    // The file that defines it, where its name says nothing.
+    // (In lower case: the dictionary may keep it as `SiT`, which reads as
+    // two words.)
+    let file = names.scenario_file(scenario).and_then(|f| names.dictionary.lower(f)).map(str::to_ascii_lowercase);
+    let by_file = |name: Option<String>| {
+        file.as_ref().map(|f| {
+            let (group, keyword) = of_name(f).unwrap_or((Group::Other, ""));
+            Activity { group, how: How::File(keyword, f.clone()), name }
+        })
+    };
     let Some(name) = names.dictionary.lower(scenario) else {
-        return Activity { group: Group::Unnamed, how: How::Unnamed, name: None };
+        return by_file(None).unwrap_or(Activity { group: Group::Unnamed, how: How::Unnamed, name: None });
     };
     let name = Some(name.to_owned());
     if let Some((group, keyword)) = of_name(name.as_deref().unwrap_or("")) {
@@ -231,7 +244,7 @@ pub fn of(scenario: u32, names: &Names) -> Activity {
             return Activity { group, how: How::Defined(keyword, names.reference_text(r)), name };
         }
     }
-    Activity { group: Group::Other, how: How::NoKeyword, name }
+    by_file(name.clone()).unwrap_or(Activity { group: Group::Other, how: How::NoKeyword, name })
 }
 
 impl Activity {
@@ -240,6 +253,8 @@ impl Activity {
         match &self.how {
             How::Name(k) => format!("its name says \"{k}\" (a keyword rule)"),
             How::Defined(k, at) => format!("listed in {at}, whose name says \"{k}\" (a keyword rule)"),
+            How::File("", file) => format!("defined in the scenario info file {file}, whose name has no keyword"),
+            How::File(k, file) => format!("defined in the scenario info file {file}, whose name says \"{k}\" (a keyword rule)"),
             How::NoKeyword => "named, but no keyword rule applies".into(),
             How::Unnamed => "the plain payloads do not name this type".into(),
         }
@@ -249,6 +264,20 @@ impl Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_type_without_a_telling_name_is_grouped_by_the_file_that_defines_it() {
+        use crate::names::{Collector, Source};
+        let mut c = Collector::default();
+        for word in ["sit", "levdes"] {
+            c.add(word, Source::Member);
+        }
+        let mut names = Names { dictionary: c.finish(), ..Names::default() };
+        names.scenario_files = vec![(1, crate::schema::hash_lower("sit")), (2, crate::schema::hash_lower("levdes"))];
+        assert_eq!(of(1, &names).group, Group::Sit);
+        assert_eq!(of(2, &names).group, Group::Other);
+        assert_eq!(of(3, &names).group, Group::Unnamed);
+    }
     use crate::names::{Collector, Reference, Source};
     use crate::schema::{hash, hash_lower};
 

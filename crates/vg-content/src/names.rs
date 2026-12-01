@@ -431,9 +431,21 @@ pub struct Names {
     pub carried: Vec<Carried>,
     /// Payloads read: XML, text, model images, directories.
     pub read: [u64; 4],
+    /// The scenario types the scenario info files define, by type: the
+    /// lower-case hash of the file's name without folders and extension
+    /// (`sit`, `lean`, `animals_bird`), in the order of the types (kept
+    /// after the rest; read through the native tables, `gather.rs`).
+    pub scenario_files: Vec<(u32, u32)>,
 }
 
 impl Names {
+    /// The file that defines the scenario type `scenario`: its name's
+    /// lower-case hash.
+    pub fn scenario_file(&self, scenario: u32) -> Option<u32> {
+        let at = self.scenario_files.partition_point(|s| s.0 < scenario);
+        self.scenario_files.get(at).filter(|s| s.0 == scenario).map(|s| s.1)
+    }
+
     /// What an archetype carries, if anything.
     pub fn carried_by(&self, archetype: u32) -> Option<&Carried> {
         let at = self.carried.partition_point(|c| c.archetype < archetype);
@@ -574,6 +586,13 @@ pub fn save(path: &Path, names: &Names) -> std::io::Result<()> {
             put_u32(&mut out, n);
         }
     }
+    // Kept after the rest: a reader before them stops short of them.
+    out.extend_from_slice(SCENARIO_FILES);
+    out.extend_from_slice(&(names.scenario_files.len() as u64).to_le_bytes());
+    for &(s, f) in &names.scenario_files {
+        put_u32(&mut out, s);
+        put_u32(&mut out, f);
+    }
     let partial = path.with_extension("partial");
     std::fs::File::create(&partial)?.write_all(&out)?;
     std::fs::rename(partial, path)
@@ -629,8 +648,15 @@ fn parse(bytes: &[u8]) -> Option<Names> {
         let scenarios = (0..s).map(|_| Some((c.u32()?, c.u32()?))).collect::<Option<Vec<(u32, u32)>>>()?;
         names.carried.push(Carried { archetype, extensions, scenarios });
     }
+    if c.take(4) == Some(SCENARIO_FILES) {
+        let count = c.u64()? as usize;
+        names.scenario_files = (0..count).map(|_| Some((c.u32()?, c.u32()?))).collect::<Option<Vec<_>>>()?;
+    }
     Some(names)
 }
+
+/// The tag of the scenario files' section.
+const SCENARIO_FILES: &[u8] = b"SCEN";
 
 #[cfg(test)]
 mod tests {
@@ -706,6 +732,7 @@ mod tests {
                 Carried { archetype: 9, extensions: vec![5, 4], scenarios: vec![(7, 1)] },
                 Carried { archetype: 9, extensions: vec![4], scenarios: vec![(7, 2), (8, 1)] },
             ]),
+            scenario_files: vec![(7, 11), (8, 12)],
             read: [1, 2, 3, 4],
         };
         names.settle();

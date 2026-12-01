@@ -78,6 +78,9 @@ pub fn run(path: &Path, cache: &Path) -> Result<()> {
 /// How many scenario types and points are named, and the points by
 /// activity group.
 fn print_points(world: &World, names: &Names) {
+    let defined: std::collections::HashSet<u32> = world.index.points.iter().map(|p| p.scenario).filter(|&t| names.scenario_file(t).is_some()).collect();
+    let defined_points = world.index.points.iter().filter(|p| defined.contains(&p.scenario)).count();
+    println!("Scenario types defined in the scenario info files: {} ({} points, {:.1}%)", defined.len(), defined_points, share(defined_points, world.index.points.len()));
     let points = &world.index.points;
     let mut types: HashMap<u32, usize> = HashMap::new();
     for p in points {
