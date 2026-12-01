@@ -34,6 +34,9 @@ Allowed:
 - **WGSL ports of the title's shaders** (the user's decision): written by
   hand as readable WGSL with named inputs, as hand-written or hand-tuned
   families, never massive generated shader files or decompiler output;
+- the project's own artwork, listed by path in `xtask/src/policy.rs`
+  (today only the README banner, `docs/assets/vicegripz-banner.webp`): pictures
+  we made, never anything from a game, as WebP within the size limit;
 - no exceptions: the BCPack format's constant tables are read at run time
   from the user's machine and are never committed.
 
