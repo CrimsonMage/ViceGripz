@@ -126,6 +126,11 @@ struct UberValues {
     tint_scale: vec4<f32>,
     tint_amount: vec4<f32>,
     switches: vec4<f32>,
+    // A two-layer material's blend mask weights; whether to invert it,
+    // its coordinate set, how much the material maps mask the tints,
+    // whether the blend mask is there.
+    masks: vec4<f32>,
+    mask_switches: vec4<f32>,
 }
 @group(1) @binding(23) var<uniform> uber: UberValues;
 var<immediate> part: PartUniforms;
@@ -734,7 +739,8 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             discard;
         }
         if has(1u) {
-            colour = vec4<f32>(layer_mix(colour.rgb, t.layer.rgb, layer_share(in.shade.x), in.stream, in.second, in.colour.w % INDOORS), colour.a);
+            let share = layer_share(layer_input(in.shade.x, in.uv, in.uv2));
+            colour = vec4<f32>(layer_mix(colour.rgb, t.layer.rgb, share, in.stream, in.second, in.colour.w % INDOORS, uv, in.uv2), colour.a);
         }
         if has(2u) && !has(12u) {
             let level = select(1.0, frame.switches.z, studio && f == PAINT);

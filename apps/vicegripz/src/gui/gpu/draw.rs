@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
-use vg_content::look::{Family, HEIGHT_SLOT, tint};
+use vg_content::look::{Family, HEIGHT_SLOT, LAYER_MASK_SLOTS, tint};
 use vg_content::pixels::Image;
 use wgpu::util::DeviceExt as _;
 
@@ -238,6 +238,54 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
         out[48 + 4 * k..52 + 4 * k].copy_from_slice(&v.to_le_bytes());
     }
     out
+}
+
+/// The plain path's extras (a part without four layers): each family's
+/// values in the material uniform's rows and its bit of the flags.
+fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::TEXTURE_SLOTS], detail_ready: bool, values: &mut vg_content::look::MaterialValues) -> u32 {
+    let mut flags = 0;
+    let mut put = |bit: u32, rows: &[(usize, [u32; 4])]| {
+        for &(row, value) in rows {
+            values[row] = value;
+        }
+        flags |= 1 << bit;
+    };
+    // 14: a two-layer material's blend.
+    if let Some([softness, intensity, offset]) = look.layer_blend.filter(|_| ids[1].is_some()) {
+        put(14, &[(2, [softness, intensity, offset, 0])]);
+    }
+    // 15: parallax over the packed map's blue.
+    if let Some([scale, bias]) = look.parallax.filter(|_| ids[6].is_some()) {
+        put(15, &[(3, [scale, bias, 0, 0])]);
+    }
+    // 16: a decal's height blend (its texture in the mask's slot).
+    if let Some(height) = look.height_blend.filter(|_| ids[0].is_some() && ids[HEIGHT_SLOT].is_some()) {
+        put(16, &[(4, height.values[0]), (5, height.values[1])]);
+    }
+    // 17: a two-layer material's tints.
+    if let Some(tints) = look.layer_tints.filter(|_| ids[1].is_some() && ids[8].is_some()) {
+        put(17, &[(6, tints)]);
+    }
+    // 18: an emissive material's glow colour.
+    if let Some([r, g, b]) = look.emissive_colour {
+        put(18, &[(7, [r, g, b, 0])]);
+    }
+    // 19: the microdetail, once the atlas is there.
+    if let Some(rows) = look.microdetail.filter(|_| detail_ready) {
+        put(19, &[(8, rows[0]), (9, rows[1]), (10, rows[2]), (11, rows[3])]);
+    }
+    // 20: a blending decal's normal and roughness opacities.
+    if let Some(targets) = look.decal_targets.filter(|_| look.family == Family::Decal) {
+        put(20, &[(12, targets)]);
+    }
+    // 21: a two-layer material's masks (the last word whether the blend
+    // mask is there).
+    if let Some(masks) = look.layer_masks.filter(|_| ids[1].is_some()) {
+        let [weights, [invert, set, tints, _]] = masks.values;
+        let mask = if ids[LAYER_MASK_SLOTS[2]].is_some() { 1.0f32.to_bits() } else { 0 };
+        put(21, &[(14, weights), (15, [invert, set, tints, mask])]);
+    }
+    flags
 }
 
 /// A part's last four values: the emissive multiplier, then the rows of
@@ -554,10 +602,16 @@ impl Gpu {
         // A height-blended decal keeps its height texture in the mask's
         // slot.
         let height = part.look.height_blend.filter(|_| uber.is_none() && ids[0].is_some() && ids[HEIGHT_SLOT].is_some());
+        // A two-layer material keeps its masks in the surface maps' and the
+        // mask's slots.
+        let masks = part.look.layer_masks.filter(|_| uber.is_none() && ids[1].is_some());
         if uber.is_none() {
-            let kept = ids[HEIGHT_SLOT].filter(|_| height.is_some());
-            ids[9..].fill(None);
-            ids[HEIGHT_SLOT] = kept;
+            let keep = |slot: usize| (slot == HEIGHT_SLOT && height.is_some()) || (masks.is_some() && LAYER_MASK_SLOTS.contains(&slot));
+            for (slot, id) in ids.iter_mut().enumerate().skip(9) {
+                if !keep(slot) {
+                    *id = None;
+                }
+            }
         }
         // Slot n sets bit n, but the palette's (slot 8) is bit 9: bit 8
         // marks hair cards.
@@ -577,48 +631,7 @@ impl Gpu {
         let cut = part.look.cutout || matches!(part.look.family, Family::Foliage | Family::Hair);
         let flags = flags | u32::from(cut) << 13;
         let mut values = uber.map(|u| u.values).or(dirt).unwrap_or_default();
-        // Bit 14: a two-layer material's blend (its values third).
-        let blend = part.look.layer_blend.filter(|_| uber.is_none() && ids[1].is_some());
-        if let Some([softness, intensity, offset]) = blend {
-            values[2] = [softness, intensity, offset, 0];
-        }
-        let flags = flags | u32::from(blend.is_some()) << 14;
-        // Bit 15: parallax over the packed map's blue (its values fourth).
-        let parallax = part.look.parallax.filter(|_| uber.is_none() && ids[6].is_some());
-        if let Some([scale, bias]) = parallax {
-            values[3] = [scale, bias, 0, 0];
-        }
-        let flags = flags | u32::from(parallax.is_some()) << 15;
-        // Bit 17: a two-layer material's tints (its values seventh).
-        let tints = part.look.layer_tints.filter(|_| uber.is_none() && ids[1].is_some() && ids[8].is_some());
-        if let Some(tints) = tints {
-            values[6] = tints;
-        }
-        let flags = flags | u32::from(tints.is_some()) << 17;
-        // Bit 18: an emissive material's glow colour (its values eighth).
-        let glow = part.look.emissive_colour.filter(|_| uber.is_none());
-        if let Some([r, g, b]) = glow {
-            values[7] = [r, g, b, 0];
-        }
-        let flags = flags | u32::from(glow.is_some()) << 18;
-        // Bit 20: a blending decal's normal and roughness opacities (its
-        // values thirteenth).
-        let targets = part.look.decal_targets.filter(|_| uber.is_none() && part.look.family == Family::Decal);
-        if let Some(targets) = targets {
-            values[12] = targets;
-        }
-        let flags = flags | u32::from(targets.is_some()) << 20;
-        // Bit 19: the microdetail (its values ninth to twelfth).
-        let detail = part.look.microdetail.filter(|_| uber.is_none() && self.detail.is_some());
-        if let Some(rows) = detail {
-            values[8..12].copy_from_slice(&rows);
-        }
-        let flags = flags | u32::from(detail.is_some()) << 19;
-        // Bit 16: a decal's height blend (its values fifth and sixth).
-        if let Some(height) = height {
-            (values[4], values[5]) = (height.values[0], height.values[1]);
-        }
-        let flags = flags | u32::from(height.is_some()) << 16;
+        let flags = flags | if uber.is_none() { extras(&part.look, &ids, self.detail.is_some(), &mut values) } else { 0 };
         let key = MaterialKey { ids: ids.map(|id| id.unwrap_or(0)), uber: values };
         (key, flags)
     }

@@ -127,7 +127,7 @@ pub const UBER_TEXTURES: usize = 14;
 
 /// Rows of four values a part's material uniform holds (`Uber::values`,
 /// `Look::dirt_values`, ...), as f32 bits.
-pub const MATERIAL_ROWS: usize = 14;
+pub const MATERIAL_ROWS: usize = 16;
 
 /// A part's material values (`MATERIAL_ROWS` rows of four), as f32 bits.
 pub type MaterialValues = [[u32; 4]; MATERIAL_ROWS];
@@ -211,6 +211,8 @@ impl Uber {
             float4(tints + 0x40),
             float4(tints + 0x50),
             switches,
+            [0; 4],
+            [0; 4],
         ]
     }
 
@@ -314,6 +316,18 @@ fn decal_opacity(material: &Material) -> [f32; 2] {
     }
 }
 
+/// A two-layer material's masks ([`LayerMasks`]), known by its
+/// `blendsoftness`.
+fn layer_masks(material: &Material, library: &Library, own: Option<&Path>) -> Option<LayerMasks> {
+    let soft = material.value(hash("blendsoftness"))?.offset;
+    let at = |offset: Option<u16>, count: u8| offset.and_then(|o| material.values.iter().find(|v| v.offset == o && v.count >= count));
+    let weights = at(soft.checked_sub(0x10), 4)?.value;
+    let one = |offset: Option<u16>| at(offset, 1).map_or(0.0, |v| v.value[0]);
+    let switches = [one(soft.checked_sub(0x18)), one(soft.checked_sub(0x1c)), one(soft.checked_add(0x70)), 0.0];
+    let textures = [by_name(material, library, own, &["lyr0materialbtex"]), by_name(material, library, own, &["lyr1materialbtex"]), after(material, library, own, "lyr1normaltex")];
+    Some(LayerMasks { textures, values: [weights.map(f32::to_bits), switches.map(f32::to_bits)] })
+}
+
 /// A blending decal's opacities for its normal and its roughness (the
 /// same traced tail as `decal_opacity`): each a scale times the alpha to a
 /// power, the normal's scale 0xc after `decalblendmode` and its power
@@ -405,6 +419,8 @@ pub struct Look {
     /// A blending decal's normal and roughness opacities (`decal_targets`),
     /// as f32 bits: the normal's scale and power, the roughness's.
     pub decal_targets: Option<[u32; 4]>,
+    /// A two-layer material's masks (`layer_masks`).
+    pub layer_masks: Option<LayerMasks>,
     /// A dirt shader's values (`with_dirt`), as f32 bits in the layout of
     /// the GPU's material values: the dirt coordinates' bias xy, the
     /// factor, the colour's intensity; the roughness, the overlay switch,
@@ -428,6 +444,28 @@ pub const TEXTURE_SLOTS: usize = 9 + UBER_TEXTURES;
 /// mask's: a decal has no layers).
 pub const HEIGHT_SLOT: usize = 9 + 12;
 
+/// The four-layer slots a two-layer material's masks take ([`LayerMasks`]:
+/// the first two surface maps' and the mask's).
+pub const LAYER_MASK_SLOTS: [usize; 3] = [9 + 8, 9 + 9, 9 + 12];
+
+/// A two-layer material's masks (traced in `standard_2lyr`'s programs):
+/// each layer's material map's alpha masks its tint (`lyr0materialbtex`,
+/// `lyr1materialbtex`), and a blend mask (the texture after
+/// `lyr1normaltex`, its name not known) raises the second layer's share:
+/// the share's colour-stream red times one and the mask's channels
+/// weighed (inverted where asked). The values' names are not known; they
+/// stand at fixed places by `blendsoftness`: the weights 0x10 before it,
+/// whether to invert 0x18 before, the mask's coordinate set 0x1c before,
+/// how much the material maps mask the tints 0x70 after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LayerMasks {
+    /// The layers' material maps, the blend mask.
+    pub textures: [Option<u64>; 3],
+    /// As f32 bits: the mask's weights; whether to invert, its set, the
+    /// tints' masking.
+    pub values: [[u32; 4]; 2],
+}
+
 /// A height-blended decal (`standard_decal_hbb*`, traced in its pixel
 /// program): where its height (`heighttexture` on the set `heightuvset`
 /// says, its channels weighed by a mask whose name is not known, the
@@ -448,6 +486,11 @@ impl Look {
     /// detail, tint palette, then a four-layer material's ([`Uber`]).
     pub fn slots(&self) -> [Option<u64>; TEXTURE_SLOTS] {
         let mut uber = self.uber.map_or([None; UBER_TEXTURES], |u| u.textures);
+        if let (None, Some(masks)) = (self.uber, self.layer_masks) {
+            for (slot, texture) in LAYER_MASK_SLOTS.into_iter().zip(masks.textures) {
+                uber[slot - 9] = texture;
+            }
+        }
         if let (None, Some(height)) = (self.uber, self.height_blend) {
             uber[HEIGHT_SLOT - 9] = Some(height.texture);
         }
@@ -840,6 +883,7 @@ pub fn look(material: &Material, mesh: &Mesh, library: &Library, own: Option<&Pa
         layer_tints: layer_tints(material).filter(|_| layer.is_some()),
         microdetail: detail_values(material),
         decal_targets: decal_targets(material),
+        layer_masks: layer_masks(material, library, own).filter(|_| layer.is_some()),
         emissive_colour: material.value(hash("emissivecolormultiplier")).filter(|v| v.count >= 3).map(|v| [v.value[0], v.value[1], v.value[2]].map(f32::to_bits)),
         dirt: in_role(material, library, own, Role::Dirt).map(|(id, _)| id),
         ..Look::default()

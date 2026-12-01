@@ -264,12 +264,13 @@ fn decal_alpha(colour_alpha: f32, vertex_alpha: f32, uv: vec2<f32>, uv2: vec2<f3
 // traced in `standard_2lyr`'s programs): times one and its palette colour
 // mixed by its tint (`softness.xy`), the colour the palette's row gives
 // by the first colour stream's blue, or (`softness.zw` 2) the next row's
-// by the second stream's alpha.
-fn layer_mix(first: vec3<f32>, second: vec3<f32>, share: f32, stream: vec4<f32>, second_stream: vec4<f32>, row: f32) -> vec3<f32> {
+// by the second stream's alpha. With masks (bit 21) each tint is masked by
+// its layer's material map's alpha (`layer_tint_amounts`).
+fn layer_mix(first: vec3<f32>, second: vec3<f32>, share: f32, stream: vec4<f32>, second_stream: vec4<f32>, row: f32, uv: vec2<f32>, uv2: vec2<f32>) -> vec3<f32> {
     if !has(17u) {
         return mix(first, second, share);
     }
-    let tints = uber.softness;
+    let tints = vec4<f32>(layer_tint_amounts(uber.softness.xy, uv, uv2), uber.softness.zw);
     let by_first = palette_tint(stream.b, row);
     let by_second = palette_tint(second_stream.a, row + 1.0);
     let t0 = select(by_first, by_second, tints.z >= 1.1);
@@ -355,4 +356,27 @@ fn decal_target_normal(n: vec3<f32>, geometric: vec3<f32>, a: f32) -> vec3<f32> 
     let colour = part.more.y * pow(p, part.more.z);
     let normal = uber.tint_amount.x * pow(p, uber.tint_amount.y);
     return normalize(mix(geometric, n, clamp(normal / max(colour, 1e-4), 0.0, 1.0)));
+}
+
+// The two layers' tint amounts masked by their material maps' alpha (bit
+// 21, `look::LayerMasks`): times one less `mask_switches.z` of what the
+// alpha lacks of one.
+fn layer_tint_amounts(amounts: vec2<f32>, uv: vec2<f32>, uv2: vec2<f32>) -> vec2<f32> {
+    if !has(21u) {
+        return amounts;
+    }
+    let alpha = vec2<f32>(textureSample(t_surface0, linear_repeat, uv).a, textureSample(t_surface1, linear_repeat, uv2).a);
+    return amounts * (1.0 - uber.mask_switches.z * (1.0 - alpha));
+}
+
+// The second layer's share before its hardening (`layer_share`): the
+// second colour stream's red, times one and the blend mask's channels
+// weighed (`masks`; inverted, read by the first set or the second, as
+// `mask_switches` says) where the material has the mask (bit 21).
+fn layer_input(red: f32, uv: vec2<f32>, uv2: vec2<f32>) -> f32 {
+    if !has(21u) || uber.mask_switches.w == 0.0 {
+        return red;
+    }
+    let m = dot(textureSample(t_mask, linear_repeat, select(uv2, uv, uber.mask_switches.y == 1.0)), uber.masks);
+    return clamp(red * (1.0 + select(m, 1.0 - m, uber.mask_switches.x != 0.0)), 0.0, 1.0);
 }

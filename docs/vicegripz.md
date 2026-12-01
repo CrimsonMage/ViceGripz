@@ -1890,8 +1890,13 @@ in the part's material uniform):
   one and its palette colour mixed by `lyr0tint` / `lyr1tint`, the colour
   the palette's row gives by the first stream's blue, or the next row's
   by the second stream's alpha (a value whose name is not known, 0x24
-  after `lyr0tint`, 0x28 after `lyr1tint`, says which). Not drawn yet:
-  the blend mask, the material maps' alpha masking the tint.
+  after `lyr0tint`, 0x28 after `lyr1tint`, says which). Each tint is
+  masked by its layer's material map's alpha (`lyr0materialbtex`,
+  `lyr1materialbtex`), and a blend mask (the texture after
+  `lyr1normaltex`) raises the share: the red times one and the mask's
+  channels weighed, inverted where asked (the values stand by
+  `blendsoftness`: the weights 0x10 before it, the invert 0x18 before, the
+  mask's set 0x1c before, the tints' masking 0x70 after).
 - **Four layers**: the mask's weights move toward the second colour
   stream's by its alpha (the vertex carries the whole second stream now);
   each layer is tinted by the first colour stream (a scale and an amount
