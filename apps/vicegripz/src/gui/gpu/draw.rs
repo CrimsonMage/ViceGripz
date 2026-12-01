@@ -417,6 +417,8 @@ fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], size: [u
     let lights = frame.lights.len().min(device::MAX_LIGHTS as usize);
     let indoor_sky = if frame.daylight.is_some() { INDOOR_SKY } else { 1.0 };
     floats.extend([frame.lit_by.min(lights as u32) as f32, lights as f32, light_scale(frame), indoor_sky]);
+    floats.extend(frame.wind);
+    floats.extend([f32::from(u8::from(frame.night)), 0.0, 0.0, 0.0]);
     bytes_of(&floats).to_vec()
 }
 
@@ -669,10 +671,20 @@ impl Gpu {
         let flags = flags | u32::from(dirt.is_some()) << 12;
         // Bit 13: holes cut by the colour's alpha (cut-out shaders,
         // leaves and hair; others are drawn whole, as the title draws them).
-        let cut = part.look.cutout || matches!(part.look.family, Family::Foliage | Family::Hair);
+        // (Leaves, grass and cables make their own: `look::flora`.)
+        let own_cut = part.look.flora.is_some_and(|f| f.cuts());
+        let cut = (part.look.cutout || matches!(part.look.family, Family::Foliage | Family::Hair)) && !own_cut;
         let flags = flags | u32::from(cut) << 13;
         let mut values = uber.map(|u| u.values).or(dirt).unwrap_or_default();
-        let flags = flags | if uber.is_none() { extras(&part.look, &ids, self.detail.is_some(), &mut values) } else { 0 };
+        // Bits 24 to 27: a plant, cable or emissive-layer program
+        // (`look::flora`), bit 28 its wind; its values where the layers'
+        // are (it has none of theirs, nor the extras').
+        let flora = part.look.flora.filter(|_| uber.is_none() && dirt.is_none());
+        let flags = flags | if uber.is_none() && flora.is_none() { extras(&part.look, &ids, self.detail.is_some(), &mut values) } else { 0 };
+        if let Some(f) = flora {
+            values = f.values;
+        }
+        let flags = flags | flora.map_or(0, |f| (f.program as u32) << 24 | u32::from(f.wind) << 28);
         let key = MaterialKey { ids: ids.map(|id| id.unwrap_or(0)), uber: values };
         (key, flags)
     }

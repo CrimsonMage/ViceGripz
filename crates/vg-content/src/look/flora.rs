@@ -1,0 +1,398 @@
+//! The plant, cable, emissive-layer and glass families (`Look::flora`):
+//! which of their programs a material's shader runs, and the values
+//! those programs take from the material, as read from the title's own
+//! programs (their native code, traced by hand). The window draws them
+//! in `gpu/families/flora.wgsl`.
+//!
+//! A material's values are found by the hash of their names
+//! ([`Material::value`]); where a name is not known its hash is used,
+//! named here by what the programs do with the value. The values go to
+//! the GPU as f32 bits in rows of four ([`FloraValues`]), in the layout
+//! each [`Program`] documents.
+
+use crate::model::Material;
+use crate::schema::hash;
+
+/// Rows of four values a family's program takes (the first of a part's
+/// material values, where a four-layer material's go: the two are never
+/// on one part).
+pub const FLORA_ROWS: usize = 7;
+
+/// A family program's values as the part's material values (f32 bits;
+/// the rows after [`FLORA_ROWS`] are 0).
+pub type FloraValues = super::MaterialValues;
+
+/// The program a plant, cable, emissive or glass material is drawn with.
+/// The numbers are what the GPU is told (bits 24 to 27 of a part's flags).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Program {
+    /// Leaves (`trees*`; traced in `PS_PropFoliageDeferredTo_GBuffer` and
+    /// the leaves' mesh programs). Rows: 0 the alpha test against the
+    /// edge-on view (the threshold's base, the power of the facing, the
+    /// threshold's cap) and the alpha's scale for the dither; 1 the
+    /// roughness's rise at grazing angles; 2 the wind's flutter: the wind
+    /// speeds it rises between (min, max) and its noise's two speeds; 3
+    /// the phase per unit of the colour stream's blue; 4 the flutter's
+    /// amplitudes along the tangent (calm, windy) and the bitangent
+    /// (calm, windy); 5 along the normal (calm, windy), which in the
+    /// shaders without wind are the micro-movement's two amplitudes.
+    Leaves = 1,
+    /// A tree's trunk and branches in the wind (`trunk*_wind`): the
+    /// standard surface; its mesh program bends it with the leaves.
+    Trunk = 2,
+    /// Grass (`grass_batch*`; traced in `PS_DeferredTexturedStdNC` and its
+    /// mesh program). Rows: 0 the alpha's scale, the roughness's rise at
+    /// grazing angles; 1 the distances the sway's amplitudes go between
+    /// (near, far) and its noise's two speeds; 2 the amplitudes (near,
+    /// far) along the instance's third and second axes; 3 along its first,
+    /// the phase per unit of the tip's weight.
+    Grass = 3,
+    /// A cable (`cable`; traced in `MSNC_VS_Cable` and `PS_Cable_Deferred`):
+    /// a strip the mesh program widens to the cable's radius (never under
+    /// half a pixel) and sways. Rows: 0 the radius's scale, the fade's
+    /// scale, the wind's amount, the coordinates' scale along the cable;
+    /// 1 the first colour (rgb) and the metalness; 2 the second colour
+    /// (rgb, blended in by the colour stream's alpha) and the gloss.
+    Cable = 4,
+    /// The emissive layer over a standard surface
+    /// (`standard_emissive_layer*`, `standard_emissive_animated*`; traced
+    /// in `PS_DeferredTextured`). Rows: 0 the day and night multipliers,
+    /// how much the albedo tints the glow, the power of the fall-off by
+    /// the view; 1 the tint (rgb) and the coordinate set (1 the second);
+    /// 2 the exponent per channel; 3 the coordinates' turn (cosine, sine).
+    Emissive = 5,
+}
+
+/// What a family program draws a material with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Flora {
+    pub program: Program,
+    /// The vertex program sways it in the wind.
+    pub wind: bool,
+    pub values: FloraValues,
+}
+
+impl Flora {
+    /// Whether its program makes its own holes (the leaves' and grass's
+    /// alpha tests and dither, a cable's coverage) in place of the
+    /// cut-outs' test.
+    pub fn cuts(&self) -> bool {
+        matches!(self.program, Program::Leaves | Program::Grass | Program::Cable)
+    }
+
+    /// Whether its vertex program reads the second set of coordinates
+    /// (a cable's radius and sway weight).
+    pub fn second_set(&self) -> bool {
+        self.program == Program::Cable
+    }
+
+    /// The values as floats.
+    pub fn floats(&self) -> [[f32; 4]; FLORA_ROWS] {
+        std::array::from_fn(|k| self.values[k].map(f32::from_bits))
+    }
+}
+
+/// The emissive layer's values whose names are not known, by their
+/// names' hashes (the same in every variant of the shader, where the
+/// offsets differ).
+mod emissive {
+    /// The multiplier at night (below 0: the day's).
+    pub const NIGHT_MULTIPLIER: u32 = 0x823d_5749;
+    /// The glow's tint (three floats).
+    pub const TINT: u32 = 0x7ab0_fd74;
+    /// How much the albedo (colour texture times the first colour
+    /// stream) tints the glow, 0 to 1.
+    pub const ALBEDO_SHARE: u32 = 0xc0fe_e36d;
+    /// The coordinates' turn: a cosine and a sine.
+    pub const TURN: u32 = 0xaee8_3fa0;
+    /// Which set of coordinates the emissive map is read by (1 the
+    /// second; rounded).
+    pub const UV_SET: u32 = 0x4126_ac02;
+    /// The power the glow falls off by as the surface turns from the
+    /// eye (0 none).
+    pub const FALL_OFF: u32 = 0x7fbc_292c;
+    /// The exponent of each channel (three floats).
+    pub const EXPONENT: u32 = 0x5fcb_8723;
+}
+
+/// The leaves' values whose names are not known, by their names'
+/// hashes (the same in the shaders with and without wind, where the
+/// offsets differ by 0x10).
+mod leaves {
+    /// The alpha test's threshold base, the power of the facing and the
+    /// cap.
+    pub const THRESHOLD: u32 = 0x99e1_491e;
+    pub const FACING_POWER: u32 = 0x115c_0c4d;
+    pub const THRESHOLD_CAP: u32 = 0x3d55_82bc;
+    /// How much the roughness rises toward grazing angles (also grass's).
+    pub const GRAZING: u32 = 0x8f29_6ec1;
+    /// The flutter: wind speeds (min, max), noise speeds (slow, fast),
+    /// phase per unit of blue, amplitudes (calm, windy) along the
+    /// tangent, bitangent and normal.
+    pub const SPEEDS: u32 = 0xe42a_bc99;
+    pub const NOISE: u32 = 0xfd5f_faf7;
+    pub const PHASE: u32 = 0x4c36_6411;
+    pub const ALONG_TANGENT: u32 = 0xd341_467c;
+    pub const ALONG_BITANGENT: u32 = 0x4ce9_9e6a;
+    pub const ALONG_NORMAL: u32 = 0xc24e_93d4;
+}
+
+/// Grass's values whose names are not known, by their names' hashes.
+mod grass {
+    /// The alpha's scale for the dither.
+    pub const ALPHA_SCALE: u32 = 0x6887_a21a;
+    /// The sway: the distances (near, far) its amplitudes go between, the
+    /// noise's speeds, the amplitudes (near, far) along the instance's
+    /// third, second and first axes, the phase per unit of tip weight.
+    pub const DISTANCES: u32 = 0x2830_7fe9;
+    pub const NOISE: u32 = 0x341b_dabc;
+    pub const ALONG_THIRD: u32 = 0xc9ab_ff88;
+    pub const ALONG_SECOND: u32 = 0x195e_2abe;
+    pub const ALONG_FIRST: u32 = 0xfee4_1d27;
+    pub const PHASE: u32 = 0xd8c1_7a7c;
+}
+
+/// A cable's values whose names are not known, by their names' hashes.
+mod cable {
+    /// The coordinates' scale along the cable.
+    pub const ALONG: u32 = 0x7cbf_8479;
+    /// The metalness and the gloss.
+    pub const SURFACE: u32 = 0x88e0_f9b2;
+}
+
+/// The program `shader` (a lower-case shader name) draws `material`
+/// with, if it is one of these families.
+pub fn of(shader: &str, material: &Material) -> Option<Flora> {
+    let program = program_of(shader)?;
+    let wind = shader.contains("wind") || program == Program::Cable;
+    let rows = match program {
+        Program::Leaves => leaves_values(material),
+        Program::Trunk => [[0.0; 4]; FLORA_ROWS],
+        Program::Grass => grass_values(material),
+        Program::Cable => cable_values(material),
+        Program::Emissive => emissive_values(shader, material),
+    };
+    let mut values = FloraValues::default();
+    for (row, floats) in values.iter_mut().zip(rows) {
+        *row = floats.map(f32::to_bits);
+    }
+    Some(Flora { program, wind, values })
+}
+
+/// The program a shader's name says. Vehicles', characters' and
+/// weapons' shaders are their own families'.
+fn program_of(shader: &str) -> Option<Program> {
+    if ["vehicle", "ped_", "weapon"].iter().any(|w| shader.contains(w)) {
+        return None;
+    }
+    if shader.starts_with("standard_emissive_layer") || shader.starts_with("standard_emissive_animated") {
+        return Some(Program::Emissive);
+    }
+    if shader.starts_with("trees") {
+        return Some(Program::Leaves);
+    }
+    if shader.starts_with("trunk") && shader.contains("wind") {
+        return Some(Program::Trunk);
+    }
+    if shader.starts_with("grass_batch") && !shader.contains("decal") {
+        return Some(Program::Grass);
+    }
+    (shader == "cable").then_some(Program::Cable)
+}
+
+/// Two floats of a value, or `default`.
+fn two(material: &Material, parameter: u32, default: [f32; 2]) -> [f32; 2] {
+    material.value(parameter).filter(|v| v.count >= 2).map_or(default, |v| [v.value[0], v.value[1]])
+}
+
+/// The leaves' values ([`Program::Leaves`]).
+fn leaves_values(material: &Material) -> [[f32; 4]; FLORA_ROWS] {
+    let speeds = two(material, leaves::SPEEDS, [0.0, 10.0]);
+    let noise = two(material, leaves::NOISE, [0.0, 0.0]);
+    let tangent = two(material, leaves::ALONG_TANGENT, [0.0, 0.0]);
+    let bitangent = two(material, leaves::ALONG_BITANGENT, [0.0, 0.0]);
+    let normal = two(material, leaves::ALONG_NORMAL, [0.0, 0.0]);
+    [
+        [
+            one(material, leaves::THRESHOLD, 0.0),
+            one(material, leaves::FACING_POWER, 0.0),
+            one(material, leaves::THRESHOLD_CAP, 1.0),
+            one(material, hash("alphascale"), 1.0),
+        ],
+        [one(material, leaves::GRAZING, 0.0), 0.0, 0.0, 0.0],
+        [speeds[0], speeds[1], noise[0], noise[1]],
+        [one(material, leaves::PHASE, 0.0), 0.0, 0.0, 0.0],
+        [tangent[0], tangent[1], bitangent[0], bitangent[1]],
+        [normal[0], normal[1], 0.0, 0.0],
+        [0.0; 4],
+    ]
+}
+
+/// Grass's values ([`Program::Grass`]).
+fn grass_values(material: &Material) -> [[f32; 4]; FLORA_ROWS] {
+    let distances = two(material, grass::DISTANCES, [0.0, 1.0]);
+    let noise = two(material, grass::NOISE, [0.0, 0.0]);
+    let third = two(material, grass::ALONG_THIRD, [0.0, 0.0]);
+    let second = two(material, grass::ALONG_SECOND, [0.0, 0.0]);
+    let first = two(material, grass::ALONG_FIRST, [0.0, 0.0]);
+    [
+        [one(material, grass::ALPHA_SCALE, 1.0), one(material, leaves::GRAZING, 0.0), 0.0, 0.0],
+        [distances[0], distances[1], noise[0], noise[1]],
+        [third[0], third[1], second[0], second[1]],
+        [first[0], first[1], one(material, grass::PHASE, 0.0), 0.0],
+        [0.0; 4],
+        [0.0; 4],
+        [0.0; 4],
+    ]
+}
+
+/// A cable's values ([`Program::Cable`]).
+fn cable_values(material: &Material) -> [[f32; 4]; FLORA_ROWS] {
+    let first = three(material, hash("cablediffuse"), [0.05; 3]);
+    let second = three(material, hash("cablediffuse2"), first);
+    let [metal, gloss] = two(material, cable::SURFACE, [0.0, 0.3]);
+    [
+        [
+            one(material, hash("radiusscale"), 1.0),
+            one(material, hash("fadeexponent"), 1.0),
+            one(material, hash("windamount"), 0.0),
+            one(material, cable::ALONG, 1.0),
+        ],
+        [first[0], first[1], first[2], metal],
+        [second[0], second[1], second[2], gloss],
+        [0.0; 4],
+        [0.0; 4],
+        [0.0; 4],
+        [0.0; 4],
+    ]
+}
+
+/// One float of `material`'s value named by `parameter`'s hash, or
+/// `default`.
+fn one(material: &Material, parameter: u32, default: f32) -> f32 {
+    material.value(parameter).map_or(default, |v| v.value[0])
+}
+
+/// Three floats of a value, or `default`.
+fn three(material: &Material, parameter: u32, default: [f32; 3]) -> [f32; 3] {
+    material.value(parameter).filter(|v| v.count >= 3).map_or(default, |v| [v.value[0], v.value[1], v.value[2]])
+}
+
+/// The emissive layer's values ([`Program::Emissive`]). In the animated
+/// variants the hash the set is read by means something else: they read
+/// the map by the first set.
+fn emissive_values(shader: &str, material: &Material) -> [[f32; 4]; FLORA_ROWS] {
+    let day = one(material, hash("emissivemultiplier"), 1.0);
+    let night = one(material, emissive::NIGHT_MULTIPLIER, -1.0);
+    let tint = three(material, emissive::TINT, [1.0; 3]);
+    let exponent = three(material, emissive::EXPONENT, [1.0; 3]);
+    let set = if shader.contains("animated") { 0.0 } else { one(material, emissive::UV_SET, 0.0).round() };
+    let turn = material.value(emissive::TURN).filter(|v| v.count >= 2).map_or([1.0, 0.0], |v| [v.value[0], v.value[1]]);
+    [
+        [day, night, one(material, emissive::ALBEDO_SHARE, 0.0), one(material, emissive::FALL_OFF, 0.0)],
+        [tint[0], tint[1], tint[2], set],
+        [exponent[0], exponent[1], exponent[2], 0.0],
+        [turn[0], turn[1], 0.0, 0.0],
+        [0.0; 4],
+        [0.0; 4],
+        [0.0; 4],
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Value;
+
+    fn value(parameter: u32, offset: u16, v: &[f32]) -> Value {
+        let mut value = [0.0; 4];
+        value[..v.len()].copy_from_slice(v);
+        Value { parameter, offset, count: v.len() as u8, value }
+    }
+
+    #[test]
+    fn an_emissive_layer_reads_its_multipliers_tint_and_turn() {
+        let material = Material {
+            values: vec![
+                value(hash("emissivemultiplier"), 0x18, &[4.0]),
+                value(emissive::NIGHT_MULTIPLIER, 0x1c, &[9.0]),
+                value(emissive::TINT, 0x20, &[1.0, 0.5, 0.25]),
+                value(emissive::TURN, 0x34, &[0.0, 1.0]),
+                value(emissive::UV_SET, 0x40, &[0.9]),
+            ],
+            ..Material::default()
+        };
+        let flora = of("standard_emissive_layer", &material).unwrap();
+        assert_eq!(flora.program, Program::Emissive);
+        assert!(!flora.wind);
+        let f = flora.floats();
+        assert_eq!(f[0], [4.0, 9.0, 0.0, 0.0]);
+        assert_eq!(f[1], [1.0, 0.5, 0.25, 1.0]);
+        assert_eq!(f[2], [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(f[3], [0.0, 1.0, 0.0, 0.0]);
+        // Without values: the day's multiplier at night, no tint, no turn.
+        let plain = of("standard_emissive_layer_wind_inst", &Material::default()).unwrap();
+        assert!(plain.wind);
+        assert_eq!(plain.floats()[0], [1.0, -1.0, 0.0, 0.0]);
+        assert_eq!(plain.floats()[3], [1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn leaves_read_their_alpha_test_and_flutter_by_hash_in_either_layout() {
+        // The same hashes at the wind variant's offsets and 0x10 later.
+        for shift in [0, 0x10] {
+            let material = Material {
+                values: vec![
+                    value(leaves::SPEEDS, 0x50 + shift, &[2.0, 12.0]),
+                    value(leaves::ALONG_NORMAL, 0x70 + shift, &[3.0, 9.0]),
+                    value(leaves::THRESHOLD, 0x9c + shift, &[0.2]),
+                    value(hash("alphascale"), 0x8c + shift, &[1.5]),
+                ],
+                ..Material::default()
+            };
+            let flora = of("trees_standard_wind", &material).unwrap();
+            assert_eq!((flora.program, flora.wind, flora.cuts()), (Program::Leaves, true, true));
+            let f = flora.floats();
+            assert_eq!(f[0], [0.2, 0.0, 1.0, 1.5]);
+            assert_eq!(f[2], [2.0, 12.0, 0.0, 0.0]);
+            assert_eq!(f[5], [3.0, 9.0, 0.0, 0.0]);
+        }
+        assert!(!of("trees_standard", &Material::default()).unwrap().wind);
+    }
+
+    #[test]
+    fn trunks_sway_only_in_their_wind_variants_and_grass_is_not_its_decal() {
+        assert_eq!(of("trunk_wind", &Material::default()).map(|f| f.program), Some(Program::Trunk));
+        assert_eq!(of("trunk", &Material::default()), None);
+        assert_eq!(of("grass_batch_lod_wind", &Material::default()).map(|f| (f.program, f.wind)), Some((Program::Grass, true)));
+        assert_eq!(of("grass_batch_decal", &Material::default()), None);
+        assert_eq!(of("terrain_lod_grass_wetness", &Material::default()), None);
+    }
+
+    #[test]
+    fn a_cable_reads_its_radius_colours_and_surface_from_the_second_set() {
+        let material = Material {
+            values: vec![
+                value(hash("radiusscale"), 0x00, &[0.02]),
+                value(hash("windamount"), 0x08, &[0.5]),
+                value(hash("cablediffuse"), 0x10, &[0.1, 0.2, 0.3]),
+                value(cable::SURFACE, 0x34, &[1.0, 0.6]),
+            ],
+            ..Material::default()
+        };
+        let flora = of("cable", &material).unwrap();
+        assert!(flora.wind && flora.cuts() && flora.second_set());
+        let f = flora.floats();
+        assert_eq!(f[0], [0.02, 1.0, 0.5, 1.0]);
+        assert_eq!(f[1], [0.1, 0.2, 0.3, 1.0]);
+        // The second colour defaults to the first.
+        assert_eq!(f[2], [0.1, 0.2, 0.3, 0.6]);
+    }
+
+    #[test]
+    fn other_families_shaders_have_no_program_here() {
+        assert_eq!(of("standard_vehicle_emissive_layer", &Material::default()), None);
+        assert_eq!(of("ped_standard_emissive_layer", &Material::default()), None);
+        assert_eq!(of("standard", &Material::default()), None);
+    }
+}

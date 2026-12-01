@@ -295,6 +295,9 @@ pub struct Frame {
     /// floats each: the rectangle seen from above, the height, the kind),
     /// shaded under the timecycle in place of the flat sea.
     pub water: Vec<[f32; 8]>,
+    /// The wind (`wind::Wind::uniform`): its direction by its strength,
+    /// the seconds, 1 when on.
+    pub wind: [f32; 4],
 }
 
 /// Bytes uploaded in one frame at most, and the time spent uploading

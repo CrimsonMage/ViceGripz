@@ -126,6 +126,8 @@ pub struct View3d {
     /// The level's visible water quads (`vg_content::water`), shaded under
     /// the timecycle in place of the flat sea.
     pub water: Vec<vg_content::water::Quad>,
+    /// The wind trees, grass and cables sway in (`wind.rs`).
+    pub wind: super::wind::Wind,
 }
 
 /// How the models are drawn: textured, in their materials' plain
@@ -435,6 +437,7 @@ impl View3d {
             lights: Vec::new(),
             daylight: super::daylight::Daylight::default(),
             water: Vec::new(),
+            wind: super::wind::Wind::default(),
         }
     }
 
@@ -635,6 +638,7 @@ impl View3d {
             sea: self.sea.then_some(SEA_LEVEL),
             daylight,
             water: self.water_near(camera.eye),
+            wind: self.wind.uniform(),
             ..Frame::default()
         };
         self.seen_by = vec![0; self.palette.len().max(1)];
@@ -709,6 +713,9 @@ impl View3d {
             streamer.pump(&mut gpu);
         }
         let frame = self.frame(layers, rect.width() / rect.height().max(1.0));
+        if self.wind.live() {
+            ui.ctx().request_repaint();
+        }
         let callback = super::gpu::ViewCallback { gpu: Arc::clone(&self.gpu), frame, size: rect.size() };
         ui.painter().add(eframe::egui_wgpu::Callback::new_paint_callback(rect, callback));
         response
@@ -769,6 +776,7 @@ impl View3d {
         if kit::toggle(ui, &mut night, kit::glyph::MOON, "Night", "Night: a moon for the sun, the lamps and signs lit") {
             self.set_night(night);
         }
+        self.wind.switch(ui);
         self.daylight.controls(ui);
         if !self.daylight.ready() {
             self.backdrop_choice(ui);

@@ -50,6 +50,7 @@ pub mod glyph {
     pub const TURN: &str = "\u{27f2}";
     pub const LIGHT: &str = "\u{2600}";
     pub const MOON: &str = "\u{263D}";
+    pub const WIND: &str = "\u{2652}";
     pub const CLOSE: &str = "\u{2715}";
 }
 

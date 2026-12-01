@@ -146,6 +146,9 @@ impl ModelsView {
             "turn" => pane.view.turn += number.to_radians(),
             "tilt" => pane.view.tilt = (pane.view.tilt + number.to_radians()).clamp(-1.55, 1.55),
             "closer" => pane.view.distance *= number.max(0.01),
+            "wind" | "calm" | "windat" => {
+                pane.view.wind.step(if value.is_empty() { what.to_owned() } else { format!("{what}:{value}") }.as_str());
+            }
             _ => self.message = format!("unknown step {what}"),
         }
     }
