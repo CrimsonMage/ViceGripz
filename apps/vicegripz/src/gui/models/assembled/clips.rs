@@ -150,7 +150,13 @@ impl super::Assembled {
         if self.offered_for == Some(ped) {
             return;
         }
-        let Some(person) = self.catalog.as_ref().and_then(|c| c.peds.get(ped)).filter(|p| !p.animal).map(|p| p.name.clone()) else {
+        let Some(person) = self.catalog.as_ref().and_then(|c| c.peds.get(ped)).map(|p| (!p.animal).then(|| p.name.clone())) else {
+            return;
+        };
+        // An animal has no idles offered (yet): settled with none.
+        let Some(person) = person else {
+            self.offered.clear();
+            self.offered_for = Some(ped);
             return;
         };
         self.offered = clips.offer(&person);
