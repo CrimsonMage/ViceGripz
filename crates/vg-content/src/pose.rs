@@ -338,7 +338,14 @@ fn quaternion(m: &Matrix) -> [f32; 4] {
 /// rig has, or the main bone the extra bone's name says it rides on,
 /// [`garment_driver`]; a face rig's bones ride on the head,
 /// [`facial_driver`]), else none ([`settle_by_place`] places those).
-pub fn map_palette(rig: &Rig, palette: &[u32], own: Option<&Skeleton>) -> Vec<Option<usize>> {
+///
+/// With `rings` off (a body is worn under the garment), the ring bones
+/// [`garment_driver`] would give a main bone are left without one: they
+/// follow the body's skin beneath instead ([`skin_mesh`]'s `under`),
+/// which blends the main bones as the skin does; riding on one main bone
+/// each, a shirt's hem (on the spine) and a trouser's waist (on the
+/// pelvis) drew apart in a clip's pose and showed the skin between.
+pub fn map_palette(rig: &Rig, palette: &[u32], own: Option<&Skeleton>, rings: bool) -> Vec<Option<usize>> {
     palette
         .iter()
         .map(|&h| {
@@ -355,7 +362,8 @@ pub fn map_palette(rig: &Rig, palette: &[u32], own: Option<&Skeleton>) -> Vec<Op
                         return Some(found);
                     }
                 }
-                garment_driver(rig, own.bones[first].name.as_deref()?).or_else(|| facial_driver(rig, own, first))
+                let ring = || garment_driver(rig, own.bones[first].name.as_deref()?).filter(|_| rings);
+                ring().or_else(|| facial_driver(rig, own, first))
             })
         })
         .collect()
@@ -656,7 +664,7 @@ mod tests {
         let skins = rig.skins(&posed);
         let names = ["SKEL_L_Forearm", "SKEL_L_Hand"];
         let palette: Vec<u32> = names.iter().map(|n| hash_lower(n)).collect();
-        let map = map_palette(&rig, &palette, None);
+        let map = map_palette(&rig, &palette, None, true);
         assert_eq!(map, vec![Some(2), Some(3)]);
         let mut mesh = Mesh::plain(vec![[0.75, 0.0, 0.5], [0.6, 0.0, 0.5], [0.0, 0.0, 0.0]], vec![[0, 1, 2]]);
         let mut wrist = [0u16; 16];
@@ -683,8 +691,10 @@ mod tests {
         assert_eq!(garment_driver(&rig, "SKEL_L_Calf"), None);
         // Stored without a parent in the garment's own skeleton.
         let own = Skeleton { bones: vec![bone("GM_L01_L_Thigh01_CF", None, [0.13, 0.1, 0.0])], signature: 0 };
-        let map = map_palette(&rig, &[hash_lower("GM_L01_L_Thigh01_CF")], Some(&own));
+        let map = map_palette(&rig, &[hash_lower("GM_L01_L_Thigh01_CF")], Some(&own), true);
         assert_eq!(map, vec![Some(4)]);
+        // Over a body the ring follows the skin beneath instead.
+        assert_eq!(map_palette(&rig, &[hash_lower("GM_L01_L_Thigh01_CF")], Some(&own), false), vec![None]);
     }
 
     #[test]
@@ -758,7 +768,7 @@ mod tests {
         figure.bones.push(bone("SKEL_Head", Some(0), [0.0, 0.0, 0.6]));
         let rig = Rig::of(&figure, 0.0);
         let own = Skeleton { bones: vec![bone("FACIAL_C_FacialRoot", None, [0.0; 3]), bone("FB_L_Eyeball", Some(0), [0.05, 0.07, 0.03]), bone("CLOTH_X", None, [0.0; 3])], signature: 0 };
-        let map = map_palette(&rig, &[hash_lower("FB_L_Eyeball"), hash_lower("CLOTH_X")], Some(&own));
+        let map = map_palette(&rig, &[hash_lower("FB_L_Eyeball"), hash_lower("CLOTH_X")], Some(&own), false);
         assert_eq!(map, vec![Some(7), None]);
     }
 
@@ -766,7 +776,7 @@ mod tests {
     fn a_garments_own_bone_hangs_from_the_bodys() {
         let rig = Rig::of(&figure(), 0.0);
         let own = Skeleton { bones: vec![bone("SKEL_L_Forearm", None, [0.0; 3]), bone("CLOTH_SLEEVE", Some(0), [0.0; 3])], signature: 0 };
-        let map = map_palette(&rig, &[hash_lower("CLOTH_SLEEVE"), 1234], Some(&own));
+        let map = map_palette(&rig, &[hash_lower("CLOTH_SLEEVE"), 1234], Some(&own), true);
         assert_eq!(map, vec![Some(2), None]);
     }
 }

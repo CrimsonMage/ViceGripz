@@ -1303,6 +1303,19 @@ What the data gives and does not, for the characters:
   the frame of the main bone their name says; those ride on that bone
   (`pose::garment_driver`), and each of the rest rides on the main bone
   nearest the weighted middle of its points (`pose::settle_by_place`).
+  Over a worn body the ring bones follow the body's skin beneath
+  instead (the nearest body point's blended bones): riding on one main
+  bone each, a shirt's hem on the spine and a trouser's waist on the
+  pelvis drew apart in a clip's pose and showed the skin between. A
+  part's **face rig** (the eyes' and a head's own bones under a root
+  `FACIAL_C_FacialRoot`, `FB_L_Eyeball`, ...: in no body skeleton)
+  rides on the head bone; before, an eye followed whatever skin was
+  nearest and slid down the cheek in an idle. **Eyes** are a variant of
+  the head's drawable (`m_eyes_full`), never chosen beside the head: a
+  head worn now wears its eyes, and a named character's head without
+  its own (`cs_<name>_head_...` has none) the body type's eyes of a head
+  of the same people (`lat`, `afr`, ...), which sit in the shared
+  skeleton's sockets.
   Before, each point of a garment followed the main bone nearest to it,
   so a sleeve's points near the armpit followed the chest while the arm
   under them turned down: skin came through at the shoulders. Weights
