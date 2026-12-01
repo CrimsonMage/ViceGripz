@@ -1,10 +1,10 @@
 [package]
 name = "vg-game"
-description = "The title's file formats: archives, texture databases, audio banks, shader records."
+description = "The title's own file formats: archives, texture databases, audio banks and shader records."
+license.workspace = true
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
 publish.workspace = true
 
 [dependencies]

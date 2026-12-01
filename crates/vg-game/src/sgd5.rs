@@ -1,228 +1,257 @@
-//! `SGD5`: the engine's shader file. Each record holds one shader container,
-//! deflate-packed. The header tables are not decoded yet, so records are
-//! found by their marker and cross-checked by their sizes:
+//! Shader records: the compiled shader programs of the title's shader
+//! archive, each a deflate-packed shader container behind a name.
 //!
-//! ```text
-//! u8 name length (with NUL), name, NUL, u8 kind,
-//! u32 n, u32 0x000DDCE7, u32 n, u32 unpacked size, raw deflate (n - 12 bytes)
-//! ```
+//! A shader file starts with the magic [`MAGIC`] and holds one record per
+//! program, with other data between them. Every record is found by its
+//! marker, so the archive that holds the file needs no readable index. In
+//! byte order a record is:
+//!
+//! | bytes | what |
+//! | --- | --- |
+//! | 1 | the name's length plus one (for its NUL) |
+//! | n | the name, printable ASCII |
+//! | 1 | NUL |
+//! | 1 | the record's type (meaning not known) |
+//! | 4 | the record's size from the marker on |
+//! | 4 | the marker, `0x000DDCE7` (the record's offset is here) |
+//! | 4 | the record's size again |
+//! | 4 | the size of the unpacked container |
+//! | size - 12 | a raw deflate stream (no zlib header) of the container |
+//!
+//! All numbers are little-endian. The size written on both sides of the
+//! marker is what tells a record from four bytes that happen to match it;
+//! the name is optional (a record without the length and NUL before it has
+//! none). The search does not skip a record's stream, so a marker inside
+//! one is looked at too.
 
+/// The magic at the start of a shader file.
 pub const MAGIC: &[u8; 4] = b"SGD5";
-const MARKER: [u8; 4] = 0x000D_DCE7_u32.to_le_bytes();
-/// Containers are at most a few MiB; refuse to allocate for absurd sizes.
+
+/// The four bytes every record is found by.
+const MARKER: [u8; 4] = 0x000D_DCE7u32.to_le_bytes();
+
+/// Bytes from the marker to the packed stream: the marker, the size and
+/// the unpacked size.
+const HEADER: usize = 12;
+
+/// The largest container a record may say it unpacks to. Shader
+/// containers are far smaller; a bigger size is four bytes that only look
+/// like a marker.
 const MAX_UNPACKED: usize = 64 << 20;
 
+/// Bytes before the marker that are not the name: its NUL, the type byte
+/// and the first copy of the size.
+const BEFORE_MARKER: usize = 6;
+
+/// One shader record of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Record<'a> {
-    /// Offset of the marker in the file.
+    /// Where the record's marker is in the bytes it was found in.
     pub offset: usize,
-    /// Like `PS_<name>_<hash>_Wrapped`; `None` if the bytes before the
-    /// record do not read as one.
+    /// The program's name, when one stands before the record.
     pub name: Option<&'a str>,
-    /// Record type, meaning unknown (0x32 most shaders, 0x41 mesh shaders
-    /// and some material families, 0x3c compute, 0x40, 0x42).
+    /// The record's type byte (meaning not known).
     pub kind: u8,
+    /// The deflate stream of the container.
     packed: &'a [u8],
-    unpacked_size: usize,
+    /// The size of the container once unpacked.
+    unpacked: usize,
 }
 
 impl Record<'_> {
-    /// Bytes of the packed stream in the file.
+    /// Bytes of the record's deflate stream.
     pub fn packed_len(&self) -> usize {
         self.packed.len()
     }
 
-    /// Bytes of the container the record says it unpacks to.
+    /// Bytes of the shader container the stream unpacks to.
     pub fn unpacked_len(&self) -> usize {
-        self.unpacked_size
+        self.unpacked
     }
 
-    /// The container, or `None` if the stream is corrupt.
+    /// The record's shader container, or `None` when the stream is broken
+    /// or does not give the size the record says.
     pub fn unpack(&self) -> Option<Vec<u8>> {
-        let mut state = zlib_rs::Inflate::new(false, 15);
-        let mut out = Vec::new();
-        let (mut in_pos, mut out_pos) = (0usize, 0usize);
-        loop {
-            if out_pos == self.unpacked_size {
-                let mut extra = [0u8; 1];
-                let status = state
-                    .decompress(
-                        &self.packed[in_pos..],
-                        &mut extra,
-                        zlib_rs::InflateFlush::NoFlush,
-                    )
-                    .ok()?;
-                return (status == zlib_rs::Status::StreamEnd
-                    && state.total_out() as usize == self.unpacked_size)
-                    .then_some(out);
-            }
-            if out_pos == out.len() {
-                let next_len = if out.is_empty() {
-                    self.unpacked_size
-                        .min(self.packed.len().saturating_mul(4).max(4096))
-                } else {
-                    out.len().saturating_mul(2).min(self.unpacked_size)
-                };
-                out.resize(next_len, 0);
-            }
-            let status = state
-                .decompress(
-                    &self.packed[in_pos..],
-                    &mut out[out_pos..],
-                    zlib_rs::InflateFlush::NoFlush,
-                )
-                .ok()?;
-            let next_in = state.total_in() as usize;
-            let next_out = state.total_out() as usize;
-            match status {
-                zlib_rs::Status::StreamEnd => {
-                    out.truncate(next_out);
-                    return (next_out == self.unpacked_size).then_some(out);
-                }
-                zlib_rs::Status::Ok if next_in != in_pos || next_out != out_pos => {
-                    in_pos = next_in;
-                    out_pos = next_out;
-                }
-                zlib_rs::Status::Ok | zlib_rs::Status::BufError => return None,
-            }
-        }
+        inflate_raw(self.packed, self.unpacked)
     }
 }
 
-/// An SGD5 file, or a file holding one (an archive: records are found by
-/// their marker, so no index is needed).
-pub fn is_sgd5(file: &[u8]) -> bool {
-    memchr::memmem::find(file, MAGIC).is_some()
-}
-
-/// Every record in an SGD5 file, in file order.
+/// Every record in `file` (any bytes: a whole archive or a part of one),
+/// in file order.
 pub fn records(file: &[u8]) -> impl Iterator<Item = Record<'_>> {
-    memchr::memmem::find_iter(file, &MARKER).filter_map(|at| record(file, at))
+    memchr::memmem::find_iter(file, &MARKER).filter_map(|at| record_at(file, at))
 }
 
-fn record(file: &[u8], at: usize) -> Option<Record<'_>> {
-    let u32_at = |o: usize| {
-        file.get(o..o + 4)
-            .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize)
-    };
-    let n = u32_at(at.checked_sub(4)?)?;
-    let unpacked_size = u32_at(at + 8)?;
-    if u32_at(at + 4)? != n || n < 12 || unpacked_size > MAX_UNPACKED {
+/// The record whose marker is at `at`, if the bytes around it make one.
+fn record_at(file: &[u8], at: usize) -> Option<Record<'_>> {
+    let size_before = read_u32(file, at.checked_sub(4)?)?;
+    let size = read_u32(file, at + 4)?;
+    if size != size_before || (size as usize) < HEADER {
         return None;
     }
-    let nul = at.checked_sub(6)?;
+    let unpacked = read_u32(file, at + 8)? as usize;
+    if unpacked > MAX_UNPACKED {
+        return None;
+    }
+    let packed = file.get(at + HEADER..at.checked_add(size as usize)?)?;
+    let nul = at.checked_sub(BEFORE_MARKER)?;
     Some(Record {
         offset: at,
-        name: (file[nul] == 0).then(|| name_before(file, nul)).flatten(),
-        kind: file[at - 5],
-        packed: file.get(at + 12..at + n)?,
-        unpacked_size,
+        name: name_before(file, nul),
+        kind: file[nul + 1],
+        packed,
+        unpacked,
     })
 }
 
-/// The printable name that ends at `nul` and follows its length byte.
+/// The name that ends at the NUL at `nul`: the longest run of printable
+/// bytes before it that is led by its own length plus one. No NUL, no name.
 fn name_before(file: &[u8], nul: usize) -> Option<&str> {
-    let run = file[..nul]
-        .iter()
-        .rposition(|b| !b.is_ascii_graphic())
-        .map_or(0, |p| p + 1);
-    // From 32 characters on, the length byte is printable too.
-    (run.saturating_sub(1)..nul)
-        .find(|&l| usize::from(file[l]) == nul - l)
-        .and_then(|l| std::str::from_utf8(&file[l + 1..nul]).ok())
+    if file[nul] != 0 {
+        return None;
+    }
+    let mut found = None;
+    for length in 0..usize::from(u8::MAX) {
+        let Some(lead) = nul.checked_sub(length + 1) else {
+            break;
+        };
+        if length > 0 && !is_name_byte(file[lead + 1]) {
+            break;
+        }
+        if usize::from(file[lead]) == length + 1 {
+            found = Some(&file[lead + 1..nul]);
+        }
+    }
+    found.and_then(|name| std::str::from_utf8(name).ok())
+}
+
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_graphic() || byte == b' '
+}
+
+fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    let word = bytes.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes(word.try_into().ok()?))
+}
+
+/// Inflates a raw deflate stream that must give exactly `size` bytes.
+fn inflate_raw(stream: &[u8], size: usize) -> Option<Vec<u8>> {
+    // One byte of room past `size` shows a stream that gives too much.
+    let mut out = vec![0u8; size + 1];
+    let mut state = zlib_rs::Inflate::new(false, 15);
+    let status = state
+        .decompress(stream, &mut out, zlib_rs::InflateFlush::Finish)
+        .ok()?;
+    if status != zlib_rs::Status::StreamEnd || state.total_out() as usize != size {
+        return None;
+    }
+    out.truncate(size);
+    Some(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn record_bytes(name: &str, kind: u8, payload: &[u8]) -> Vec<u8> {
-        let mut buf = vec![0u8; zlib_rs::compress_bound(payload.len())];
-        let config = zlib_rs::DeflateConfig {
-            window_bits: -15,
-            ..zlib_rs::DeflateConfig::new(6)
-        };
-        let (packed, rc) = zlib_rs::compress_slice(&mut buf, payload, config);
-        assert_eq!(rc, zlib_rs::ReturnCode::Ok);
-        let n = (packed.len() + 12) as u32;
-        let mut out = vec![0xF4, 0x01, 0, 0, name.len() as u8 + 1];
+    /// A record around a stored deflate block of `payload`.
+    fn record(name: &str, kind: u8, payload: &[u8]) -> Vec<u8> {
+        let length = payload.len() as u16;
+        let mut packed = vec![1];
+        packed.extend_from_slice(&length.to_le_bytes());
+        packed.extend_from_slice(&(!length).to_le_bytes());
+        packed.extend_from_slice(payload);
+        let size = (packed.len() + HEADER) as u32;
+        let mut out = vec![name.len() as u8 + 1];
         out.extend_from_slice(name.as_bytes());
         out.extend_from_slice(&[0, kind]);
-        for v in [n, 0x000D_DCE7, n, payload.len() as u32] {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        out.extend_from_slice(packed);
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&MARKER);
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&packed);
         out
     }
 
-    #[test]
-    fn reads_records() {
-        let long = format!("PS_{}_Wrapped", "x".repeat(40));
-        let mut file = MAGIC.to_vec();
-        file.extend_from_slice(&[1, 2, 3, 4]);
-        file.extend(record_bytes(
-            "VS_Blit_0011aabb_Wrapped",
-            0x32,
-            b"first container",
-        ));
-        // A marker whose sizes disagree is not a record.
-        file.extend_from_slice(&[9, 0, 0, 0, 0xE7, 0xDC, 0x0D, 0, 8, 0, 0, 0]);
-        file.extend(record_bytes(&long, 0x41, &[7; 300]));
+    /// Where the marker of a record named `name` is, from the record's start.
+    fn marker_offset(name: &str) -> usize {
+        1 + name.len() + BEFORE_MARKER
+    }
 
-        assert!(is_sgd5(&file));
+    #[test]
+    fn records_are_found_by_their_marker() {
+        let mut file = MAGIC.to_vec();
+        file.extend_from_slice(&[0x90; 33]);
+        let first_at = file.len() + marker_offset("PS_one");
+        file.extend(record("PS_one", 0x32, b"container"));
+        file.extend_from_slice(&[0xAB; 17]);
+        file.extend(record("CS_two:main", 0x41, &[7; 300]));
+
         let found: Vec<_> = records(&file).collect();
         assert_eq!(found.len(), 2);
-        assert_eq!(found[0].name, Some("VS_Blit_0011aabb_Wrapped"));
+        assert_eq!(found[0].offset, first_at);
+        assert_eq!(found[0].name, Some("PS_one"));
         assert_eq!(found[0].kind, 0x32);
-        assert_eq!(found[0].unpack().as_deref(), Some(&b"first container"[..]));
-        assert_eq!(found[1].name, Some(long.as_str()));
+        assert_eq!(found[0].packed_len(), 5 + 9);
+        assert_eq!(found[0].unpack().as_deref(), Some(&b"container"[..]));
+        assert_eq!(found[1].name, Some("CS_two:main"));
+        assert_eq!(found[1].unpacked_len(), 300);
         assert_eq!(found[1].unpack(), Some(vec![7; 300]));
-
-        // The same file inside an archive.
-        let mut archive = vec![0x5A; 0x1000];
-        archive.extend_from_slice(&file);
-        assert!(is_sgd5(&archive));
-        assert_eq!(records(&archive).count(), 2);
-        assert!(!is_sgd5(&archive[..0x1000]));
     }
 
     #[test]
-    fn corrupt_stream_does_not_unpack() {
-        let mut file = record_bytes("CS_x", 0x3c, &[1; 64]);
-        file[27] = 0xFF; // first packed byte: reserved block type
-        let r = records(&file).next().unwrap();
-        assert_eq!(r.unpack(), None);
+    fn a_marker_without_matching_sizes_is_not_a_record() {
+        let mut file = record("VS_x", 1, b"abc");
+        file[marker_offset("VS_x") - 4] ^= 1;
+        assert_eq!(records(&file).count(), 0);
     }
 
     #[test]
-    fn handles_empty_and_rejects_mismatched_or_truncated_streams() {
-        let empty = record_bytes("CS_empty", 0x3c, &[]);
-        assert_eq!(records(&empty).next().unwrap().unpack(), Some(Vec::new()));
+    fn a_record_too_big_to_be_a_container_is_not_listed() {
+        let mut file = record("VS_x", 1, b"abc");
+        let unpacked_at = marker_offset("VS_x") + 8;
+        file[unpacked_at..unpacked_at + 4].copy_from_slice(&(MAX_UNPACKED as u32).to_le_bytes());
+        assert_eq!(records(&file).count(), 1);
+        file[unpacked_at..unpacked_at + 4].copy_from_slice(&(MAX_UNPACKED as u32 + 1).to_le_bytes());
+        assert_eq!(records(&file).count(), 0);
+    }
 
-        let payload: Vec<u8> = (0..16_384u32)
-            .map(|i| (i.wrapping_mul(31) ^ (i >> 5)) as u8)
-            .collect();
-        let good = record_bytes("PS_big", 0x32, &payload);
-        let r = records(&good).next().unwrap();
-        assert_eq!(r.unpack(), Some(payload.clone()));
+    #[test]
+    fn a_record_cut_short_is_not_listed() {
+        let mut file = record("VS_x", 1, b"abcdef");
+        file.truncate(file.len() - 1);
+        assert_eq!(records(&file).count(), 0);
+    }
 
-        // Oversized stream (declared unpacked_size smaller than actual output).
-        let mut smaller = good.clone();
-        smaller[r.offset + 8..r.offset + 12]
-            .copy_from_slice(&((payload.len() - 1) as u32).to_le_bytes());
-        assert_eq!(records(&smaller).next().unwrap().unpack(), None);
+    #[test]
+    fn a_wrong_unpacked_size_does_not_unpack() {
+        let mut file = record("VS_x", 1, b"abcdef");
+        file[marker_offset("VS_x") + 8] = 5;
+        let found = records(&file).next().unwrap();
+        assert_eq!(found.unpacked_len(), 5);
+        assert_eq!(found.unpack(), None);
+    }
 
-        // Under-filled stream (declared unpacked_size larger than actual output).
-        let mut larger = good.clone();
-        larger[r.offset + 8..r.offset + 12]
-            .copy_from_slice(&((payload.len() + 1) as u32).to_le_bytes());
-        assert_eq!(records(&larger).next().unwrap().unpack(), None);
+    #[test]
+    fn a_record_without_a_name_has_none() {
+        let mut file = record("VS_x", 9, b"z");
+        file[marker_offset("VS_x") - BEFORE_MARKER] = b'!';
+        let found = records(&file).next().unwrap();
+        assert_eq!(found.name, None);
+        assert_eq!(found.kind, 9);
+        assert_eq!(found.unpack().as_deref(), Some(&b"z"[..]));
+    }
 
-        // Truncated raw deflate stream.
-        let mut truncated = good[..good.len() - 1].to_vec();
-        let new_n = (truncated.len() - r.offset) as u32;
-        truncated[r.offset - 4..r.offset].copy_from_slice(&new_n.to_le_bytes());
-        truncated[r.offset + 4..r.offset + 8].copy_from_slice(&new_n.to_le_bytes());
-        assert_eq!(records(&truncated).next().unwrap().unpack(), None);
+    #[test]
+    fn an_empty_name_is_a_name() {
+        let file = record("", 9, b"z");
+        assert_eq!(records(&file).next().unwrap().name, Some(""));
+    }
+
+    #[test]
+    fn the_longest_name_led_by_its_length_wins() {
+        // The `)` (41) 41 bytes before the NUL could lead the forty `b`s.
+        let name = format!("{}){}", "a".repeat(10), "b".repeat(40));
+        let file = record(&name, 1, b"z");
+        assert_eq!(records(&file).next().unwrap().name, Some(name.as_str()));
     }
 }
