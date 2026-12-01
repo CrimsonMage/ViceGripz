@@ -727,7 +727,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             discard;
         }
         if has(1u) {
-            colour = vec4<f32>(mix(colour.rgb, t.layer.rgb, layer_share(in.shade.x)), colour.a);
+            colour = vec4<f32>(layer_mix(colour.rgb, t.layer.rgb, layer_share(in.shade.x), in.stream, in.second, in.colour.w % INDOORS), colour.a);
         }
         if has(2u) && !has(12u) {
             let level = select(1.0, frame.switches.z, studio && f == PAINT);
@@ -741,7 +741,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     var albedo = select(to_linear(colour.rgb), colour.rgb, textured);
     if has(10u) {
         albedo = garment_palette(to_srgb(t.colour.rgb));
-    } else if has(9u) {
+    } else if has(9u) && !has(17u) {
         albedo *= palette_tint(in.stream.b, in.colour.w % INDOORS);
     }
     let dirt = dirt_cover(in.uv2, in.stream.a);
@@ -997,7 +997,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
         // vertices' alpha, raised to a power and scaled (`more.yz`: a
         // blending decal's colour opacity; a scale of 0 is a decal of the
         // normal alone, not drawn here).
-        let a = select(0.0, colour.a, textured) * in.stream.a;
+        let a = decal_alpha(select(0.0, colour.a, textured), in.stream.a, in.uv, in.uv2);
         alpha = part.more.y * pow(max(a, 1e-4), part.more.z);
     } else if f == HAIR && strands {
         alpha = select(cover.x, clamp((cover.x - 0.3) / 0.25 + 0.25, 0.0, 1.0), part.pass_ == 0u);

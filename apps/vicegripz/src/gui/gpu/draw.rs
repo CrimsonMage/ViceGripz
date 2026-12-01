@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
-use vg_content::look::{Family, tint};
+use vg_content::look::{Family, HEIGHT_SLOT, tint};
 use vg_content::pixels::Image;
 use wgpu::util::DeviceExt as _;
 
@@ -547,8 +547,13 @@ impl Gpu {
         // A four-layer material draws by its layers where its first
         // layer's colour is there.
         let uber = part.look.uber.filter(|_| ids[9].is_some());
+        // A height-blended decal keeps its height texture in the mask's
+        // slot.
+        let height = part.look.height_blend.filter(|_| uber.is_none() && ids[0].is_some() && ids[HEIGHT_SLOT].is_some());
         if uber.is_none() {
+            let kept = ids[HEIGHT_SLOT].filter(|_| height.is_some());
             ids[9..].fill(None);
+            ids[HEIGHT_SLOT] = kept;
         }
         // Slot n sets bit n, but the palette's (slot 8) is bit 9: bit 8
         // marks hair cards.
@@ -580,6 +585,17 @@ impl Gpu {
             values[3] = [scale, bias, 0, 0];
         }
         let flags = flags | u32::from(parallax.is_some()) << 15;
+        // Bit 17: a two-layer material's tints (its values seventh).
+        let tints = part.look.layer_tints.filter(|_| uber.is_none() && ids[1].is_some() && ids[8].is_some());
+        if let Some(tints) = tints {
+            values[6] = tints;
+        }
+        let flags = flags | u32::from(tints.is_some()) << 17;
+        // Bit 16: a decal's height blend (its values fifth and sixth).
+        if let Some(height) = height {
+            (values[4], values[5]) = (height.values[0], height.values[1]);
+        }
+        let flags = flags | u32::from(height.is_some()) << 16;
         let key = MaterialKey { ids: ids.map(|id| id.unwrap_or(0)), uber: values };
         (key, flags)
     }
