@@ -507,19 +507,23 @@ the first set before).
 sRGB texels whose width tells its own shape: its low three bits k, a
 row of 256 >> k entries, and the rows the width over that (37 is 4 rows
 of 8, 2051 64 rows of 32; it held for every one of 3,438 palettes seen
-while the title ran, by Vulkan-Victory's notes). The column is the
-colour stream's blue in 255ths and the row a value of the placement
-(not read: the first row here); the palette's colour multiplies the
-albedo. A reading of the translated programs did not find the lookup
-(none of the 273 mesh programs checked samples a texture by a vertex's
-colour as an ordinary texture read, the world's plain pixel programs
-tint by `lerp(1, colour.rgb, w)` with a value not yet named), so how
-the colour is applied is the usual one, not traced. The characters'
-`_Tint` programs have a palette of their own: the base map's green
-picks the column of a palette bound per draw, three rows from a
-per-draw constant (red and blue blend in the second and third); that
-palette and its rows are per character and not among the plain
-payloads, so garments keep their slot's colour.
+while the title ran, by Vulkan-Victory's notes). The world's mesh
+program `MS_VS_Transform` reads it so (traced in its native code: the
+width taken from the palette's descriptor, the row from the instance's
+entry of a table, clamped to the last row, a default where it is below
+0; the column the colour stream's blue times 255 rounded; a load of
+that texel of the one-row image), and passes the colour to the pixel
+stage in its first interpolant's second half; an earlier reading had
+looked only at the mesh programs whose names end in D, which do not.
+The instance's row is the placement's `tintValue` (a member of the
+entity's record, kept in byte 72 of the world index's record: indexes
+written before it was read hold 0 there, the first row, until the
+world index is built again). How the pixel stage applies the colour is
+not traced: here it multiplies the albedo. The characters' `_Tint`
+programs have a palette of their own: the base map's green picks the
+column of a palette bound per draw, three rows from a per-draw constant
+(red and blue blend in the second and third); that palette and its rows
+are per character and not among the plain payloads.
 
 ## Placements, and the world
 
@@ -1223,6 +1227,27 @@ What the data gives and does not, for the characters:
   showing through the slim jeans in the shoes' blue, and the "flat blue
   boots" were boots none of whose textures is in a database, drawn in
   that tint.
+- **Where a garment's textures come from** (looked into, not drawn
+  yet). A pair of jeans or boots whose textures are in no database
+  names in each of its four texture slots one stand-in texture (the
+  checker `givemechecker`): the real ones are chosen while the title
+  runs. The choice is in plain metadata of the archives' `PSIN`
+  payloads (the title's structured metadata: a schema section `LSCH`,
+  enums, the data; a reference is a block number in its low 20 bits
+  and an offset): asset databases in `packs.rpf` (maps keyed by 64-bit
+  keys: drawables with tags such as `pants`, `jeans`, `slim`, albedo
+  and normal textures by id, materials naming an id map and a second
+  map), a catalogue of items and their variants (each variant's
+  drawable, albedo, normal and material keys), and in `data.rpf` a
+  library of fabrics (some 8,000 records of `tiletint` colours,
+  `sheencolor`, `tilescale`, `tilerotation`, `tilemetallic`, tile and
+  colour textures, translucency profiles): the stuff of the layered
+  garment the characters' pixel program builds from a map of material
+  numbers. Two links are missing: the 64-bit key a drawable's name
+  hashes to (none of the usual 64-bit hashes of its name matched), and
+  any catalogue variant of `fb1`'s jeans and boots (their keys, found by
+  their tags, are in no catalogue). A t-shirt that binds its textures
+  directly draws them.
 - **Head blends and overlays**: no parent heads or overlay textures
   were found among the parts; not offered.
 - **Props** (hats, glasses, watches) are ordinary parts here, stored in

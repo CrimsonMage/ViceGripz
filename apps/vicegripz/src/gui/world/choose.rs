@@ -102,6 +102,7 @@ impl Snapshot {
                 let instance = Instance {
                     category: what as u8,
                     hours: category::hours(world, &p),
+                    tint: p.tint,
                     ..Instance::plain(model, p.matrix(), entry.low, entry.high)
                 };
                 (instance, placement)

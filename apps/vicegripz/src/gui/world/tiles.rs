@@ -679,6 +679,7 @@ mod tests {
             archive: 0,
             inside: 0,
             marks: 0,
+            tint: 0,
         }
     }
 

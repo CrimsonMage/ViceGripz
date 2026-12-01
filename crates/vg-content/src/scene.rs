@@ -535,6 +535,7 @@ mod tests {
             archive: 0,
             inside: 0,
             marks: 0,
+            tint: 0,
         };
         let index = Index { placements: vec![placement(1, 0.0), placement(2, 1000.0), placement(1, 1010.0)], models: vec![model(1, 10), model(2, 20)], ..Index::default() };
         let world = World::new(index);
