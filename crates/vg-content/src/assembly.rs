@@ -964,6 +964,9 @@ pub struct VehicleChoice {
     pub tyre: Option<usize>,
     /// The wheels' radius; the guess of [`wheel_radius`] if none.
     pub radius: Option<f32>,
+    /// How far the doors, bonnet and boot are open, the front wheels
+    /// turned ([`crate::rigid`]).
+    pub panels: crate::rigid::Panels,
 }
 
 impl VehicleChoice {
@@ -975,8 +978,18 @@ impl VehicleChoice {
             rim: Garage::suggest(&garage.rims, vehicle, true),
             tyre: Garage::suggest(&garage.tyres, vehicle, false),
             radius: None,
+            panels: crate::rigid::Panels::default(),
         }
     }
+}
+
+/// The bone of the panel a damaged part replaces, by the part's name:
+/// `dmg_<panel>_<NN>` (`dmg_bonnet_03`: `bonnet`, `dmg_bumper_f_02`:
+/// `bumper_f`). A damaged part is stored in that bone's frame, and its
+/// points name no bones (its skeleton is one bone named after it).
+pub fn damaged_panel(part: &str) -> Option<&str> {
+    let rest = part.strip_prefix("dmg_")?;
+    Some(rest.rsplit_once('_').filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map_or(rest, |(p, _)| p))
 }
 
 /// Where a part of a vehicle stands: at the first of its slot's attach
@@ -1021,7 +1034,19 @@ pub fn plan_vehicle(
             continue;
         };
         if let Some(model) = part.lods.pick(choice.high) {
-            let matrix = part_frame(&part.slot, &skeleton, centred_of(model));
+            // A damaged panel is stored in its panel bone's frame.
+            let panel = damaged_panel(&part.name).and_then(|name| skeleton.find(name));
+            let matrix = match panel {
+                Some(bone) => {
+                    let mut m = bone.matrix();
+                    // As for a bumper of its slot: one even about x keeps x = 0.
+                    if centred_of(model) {
+                        m[0][3] = 0.0;
+                    }
+                    m
+                }
+                None => part_frame(&part.slot, &skeleton, centred_of(model)),
+            };
             out.push(Placed { model, matrix, role: Role::Part(part.name.clone()) });
         }
     }
@@ -1030,8 +1055,11 @@ pub fn plan_vehicle(
     // The tyre's own reach (a car tyre's 0.79) scaled to the radius.
     let tyre = choice.tyre.and_then(|k| garage.tyres.get(k)).and_then(|t| t.lods.pick(choice.high));
     let reach = tyre.and_then(&box_of).map_or(0.79, |(_, high)| high[1].max(high[2])).max(0.05);
-    for (_, frame) in &frames {
-        let matrix = mul(frame, &scale(radius / reach));
+    for (name, frame) in &frames {
+        // The front wheels turn with the steering.
+        let front = name.to_ascii_lowercase().strip_prefix("wheel_").is_some_and(|r| r.as_bytes().get(1) == Some(&b'f'));
+        let frame = if front { crate::rigid::steered(frame, choice.panels.steer) } else { *frame };
+        let matrix = mul(&frame, &scale(radius / reach));
         for (list, pick, role) in [(&garage.rims, choice.rim, Role::Wheel), (&garage.tyres, choice.tyre, Role::Tyre)] {
             if let Some(model) = pick.and_then(|k| list.get(k)).and_then(|w| w.lods.pick(choice.high)) {
                 out.push(Placed { model, matrix, role: role.clone() });

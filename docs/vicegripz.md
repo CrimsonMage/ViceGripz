@@ -815,6 +815,19 @@ two (three to six); what the plan before drew stays drawn while the new
 plan's models load. Textures are still decoded by those threads as a
 model first names them (no texture residency of their own here).
 
+**The ground first.** Holes in a flight were mostly ground tiles not
+loaded yet. A model shaped like ground (`scene::looks_like_ground`: at
+least 30 m across both ways and no taller than a third of its width; a
+terrain tile, a stand-in of many) is ordered as if at 0.3 of its
+surface's distance, before props at a like distance, and the ground
+the eye reaches in 3.5 s (the rest: 1.5 s) is loaded ahead too. Under
+everything lies an underlay (`scene::add_underlay`): the 64 nearest
+stand-ins of level of detail 3 shaped like ground within two radii,
+loaded first and drawn 0.6 m lower, so the ground drawn at its own
+level covers it where both are and it fills in where nothing finer is
+loaded yet. (Within 3 km of the city's middle about 400 stand-ins of
+level 3 are shaped like ground, 2,800 of level 2, 140 of level 4.)
+
 **Measuring holes.** `VG_CAPTURE=<folder>` keeps every
 `VG_CAPTURE_EVERY`-th frame of a run as a small grey picture (and some
 as PNGs). For comparing two runs along one path: `VG_CRUISE_STEP=<s>`
@@ -1014,6 +1027,9 @@ What joins the pieces, and how firm it is:
 | Where a part stands | at its slot's bone where one is known by name (`bonnet`, `mod_bed_attach`, `bumper_f`, `roof`, ...), else in the body's space; a part even about x keeps x = 0 | a guess: the title's kit data is not plain |
 | Wheels | the shared `rim_<family>_<NNN>` and `tyre_<family>_<NNN>`, placed at the bones `wheel_lf`, `wheel_rr`, `wheel_lm1`, `wheel_f` ... by the bone's frame, turned half a circle on the right | firm by the bone names |
 | Wheel size | the wheels are of one size in their own space (a rim's damage bones half a unit from the axle, a car tyre's box 0.79), scaled so the tyre reaches the radius: 0.07 × the distance between the axles + 0.12 m, within 0.28 to 0.55, with a slider | a guess: the tyre's size is in vehicle data that is not plain |
+| A body's moving parts | each point of a body rides on one bone of the vehicle's skeleton: the bones' slot of its vertex block has no stride and says where an array of a bone per point starts, one or two bytes a point as the meshlet group's first word says (bits 29 and 30 set: one bone for all in bits 17-28; else bits 17-21 the shift, two bytes if bits 17-28 are not clear), as the title's rigid mesh programs (`MSR_VS_TransformSkinD_NoDeform` and kin) read it; its meshlet culling reads a bone per meshlet too, behind the references (-1 where a meshlet spans several). Doors (`door_dside_f`, `door_pside_r`, ...) swing out about the vertical through their bone, the `bonnet` lifts its front and the `boot` its back about the crosswise axis, `wheel_turn_lf`/`rf` turn; each bone under a moved one goes with it (a door's window and trim) | the bones and the reading firm; which way each panel opens a guess by the names |
+| Damaged panels | a part `dmg_<panel>_<NN>` (`dmg_bonnet_03`, `dmg_bumper_f_02`) replaces the body's bone of that name: its points name no bones (its skeleton is one bone named after the part), so the name ties them; shown, the body's triangles with a point on that bone or any bone under it go, and the part moves as that bone does | the bone names firm; that the whole branch goes a guess |
+| A part's bone list | a part's list at +0x28: a character's the hashes of the bones its skin names (as many as +0x14 says, ascending); a vehicle's a mask of the skeleton's bones (+0x14 the bone count, 425, one bit a bone, 32 a word, no running counts), not hashes (`model::part_bones`): of the bones its points ride on, those that move or come off (an ambulance's first part: the root and its side doors; its second: the shell, the bonnet, the grille, the wings, the rear doors) | the shape firm; what the mask is for a reading |
 | Rim and tyre | street rims and car tyres; offroad or truck where most of the vehicle's parts are `offr`; motorbike for a bike; every rim and tyre in a list | a guess |
 | A weapon | `w_<class>_<name>_<NN>`; its attachments `<weapon>_<slot>_<NN>`, the shared ones `w_at_...` | names |
 | Where an attachment goes | its root bone is `AAP_<slot>` (an anchor), and what it attaches to has a bone `WAP_<slot>`: the receiver `WAP_Barrel`, `WAP_Mag`, the barrel `WAP_Muzzle`; the anchor is placed on the point; a muzzle point also takes a suppressor (`AAP_Suppressor`) or a choke, an optics point a scope (`AAP_Scope`) | firm by the bone names; the muzzle and optics aliases a guess |

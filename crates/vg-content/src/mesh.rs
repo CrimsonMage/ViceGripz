@@ -84,6 +84,9 @@ pub struct Mesh {
     /// palette, `model::palette`) and their weights out of 255 that add
     /// up to 255; empty for a mesh that is not skinned.
     pub skin: Vec<Influences>,
+    /// Per point the skeleton bone it rides on rigidly
+    /// ([`Block::rigid_bones`]); empty for a mesh without them.
+    pub bones: Vec<u16>,
 }
 
 /// A point's bones and weights: the bones' numbers in the first eight,
@@ -105,6 +108,7 @@ impl Mesh {
             colours: block.colours().unwrap_or_default(),
             blend: block.colours_in(slot::COLOUR2).unwrap_or_default(),
             skin: block.skin().unwrap_or_default(),
+            bones: Vec::new(),
             points,
             triangles,
             normals,
@@ -511,6 +515,39 @@ impl<'a> Block<'a> {
     /// The vertex colours (red, green, blue, alpha).
     pub fn colours(&self) -> Option<Vec<[u8; 4]>> {
         self.colours_in(slot::COLOUR)
+    }
+
+    /// Per point the skeleton bone it rides on rigidly, as the title's
+    /// rigid mesh programs (`MSR_VS_TransformSkinD_NoDeform` and its
+    /// kin, which draw a vehicle's body) read it. The bones' slot
+    /// ([`slot::BONES`]) then has no tag (no stride): it says where an
+    /// array of a bone per point starts, and `head` (the first word of
+    /// the mesh's meshlet group) how to read it: with bits 29 and 30
+    /// set, every point on the bone in bits 17-28; else a point's bone at
+    /// `start + (point << s)`, `s` bits 17-21, two bytes if bits 17-28
+    /// are not all clear, else one. The number is the skeleton's bone
+    /// (the title adds a per-draw base and looks it up in a per-draw mask
+    /// of the bones posed). `None` for a block whose bones are a skin's,
+    /// or that has none.
+    pub fn rigid_bones(&self, head: u32) -> Option<Vec<u16>> {
+        let (start, found) = *self.streams.get(slot::BONES)?;
+        if found != 0 || start < HEADER {
+            return None;
+        }
+        let field = head >> 17 & 0xfff;
+        if head & 0x6000_0000 == 0x6000_0000 {
+            return Some(vec![field as u16; self.count]);
+        }
+        let shift = (head >> 17 & 31) as usize;
+        let read = |point: usize| -> Option<u16> {
+            let at = start.checked_add(point.checked_shl(shift as u32)?)?;
+            if field != 0 {
+                Some(u16::from_le_bytes([*self.bytes.get(at)?, *self.bytes.get(at + 1)?]))
+            } else {
+                self.bytes.get(at).map(|&b| u16::from(b))
+            }
+        };
+        (0..self.count).map(read).collect()
     }
 
     /// The skin per point: the bones of [`slot::BONES`] and the slot after
@@ -1120,6 +1157,27 @@ pub(crate) mod tests {
         let mut unmarked = bytes.clone();
         unmarked[3] = 0;
         assert_eq!(group(&unmarked), None);
+    }
+
+    #[test]
+    fn rigid_points_name_their_bones() {
+        let points = [[1, 2, 3], [4, 5, 6], [7, 8, 9]];
+        let mut bytes = block(&points, 0);
+        // The bones' slot without a tag, at an array behind the streams.
+        let start = bytes.len();
+        bytes[slot::BONES * 4..slot::BONES * 4 + 4].copy_from_slice(&((start as u32 / 2) << 8).to_le_bytes());
+        bytes.extend_from_slice(&[5, 0, 7, 0, 300u16 as u8, 1]);
+        let block = Block::read(&bytes).unwrap();
+        // One byte a point.
+        assert_eq!(block.rigid_bones(1 << 31), Some(vec![5, 0, 7]));
+        // Two bytes a point (bit 17: shift 1, wide).
+        assert_eq!(block.rigid_bones(1 << 31 | 1 << 17), Some(vec![5, 7, 300]));
+        // One bone for all.
+        assert_eq!(block.rigid_bones(0x6000_0000 | 42 << 17), Some(vec![42; 3]));
+        // A skin's bones are not these.
+        let skinned_bytes = block_with(&points, 0, &[[0.0, 0.0, 1.0]; 3], &[[0.0; 2]; 3]);
+        let skinned = Block::read(&skinned_bytes).unwrap();
+        assert_eq!(skinned.rigid_bones(1 << 31), None);
     }
 
     #[test]
