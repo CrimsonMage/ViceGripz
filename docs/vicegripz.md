@@ -1546,6 +1546,12 @@ What the data gives and does not, for the characters:
   head), all cut down alike where the style would pass 900,000
   segments; shared by the buffers' sizes before, a long tail's many
   points took the budget and left the crown's layer a bare patch.
+  **The scalp's cap**: the head's triangles whose points all lie within
+  1.5 cm of a root of the style's guides are drawn again 1.2 mm out of
+  the skin in the hair's colour in shadow: the title's heads carry the
+  scalp's colour in their colour map (not read), and without it the
+  skin showed bare between the roots (a pale patch at the crown, where
+  strands part from a whorl).
   **Animals** wear their body and fur at first, their accessories
   (harness, collar, costume, hat, ...) a choice in their slots, and stand
   in an idle of their species where one is found (a creature's

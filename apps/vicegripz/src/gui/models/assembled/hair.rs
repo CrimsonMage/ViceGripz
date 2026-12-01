@@ -98,6 +98,7 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &
         let growth = Growth { styling: hair.curls, ..Growth::default() };
         let layers: Vec<(groom::Entry, groom::Groom)> =
             fitting[k].grooms.iter().filter(|g| !hair.hidden.contains(&g.item)).filter_map(|g| Some((*g, read_groom(data, g)?))).collect();
+        built.cap_roots = layers.iter().flat_map(|(_, g)| guide_roots(g)).collect();
         let mut grown = Grown { style: k, layers: Vec::new() };
         for (g, share) in layer_budgets(&layers, &growth) {
             if let Some(layer) = grow_read(&g.0, g.1.clone(), &share, Some((rig, posing.0, posing.1)), on_gpu, built) {
