@@ -251,6 +251,7 @@ fn character_parts_go_to_slots_by_their_words() {
     let placed = plan_ped(deer, &first_choice(deer));
     assert_eq!(placed.iter().map(|p| p.model).collect::<Vec<_>>(), [8, 9]);
     assert_eq!(split_animal("crm_goat_wild_f_00_fur_body_short_00"), Some(("crm_goat_wild_f_00".into(), "fur_body_short".into())));
+}
 
 #[test]
 fn an_animal_wears_its_body_and_fur_not_its_accessories() {
@@ -260,5 +261,4 @@ fn an_animal_wears_its_body_and_fur_not_its_accessories() {
     assert!(!animal_accessory("fur_body"));
     assert!(!animal_accessory("head_feather"));
     assert!(!animal_accessory("body"));
-}
 }
