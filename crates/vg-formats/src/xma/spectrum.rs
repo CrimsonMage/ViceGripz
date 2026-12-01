@@ -31,7 +31,10 @@ pub struct Codebooks {
 
 impl Codebooks {
     pub fn new() -> Codebooks {
-        let coef0 = books::COEF0_SYMBOLS.iter().copied().zip(books::COEF0_LENGTHS);
+        let coef0 = books::COEF0_SYMBOLS
+            .iter()
+            .copied()
+            .zip(books::COEF0_LENGTHS);
         let vector4 = books::VEC4_SYMBOLS.iter().copied().zip(books::VEC4_LENGTHS);
         Codebooks {
             scale: Codebook::new(books::SCALE_CODEBOOK),
@@ -183,7 +186,12 @@ impl ScaleFactors {
 }
 
 /// Factors coded as differences from the one before, from a start value.
-fn read_differences(reader: &mut BitReader, books: &Codebooks, step: i32, factors: &mut [i32]) -> Result<(), Error> {
+fn read_differences(
+    reader: &mut BitReader,
+    books: &Codebooks,
+    step: i32,
+    factors: &mut [i32],
+) -> Result<(), Error> {
     let mut value = 45 / step;
     for factor in factors {
         value += i32::from(books.scale.read(reader)?) - SCALE_ZERO;
@@ -194,14 +202,22 @@ fn read_differences(reader: &mut BitReader, books: &Codebooks, step: i32, factor
 
 /// Changes to resampled factors, coded as runs of unchanged bands and
 /// signed levels.
-fn read_changes(reader: &mut BitReader, books: &Codebooks, factors: &mut [i32]) -> Result<(), Error> {
+fn read_changes(
+    reader: &mut BitReader,
+    books: &Codebooks,
+    factors: &mut [i32],
+) -> Result<(), Error> {
     let mut band = 0;
     while band < factors.len() {
         let symbol = usize::from(books.scale_runs.read(reader)?);
         let (run, level, negative) = match symbol {
             0 => {
                 let code = reader.read(14)?;
-                ((code & 0x3F) as usize >> 1, (code >> 6) as i32, code & 1 == 0)
+                (
+                    (code & 0x3F) as usize >> 1,
+                    (code >> 6) as i32,
+                    code & 1 == 0,
+                )
             }
             1 => break,
             _ => {
@@ -211,7 +227,9 @@ fn read_changes(reader: &mut BitReader, books: &Codebooks, factors: &mut [i32]) 
             }
         };
         band += run;
-        let slot = factors.get_mut(band).ok_or(Error("a scale-factor change past the last band"))?;
+        let slot = factors
+            .get_mut(band)
+            .ok_or(Error("a scale-factor change past the last band"))?;
         *slot += if negative { -level } else { level };
         band += 1;
     }
@@ -265,7 +283,12 @@ fn read_vector(reader: &mut BitReader, books: &Codebooks) -> Result<[u32; 4], Er
     let symbol = books.vector4.read(reader)?;
     if symbol != VECTOR_ESCAPE {
         let packed = u32::from(symbol - 1);
-        return Ok([packed >> 12, packed >> 8 & 0xF, packed >> 4 & 0xF, packed & 0xF]);
+        return Ok([
+            packed >> 12,
+            packed >> 8 & 0xF,
+            packed >> 4 & 0xF,
+            packed & 0xF,
+        ]);
     }
     let (a, b) = read_pair(reader, books)?;
     let (c, d) = read_pair(reader, books)?;

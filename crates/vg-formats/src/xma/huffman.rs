@@ -56,7 +56,10 @@ impl Codebook {
                 let at = start + (tail << shift) as usize;
                 second[at..at + (1 << shift)].fill(Slot::Symbol { symbol, length });
             }
-            first[prefix as usize] = Slot::Further { start: start as u32, bits: bits as u8 };
+            first[prefix as usize] = Slot::Further {
+                start: start as u32,
+                bits: bits as u8,
+            };
         }
         Codebook { first, second }
     }
@@ -129,7 +132,9 @@ mod tests {
             lengths.map(|l| 1u64 << (32 - u32::from(l))).sum::<u64>() == 1 << 32
         };
         assert!(complete(&mut codebooks::SCALE_CODEBOOK.iter().map(|e| e.1)));
-        assert!(complete(&mut codebooks::SCALE_RUN_LEVEL_CODEBOOK.iter().map(|e| e.1)));
+        assert!(complete(
+            &mut codebooks::SCALE_RUN_LEVEL_CODEBOOK.iter().map(|e| e.1)
+        ));
         assert!(complete(&mut codebooks::COEF0_LENGTHS.iter().copied()));
         assert!(complete(&mut codebooks::COEF1_CODEBOOK.iter().map(|e| e.1)));
         assert!(complete(&mut codebooks::VEC4_LENGTHS.iter().copied()));
