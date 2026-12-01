@@ -435,7 +435,7 @@ impl Gpu {
         if gone.is_empty() {
             return;
         }
-        self.materials.retain(|bound, _| !bound.iter().any(|id| gone.contains(id)));
+        self.materials.retain(|bound, _| !gone.iter().any(|&id| bound.binds(id)));
         for id in gone {
             if let Some(texture) = self.textures.remove(&id) {
                 self.texture_bytes -= texture.bytes;
