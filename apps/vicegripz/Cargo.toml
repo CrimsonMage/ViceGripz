@@ -22,9 +22,10 @@ libdeflater = "1.25.0"
 # Rust): for a changed page that the first packer's stream does not fit
 # into the room of the old one.
 zopfli = { version = "0.8.3", default-features = false, features = ["std", "zlib"] }
-# The window (MIT/Apache-2.0, pure Rust): OpenGL through glow, Wayland and
-# X11. Behind the `gui` feature, so the command line builds without it.
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"], optional = true }
+# The window (MIT/Apache-2.0, pure Rust): wgpu (Vulkan, else OpenGL),
+# Wayland and X11. Behind the `gui` feature, so the command line builds
+# without it.
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts"], optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

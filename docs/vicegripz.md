@@ -545,8 +545,17 @@ first, with their models. Two things draw them:
   triangles with a depth buffer, lit by the normals, textured, a texel
   that is nearly clear being a hole. It is the check of what the window
   draws, and needs no display.
-- **The window** on the GPU, through the toolkit's OpenGL paint callback
-  (`gui/gpu.rs`): a vertex and an index buffer per model, drawn once per
+- **The window** on the GPU, through wgpu (Vulkan where there is one)
+  and the toolkit's paint callbacks (`gui/gpu.rs`, the programs in WGSL
+  in `gui/gpu/`): each 3D view is drawn into targets of its own, a
+  colour target of half floats with four samples a pixel and a 32-bit
+  float depth buffer whose depth is reversed (1 at the near plane, 0 at
+  the far: the precision of floats near 0 then falls where the distance
+  is, so the road over the ground and a sign on a wall no longer fight
+  without a logarithmic depth), resolved and laid over the backdrop the
+  window painted. The adapter that draws is written to the error stream
+  when the window opens (`wgpu: <name> (Vulkan, DiscreteGpu)`). A vertex
+  and an index buffer per model, drawn once per
   placement in view (instanced), placements culled by their model's box
   against the camera's planes, mipmapped textures. Models are loaded on
   three threads, nearest first, up to a budget of triangles (set in the

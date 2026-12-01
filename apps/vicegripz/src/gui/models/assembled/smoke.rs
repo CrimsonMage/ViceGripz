@@ -103,13 +103,7 @@ impl Assembled {
             }
             "abones" => self.bones = true,
             "stance" | "dress" => self.person_step(what, first),
-            "aflat" => self.view.flat = true,
-            "aturntable" => self.turntable = true,
-            "abg" => self.view.backdrop = crate::gui::theme::Backdrop::nth(first.parse::<usize>().unwrap_or(0)),
-            "aturn" => self.view.turn += number.to_radians(),
-            "atilt" => self.view.tilt = (self.view.tilt + number.to_radians()).clamp(-1.55, 1.55),
-            "acloser" => self.view.distance *= number.max(0.01),
-            "ahead" => self.aim_at_head(if number > 0.0 { number } else { 0.8 }),
+            "aflat" | "aturntable" | "abg" | "aturn" | "atilt" | "acloser" | "ahead" => self.view_step(what, first),
             "simple" => STUDIO.store(false, Ordering::Relaxed),
             "studio" => STUDIO.store(true, Ordering::Relaxed),
             "aexport" => {
@@ -124,6 +118,21 @@ impl Assembled {
                 }
             }
             _ => self.message = format!("unknown step {what}"),
+        }
+    }
+
+    /// The view's steps: `aflat`, `aturntable`, `abg:<n>`, `aturn:<degrees>`,
+    /// `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]`.
+    fn view_step(&mut self, what: &str, value: &str) {
+        let number = value.parse::<f32>().unwrap_or(0.0);
+        match what {
+            "aflat" => self.view.flat = true,
+            "aturntable" => self.turntable = true,
+            "abg" => self.view.backdrop = crate::gui::theme::Backdrop::nth(value.parse::<usize>().unwrap_or(0)),
+            "aturn" => self.view.turn += number.to_radians(),
+            "atilt" => self.view.tilt = (self.view.tilt + number.to_radians()).clamp(-1.55, 1.55),
+            "acloser" => self.view.distance *= number.max(0.01),
+            _ => self.aim_at_head(if number > 0.0 { number } else { 0.8 }),
         }
     }
 

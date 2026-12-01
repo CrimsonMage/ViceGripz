@@ -420,8 +420,8 @@ impl View3d {
                 let forward = self.forward();
                 // The orbit's planes follow its distance, which means
                 // nothing to a flight: a near plane of a tenth of a metre
-                // and a far past what is streamed (the depth is
-                // logarithmic, `gpu.rs`).
+                // and a far past what is streamed (the depth buffer is
+                // reversed floats, `gpu.rs`).
                 Camera {
                     eye: self.eye,
                     target: std::array::from_fn(|i| self.eye[i] + forward[i]),
@@ -523,7 +523,6 @@ impl View3d {
         let planes = planes(&clip);
         let mut frame = Frame {
             clip,
-            log_depth: if camera.angle > 0.0 { 1.0 / (camera.far + 1.0).log2() } else { 0.0 },
             wire: self.wire,
             textured: self.textured,
             flat: self.flat,
@@ -576,16 +575,8 @@ impl View3d {
         let tilt = (-forward[2]).clamp(-1.0, 1.0).asin();
         super::theme::backdrop(&ui.painter().with_clip_rect(rect), rect, self.backdrop, tilt, camera.angle.max(0.1) * 0.5);
         let frame = self.frame(instances, rect.width() / rect.height().max(1.0));
-        let gpu = Arc::clone(&self.gpu);
-        let callback = eframe::egui_glow::CallbackFn::new(move |_info, painter| {
-            if let Ok(mut gpu) = gpu.lock() {
-                gpu.paint(painter.gl(), &frame);
-            }
-        });
-        ui.painter().add(egui::PaintCallback {
-            rect,
-            callback: Arc::new(callback),
-        });
+        let callback = super::gpu::ViewCallback { gpu: Arc::clone(&self.gpu), frame, size: rect.size() };
+        ui.painter().add(eframe::egui_wgpu::Callback::new_paint_callback(rect, callback));
         response
     }
 

@@ -516,6 +516,28 @@ pub struct Options {
     pub size: Option<[f32; 2]>,
 }
 
+/// The window's wgpu set-up: egui's own, with the device asked for the
+/// features the 3D views use (`gpu::device::wanted_features`).
+fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew, wgpu};
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.device_descriptor = Arc::new(|adapter| {
+        let base = if adapter.get_info().backend == wgpu::Backend::Gl { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::default() };
+        let features = gpu::device::wanted_features(adapter);
+        wgpu::DeviceDescriptor {
+            label: Some("vicegripz"),
+            required_features: features,
+            required_limits: wgpu::Limits {
+                max_texture_dimension_2d: 8192,
+                max_immediate_size: if features.contains(wgpu::Features::IMMEDIATES) { 128 } else { 0 },
+                ..base
+            },
+            ..Default::default()
+        }
+    });
+    eframe::egui_wgpu::WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() }
+}
+
 pub fn run(options: Options) -> Result<()> {
     if let Some(out) = &options.screenshot {
         vg_content::ensure_outside_repo(out)?;
@@ -528,14 +550,19 @@ pub fn run(options: Options) -> Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("ViceGripz")
             .with_inner_size(options.size.unwrap_or([1500.0, 900.0])),
-        // The 3D views draw with a depth buffer.
-        depth_buffer: 24,
+        // The 3D views draw into targets of their own (`gpu.rs`); the
+        // device is asked for the features they use where it has them.
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: wgpu_options(),
         ..Default::default()
     };
     eframe::run_native(
         "vicegripz",
         native,
         Box::new(move |cc| {
+            if let Some(state) = &cc.wgpu_render_state {
+                gpu::device::install(state);
+            }
             let ctx = cc.egui_ctx.clone();
             let mut app = App::new(&dir, &options.cache, move || ctx.request_repaint());
             let theme = options.theme.as_deref().unwrap_or(&app.state.theme).to_owned();

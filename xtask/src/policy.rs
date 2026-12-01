@@ -19,7 +19,7 @@ const MAX_HASHES: usize = 64;
 /// Lines that are one name and nothing else a file may hold.
 const MAX_NAME_LINES: usize = 100;
 
-const ALLOWED_EXTENSIONS: &[&str] = &["rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "sh"];
+const ALLOWED_EXTENSIONS: &[&str] = &["rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "sh", "wgsl"];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
     ".gitattributes",
