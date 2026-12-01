@@ -5,6 +5,7 @@
 //! on a background thread; pictures are kept up to a fixed amount.
 
 mod audio_out;
+mod background;
 mod capture;
 mod chrome;
 mod daylight;

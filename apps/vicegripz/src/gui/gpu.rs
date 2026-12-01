@@ -37,6 +37,7 @@ mod shadow;
 mod stream;
 mod timer;
 pub mod upload;
+mod uses;
 
 pub use draw::ViewCallback;
 
@@ -323,6 +324,8 @@ pub struct Gpu {
     /// Models to drop at the next frame (with the textures no other
     /// model uses).
     evicted: Vec<u64>,
+    /// How many models given use each texture (`uses.rs`).
+    uses: uses::Uses,
     /// Bytes on the GPU: models, textures.
     pub model_bytes: usize,
     pub texture_bytes: usize,
@@ -339,6 +342,7 @@ pub struct Gpu {
 impl Gpu {
     /// Has the model `key` drawn from the next frame on.
     pub fn add_model(&mut self, key: u64, model: CpuModel) {
+        self.uses.add(uses::looks(&model.parts));
         self.waiting_models.push((key, model));
     }
 
@@ -348,6 +352,7 @@ impl Gpu {
 
     /// Drops every model and texture (at the next frame).
     pub fn clear(&mut self) {
+        self.uses.clear();
         self.waiting_models.clear();
         self.waiting_textures.clear();
         self.streaming.clear();
@@ -406,26 +411,32 @@ impl Gpu {
         self.clear = false;
     }
 
+    /// Drops the evicted models, and the textures no model given uses
+    /// any more (counted as models come and go, `uses.rs`), with the
+    /// bind groups that hold them.
     fn drop_evicted(&mut self) {
         if self.evicted.is_empty() {
             return;
         }
+        let mut unused = Vec::new();
         for key in std::mem::take(&mut self.evicted) {
             if let Some(model) = self.models.remove(&key) {
                 self.model_bytes -= model.bytes;
+                unused.extend(self.uses.remove(uses::looks(&model.parts)));
             }
         }
-        let used: std::collections::HashSet<u64> = self
-            .models
-            .values()
-            .flat_map(|m| m.parts.iter().flat_map(|p| p.look.ids()))
-            .chain(self.waiting_models.iter().flat_map(|(_, m)| m.parts.iter().flat_map(|p| p.look.ids())))
-            .collect();
-        let unused: Vec<u64> = self.textures.keys().filter(|id| !used.contains(id)).copied().collect();
-        if !unused.is_empty() {
-            self.materials.clear();
+        self.drop_textures(&unused);
+    }
+
+    /// Drops the textures `ids` (those on the GPU) and the bind groups
+    /// that hold any of them.
+    fn drop_textures(&mut self, ids: &[u64]) {
+        let gone: std::collections::HashSet<u64> = ids.iter().copied().filter(|id| self.textures.contains_key(id)).collect();
+        if gone.is_empty() {
+            return;
         }
-        for id in unused {
+        self.materials.retain(|bound, _| !bound.iter().any(|id| gone.contains(id)));
+        for id in gone {
             if let Some(texture) = self.textures.remove(&id) {
                 self.texture_bytes -= texture.bytes;
             }

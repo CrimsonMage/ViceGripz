@@ -1076,7 +1076,12 @@ large building comes before a small prop beside it), and kept on the
 GPU as what is drawn is. The models load on the machine's threads less
 two (three to six); what the plan before drew stays drawn while the new
 plan's models load. Textures are still decoded by those threads as a
-model first names them (no texture residency of their own here).
+model first names them (no texture residency of their own here). The
+loading threads, the texture streamer's and the capture's writer run
+at a lower priority (nice 10, inherited by the decoding and unpacking
+threads they start): at the start of a fast flight their fan-out (six
+loaders, up to four decoders each, up to eight unpackers each) took
+every core, and the window's frames, 8 ms of work, took 20 to 30 ms.
 
 **The ground first.** Holes in a flight were mostly ground tiles not
 loaded yet. A model shaped like ground (`scene::looks_like_ground`: at
