@@ -227,7 +227,7 @@ fn geometries(bytes: &[u8], part: usize, number: u16, out: &mut Vec<Geometry>) -
 
 /// Bytes of a material's second block of constants kept: as far as the
 /// layered shaders' values read (`look::Uber`).
-const SECOND_BYTES: usize = 0x120;
+const SECOND_BYTES: usize = 0x1b0;
 
 fn material(bytes: &[u8], at: usize) -> Option<Material> {
     let shader = u32_at(bytes, at)?;

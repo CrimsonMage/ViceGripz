@@ -40,10 +40,10 @@ pub const INSTANCE_BYTES: u64 = 16 * 4;
 pub const MATERIAL_TEXTURES: u32 = vg_content::look::TEXTURE_SLOTS as u32;
 pub const SRGB_SLOTS: [bool; vg_content::look::TEXTURE_SLOTS] = [
     true, true, true, false, false, true, false, false, true, // the nine of every material
-    true, true, true, true, false, false, false, false, false, false, false, false, false, // four layers
+    true, true, true, true, false, false, false, false, false, false, false, false, false, true, // four layers, the overlay
 ];
 /// Bytes of a four-layer material's values (`UberValues` in the shader).
-pub const UBER_BYTES: u64 = 16 * 7;
+pub const UBER_BYTES: u64 = 16 * vg_content::look::MATERIAL_ROWS as u64;
 /// Textures the views sample in one stage at most: the frame's and a
 /// material's, with room.
 pub const STAGE_TEXTURES: u32 = 40;

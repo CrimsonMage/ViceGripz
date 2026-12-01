@@ -100,6 +100,7 @@ struct PartUniforms {
 @group(1) @binding(19) var t_surface2: texture_2d<f32>;
 @group(1) @binding(20) var t_surface3: texture_2d<f32>;
 @group(1) @binding(21) var t_mask: texture_2d<f32>;
+@group(1) @binding(22) var t_overlay: texture_2d<f32>;
 
 // A four-layer material's values (one component per layer where not
 // said): two coordinate transforms (scale xy, offset zw), which a layer
@@ -113,8 +114,19 @@ struct UberValues {
     contrast: vec4<f32>,
     threshold: vec4<f32>,
     softness: vec4<f32>,
+    // The overlay's mode (1 multiply, else by the colour's luminance),
+    // intensity and amount; the tint's mode (1 multiply, else by
+    // luminance), scale and amount; switches: tint, the overlay masked by
+    // the surface map's alpha, the tint so masked, the overlay's set.
+    overlay_mode: vec4<f32>,
+    overlay_intensity: vec4<f32>,
+    overlay_amount: vec4<f32>,
+    tint_mode: vec4<f32>,
+    tint_scale: vec4<f32>,
+    tint_amount: vec4<f32>,
+    switches: vec4<f32>,
 }
-@group(1) @binding(22) var<uniform> uber: UberValues;
+@group(1) @binding(23) var<uniform> uber: UberValues;
 var<immediate> part: PartUniforms;
 
 const PLAIN: u32 = 0u;
@@ -519,7 +531,24 @@ fn uber_layer_uv(k: u32, uv: vec2<f32>, uv2: vec2<f32>) -> vec2<f32> {
     return uv2 * uber.transform_b.xy + uber.transform_b.zw;
 }
 
-fn uber_sample(t: Sampled, uv: vec2<f32>, uv2: vec2<f32>, second: vec4<f32>) -> Sampled {
+// A layer's colour tinted by the first colour stream and with the overlay
+// laid over it (traced in the four-layer programs): the tint is the
+// stream's colour by a scale, multiplied in or by the colour's luminance,
+// by an amount (masked by the surface map's alpha where asked); the
+// overlay by its intensity, multiplied in or by luminance, by its amount
+// (so masked where asked); the stream's alpha takes the overlay away.
+fn uber_layer_colour(k: u32, albedo: vec3<f32>, surface_alpha: f32, first: vec4<f32>, overlay: vec3<f32>) -> vec3<f32> {
+    let tint = uber.tint_scale[k] * to_linear(first.rgb);
+    let tinted = select(tint * luminance(albedo), clamp(albedo * tint, vec3<f32>(0.0), vec3<f32>(1.0)), uber.tint_mode[k] == 1.0);
+    let amount = select(uber.tint_amount[k], clamp(surface_alpha * uber.tint_amount[k], 0.0, 1.0), uber.switches.z != 0.0);
+    let base = select(albedo, mix(albedo, tinted, amount), uber.switches.x != 0.0);
+    let d = uber.overlay_intensity[k] * overlay;
+    let laid = select(luminance(base) * d, base * d, uber.overlay_mode[k] == 1.0);
+    let cover = select(uber.overlay_amount[k], clamp(surface_alpha * uber.overlay_amount[k], 0.0, 1.0), uber.switches.y != 0.0);
+    return mix(mix(base, laid, cover), base, first.a);
+}
+
+fn uber_sample(t: Sampled, uv: vec2<f32>, uv2: vec2<f32>, second: vec4<f32>, first: vec4<f32>) -> Sampled {
     let uv0 = uber_layer_uv(0u, uv, uv2);
     let uv1 = uber_layer_uv(1u, uv, uv2);
     let uv2_ = uber_layer_uv(2u, uv, uv2);
@@ -559,12 +588,13 @@ fn uber_sample(t: Sampled, uv: vec2<f32>, uv2: vec2<f32>, second: vec4<f32>) -> 
         weights[k] = max(pow(sharpened[k] / most, power) - 0.001, 0.0);
     }
     weights = weights / max(dot(weights, vec4<f32>(1.0)), 1e-4);
+    let overlay = textureSample(t_overlay, linear_repeat, select(uv2, uv, uber.switches.w == 1.0)).rgb;
     var out = t;
     var albedo = vec3<f32>(0.0);
     var slope = vec2<f32>(0.0);
     var roughness = 0.0;
     for (var k = 0u; k < 4u; k++) {
-        albedo += colour[k].rgb * weights[k];
+        albedo += uber_layer_colour(k, colour[k].rgb, surface[k].a, first, overlay) * weights[k];
         // Each layer's slope scaled by its own bumpiness.
         slope += (normal[k].rg * 2.0 - 1.0) * select(1.0, uber.bumpiness[k], uber.bumpiness[k] > 0.0) * weights[k];
         roughness += surface[k].g * weights[k];
@@ -894,7 +924,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     let uv = parallax_uv(in.uv, in.world, in.normal, in.tangent);
     var t = sample_all(uv, in.uv2);
     if has(11u) {
-        t = uber_sample(t, in.uv, in.uv2, in.second);
+        t = uber_sample(t, in.uv, in.uv2, in.second, in.stream);
     }
     let dp1 = dpdx(in.world);
     let dp2 = dpdy(in.world);

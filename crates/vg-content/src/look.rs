@@ -122,8 +122,15 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
 }
 
 /// Textures of a four-layer material the GPU binds: each layer's colour,
-/// normal map and surface map, then the mask that weighs them.
-pub const UBER_TEXTURES: usize = 13;
+/// normal map and surface map, the mask that weighs them, the overlay.
+pub const UBER_TEXTURES: usize = 14;
+
+/// Rows of four values a part's material uniform holds (`Uber::values`,
+/// `Look::dirt_values`, ...), as f32 bits.
+pub const MATERIAL_ROWS: usize = 14;
+
+/// A part's material values (`MATERIAL_ROWS` rows of four), as f32 bits.
+pub type MaterialValues = [[u32; 4]; MATERIAL_ROWS];
 
 /// A four-layer material (`standard_uber_4lyr_*`, the most used shaders
 /// after `standard`: a third of the world's materials), as its programs
@@ -144,21 +151,33 @@ pub const UBER_TEXTURES: usize = 13;
 ///   which one each layer takes at 0x20 (1 the first), the bumpiness per
 ///   layer at 0x60, and contrast, threshold and softness per layer at
 ///   0xf0, 0x100 and 0x110 (0x20 lower in the `dfm` shaders without
-///   `dpm`).
+///   `dpm`);
+/// * each layer is tinted by the first colour stream (a scale and an
+///   amount per layer, by multiplying or by the colour's luminance) and an
+///   overlay colour (a sixteenth texture) is laid over it (an intensity,
+///   an amount and how per layer); these values start at 0x130 in the
+///   `dpm` shaders, 0x120 in the others, 0x100 in the `dfm` ones without
+///   `dpm`: the overlay's mode, intensity and amount, the tint's mode,
+///   scale and amount per layer, then whether to tint (+0x60), whether the
+///   surface map's alpha masks the overlay (+0x74) and the tint (+0x78);
+///   the overlay's coordinate set is at 0x78.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Uber {
     /// Colours of layers 0 to 3, their normal maps, their surface maps,
-    /// the mask.
+    /// the mask, the overlay.
     pub textures: [Option<u64>; UBER_TEXTURES],
     /// As f32 bits: the two transforms, the coordinate set per layer, the
-    /// bumpiness, the contrast, the threshold and the softness per layer.
-    pub values: [[u32; 4]; 7],
+    /// bumpiness, the contrast, the threshold and the softness per layer;
+    /// the overlay's mode, intensity and amount, the tint's mode, scale
+    /// and amount per layer; the switches (tint, overlay by the mask,
+    /// tint by the mask, the overlay's coordinate set).
+    pub values: MaterialValues,
 }
 
 impl Uber {
     /// Positions of the textures in the material's order: colours,
     /// normal maps, surface maps (layers 0 to 3), the mask.
-    const ORDER: [usize; UBER_TEXTURES] = [13, 11, 8, 12, 14, 9, 10, 6, 4, 0, 5, 1, 2];
+    const ORDER: [usize; UBER_TEXTURES] = [13, 11, 8, 12, 14, 9, 10, 6, 4, 0, 5, 1, 2, 15];
 
     fn of(shader: &str, material: &Material, library: &Library, own: Option<&Path>) -> Option<Uber> {
         if !shader.contains("uber_4lyr") || material.textures.len() != 16 {
@@ -170,14 +189,33 @@ impl Uber {
 
     /// The values a material's second block of constants holds for the
     /// shader named `shader` (as f32 bits; 0 where the block is short).
-    fn values_of(shader: &str, second: &[u8]) -> [[u32; 4]; 7] {
-        let sharpening = if shader.contains("_dfm") && !shader.contains("_dpm") { 0xd0 } else { 0xf0 };
-        let float4 = |at: usize| -> [u32; 4] { std::array::from_fn(|k| second.get(at + 4 * k..at + 4 * k + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap_or_default()))) };
-        [float4(0x00), float4(0x10), float4(0x20), float4(0x60), float4(sharpening), float4(sharpening + 0x10), float4(sharpening + 0x20)]
+    fn values_of(shader: &str, second: &[u8]) -> MaterialValues {
+        let deforming = shader.contains("_dfm") && !shader.contains("_dpm");
+        let sharpening = if deforming { 0xd0 } else { 0xf0 };
+        let tints = if deforming { 0x100 } else if shader.contains("_dpm") { 0x130 } else { 0x120 };
+        let word = |at: usize| second.get(at..at + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap_or_default()));
+        let float4 = |at: usize| -> [u32; 4] { std::array::from_fn(|k| word(at + 4 * k)) };
+        let switches = [word(tints + 0x60), word(tints + 0x74), word(tints + 0x78), word(0x78)];
+        [
+            float4(0x00),
+            float4(0x10),
+            float4(0x20),
+            float4(0x60),
+            float4(sharpening),
+            float4(sharpening + 0x10),
+            float4(sharpening + 0x20),
+            float4(tints),
+            float4(tints + 0x10),
+            float4(tints + 0x20),
+            float4(tints + 0x30),
+            float4(tints + 0x40),
+            float4(tints + 0x50),
+            switches,
+        ]
     }
 
     /// The values as floats (`values`' order).
-    pub fn floats(&self) -> [[f32; 4]; 7] {
+    pub fn floats(&self) -> [[f32; 4]; MATERIAL_ROWS] {
         self.values.map(|v| v.map(f32::from_bits))
     }
 }
@@ -344,7 +382,7 @@ pub struct Look {
     /// the GPU's material values: the dirt coordinates' bias xy, the
     /// factor, the colour's intensity; the roughness, the overlay switch,
     /// the threshold switch.
-    pub dirt_values: Option<[[u32; 4]; 7]>,
+    pub dirt_values: Option<MaterialValues>,
     /// A garment read through its tint palette (`wardrobe.rs`): the colour
     /// texture's green is a column of the palette, the rows these three
     /// (the second blended in by the colour's red, the third by its blue;
@@ -788,7 +826,7 @@ fn with_dirt(look: Look, material: &Material, mesh: &Mesh, library: &Library, ow
         [bias[0], bias[1], factor.value[0], one("dirtdiffuseintensity", 1.0)],
         [one("dirtroughness", 0.0), one("dirtblend", 0.0), one("usealphathresholddirt", 0.0), 0.0],
     ];
-    let mut extra = [[0u32; 4]; 7];
+    let mut extra = MaterialValues::default();
     extra[0] = values[0].map(f32::to_bits);
     extra[1] = values[1].map(f32::to_bits);
     Look {
@@ -831,7 +869,7 @@ mod tests {
 
     #[test]
     fn a_four_layer_material_reads_its_layers_values_by_its_layout() {
-        let mut second = vec![0u8; 0x120];
+        let mut second = vec![0u8; 0x1b0];
         let put = |block: &mut Vec<u8>, at: usize, v: [f32; 4]| {
             for (k, f) in v.iter().enumerate() {
                 block[at + 4 * k..at + 4 * k + 4].copy_from_slice(&f.to_le_bytes());
@@ -842,9 +880,14 @@ mod tests {
         put(&mut second, 0xf0, [1.0, 1.0, 1.0, 1.0]);
         put(&mut second, 0x110, [0.6, 0.6, 0.7, 0.8]);
         put(&mut second, 0xd0, [9.0; 4]);
+        // The tints and the overlay: from 0x130 in the displacing shaders.
+        put(&mut second, 0x140, [0.5, 0.5, 0.5, 0.5]);
+        put(&mut second, 0x190, [1.0, 0.0, 0.0, 0.0]);
         let uber = Uber { textures: [None; UBER_TEXTURES], values: Uber::values_of("standard_uber_4lyr_dpm_dm_hbb", &second) };
-        let [a, _, set, _, contrast, _, softness] = uber.floats();
+        let [a, _, set, _, contrast, _, softness, ..] = uber.floats();
         assert_eq!((a, set, contrast, softness), ([2.0, 3.0, 0.5, 0.0], [1.0, 2.0, 1.0, 1.0], [1.0; 4], [0.6, 0.6, 0.7, 0.8]));
+        let floats = uber.floats();
+        assert_eq!((floats[8], floats[13][0]), ([0.5; 4], 1.0));
         // The deforming shaders without displacement keep them 0x20 lower.
         let deforming = Uber { textures: [None; UBER_TEXTURES], values: Uber::values_of("standard_uber_4lyr_dfm_dm_hbb", &second) };
         assert_eq!(deforming.floats()[4], [9.0; 4]);

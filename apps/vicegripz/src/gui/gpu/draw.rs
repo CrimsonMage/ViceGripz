@@ -55,7 +55,7 @@ const SEA_REACH: f32 = 8000.0;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct MaterialKey {
     ids: [u64; vg_content::look::TEXTURE_SLOTS],
-    uber: [[u32; 4]; 7],
+    uber: vg_content::look::MaterialValues,
 }
 
 impl MaterialKey {
