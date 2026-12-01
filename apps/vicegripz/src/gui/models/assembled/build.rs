@@ -385,16 +385,14 @@ fn dressed(mut look: Look, variant: Option<&Variant>, palette: Option<([u8; 3], 
 /// picked replace the catalogue's. None (the slot's colour drawn) where
 /// no row is picked and the catalogue's are none or all 0, or the
 /// palette is in no dictionary. The catalogue's rows go to the program's
-/// bytes last first (as the title's code reads; with rows of one value,
-/// as the garments looked at have, the order does not show).
+/// bytes in the item's order (read in the title's code).
 fn garment_palette(shade: &Shade, placed: &Placed, variant: &Variant) -> Option<([u8; 3], u64)> {
     let data = shade.data;
     let library = data.library.as_ref()?;
     library.find(variant.albedo)?;
     let archive = data.world.index.models.get(placed.model as usize)?.archive;
     let wardrobe = data.wardrobe(archive);
-    let catalogue = wardrobe.palette_of(variant).map(|(palette, [a, b, c])| (palette, [c, b, a]));
-    let (palette, rows) = catalogue.or_else(|| Some((*wardrobe.palettes.get(&variant.albedo)?, [u8::MAX; 3])))?;
+    let (palette, rows) = wardrobe.palette_of(variant).or_else(|| Some((*wardrobe.palettes.get(&variant.albedo)?, [u8::MAX; 3])))?;
     // Rows all 0 on a palette are not authored (the title picks them per
     // character while it runs): the slot's colour stays, as with none.
     let authored = Some(rows).filter(|r| r[0] != u8::MAX && *r != [0; 3]);
