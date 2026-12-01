@@ -11,7 +11,7 @@
 //! `skin:<rrggbb>`, `hair:<rrggbb>`; the view: `alod:high|low`, `abones`,
 //! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
 //! `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the top of the
-//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed`, `groom:<n|none>`,
+//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed`, `style:<n|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
 //! `aexport:<folder>`.
 
 use std::sync::atomic::Ordering;
@@ -103,9 +103,20 @@ impl Assembled {
             }
             "abones" => self.bones = true,
             "stance" | "dress" => self.person_step(what, first),
-            // `groom:<n>` grows the n-th groom that fits the head (from 0), `groom:none` none.
-            "groom" => {
-                self.groom = first.parse().ok();
+            // `style:<n>` the n-th style that fits the head (from 0), `style:none`
+            // none, `style:default` the default; `layer:<k>:off|on` its k-th
+            // layer (from 0); `curls:off|on`.
+            "style" => {
+                self.style = match first {
+                    "none" => super::hair::StyleChoice::None,
+                    "default" => super::hair::StyleChoice::Default,
+                    n => n.parse().map_or(super::hair::StyleChoice::Default, super::hair::StyleChoice::Pick),
+                };
+                self.stale = true;
+            }
+            "layer" => self.layer_step(first, rest.get(1).copied().unwrap_or("off")),
+            "curls" => {
+                self.curls = first != "off";
                 self.stale = true;
             }
             "aflat" | "aturntable" | "abg" | "aturn" | "atilt" | "acloser" | "ahead" => self.view_step(what, first),
@@ -143,6 +154,19 @@ impl Assembled {
 
     /// Turns the orbit about the top of the assembly (a character's head),
     /// `distance` metres away.
+    /// Turns layer `k` (from 0) of the style shown off or on.
+    fn layer_step(&mut self, k: &str, state: &str) {
+        let item = k.parse::<usize>().ok().and_then(|k| self.strands.as_ref().and_then(|g| self.head_styles.get(g.style)).and_then(|s| s.grooms.get(k)).map(|g| g.item));
+        if let Some(item) = item {
+            if state == "on" {
+                self.hidden_layers.remove(&item);
+            } else {
+                self.hidden_layers.insert(item);
+            }
+            self.stale = true;
+        }
+    }
+
     fn aim_at_head(&mut self, distance: f32) {
         if let Some((low, high)) = self.bounds() {
             let height = high[2] - low[2];

@@ -73,10 +73,10 @@ pub struct Built {
     pub families: HashMap<Family, usize>,
     /// The whole skeleton (a character's), in the stance asked for.
     pub skeleton: Option<Skeleton>,
-    /// The grooms that sit on the character's head, and the one drawn as
-    /// strands with how many strands it grew.
-    pub grooms: Vec<vg_content::groom::Entry>,
-    pub strands: Option<(usize, usize)>,
+    /// The hairstyles that fit the character's head (densest first), and
+    /// what the one drawn as strands came to.
+    pub styles: Vec<vg_content::groom::Style>,
+    pub strands: Option<super::hair::Grown>,
 }
 
 /// A character's pose for its parts: the rig, each bone's move from the
@@ -146,7 +146,7 @@ pub fn key(model: u32, level: usize, sub: usize) -> u64 {
 }
 
 /// [`key`] of a part posed in `stance` (the bind pose's is [`key`]'s).
-fn posed_key(model: u32, level: usize, sub: usize, stance: Option<Stance>) -> u64 {
+pub(super) fn posed_key(model: u32, level: usize, sub: usize, stance: Option<Stance>) -> u64 {
     key(model, level, sub) | u64::from(stance == Some(Stance::Relaxed)) << 62
 }
 
@@ -266,11 +266,9 @@ pub struct Request {
     pub stance: Stance,
     /// The skeleton a character's borrowed hair shells were made for.
     pub shells_skeleton: Option<u32>,
-    /// The grooms of the archives (`vg_content::groom`), and which of
-    /// those that sit on the character's head to grow as strands (none:
-    /// the hair shell and its cards instead).
-    pub grooms: Vec<vg_content::groom::Entry>,
-    pub groom: Option<usize>,
+    /// The hair as strands (`super::hair`): the grooms, the style asked
+    /// for, its hidden layers, the curls.
+    pub hair: super::hair::HairRequest,
     /// Keys and textures already on the GPU (not sent again).
     pub on_gpu: HashSet<u64>,
     pub textures_on_gpu: HashSet<u64>,
@@ -288,11 +286,15 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     let images: Vec<Option<Loaded3>> = request.placed.iter().map(|p| load(data, p.model)).collect();
     let materials: Vec<&model::Material> = images.iter().flatten().filter(|_| request.kind == Kind::Vehicle).flat_map(|(_, d, _)| &d.materials).collect();
     let paint = paint_slots(&materials, data);
-    let mut built = Built { pieces: Vec::new(), gpu: Vec::new(), textures: Vec::new(), families: HashMap::new(), skeleton: None, grooms: Vec::new(), strands: None };
+    let mut built = Built { pieces: Vec::new(), gpu: Vec::new(), textures: Vec::new(), families: HashMap::new(), skeleton: None, styles: Vec::new(), strands: None };
     let whole = request.skeleton.and_then(|m| skeleton_of(data, m));
     let posing = whole.as_ref().filter(|_| request.kind == Kind::Ped).map(|s| posing(s, request, &images));
     if let Some(p) = &posing {
-        grow_groom(data, request, p, &mut built);
+        let hair_name = request.placed.iter().zip(&images).find(|(placed, _)| placed.role == Role::Part("hair".into())).and_then(|(_, found)| {
+            let (image, drawable, _) = found.as_ref()?;
+            model::drawable_name(&image.system, drawable.at)
+        });
+        super::hair::grow_style(data, &request.hair, &p.rig, p.stance, hair_name.as_deref(), &request.on_gpu, &mut built);
     }
     let strands_drawn = built.strands.is_some();
     let mut ids = Vec::new();
@@ -376,56 +378,6 @@ fn posing(whole: &Skeleton, request: &Request, images: &[Option<Loaded3>]) -> Po
 /// Whether a character's piece is a section of the body itself (skin).
 fn is_body_section(role: &Role) -> bool {
     matches!(role, Role::Part(p) if matches!(p.as_str(), "body" | "hands" | "feet"))
-}
-
-/// The grooms that sit on the head of `p`'s rig: those whose box fits a
-/// head at the height of its `SKEL_Head` bone (`groom::fits_head`), the
-/// largest (densest) first. A style is several grooms (a hairline, the
-/// top, curls at the sides); which go together is in data not read.
-fn head_grooms(request: &Request, p: &Posing) -> Vec<vg_content::groom::Entry> {
-    let Some(head) = p.rig.named("SKEL_Head").map(|i| p.rig.bind[i][2][3]) else {
-        return Vec::new();
-    };
-    let mut out: Vec<_> = request.grooms.iter().copied().filter(|g| vg_content::groom::fits_head(g, head)).collect();
-    out.sort_by_key(|g| (std::cmp::Reverse(g.bytes), g.item));
-    out
-}
-
-/// The groom asked for, grown into strands and drawn as ribbons in the
-/// hair's tint (a piece of its own); records the grooms that fit and how
-/// many strands grew in `built`. The groom stands in the body's bind
-/// pose; the head does not move in either stance, so its guides are not
-/// skinned.
-fn grow_groom(data: &Data, request: &Request, p: &Posing, built: &mut Built) {
-    built.grooms = head_grooms(request, p);
-    let Some(entry) = request.groom.filter(|_| !built.grooms.is_empty()).map(|k| built.grooms[k % built.grooms.len()]) else {
-        return;
-    };
-    let Some(archive) = data.archives.get(usize::from(entry.archive)) else {
-        return;
-    };
-    let Some(groom) = vg_content::image::load(archive.file.bytes(), &archive.items, entry.item as usize).ok().and_then(|i| vg_content::groom::Groom::read(&i)) else {
-        return;
-    };
-    let growth = vg_content::groom::Growth::default();
-    let grown = vg_content::groom::strands(&groom, &growth);
-    let Some(head) = p.rig.named("SKEL_Head").map(|i| p.rig.bind[i]) else {
-        return;
-    };
-    // The middle of the head: a little above and behind its bone.
-    let middle = [head[0][3], head[1][3] + 0.01, head[2][3] + 0.06];
-    let mesh = vg_content::groom::ribbons(&grown, middle, growth.width);
-    let key = posed_key(0xff00_0000 | entry.item, 0, 0, Some(p.stance));
-    let (low, high) = mesh.bounds();
-    let loaded = Loaded { parts: vec![Part { mesh, material: 0 }], ..Loaded::default() };
-    let look = Look { family: Family::Hair, tint: tint::HAIR, strands: true, stack: 1, ..Look::default() };
-    let sub = Sub { key, material: 0, shader: 0, family: Family::Hair, triangles: loaded.triangles(), low, high };
-    if !request.on_gpu.contains(&key) {
-        built.gpu.push((key, CpuModel::new(&loaded, &[look])));
-    }
-    let placed = Placed { model: u32::MAX, matrix: vg_content::assembly::IDENTITY, role: Role::Part("strands".into()) };
-    built.pieces.push(Piece { placed, name: Some(format!("groom (item {})", entry.item)), subs: vec![sub], skeleton: None, unread: 0 });
-    built.strands = Some((request.groom.unwrap_or(0) % built.grooms.len(), grown.len()));
 }
 
 /// What a piece's looks are made from.
