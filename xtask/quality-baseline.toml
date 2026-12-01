@@ -4,10 +4,3 @@
 # values and drops entries as code gets split. Do not add entries.
 
 [files]
-
-[functions."crates/vg-formats/src/bcpack.rs"]
-"bc6" = { cognitive = 41, cyclomatic = 17 }
-"bc7" = { cognitive = 38, cyclomatic = 13 }
-
-[functions."crates/vg-formats/src/bcpack/tests/reference.rs"]
-"lanes" = { cognitive = 30, cyclomatic = 19 }
