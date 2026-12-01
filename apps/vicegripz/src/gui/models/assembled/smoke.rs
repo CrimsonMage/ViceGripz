@@ -7,11 +7,11 @@
 //! `vpart:<name>` (shown or hidden), `vopen:<doors|bonnet|boot|steer>:<degrees>`, `paint:<rrggbb>[:<rrggbb>]`,
 //! `radius:<m>`, `lights`, `dirt:<0-1>`; weapons:
 //! `fit:<slot>:<name|#n|none>`; characters:
-//! `slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
+//! `slot:<slot>:<#drawable|name|none>[:<#variant|words>]`, `tint:<slot>:<rrggbb>`,
 //! `skin:<rrggbb>`, `hair:<rrggbb>`; the view: `alod:high|low`, `abones`,
 //! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
 //! `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the top of the
-//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed`, `style:<n|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
+//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed|clip[<n>]` (the n-th idle clip offered), `style:<n|item<n>|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
 //! `aexport:<folder>`, `snap:<name>` (a picture, `snap.rs`).
 
 use std::sync::atomic::Ordering;
@@ -46,7 +46,8 @@ fn choose(value: &str, names: impl Iterator<Item = String>) -> Option<Option<usi
 impl Assembled {
     fn ready_for_step(&self) -> bool {
         let uploaded = self.view.gpu.lock().is_ok_and(|gpu| gpu.settled());
-        self.snap.is_none() && !self.smoke.is_empty() && self.catalog.is_some() && self.reading.is_none() && !self.stale && self.exporting.is_none() && uploaded
+        let clips_settled = self.clips_reading.is_none() && (self.kind != Kind::Ped || self.ped.is_none() || self.offered_for == self.ped || self.clips.is_none());
+        clips_settled && self.snap.is_none() && !self.smoke.is_empty() && self.catalog.is_some() && self.reading.is_none() && !self.stale && self.exporting.is_none() && uploaded
     }
 
     pub(super) fn smoke_step(&mut self, cx: &Context, state: &State, ctx: &egui::Context) {
@@ -107,14 +108,7 @@ impl Assembled {
             // `style:<n>` the n-th style that fits the head (from 0), `style:none`
             // none, `style:default` the default; `layer:<k>:off|on` its k-th
             // layer (from 0); `curls:off|on`.
-            "style" => {
-                self.style = match first {
-                    "none" => super::hair::StyleChoice::None,
-                    "default" => super::hair::StyleChoice::Default,
-                    n => n.parse().map_or(super::hair::StyleChoice::Default, super::hair::StyleChoice::Pick),
-                };
-                self.stale = true;
-            }
+            "style" => self.style_step(first),
             "layer" => self.layer_step(first, rest.get(1).copied().unwrap_or("off")),
             "snap" => self.snap = Some(first.to_owned()),
             "curls" => {
@@ -156,6 +150,20 @@ impl Assembled {
 
     /// Turns the orbit about the top of the assembly (a character's head),
     /// `distance` metres away.
+    /// `style:<n|item<n>|none|default>`: the style worn as strands.
+    fn style_step(&mut self, value: &str) {
+        self.style = match value {
+            "none" => super::hair::StyleChoice::None,
+            "default" => super::hair::StyleChoice::Default,
+            // `item<n>`: the style one of whose grooms is at item n.
+            n => match n.strip_prefix("item").and_then(|i| i.parse::<u32>().ok()) {
+                Some(item) => self.head_styles.iter().position(|s| s.grooms.iter().any(|g| g.item == item)).map_or(super::hair::StyleChoice::Default, super::hair::StyleChoice::Pick),
+                None => n.parse().map_or(super::hair::StyleChoice::Default, super::hair::StyleChoice::Pick),
+            },
+        };
+        self.stale = true;
+    }
+
     /// Turns layer `k` (from 0) of the style shown off or on.
     fn layer_step(&mut self, k: &str, state: &str) {
         let item = k.parse::<usize>().ok().and_then(|k| self.strands.as_ref().and_then(|g| self.head_styles.get(g.style)).and_then(|s| s.grooms.get(k)).map(|g| g.item));
@@ -177,10 +185,15 @@ impl Assembled {
         }
     }
 
-    /// `stance:bind|relaxed`, `dress:on|off`.
+    /// `stance:bind|relaxed|clip[<n>]` (the n-th idle clip offered), `dress:on|off`.
     fn person_step(&mut self, what: &str, value: &str) {
         if what == "stance" {
-            self.stance = if value == "bind" { vg_content::pose::Stance::Bind } else { vg_content::pose::Stance::Relaxed };
+            self.stance_by_hand = true;
+            self.stance = match value {
+                "bind" => vg_content::pose::Stance::Bind,
+                "relaxed" => vg_content::pose::Stance::Relaxed,
+                clip => vg_content::pose::Stance::Clip(clip.trim_start_matches("clip").trim_start_matches(':').parse().unwrap_or(0)),
+            };
         } else {
             self.dress = value != "off";
         }
@@ -250,17 +263,29 @@ impl Assembled {
         ped.slots.iter().position(|s| s.label == label || s.label.replace(' ', "") == label)
     }
 
+    /// Wears in slot `label` the drawable `drawable` (`#n`, a part of its
+    /// label, or `none`) in the variant `variant` (`#n` or a part of its
+    /// words; the first by default).
     fn slot_step(&mut self, label: &str, drawable: &str, variant: Option<&str>) {
         let Some(k) = self.slot_index(label) else {
             self.message = format!("no slot {label}");
             return;
         };
-        let Some(count) = self.catalog.as_ref().and_then(|c| Some(c.peds.get(self.ped?)?.slots[k].drawables.len())) else {
+        let Some(slot) = self.catalog.as_ref().and_then(|c| Some(c.peds.get(self.ped?)?.slots[k].clone())) else {
             return;
         };
-        self.pchoice[k] = match drawable.strip_prefix('#').and_then(|n| n.parse::<usize>().ok()) {
-            Some(d) if d < count => Some((d, variant.and_then(|v| v.trim_start_matches('#').parse().ok()).unwrap_or(0))),
-            _ => None,
+        let picked = choose(drawable, slot.drawables.iter().map(|d| d.label.clone()));
+        self.pchoice[k] = match picked {
+            Some(Some(d)) if d < slot.drawables.len() => {
+                let variants = slot.drawables[d].variants.iter().map(|(words, _)| words.clone());
+                let v = variant.and_then(|v| choose(v, variants)).flatten().unwrap_or(0);
+                Some((d, v.min(slot.drawables[d].variants.len() - 1)))
+            }
+            Some(_) => None,
+            None => {
+                self.message = format!("no drawable {drawable} in {label}");
+                return;
+            }
         };
         self.stale = true;
     }

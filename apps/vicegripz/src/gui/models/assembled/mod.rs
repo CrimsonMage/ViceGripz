@@ -6,6 +6,7 @@
 //! here; textures are drawn wherever a database holds them.
 
 mod build;
+mod clips;
 mod hair;
 mod smoke;
 
@@ -113,6 +114,9 @@ pub struct Context<'a> {
     pub facts: &'a [Option<Facts>],
     pub categories: Option<&'a [Category]>,
     pub shaders: &'a HashMap<u32, String>,
+    /// The cache folder and the dump's folder (for the animation archive).
+    pub cache: &'a std::path::Path,
+    pub root: &'a std::path::Path,
 }
 
 /// What the worker found besides the pieces.
@@ -188,6 +192,15 @@ pub struct Assembled {
     dice: Dice,
     /// Steps of the self-test, done one at a time once idle.
     pub smoke: Vec<String>,
+    /// The animation archive's clips (`clips.rs`), being opened, and
+    /// whether opening was tried; the idles offered to the character
+    /// shown (by its number); whether the stance was picked by hand.
+    clips: Option<Arc<clips::Clips>>,
+    clips_reading: Option<Receiver<Option<clips::Clips>>>,
+    clips_tried: bool,
+    offered: Vec<clips::Offered>,
+    offered_for: Option<usize>,
+    stance_by_hand: bool,
     /// The picture a self-test step waits for (`snap.rs`).
     pub snap: Option<String>,
 }
@@ -259,6 +272,12 @@ impl Assembled {
             message: String::new(),
             dice: Dice(0x9e37_79b9_7f4a_7c15),
             smoke: Vec::new(),
+            clips: None,
+            clips_reading: None,
+            clips_tried: false,
+            offered: Vec::new(),
+            offered_for: None,
+            stance_by_hand: false,
             snap: None,
         }
     }
@@ -266,7 +285,7 @@ impl Assembled {
     /// Nothing is being read, exported or uploaded, and no step is left.
     pub fn settled(&self) -> bool {
         let uploaded = self.view.gpu.lock().is_ok_and(|gpu| gpu.settled());
-        self.catalog.is_some() && self.reading.is_none() && !self.stale && self.exporting.is_none() && uploaded && self.smoke.is_empty()
+        self.catalog.is_some() && self.reading.is_none() && self.clips_reading.is_none() && !self.stale && self.exporting.is_none() && uploaded && self.smoke.is_empty()
     }
 
     fn catalog_ready(&mut self, cx: &Context, ctx: &egui::Context) -> bool {
@@ -504,6 +523,7 @@ impl Assembled {
             }
         };
         let stance = self.stance;
+        let clip = self.clip_asked();
         let shells_skeleton = match self.kind {
             Kind::Ped => self.ped.and_then(|p| self.catalog.as_ref()?.peds.get(p)?.shells_skeleton),
             _ => None,
@@ -526,7 +546,7 @@ impl Assembled {
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
             let (placed, slot_tints, skeleton, found) = plan(&data);
-            let request = build::Request { kind, placed, low, slot_tints, skeleton, stance, shells_skeleton, hair, panels, on_gpu, textures_on_gpu };
+            let request = build::Request { kind, placed, low, slot_tints, skeleton, stance, clip, shells_skeleton, hair, panels, on_gpu, textures_on_gpu };
             let built = build::read(&data, &cache, &request);
             let _ = send.send((built, found));
             ctx2.request_repaint();
@@ -603,6 +623,7 @@ impl Assembled {
             return Some("Assembled: waiting for the models' names.".into());
         }
         self.poll();
+        self.clips_tick(cx, &ctx);
         self.smoke_step(cx, state, &ctx);
         self.rebuild(cx, &ctx);
         if let Ok(mut gpu) = self.view.gpu.lock() {
@@ -965,9 +986,11 @@ impl Assembled {
                 (Stance::Bind, "Bind pose", "As the parts are stored: the skeleton's bind pose, arms out"),
             ];
             if kit::segmented(ui, &mut self.stance, &options) {
+                self.stance_by_hand = true;
                 self.stale = true;
             }
         });
+        self.clip_picker(ui);
         self.strands_row(ui);
         if kit::toggle(ui, &mut self.dress, "", "Hide skin under clothes", "The upper and lower body take the cut named for the garment over them (a t-shirt's, trousers'), so skin a garment hides is not drawn; long trousers over shoes hide the legs whole") {
             self.stale = true;

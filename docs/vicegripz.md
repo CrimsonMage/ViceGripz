@@ -45,6 +45,7 @@ vicegripz check  <file | dir> [--every N]   # decode textures and audio, count f
 vicegripz cache-textures <dump dir> [--threads N]   # decode every BCPack part into the cache folder
 vicegripz types  <file.rpf | dump dir> [--all] [--dump <type hash>]   # the types the directories describe
 vicegripz names  <file.rpf | dump dir>      # gather the dictionary of names; how much of the world it names
+vicegripz clips  <anim.rpf> [--filter text] [--clip <dictionary>/<clip>]   # clip dictionaries, a clip's animations
 vicegripz gui    [dump dir] [--patches <dir>] [--theme sunset|neon-night|ocean-dusk] [--size WxH]   # the window (the folder is remembered)
 ```
 
@@ -140,6 +141,7 @@ from their parts (*Assembled models*).
 | The names in the World view: groups, legend, filters, what a pick says (`gui/world/named.rs`); the self-test's steps (`gui/world/smoke.rs`) | `apps/vicegripz` |
 | The Models view (`gui/models/`: the list, the pass, the pane, the self-test's steps, the skeleton overlay `bones.rs`); the Assembled mode (`gui/models/assembled/`: the view, its reading `build.rs`, its steps `smoke.rs`) | `apps/vicegripz` |
 | Models put together: grouping by names and bones, the plans of where each stands (`assembly.rs`); the shading families (`look.rs`) | `crates/vg-content` |
+| Animation clips: clip dictionaries, clips, animations and their sequences (`anim/`); posing by a clip (`pose.rs`) | `crates/vg-content` |
 | Command line and window; the GPU drawing (`gui/gpu.rs`, `gui/view3d.rs`), the World view (`gui/world.rs`), flying the whole map and the categories (`gui/world/fly.rs`), the inventory of types (`types.rs`) | `apps/vicegripz` |
 | The window's look (`gui/theme.rs`); the zoomable map, the minimap and the compass (`gui/world/map.rs`) and the map's tiles (`gui/world/tiles.rs`) | `apps/vicegripz` |
 
@@ -311,10 +313,10 @@ music) and streams without a format are listed but not decoded.
 | The *unread* stretches of archives | neither zlib streams nor known stored files; high entropy |
 | Texture names | not in the `.ttpf`; ids only |
 | Audio streams of several interleaved channels | their block layout is not decoded |
-| Collision, animation, navigation | found as memory images; their structures are not decoded |
+| Collision, navigation, the move network's graphs | found as memory images (`anim.rpf`'s page directories among them); their structures are not decoded |
 | A material's values (layer tints, which set of coordinates and what scale a layer is read by) | their names answer, where their values lie is not settled (*Materials* below) |
 | A fragment's physics parts | not read; a fragment is shown as its one drawable |
-| Animation clips | `anim.rpf`'s payloads are memory images (22,823 with a directory, 62,521 without); their clip and compressed-animation structures are not decoded, so characters stand in a pose built from the skeleton (*Assembled models*) |
+| Which clips a character plays when | the move network and its data choose at run time; the Characters panel offers standing idles found by their dictionaries' names (*Animation clips*) |
 | The colour and specular maps of skin | the skin materials name them, but no texture database lists their ids and no plain payload holds them (*Assembled models*) |
 | The bones of a garment's own rig | a garment's palette names bones (about two in three of a t-shirt's) that are in no skeleton of the plain payloads; their weight follows the nearest main bone |
 | What goes with what (a ped's variation data, a vehicle's kit and colours, a weapon's components), a tyre's size, garments' colours | not among the plain payloads; the Assembled mode joins by names and bones and offers colour pickers (*Assembled models*) |
@@ -1276,10 +1278,19 @@ What the data gives and does not, for the characters:
   forward, bends the elbow forward by 16 degrees and the knees by 7,
   the head level as bound, by bones of the usual names (`SKEL_L_UpperArm`,
   `SKEL_R_Calf`, ...; `vg_content::pose`); *Bind pose* is the parts as
-  stored (arms out). Body, clothes and props move together; a posed
-  part is another model on the GPU than the part as stored. Animation
-  clips are not read (`anim.rpf`'s memory images are not decoded), so
-  no idle is played.
+  stored (arms out). **Clips** (the default where any is found): the
+  first frame of a standing idle of the animation archive (*Animation
+  clips* below), each bone's turn and place against its parent as the
+  clip sets them, the rest as bound, chained from the root; a list
+  offers up to ten: the character's own idles first (a dictionary whose
+  name has the character's name as a word: `cs_<name>`'s `<name>`), then
+  the generic ones of its sex (`female_generic`, `male_generic`), each a
+  standing idle (`...@standing@idle...`) and no turn, glance or
+  transition. Body, clothes and props move together; a posed part is
+  another model on the GPU than the part as stored (the key carries the
+  stance, a clip's by the clip). The strands are grown in the rest pose
+  and moved with the head bone as one (the title skins each guide to
+  eight bones and simulates it: not done here).
 - **Skin under clothes.** The body comes in sections, the upper body and
   arms (`hand_...`) and the lower body and legs (`feet_...`), each in
   variants cut to fit what is worn over them, named for it:
@@ -1358,6 +1369,23 @@ What the data gives and does not, for the characters:
   That grouping is read off the data and checked by eye, not confirmed:
   the title's own lists of which grooms make a style, and which style a
   `hair*` drawable stands for, are in variation data that is not plain.
+  A style fits a head when its top stands 12 to 22 cm over the head
+  bone, it is centred and 12 to 50 cm wide, reaches in front of and
+  behind the bone, and hangs no lower than 70 cm under it (45 cm before:
+  that left out long hair and ponytails reaching down the back). For a
+  **ponytail** (`hairponytail...`) the default is a style with a
+  **tail**: a groom whose guides span under 26 cm across, whose middle
+  is at least 5 cm behind the head bone and that hangs more than 20 cm
+  below it, the style's other grooms the hair on the head (together
+  they fit the head as above) and held up (none hangs more than 15 cm
+  below the bone; `groom::is_tail`); then the rules below. These
+  are measured on the **guides' points**, not on the box a groom's root
+  states: that box is the scalp's part about the roots (a long style's
+  box ends 10 cm under the head bone, its guides 30 cm lower), so a
+  style's hang, for the length class, is its guides' too. Of the 514
+  styles that fit `fr1`'s head two are such ponytails (tails of 23 and
+  26 cm below the head bone, high on the head); none is as long, as low
+  or as wavy as the protagonist's in the opening shot.
   **Strands** in the Characters panel steps through the styles whose
   grooms together cover the head (`groom::fits_head`), densest first,
   with a switch per layer and one for the curls; none draws the shell
@@ -1511,18 +1539,79 @@ side), the least recently used dropped first.
 `random[:<seed>]`; vehicles `rim:<name|#n|none>`, `tyre:...`,
 `vpart:<name>`, `paint:<rrggbb>[:<rrggbb>]`, `radius:<m>`, `lights`,
 `dirt:<0-1>`; weapons `fit:<slot>:<name|#n|none>`; characters
-`slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
-`skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind`, `dress:on|off`, `style:<n|none|default>` (the n-th style that fits the head, from 0), `layer:<k>:off|on`, `curls:off|on`;
+`slot:<slot>:<#drawable|name|none>[:<#variant|words>]` (a name: a part
+of the drawable's label, `fullbodyboilersuit 003`), `tint:<slot>:<rrggbb>`,
+`skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind|clip<n>` (the n-th
+idle offered), `dress:on|off`, `style:<n|item<n>|none|default>` (the n-th style that fits the head, from 0; or the one with a groom at that item), `layer:<k>:off|on`, `curls:off|on`;
 the view `alod:high|low`, `abones`,
 `aflat`, `aturntable`, `abg:<0-3>` (the backdrop), `aturn:<degrees>`,
 `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the head, from that far), `simple`, `studio`,
-`aexport:<folder>`. For example `vicegripz gui <dir> --open
+`aexport:<folder>`, `snap:<name>` (a picture). For example `vicegripz gui <dir> --open
 <dir>/levels.rpf --smoke models,assembled,weapon,pick:<weapon>,fit:muzzle:<suppressor>
 --screenshot <png>`. `VG_PIECES=<file>` appends where each model an
 assembly reads lies (its archive, item and drawable), a line each, for
 looking into its records (outside the repository). Measured: the window with an assembly open stays
 under 0.95 GB of its own memory (anonymous resident), about 1.2 to 3 GB
 resident with the archives' mapped pages.
+
+## Animation clips
+
+`anim.rpf` holds two kinds of memory image. 22,823 have a page directory
+(their types are described in them: the move network's data, not read
+here); **61,508 are clip dictionaries**, images of one or two system
+pages and no graphics, without a directory (`vg_content::anim`). A
+dictionary is told by its root: a string at +0x38 (16 bytes: a
+pointer, a length and a capacity, or up to 15 characters in place when
+the top bit of the last byte is set) whose hash in lower case is the
+word at +0x68. `vicegripz clips <anim.rpf>` lists them (one pass of a
+minute and a half over the archive's images, kept in the cache folder
+as `anim.rpf-<fingerprint>.clips`, a line per dictionary: its item and
+name), `--filter <text>` with their clips, `--clip <dictionary>/<clip>`
+a clip's animations with checks.
+
+- **The dictionary**: +0x48 a map of its clips (a pointer to its
+  buckets and their number; each bucket a chain of entries `{u64 key,
+  value, next}`), +0x70 its animation packs (their animations are
+  reached through the clips).
+- **A clip** (+0x20 a small number; one whose +0x20 is a pointer blends
+  other clips or matches motions and is not played here): +0x28 its name
+  (`pack:/<name>.clip`), +0x68 a pointer to the list of animations it
+  plays (0x38 bytes each: the animation, then at +0x28 and +0x2c the
+  window of it played in seconds and at +0x30 the rate), +0x78 its
+  duration. Animation time is the window's start plus clip time times
+  the rate; the animations of one clip cover different bones at their
+  own frame rates (30, 15, 10 a second in one idle).
+- **An animation**: +0x24 its frames, +0x28 its duration, +0x50 an array
+  of its sequences, +0x60 its tracks (12 bytes: the hash of the bone's
+  name in lower case, the hash of the kind's name, the format: 0 a
+  quaternion, 2 a vector, 4 a number). The kinds a pose takes are
+  `bonerotation` and `bonetranslation`; bone 0 is the whole body's
+  motion over the ground (left out).
+- **A sequence** (`anim/sequence.rs`): a run of frames, consecutive ones
+  sharing a frame. A 0x20-byte header (+0x04 the data's length, +0x0c
+  where the frame data starts, +0x16 its frames, +0x18 bytes a frame,
+  +0x1e the 11 kinds of channel), then the channels' definitions kind by
+  kind, the frame data (a row of bits a frame, lowest first), sixteen-bit
+  counts of the channels of each kind and per kind a list naming each
+  channel's track and component (`track << 2 | component`, padded to
+  four). The kinds: 0 a constant quaternion by its x, y and z; 1 a
+  constant vector; 2 a constant; 3 a float a frame; 4 a number of some
+  bits a frame times a step plus an offset; 5 an index a frame into a
+  table of such numbers; 7 a quaternion component made as the positive
+  root of one minus the squares of the three stored around it; 8 a
+  quaternion stored whole; 10 numbers coded by their second differences:
+  per chunk of 64 frames a start value, per group of eight differences
+  a width in unary, the differences in eight interleaved lanes at the
+  channel's end, each zigzag coded, added to a speed that is added to
+  the value (the speed starts at rest in each chunk).
+
+Checked on the data: every quaternion of Lucia's standing idle comes
+out a unit one within 1.2e-7 over its 984 frames; the clip values are
+local turns and places in the skeleton's own convention (the posed
+figure keeps its bone lengths). The bone hashes are those of the
+skeleton's names (`skel_pelvis`). The format was read against the
+facts another project's notes on the same files give (offsets, kinds),
+and written here from them, checked frame by frame on the data.
 
 ## Shading by families
 

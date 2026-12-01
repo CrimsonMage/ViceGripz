@@ -14,10 +14,14 @@
 //! points do not). A skinned point lies by the bones it names: a
 //! finger's points by the finger's bones.
 //!
-//! The relaxed pose turns the bind pose's arms down to the sides with a
-//! slight bend at the elbow, and bends the knees a little, by bones of
-//! the usual names (`SKEL_L_UpperArm`, `SKEL_R_Calf`, ...): an engine's
-//! convention, no data of a title.
+//! A clip's pose (`anim::pose`) sets bones' turns and places against
+//! their parents, in the convention of the skeleton's own bones; the
+//! bones a clip leaves out keep their bind pose's.
+//!
+//! The relaxed pose (where no clip is read) turns the bind pose's arms
+//! down to the sides with a slight bend at the elbow, and bends the knees
+//! a little, by bones of the usual names (`SKEL_L_UpperArm`,
+//! `SKEL_R_Calf`, ...): an engine's convention, no data of a title.
 
 use std::collections::HashMap;
 
@@ -34,6 +38,9 @@ pub enum Stance {
     /// Arms down at the sides, elbows and knees a little bent.
     #[default]
     Relaxed,
+    /// A clip's pose ([`Rig::posed_by`]), by its number among the clips
+    /// offered.
+    Clip(u16),
 }
 
 /// A skeleton ready for posing: each bone's bound frame (in the parts'
@@ -176,7 +183,51 @@ impl Rig {
         }
     }
 
-    /// Every bone's frame in the stance `stance`.
+    /// Every bone's frame in a clip's pose: each bone's turn and place
+    /// against its parent as the clip sets them, else as bound, chained
+    /// from the roots.
+    pub fn posed_by(&self, pose: &crate::anim::Pose) -> Vec<Matrix> {
+        let count = self.bind.len();
+        let mut hashes = vec![None; count];
+        for (&h, &i) in &self.by_hash {
+            hashes[i] = Some(h);
+        }
+        let mut posed = self.bind.clone();
+        for i in self.parents_first() {
+            let parent = self.parents[i].filter(|&p| p < count);
+            let bound = match parent {
+                Some(p) => mul(&inverse_rigid(&self.bind[p]), &self.bind[i]),
+                None => self.bind[i],
+            };
+            let local = match hashes[i].and_then(|h| pose.get(&h)) {
+                Some(set) => set_local(bound, set),
+                None => bound,
+            };
+            posed[i] = match parent {
+                Some(p) => mul(&posed[p], &local),
+                None => local,
+            };
+        }
+        posed
+    }
+
+    /// The bones in an order where each comes after its parent (a loop of
+    /// parents, which no skeleton should have, is left at the end).
+    fn parents_first(&self) -> Vec<usize> {
+        let roots = (0..self.bind.len()).filter(|&i| self.parents[i].is_none_or(|p| p >= self.bind.len()));
+        let mut order: Vec<usize> = roots.collect();
+        let mut at = 0;
+        while at < order.len() {
+            order.extend(self.children[order[at]].iter().copied());
+            at += 1;
+        }
+        let seen: std::collections::HashSet<usize> = order.iter().copied().collect();
+        order.extend((0..self.bind.len()).filter(|i| !seen.contains(i)));
+        order
+    }
+
+    /// Every bone's frame in the stance `stance` (a clip's stance is
+    /// [`Rig::posed_by`]'s; here the bind pose).
     pub fn posed(&self, stance: Stance) -> Vec<Matrix> {
         let mut posed = self.bind.clone();
         if stance == Stance::Relaxed {
@@ -253,6 +304,14 @@ impl Rig {
             .collect();
         Skeleton { bones, signature: 0 }
     }
+}
+
+/// A bone's frame against its parent (`bound`) with the turn and place a
+/// clip sets in place of its own.
+fn set_local(bound: Matrix, set: &crate::anim::BonePose) -> Matrix {
+    let turn = set.turn.unwrap_or_else(|| quaternion(&bound));
+    let at = set.place.unwrap_or_else(|| place(&bound));
+    crate::skeleton::Bone { name: None, parent: None, at, turn }.matrix()
 }
 
 /// The quaternion (x, y, z, w) of a turn's matrix.
@@ -531,6 +590,24 @@ mod tests {
         let length = |a: [f32; 3], b: [f32; 3]| dot(sub(a, b), sub(a, b)).sqrt();
         assert!((length(place(&posed[2]), place(&posed[1])) - 0.3).abs() < 1e-4);
         assert_eq!(rig.posed(Stance::Bind), rig.bind);
+    }
+
+    #[test]
+    fn a_clips_pose_sets_turns_and_places_against_the_parents() {
+        let rig = Rig::of(&figure(), 0.0);
+        let mut pose = crate::anim::Pose::new();
+        // The upper arm turned a quarter about y: the arm, along +x, now
+        // points down (-z); the forearm placed 0.4 out instead of 0.3.
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        pose.insert(hash_lower("SKEL_L_UpperArm"), crate::anim::BonePose { turn: Some([0.0, s, 0.0, s]), place: None });
+        pose.insert(hash_lower("SKEL_L_Forearm"), crate::anim::BonePose { turn: None, place: Some([0.4, 0.0, 0.0]) });
+        let posed = rig.posed_by(&pose);
+        assert!(close(place(&posed[1]), [0.2, 0.0, 0.5], 1e-5), "the shoulder stays");
+        assert!(close(place(&posed[2]), [0.2, 0.0, 0.1], 1e-5), "{:?}", place(&posed[2]));
+        assert!(close(place(&posed[3]), [0.2, 0.0, -0.15], 1e-5), "{:?}", place(&posed[3]));
+        // Bones the clip leaves out keep their bind pose.
+        assert_eq!(posed[4], rig.bind[4]);
+        assert_eq!(rig.posed_by(&crate::anim::Pose::new()).len(), rig.bind.len());
     }
 
     #[test]
