@@ -63,13 +63,15 @@ impl Style {
     }
 
     /// Whether it is a ponytail's: one of its grooms is a tail of hair
-    /// gathered behind the head ([`is_tail`]) and there are others, the
-    /// hair on the head, all held up (none hangs more than 15 cm below
-    /// the head bone: no loose long hair about the tail). A tail alone
+    /// gathered behind the head ([`is_tail`]) and the others are the hair
+    /// on the head: together they cover it ([`Style::fits_head`]) and all
+    /// are held up (none hangs more than 15 cm below the head bone: no
+    /// loose long hair about the tail). A tail alone, or with a tuft,
     /// leaves the head bald.
     pub fn has_tail(&self, head: f32) -> bool {
         let (tails, rest): (Vec<&Entry>, Vec<&Entry>) = self.grooms.iter().partition(|g| is_tail(g, head));
-        !tails.is_empty() && !rest.is_empty() && rest.iter().all(|g| head - g.reach_low[2] <= 0.15)
+        let top = Style::of(rest.iter().map(|g| **g).collect());
+        !tails.is_empty() && !rest.is_empty() && top.fits_head(head) && rest.iter().all(|g| head - g.reach_low[2] <= 0.15)
     }
 }
 
@@ -77,7 +79,7 @@ impl Style {
 /// ponytail, a plait), by its guides' box: narrow across (under 26 cm),
 /// behind the head bone (the front is -y; its middle at least 5 cm
 /// back) and hanging more than 20 cm below it. Of the 514 styles that
-/// fit `fr1`'s head a handful are a held-up top with such a tail. The
+/// fit `fr1`'s head two are a held-up top with such a tail. The
 /// title's own word for which grooms make a ponytail is in variation
 /// data that is not plain.
 pub fn is_tail(g: &Entry, head: f32) -> bool {
