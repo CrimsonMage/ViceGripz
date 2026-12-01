@@ -538,6 +538,27 @@ fn blend(influences: &Influences, bones: &[Option<usize>], skins: &[Matrix]) -> 
     (m, total)
 }
 
+/// The weighted sum of bones' moves (`skins`) by `(bone, weight)` pairs
+/// (weights adding up to 1); `None` if no pair names a bone `skins` has.
+pub fn weighted(skins: &[Matrix], parts: &[(usize, f32)]) -> Option<Matrix> {
+    let mut m = [[0.0f32; 4]; 3];
+    let mut total = 0.0;
+    for &(bone, weight) in parts {
+        if let Some(skin) = skins.get(bone) {
+            add_scaled(&mut m, skin, weight);
+            total += weight;
+        }
+    }
+    if total <= 1e-6 {
+        return None;
+    }
+    // Weights of bones the rig lacks: the rest shared out over the found.
+    for row in &mut m {
+        row.iter_mut().for_each(|v| *v /= total);
+    }
+    Some(m)
+}
+
 /// `m` += `skin` × `weight`.
 fn add_scaled(m: &mut Matrix, skin: &Matrix, weight: f32) {
     for (row, s) in m.iter_mut().zip(skin) {
@@ -661,6 +682,19 @@ mod tests {
         let mut map = vec![None, Some(4)];
         settle_by_place(&mut map, &rig, &mesh);
         assert_eq!(map, vec![Some(2), Some(4)]);
+    }
+
+    #[test]
+    fn a_weighted_move_blends_the_bones_it_finds() {
+        let a = turn_about([0.0, 0.0, 1.0], 0.0);
+        let mut b = IDENTITY;
+        b[0][3] = 1.0;
+        let m = weighted(&[a, b], &[(0, 0.5), (1, 0.5)]).unwrap();
+        assert!((m[0][3] - 0.5).abs() < 1e-6);
+        // A bone the moves lack: the rest shared over the found.
+        let m = weighted(&[a, b], &[(1, 0.5), (7, 0.5)]).unwrap();
+        assert!((m[0][3] - 1.0).abs() < 1e-6);
+        assert!(weighted(&[a], &[(3, 1.0)]).is_none());
     }
 
     #[test]

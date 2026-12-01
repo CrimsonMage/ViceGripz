@@ -302,22 +302,50 @@ fn assembled_look(mut look: Look, material: &model::Material, kind: Kind, role: 
                 look.tint = tint::FINISH;
             }
         }
-        // The body's own slots are skin, whatever their shader.
-        Kind::Ped if matches!(role, Role::Part(p) if matches!(p.as_str(), "head" | "body" | "hands" | "feet")) && look.colour.is_none() => {
-            look.family = Family::Skin;
-            look.tint = tint::SKIN;
-        }
-        // A hair's shell takes the hair's tint.
-        Kind::Ped if matches!(role, Role::Part(p) if p == "hair shell") => {
-            look.family = Family::Hair;
-            look.tint = tint::HAIR;
-        }
         Kind::Animal => {
             if look.colour.is_none() && !matches!(look.family, Family::Eye | Family::Glass) {
                 look.tint = tint::HAIR;
             }
         }
-        Kind::Ped => match look.family {
+        Kind::Ped => look = ped_look(look, material, role, slot_tint, held),
+    }
+    if kind == Kind::Ped
+        && let Role::Part(slot) = role
+    {
+        look.stack = garment_layer(slot);
+    }
+    look
+}
+
+/// A character's part's look: the body's own slots are skin, teeth
+/// enamel, a hair shell the hair's tint, cloth its slot's tint.
+fn ped_look(mut look: Look, material: &model::Material, role: &Role, slot_tint: u8, held: impl Fn(u64) -> bool) -> Look {
+    let slot = match role {
+        Role::Part(p) => p.as_str(),
+        _ => "",
+    };
+    match slot {
+        // The body's own slots are skin, whatever their shader.
+        "head" | "body" | "hands" | "feet" if look.colour.is_none() => {
+            look.family = Family::Skin;
+            look.tint = tint::SKIN;
+        }
+        // Teeth are enamel, not cloth: their own colour where a database
+        // holds it, else a plain off-white (no slot's tint).
+        "teeth" => {
+            if look.family != Family::Eye {
+                look.family = Family::Plain;
+            }
+            look.tint = tint::NONE;
+        }
+        // Eyes keep their shader's family.
+        "eyes" if look.family == Family::Eye => {}
+        // A hair's shell takes the hair's tint.
+        "hair shell" => {
+            look.family = Family::Hair;
+            look.tint = tint::HAIR;
+        }
+        _ => match look.family {
             Family::Skin if look.colour.is_none() => look.tint = tint::SKIN,
             Family::Hair => look.tint = tint::HAIR,
             Family::Cloth | Family::Plain if look.colour.is_none() || named_colour(material).is_none_or(|id| !held(id)) => {
@@ -326,11 +354,6 @@ fn assembled_look(mut look: Look, material: &model::Material, kind: Kind, role: 
             }
             _ => {}
         },
-    }
-    if kind == Kind::Ped
-        && let Role::Part(slot) = role
-    {
-        look.stack = garment_layer(slot);
     }
     look
 }
@@ -450,8 +473,7 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
             let (image, drawable, _) = found.as_ref()?;
             model::drawable_name(&image.system, drawable.at)
         });
-        let head_move = p.rig.named("SKEL_Head").and_then(|h| p.skins.get(h)).copied().unwrap_or(vg_content::assembly::IDENTITY);
-        super::hair::grow_style(data, &request.hair, &p.rig, (p.stance, head_move), hair_name.as_deref(), &request.on_gpu, &mut built);
+        super::hair::grow_style(data, &request.hair, &p.rig, (p.stance, &p.skins), hair_name.as_deref(), &request.on_gpu, &mut built);
     }
     let strands_drawn = built.strands.is_some();
     let mut ids = Vec::new();

@@ -517,6 +517,43 @@ fn hash2(p: vec2<f32>) -> vec2<f32> {
     return fract(sin(q) * 43758.5453);
 }
 
+// Value noise in 0..1 over a lattice: smooth between hashed corners.
+fn value_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash2(i).x;
+    let b = hash2(i + vec2<f32>(1.0, 0.0)).x;
+    let c = hash2(i + vec2<f32>(0.0, 1.0)).x;
+    let d = hash2(i + vec2<f32>(1.0, 1.0)).x;
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Skin's fine relief where no map gives it (a head names no textures,
+// so neither its normal map nor its pores are known): a slope from a
+// fine noise over the texture coordinates (pores some 2 mm apart on a
+// head's unwrap), as a normal-map texel, faded out where the noise is
+// finer than the pixel so it does not shimmer.
+fn skin_pores(uv: vec2<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> vec4<f32> {
+    let cells = 320.0;
+    let footprint = max(length(duv1), length(duv2)) * cells;
+    let fade = clamp(1.5 - footprint, 0.0, 1.0);
+    let e = 0.35;
+    let p = uv * cells;
+    let gx = value_noise(p + vec2<f32>(e, 0.0)) - value_noise(p - vec2<f32>(e, 0.0));
+    let gy = value_noise(p + vec2<f32>(0.0, e)) - value_noise(p - vec2<f32>(0.0, e));
+    return vec4<f32>(0.5 + 0.06 * fade * gx, 0.5 + 0.06 * fade * gy, 1.0, 1.0);
+}
+
+// A tone that varies a little over the skin, as skin's does (a few
+// per cent, in patches some centimetres across): the picked colour
+// alone reads as plastic.
+fn skin_mottle(uv: vec2<f32>) -> vec3<f32> {
+    let blotch = value_noise(uv * 18.0) * 0.6 + value_noise(uv * 47.0) * 0.4;
+    // Redder where the patch is darker (blood under thin skin).
+    return mix(vec3<f32>(1.03, 0.99, 0.98), vec3<f32>(0.97, 0.98, 0.99), blotch);
+}
+
 // The direction of a hair's strands across the surface: along the
 // texture's v (hair cards run root to tip down the texture).
 fn strand_direction(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> vec3<f32> {
@@ -736,11 +773,18 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             roughness = 0.85;
         }
         case 7u: { // skin: the picked tone, light wrapped round
-            // Its colour map is in no database: the picked tone.
+            // Its colour map is in no database: the picked tone, mottled.
             if !textured {
-                albedo = select(vec3<f32>(0.6, 0.4, 0.3), tint, tinted);
+                albedo = select(vec3<f32>(0.6, 0.4, 0.3), tint, tinted) * skin_mottle(in.uv);
             }
-            roughness = 0.5;
+            // Without a normal map (a head's), pores of its own.
+            if !has(3u) {
+                let frame_tangent = vec4<f32>(in.tangent.xyz, in.tangent.w * select(-1.0, 1.0, front));
+                s.normal = mapped_normal(n, frame_tangent, skin_pores(in.uv, duv1, duv2), dp1, dp2, duv1, duv2);
+            }
+            // The broad lobe of skin's oily surface; a sharper one is
+            // added with the sun's light below.
+            roughness = 0.55;
             wrap = vec3<f32>(0.42, 0.18, 0.12);
         }
         case 8u: { // hair: strands, tinted
@@ -846,6 +890,11 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     if f == SKIN {
         let back = clamp(dot(-s.normal, l) * 0.5 + 0.5, 0.0, 1.0);
         direct += s.albedo * vec3<f32>(0.5, 0.12, 0.06) * back * back * 0.15 * sun;
+        // Skin's two lobes: the broad one above and a sharper sheen of a
+        // fifth of its weight.
+        var sharp = s;
+        sharp.roughness = 0.32;
+        direct += 0.2 * sun_light(sharp, l, v, vec3<f32>(0.0)).specular * sun * shadow;
     }
 
     // The sky: diffuse from the irradiance, reflections from the

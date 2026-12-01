@@ -96,6 +96,19 @@ pub type Strand = (Vec<[f32; 3]>, Vec<f32>);
 /// Strands grown on the groom's scalp: roots spread over its triangles
 /// by area and the guides' density, each grown by [`grow`].
 pub fn strands(groom: &Groom, growth: &Growth) -> Vec<Strand> {
+    roots(groom, growth).into_iter().map(|(tri, seed)| grow(groom, &tri, seed, growth)).collect()
+}
+
+/// Each strand's skin (in the order [`strands`] grows them): the blend of
+/// its three guides' skins by its root's place, as (palette bone, weight)
+/// pairs adding up to 1; empty where the groom has no skin.
+pub fn strand_skins(groom: &Groom, growth: &Growth) -> Vec<Vec<(usize, f32)>> {
+    roots(groom, growth).into_iter().map(|(tri, seed)| blended_skin(groom, &tri, root_blend(seed))).collect()
+}
+
+/// Where the strands grow: per strand its scalp triangle and the seed
+/// that places its root, spread over the triangles by area and density.
+fn roots(groom: &Groom, growth: &Growth) -> Vec<([u32; 3], u32)> {
     let weights: Vec<f32> = groom.triangles.iter().map(|t| triangle_weight(groom, t)).collect();
     let total: f32 = weights.iter().sum();
     let styled = growth.styling && !groom.curls.is_empty();
@@ -111,9 +124,35 @@ pub fn strands(groom: &Groom, growth: &Growth) -> Vec<Strand> {
         while carried >= 1.0 {
             carried -= 1.0;
             let seed = (out.len() as u32).wrapping_mul(3) ^ (t as u32) << 12;
-            out.push(grow(groom, tri, seed, growth));
+            out.push((*tri, seed));
         }
     }
+    out
+}
+
+/// A uniform place on a triangle, as weights of its corners, from `seed`.
+fn root_blend(seed: u32) -> [f32; 3] {
+    let (r1, r2) = (unit_random(seed).sqrt(), unit_random(seed ^ 0x5555_5555));
+    [1.0 - r1, r1 * (1.0 - r2), r1 * r2]
+}
+
+/// The skins of `tri`'s guides blended by `blend`.
+fn blended_skin(groom: &Groom, tri: &[u32; 3], blend: [f32; 3]) -> Vec<(usize, f32)> {
+    let mut out: Vec<(usize, f32)> = Vec::new();
+    for (corner, &g) in tri.iter().enumerate() {
+        let Some((bones, weights)) = groom.skin.get(g as usize) else {
+            return Vec::new();
+        };
+        for (&bone, &weight) in bones.iter().zip(weights).filter(|(_, w)| **w > 0) {
+            let share = f32::from(weight) / 255.0 * blend[corner];
+            match out.iter_mut().find(|(b, _)| *b == usize::from(bone)) {
+                Some(entry) => entry.1 += share,
+                None => out.push((usize::from(bone), share)),
+            }
+        }
+    }
+    let sum: f32 = out.iter().map(|e| e.1).sum();
+    out.iter_mut().for_each(|e| e.1 /= sum.max(1e-6));
     out
 }
 
@@ -131,9 +170,7 @@ fn triangle_weight(groom: &Groom, t: &[u32; 3]) -> f32 {
 
 /// One strand from the guides of `tri`, its root placed by `seed`.
 fn grow(groom: &Groom, tri: &[u32; 3], seed: u32, growth: &Growth) -> Strand {
-    // A uniform place on the triangle.
-    let (r1, r2) = (unit_random(seed).sqrt(), unit_random(seed ^ 0x5555_5555));
-    let blend = [1.0 - r1, r1 * (1.0 - r2), r1 * r2];
+    let blend = root_blend(seed);
     let (points, widths) = blended(groom, tri, blend);
     let curl = (growth.styling && !groom.curls.is_empty()).then(|| {
         let pick = mix(seed ^ 0x00c0_ffee);
@@ -286,6 +323,25 @@ pub fn ribbons(strands: &[Strand], middle: [f32; 3], width: f32) -> Mesh {
 mod tests {
     use super::super::tests::image;
     use super::*;
+
+    #[test]
+    fn a_strands_skin_is_its_guides_blended() {
+        let image = super::super::tests::image(5);
+        let mut groom = Groom::read(&image).unwrap();
+        // Guides 0 and 2 on bone 0, guides 1 and 3 half on bone 0, half on 1.
+        groom.skin = (0..4).map(|g| if g % 2 == 0 { ([0, 0, 0, 0, 0, 0, 0, 0], [255, 0, 0, 0, 0, 0, 0, 0]) } else { ([0, 1, 0, 0, 0, 0, 0, 0], [128, 127, 0, 0, 0, 0, 0, 0]) }).collect();
+        let growth = Growth { segments: 400, ..Growth::default() };
+        let skins = strand_skins(&groom, &growth);
+        assert_eq!(skins.len(), strands(&groom, &growth).len());
+        for skin in &skins {
+            let total: f32 = skin.iter().map(|e| e.1).sum();
+            assert!((total - 1.0).abs() < 1e-4);
+            assert!(skin.iter().all(|e| e.0 < 2));
+        }
+        // Without a skin, none.
+        groom.skin.clear();
+        assert!(strand_skins(&groom, &growth).iter().all(Vec::is_empty));
+    }
 
     #[test]
     fn strands_blend_their_guides_and_become_ribbons() {

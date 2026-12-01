@@ -20,7 +20,8 @@
 //! The groom buffer (the whole graphics segment), as the compute
 //! programs read it: at +0x00 the offset of a word per guide (byte 2
 //! how densely strands grow about it), +0x10 and +0x14 the offsets of
-//! eight weights and eight bones per guide, +0x40 of the scalp's
+//! eight bones and eight weights per guide (the bones numbers into the
+//! root's palette of body bones), +0x40 of the scalp's
 //! triangles (three 16-bit guide numbers each), +0x44 of the guides'
 //! points (four half floats each: the place, then a number that falls
 //! from root to tip, which the drawing program turns into the strand's
@@ -42,7 +43,7 @@ use crate::scan::Item;
 mod grow;
 mod style;
 
-pub use grow::{Growth, Strand, ribbons, strands};
+pub use grow::{Growth, Strand, ribbons, strand_skins, strands};
 pub use style::{Style, Wanted, curly, default_style, is_tail, length_class, styles};
 
 /// The word at +0x1c of a groom's root.
@@ -257,6 +258,33 @@ pub struct Groom {
     /// root to tip (a byte each: -pi to pi), which turn a curl's plane
     /// along the strand; empty if the groom has none.
     pub twists: Vec<[u8; 4]>,
+    /// Per guide its skin: eight bones (numbers into [`Groom::palette`])
+    /// and their weights out of 255; empty if the tables do not read.
+    pub skin: Vec<([u8; 8], [u8; 8])>,
+    /// The hashes of the palette's bones' names in lower case (the body
+    /// skeleton's: `BM_Neck1`, `BM_Head`, ...).
+    pub palette: Vec<u32>,
+}
+
+/// The guides' skin: at the offset in +0x10 eight bone numbers per guide,
+/// at the offset in +0x14 eight weights adding up to 255 (as the
+/// skinning program `CS_PreSkinSimGuides` reads them; which table is
+/// which was settled by the weights' sums on the data).
+fn guide_skin(buffer: &[u8], guides: usize) -> Vec<([u8; 8], [u8; 8])> {
+    let (Some(bones), Some(weights)) = (table(buffer, 0x10, 8 * guides), table(buffer, 0x14, 8 * guides)) else {
+        return Vec::new();
+    };
+    (0..guides).map(|g| (std::array::from_fn(|k| buffer[bones + 8 * g + k]), std::array::from_fn(|k| buffer[weights + 8 * g + k]))).collect()
+}
+
+/// The palette of a groom's root: at +0x98 the number of bones, at +0xa0
+/// a pointer to their 32-bit name hashes.
+fn palette(system: &[u8]) -> Vec<u32> {
+    let count = u16_at(system, 0x98).map_or(0, usize::from);
+    let Some(at) = crate::model::pointer(system, 0xa0) else {
+        return Vec::new();
+    };
+    (0..count).map_while(|k| u32_at(system, at + 4 * k)).collect()
 }
 
 /// The parts of a groom buffer's head this reader takes.
@@ -357,7 +385,9 @@ impl Groom {
         let density = (0..head.guides).map(|g| buffer[head.attributes + 4 * g + 2]).collect();
         let twists = twists(buffer, head.guides);
         let curls = curls(buffer);
-        Some(Groom { low, high, points_per_guide: head.points_per_guide, points, triangles, density, curls, twists })
+        let skin = guide_skin(buffer, head.guides);
+        let palette = palette(&image.system);
+        Some(Groom { low, high, points_per_guide: head.points_per_guide, points, triangles, density, curls, twists, skin, palette })
     }
 
     /// The points of guide `guide`, root first.
@@ -429,6 +459,28 @@ pub(crate) mod tests {
         assert_eq!(half(0xc000), -2.0);
         assert_eq!(half(0x3800), 0.5);
         assert!((half(half_bits(0.123)) - 0.123).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_groom_reads_its_guides_skin_and_its_palette() {
+        let mut image = image(3);
+        // The palette: two bone hashes behind the pointer at +0xa0.
+        image.system[0x98..0x9a].copy_from_slice(&2u16.to_le_bytes());
+        image.system[0xa0..0xa8].copy_from_slice(&(crate::image::SYSTEM_BASE + 0xd0).to_le_bytes());
+        image.system[0xd0..0xd4].copy_from_slice(&0xaaaa_0001u32.to_le_bytes());
+        image.system[0xd4..0xd8].copy_from_slice(&0xbbbb_0002u32.to_le_bytes());
+        // Eight bones and eight weights per guide (four guides).
+        let bones = image.graphics.len();
+        image.graphics.extend((0..4).flat_map(|g: u8| [g % 2, 1 - g % 2, 0, 0, 0, 0, 0, 0]));
+        let weights = image.graphics.len();
+        image.graphics.extend((0..4).flat_map(|_| [200u8, 55, 0, 0, 0, 0, 0, 0]));
+        image.graphics[0x10..0x14].copy_from_slice(&(bones as u32).to_le_bytes());
+        image.graphics[0x14..0x18].copy_from_slice(&(weights as u32).to_le_bytes());
+        let groom = Groom::read(&image).unwrap();
+        assert_eq!(groom.palette, vec![0xaaaa_0001, 0xbbbb_0002]);
+        assert_eq!(groom.skin.len(), 4);
+        assert_eq!(groom.skin[1].0[..2], [1, 0]);
+        assert_eq!(groom.skin[1].1[..2], [200, 55]);
     }
 
     #[test]
