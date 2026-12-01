@@ -426,8 +426,10 @@ fn mapped_normal(n: vec3<f32>, t: vec4<f32>, texel: vec4<f32>, dp1: vec3<f32>, d
     return normalize(bent);
 }
 
-// The sea's normal: a few travelling waves across the flat surface.
-fn water_normal(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+// The sea's normal: a few waves across the flat surface, each faded out
+// where it is finer than the pixel's footprint (`footprint` metres), so
+// the far sea does not shimmer.
+fn water_normal(world: vec3<f32>, n: vec3<f32>, footprint: f32) -> vec3<f32> {
     let p = world.xy;
     var slope = vec2<f32>(0.0);
     let waves = array<vec4<f32>, 4>(
@@ -439,7 +441,8 @@ fn water_normal(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     for (var k = 0; k < 4; k++) {
         let w = waves[k];
         let phase = dot(p, w.xy) * w.z;
-        slope += w.xy * w.z * w.w * cos(phase) * 6.0;
+        let resolved = exp(-4.0 * (w.z * footprint) * (w.z * footprint));
+        slope += w.xy * w.z * w.w * cos(phase) * 6.0 * resolved;
     }
     return normalize(vec3<f32>(-slope, 1.0) * select(1.0, -1.0, n.z < 0.0));
 }
@@ -703,7 +706,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
         case 16u: { // water: dark, smooth, waves in its normal
             albedo = vec3<f32>(0.004, 0.018, 0.022);
             roughness = 0.04;
-            s.normal = water_normal(in.world, geometric);
+            s.normal = water_normal(in.world, geometric, max(length(dp1), length(dp2)));
         }
         case 11u: { // jewellery
             albedo = select(vec3<f32>(0.9, 0.75, 0.45), albedo, textured);
