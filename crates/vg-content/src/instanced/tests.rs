@@ -50,9 +50,9 @@ fn a_list_reads_its_instances_from_the_graphics_segment() {
     let props = [prop([10.0, 20.0, 3.0], 2), prop([14.0, 18.0, 4.0], 0)];
     let lists = lists_in(&image_with(&props));
     assert_eq!(lists.len(), 1);
-    let (archetype, distance, read) = &lists[0];
-    assert_eq!((*archetype, *distance), (0x1234, 150.0));
-    assert_eq!(read, &props);
+    let read = &lists[0];
+    assert_eq!((read.archetype, read.distance, read.near, read.level), (0x1234, 150.0, 0.0, 0));
+    assert_eq!(read.props, props);
 }
 
 #[test]
@@ -61,15 +61,17 @@ fn kept_lists_are_found_near_a_point_and_give_their_instances_back() {
     let path = dir.path().join("x.props");
     let near = [prop([10.0, 20.0, 3.0], 2), prop([14.0, 18.0, 4.0], 0)];
     let far = [prop([5000.0, 5000.0, 0.0], 1)];
+    let read = |archetype: u32, distance: f32, props: &[Prop]| Read { archetype, distance, near: 0.0, level: 0, props: props.to_vec() };
     let mut writer = Writer::create(&path).unwrap();
-    writer.add(0x1234, 150.0, &near).unwrap();
-    writer.add(0x5678, 50.0, &far).unwrap();
-    writer.add(0x9abc, 50.0, &[]).unwrap();
+    writer.add(&read(0x1234, 150.0, &near)).unwrap();
+    writer.add(&Read { near: 20.0, level: 1, ..read(0x5678, 50.0, &far) }).unwrap();
+    writer.add(&read(0x9abc, 50.0, &[])).unwrap();
     writer.finish((1, 2), 3).unwrap();
     let file = crate::map::Mapped::open(&path).unwrap();
     let lists = (0..2).map(|n| read_list(file.bytes(), HEADER + 3 * INSTANCE + n * LIST).unwrap()).collect();
     let store = Store::of(lists, file);
     assert_eq!(store.instances(), 3);
+    assert_eq!((store.lists()[1].near, store.lists()[1].level), (20.0, 1));
     assert_eq!(store.near([12.0, 19.0], 10.0), vec![0]);
     assert_eq!(store.near([0.0, 0.0], 10.0), Vec::<u32>::new());
     let back: Vec<Prop> = store.props(0).collect();

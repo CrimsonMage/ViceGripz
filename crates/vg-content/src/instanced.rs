@@ -40,10 +40,10 @@ pub const INSTANCE_TYPE: &str = "rage__fwPropInstanceListDef__InstanceData";
 
 /// Bytes an instance takes in the kept file.
 pub const INSTANCE: usize = 26;
-const MAGIC: &[u8; 8] = b"VVPROPS1";
+const MAGIC: &[u8; 8] = b"VVPROPS2";
 const HEADER: usize = 64;
 /// Bytes a list takes in the kept file.
-const LIST: usize = 40;
+const LIST: usize = 48;
 /// The side of a cell of the grid lists are looked up by, in metres.
 const CELL: f32 = 128.0;
 /// A list whose box covers more cells a side than this is looked at by
@@ -56,8 +56,13 @@ const WIDE: i32 = 32;
 pub struct List {
     /// The hash of the name of the model placed.
     pub archetype: u32,
-    /// Its draw distance (`lodDist`).
+    /// Its draw distance (`lodDist`), and where it is drawn from: 0 for a
+    /// list of the finest level, else as far as its finer lists (those
+    /// that name it as their parent) are drawn.
     pub distance: f32,
+    pub near: f32,
+    /// Its level of detail (`lodLevel`: 0 the finest, 1 imposters, ...).
+    pub level: u8,
     pub low: [f32; 3],
     pub high: [f32; 3],
     pub first: u32,
@@ -155,9 +160,22 @@ impl Store {
     }
 }
 
-/// The lists of the directory image `image`, each with its instances
-/// (model, draw distance, instances); none if it holds no lists.
-pub fn lists_in(image: &Image) -> Vec<(u32, f32, Vec<Prop>)> {
+/// A list as a directory holds it, with its instances.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Read {
+    pub archetype: u32,
+    pub distance: f32,
+    /// As far as its finer lists are drawn (0 for none).
+    pub near: f32,
+    pub level: u8,
+    pub props: Vec<Prop>,
+}
+
+/// The lists of the directory image `image`, each with its instances;
+/// none if it holds no lists. A list's `parentIndex` names its coarser
+/// list by its number among the directory's lists, which is drawn from
+/// where the finer ones end.
+pub fn lists_in(image: &Image) -> Vec<Read> {
     let system = &image.system;
     let (Some(structs), Some(blocks)) = (schema::structs_in(system), image::blocks_in(system)) else {
         return Vec::new();
@@ -170,6 +188,9 @@ pub fn lists_in(image: &Image) -> Vec<(u32, f32, Vec<Prop>)> {
         return Vec::new();
     };
     let distance_at = list.offset("lodDist", kind::F32);
+    let level_at = list.offset("lodLevel", kind::ENUM8);
+    let parent_at = list.offset("parentIndex", kind::I16);
+    let mut parents: Vec<i16> = Vec::new();
     let tint_at = instance.offset("Tint", kind::U32);
     let (size, step) = (list.size as usize, instance.size as usize);
     if size == 0 || step < 48 {
@@ -185,8 +206,19 @@ pub fn lists_in(image: &Image) -> Vec<(u32, f32, Vec<Prop>)> {
                 continue;
             };
             let distance = distance_at.and_then(|at| f32_at(record, at)).unwrap_or(0.0);
+            let level = level_at.and_then(|at| record.get(at).copied()).unwrap_or(0);
+            parents.push(parent_at.and_then(|at| u16_at(record, at)).map_or(-1, |p| p as i16));
             let props = instances(image, value, usize::from(count), step, tint_at);
-            out.push((archetype, distance, props));
+            out.push(Read { archetype, distance, near: 0.0, level, props });
+        }
+    }
+    // A coarser list is drawn from where its finer ones end.
+    for (child, &parent) in parents.iter().enumerate() {
+        let (Ok(parent), Some(far)) = (usize::try_from(parent), out.get(child).map(|r| r.distance)) else {
+            continue;
+        };
+        if let Some(coarse) = out.get_mut(parent) {
+            coarse.near = coarse.near.max(far);
         }
     }
     out
@@ -276,8 +308,8 @@ pub fn build(cache: &Path, archive: &Path, bytes: &[u8], items: &[Item], mut pro
         let Ok(image) = image::load(bytes, items, at) else {
             continue;
         };
-        for (archetype, distance, props) in lists_in(&image) {
-            writer.add(archetype, distance, &props)?;
+        for read in lists_in(&image) {
+            writer.add(&read)?;
         }
     }
     writer.finish(stamp(archive)?, items.len() as u64)?;
@@ -302,13 +334,15 @@ impl Writer {
         Ok(Writer { path: path.to_path_buf(), part, out, lists: Vec::new(), instances: 0 })
     }
 
-    /// A list of `props` of the model `archetype` (none kept if empty).
-    fn add(&mut self, archetype: u32, distance: f32, props: &[Prop]) -> Result<(), Error> {
+    /// A list read (none kept without instances).
+    fn add(&mut self, read: &Read) -> Result<(), Error> {
+        let props = &read.props;
         if props.is_empty() || self.instances + props.len() as u64 > u64::from(u32::MAX) {
             return Ok(());
         }
         let (low, high) = bounds(props);
-        let list = List { archetype, distance, low, high, first: self.instances as u32, count: props.len() as u32 };
+        let (archetype, distance, near, level) = (read.archetype, read.distance, read.near, read.level);
+        let list = List { archetype, distance, near, level, low, high, first: self.instances as u32, count: props.len() as u32 };
         for prop in props {
             self.out.write_all(&encode(prop, &list))?;
         }
@@ -401,7 +435,7 @@ fn decode(bytes: &[u8], list: &List) -> Prop {
 
 fn list_bytes(list: &List) -> [u8; LIST] {
     let mut out = [0u8; LIST];
-    let words = [list.archetype, list.distance.to_bits(), list.low[0].to_bits(), list.low[1].to_bits(), list.low[2].to_bits(), list.high[0].to_bits(), list.high[1].to_bits(), list.high[2].to_bits(), list.first, list.count];
+    let words = [list.archetype, list.distance.to_bits(), list.low[0].to_bits(), list.low[1].to_bits(), list.low[2].to_bits(), list.high[0].to_bits(), list.high[1].to_bits(), list.high[2].to_bits(), list.first, list.count, list.near.to_bits(), u32::from(list.level)];
     for (k, word) in words.iter().enumerate() {
         out[4 * k..4 * k + 4].copy_from_slice(&word.to_le_bytes());
     }
@@ -418,6 +452,8 @@ fn read_list(bytes: &[u8], at: usize) -> Option<List> {
         high: [float(5)?, float(6)?, float(7)?],
         first: word(8)?,
         count: word(9)?,
+        near: float(10)?,
+        level: word(11)? as u8,
     })
 }
 

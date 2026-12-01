@@ -526,7 +526,7 @@ pub fn region(world: &World, centre: [f32; 3], radius: f32, rule: Rule) -> Regio
         });
         out.instances.push((slot, i));
     }
-    add_props(world, &mut out, &mut slots, flat, radius);
+    add_props(world, &mut out, &mut slots, flat, radius, rule);
     out
 }
 
@@ -534,16 +534,23 @@ pub fn region(world: &World, centre: [f32; 3], radius: f32, rule: Rule) -> Regio
 pub const PROPS_MOST: usize = 250_000;
 
 /// The props of the instance lists about `centre` (seen from above) that
-/// `region` draws: each list within its own draw distance and the radius,
-/// nearest first, its instances within the radius, up to [`PROPS_MOST`].
+/// `region` draws by `rule`: a list of the levels asked for within its own
+/// draw distance, or one in its range of distances from the eye; nearest
+/// first, its instances within the radius, up to [`PROPS_MOST`].
 /// Their models join the region's after its placements'.
-fn add_props(world: &World, region: &mut Region, slots: &mut HashMap<(u8, u32, u32), u32>, centre: [f32; 2], radius: f32) {
+fn add_props(world: &World, region: &mut Region, slots: &mut HashMap<(u8, u32, u32), u32>, centre: [f32; 2], radius: f32, rule: Rule) {
     let mut lists: Vec<(f32, usize, u32)> = Vec::new();
     for (store, props) in world.props.iter().enumerate() {
         for n in props.near(centre, radius) {
             let list = &props.lists()[n as usize];
             let far = list.distance_from(centre);
-            if far <= list.distance {
+            // As placements: the finest levels about a middle, or by the
+            // distance from the eye each from where its finer lists end.
+            let wanted = match rule {
+                Rule::Levels(levels) => levels.contains(&list.level) && far <= list.distance,
+                Rule::Distance | Rule::Kept(..) => far >= list.near && far <= list.distance,
+            };
+            if wanted {
                 lists.push((far, store, n));
             }
         }
