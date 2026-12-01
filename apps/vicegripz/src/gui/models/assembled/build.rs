@@ -439,12 +439,12 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
             mesh = hair_over_shell(shade, p, mesh, piece.name.as_deref().unwrap_or_default(), &mut cards);
         }
         if let Some(p) = shade.posing {
-            let map = pose::map_palette(&p.rig, &model::palette(&image.system, drawable.at, level, geometry.part), piece.skeleton.as_ref());
+            let mut map = pose::map_palette(&p.rig, &model::palette(&image.system, drawable.at, level, geometry.part), piece.skeleton.as_ref());
+            pose::settle_by_place(&mut map, &p.rig, &mesh);
+            if let Some(cards) = cards.as_mut() {
+                pose::skin_mesh(cards, &p.rig, &map, &p.skins);
+            }
             pose::skin_mesh(&mut mesh, &p.rig, &map, &p.skins);
-        }
-        if let (Some(p), Some(cards)) = (shade.posing, cards.as_mut()) {
-            let map = pose::map_palette(&p.rig, &model::palette(&image.system, drawable.at, level, geometry.part), piece.skeleton.as_ref());
-            pose::skin_mesh(cards, &p.rig, &map, &p.skins);
         }
         if let Some(cards) = cards {
             push_cards(shade, placed, level, k, cards, &mut piece, gpu);

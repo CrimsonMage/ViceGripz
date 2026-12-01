@@ -93,8 +93,8 @@ fn determinant(m: &Matrix) -> f32 {
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
 }
 
-/// `mesh` moved by `m`: points, normals; a mirror turns the triangles
-/// round so that they keep facing out.
+/// `mesh` moved by `m`: points, normals, tangents; a mirror turns the
+/// triangles round so that they keep facing out.
 pub fn transformed(mesh: &Mesh, m: &Matrix) -> Mesh {
     let unit = |v: [f32; 3]| {
         let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
@@ -104,6 +104,15 @@ pub fn transformed(mesh: &Mesh, m: &Matrix) -> Mesh {
     Mesh {
         points: mesh.points.iter().map(|&p| apply(m, p)).collect(),
         normals: mesh.normals.iter().map(|&n| unit(apply_direction(m, n))).collect(),
+        tangents: mesh
+            .tangents
+            .iter()
+            .map(|t| {
+                let d = unit(apply_direction(m, [t[0], t[1], t[2]]));
+                // A mirror turns the bitangent round as well.
+                [d[0], d[1], d[2], if mirrored { -t[3] } else { t[3] }]
+            })
+            .collect(),
         triangles: if mirrored { mesh.triangles.iter().map(|t| [t[0], t[2], t[1]]).collect() } else { mesh.triangles.clone() },
         ..mesh.clone()
     }

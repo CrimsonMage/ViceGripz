@@ -321,27 +321,54 @@ paired by sizes any more.
     corner, the 16-bit field being the axis the word names (0: stored z,
     y, x; 1: z, x, y; 2: x, y, z), or three floats (such a block has no
     box and its streams start behind the table);
-  - normals: 4 bytes, two 10-bit numbers on an octahedron (the upper 12
-    bits, the tangent's frame, are not read), or three floats;
-  - texture coordinates: two floats, or two signed 16-bit numbers at
-    8192 to one; v grows downward;
+  - normals with their tangents: 4 bytes in one of two forms, told
+    apart by bit 31 (`mesh::unpack_frame`). Set: the normal as two
+    10-bit numbers on an octahedron and the tangent as a turn about the
+    normal (bits 20-29, -pi to pi) away from the frame the normal alone
+    fixes. Clear: the normal as two 8-bit numbers on an octahedron
+    (bits 0-15) and the tangent as two 7-bit numbers on another (bits
+    16-29). Bit 30 is the bitangent's sign. Or three floats;
+  - texture coordinates: two floats, or two signed 16-bit numbers of
+    the range -1..1 times the block's scale, the header's last word (4
+    on the blocks looked at: 8,192 to one); v grows downward;
   - colours: 4 bytes (read, not drawn).
   - the skin: in slots 6 and 7 the weights (four bytes each, out of 255,
-    the eight adding up to 255) and in slots 8 and 9 the bones (four
-    bytes each, tag `0x25`), numbers into the part's palette.
+    the eight adding up to 255) and in slots 8 and 9 the bones, numbers
+    into the part's palette: four bytes each (tag `0x25`) or four 32-bit
+    words each whose low 12 bits are the bone (tag `0x8c`, a `fb1`
+    head's).
   Some blocks have a byte per vertex between two streams that the table
   does not list; a block's vertex count is what every stream has room
-  for. Tangents and a second normal stream's other tag are not read.
+  for. Slots 11, 14 to 19 (more coordinates, a 16-byte stream in 17)
+  are not read.
+
+  This is how the title's own mesh programs read a block (`MS_VS_TransformD`
+  and its kin, read from the shader archive's native programs): a
+  meshlet a workgroup, each vertex decoded as above, then moved by its
+  placement's matrix (three rows of four); skinned programs blend up to
+  four bones' matrices by the weights (`MSNC_VS_TransformSkin*`), and a
+  character's parts are skinned before they are drawn, by compute
+  programs (`CS_PedStandardSkinning_*`: four or eight bones, each
+  weight over the sum of the point's weights, a part's bone numbers
+  looked up in a table to the skeleton's matrices) whose results the
+  `MS_VS_PedTransformPreSkin*` programs read back. Nothing else moves a
+  point: no per-meshlet scale, no wind on these. Before, the 8-bit form
+  of the normals was read as the 10-bit one: two in three of a head's
+  normals were wrong, which is why heads agreed with their faces on a
+  third of their triangles; they agree on 98% now.
 - The **palette** of a part: at +0x14 the number of bones and at +0x28 a
   pointer to as many 32-bit hashes of the bones' names in lower case, in
   ascending order (the public hash `schema.rs` uses): the bones a skinned
   geometry's points name by number. A character's body part names
   bones of the body type's whole skeleton (all 199 of an upper body's
   were found there by name); a garment names bones of its own rig too.
-- The **meshlet group**: counts (the first with flag bits on top), 16
-  bytes per meshlet, a word per triangle (three 7-bit indices local to
-  its meshlet and the meshlet's number), then 16-bit references into the
-  vertex block.
+- The **meshlet group**: counts (the first's low 17 bits the meshlets,
+  flag bits on top), 16 bytes per meshlet (its vertices and triangles,
+  its first reference and first triangle, each with a 17th bit in the
+  counts), a word per triangle (three 7-bit indices local to its
+  meshlet and the meshlet's number), then 16-bit references into the
+  vertex block. Read meshlet by meshlet from each one's first triangle,
+  as the mesh programs do.
 - A **material** has the hash of its shader's name, a table of textures
   and its parameters: the texture parameters first (the hash of the
   parameter's name and the texture's place in the table), then values.
@@ -976,10 +1003,18 @@ What the data gives and does not, for the characters:
   they are read: each point moves by the weighted sum of its bones'
   moves from the bind pose, a bone found by the hash of its name in the
   body type's skeleton, else through the part's own skeleton to the
-  nearest parent the body's has, and the weight of bones found in
-  neither (a garment's own rig: about two in three of a t-shirt's
-  palette, in no skeleton of the plain payloads) going to the main bone
-  nearest the point. The points and the skeleton share one space (the
+  nearest parent the body's has. A garment's own deforming bones
+  (`GM_L01_L_Thigh01_CF`: a ring of bones about each main bone, front,
+  back, inside, outside) are in no skeleton of the plain payloads whole:
+  87% of a t-shirt's weight and all of a pair of jeans' lie on them. A
+  garment carries some in its own skeleton, without a parent, placed in
+  the frame of the main bone their name says; those ride on that bone
+  (`pose::garment_driver`), and each of the rest rides on the main bone
+  nearest the weighted middle of its points (`pose::settle_by_place`).
+  Before, each point of a garment followed the main bone nearest to it,
+  so a sleeve's points near the armpit followed the chest while the arm
+  under them turned down: skin came through at the shoulders. Weights
+  are shares of their sum, as the title's skinning programs take them. The points and the skeleton share one space (the
   pelvis at the origin; the boxes the drawables state stand a metre
   higher, on the ground; the points do not). **Stance**: *Relaxed* (the
   default) turns each upper arm down beside the body, a little out and
