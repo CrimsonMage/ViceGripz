@@ -1514,7 +1514,7 @@ side), the least recently used dropped first.
 `slot:<slot>:<#drawable|name|none>[:<#variant|words>]` (a name: a part
 of the drawable's label, `fullbodyboilersuit 003`), `tint:<slot>:<rrggbb>`,
 `skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind|clip<n>` (the n-th
-idle offered), `dress:on|off`, `style:<n|none|default>` (the n-th style that fits the head, from 0), `layer:<k>:off|on`, `curls:off|on`;
+idle offered), `dress:on|off`, `style:<n|item<n>|none|default>` (the n-th style that fits the head, from 0; or the one with a groom at that item), `layer:<k>:off|on`, `curls:off|on`;
 the view `alod:high|low`, `abones`,
 `aflat`, `aturntable`, `abg:<0-3>` (the backdrop), `aturn:<degrees>`,
 `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the head, from that far), `simple`, `studio`,

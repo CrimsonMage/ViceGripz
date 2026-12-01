@@ -7,7 +7,7 @@
 //! their dictionaries' names: a standing idle (`...@standing@idle...`)
 //! of the character's sex (`female_...` or `male_...`), the character's
 //! own (its name a word of the dictionary's) first, then the generic
-//! ones; transitions, turns and glances are left out.
+//! ones; transitions, turns, glances, slopes and walls are left out.
 
 use std::path::Path;
 
@@ -103,7 +103,7 @@ impl Clips {
 fn rank(dictionary: &str, person: &str) -> Option<u8> {
     let words: Vec<&str> = dictionary.split('@').collect();
     let standing_idle = words.windows(2).any(|w| w[0] == "standing" && w[1].starts_with("idle"));
-    const LEFT_OUT: [&str; 9] = ["trans", "turn", "glance", "meander", "intro", "outro", "react", "to_", "scanning"];
+    const LEFT_OUT: [&str; 12] = ["trans", "turn", "glance", "meander", "intro", "outro", "react", "to_", "scanning", "slope", "wall", "facing"];
     if !standing_idle || words.iter().any(|w| LEFT_OUT.iter().any(|l| w.contains(l))) {
         return None;
     }

@@ -63,12 +63,13 @@ impl Style {
     }
 
     /// Whether it is a ponytail's: one of its grooms is a tail of hair
-    /// gathered behind the head ([`is_tail`]) and the others are held up
-    /// (none hangs more than 15 cm below the head bone: no loose long
-    /// hair about the tail).
+    /// gathered behind the head ([`is_tail`]) and there are others, the
+    /// hair on the head, all held up (none hangs more than 15 cm below
+    /// the head bone: no loose long hair about the tail). A tail alone
+    /// leaves the head bald.
     pub fn has_tail(&self, head: f32) -> bool {
         let (tails, rest): (Vec<&Entry>, Vec<&Entry>) = self.grooms.iter().partition(|g| is_tail(g, head));
-        !tails.is_empty() && rest.iter().all(|g| head - g.reach_low[2] <= 0.15)
+        !tails.is_empty() && !rest.is_empty() && rest.iter().all(|g| head - g.reach_low[2] <= 0.15)
     }
 }
 
@@ -234,6 +235,7 @@ mod tests {
         let ponytail = Style::of(vec![top, tail]);
         assert!(is_tail(&tail, head) && !is_tail(&top, head));
         assert!(ponytail.has_tail(head) && !long.has_tail(head));
+        assert!(!Style::of(vec![tail]).has_tail(head), "a tail alone is no ponytail");
         let fitting = [long, ponytail];
         let wanted = Wanted::of("hairponytail_fr1_000_wavy_l08_non_sb_n_full");
         assert!(wanted.tail);

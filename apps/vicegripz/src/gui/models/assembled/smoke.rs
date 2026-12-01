@@ -11,7 +11,7 @@
 //! `skin:<rrggbb>`, `hair:<rrggbb>`; the view: `alod:high|low`, `abones`,
 //! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
 //! `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the top of the
-//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed|clip[<n>]` (the n-th idle clip offered), `style:<n|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
+//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed|clip[<n>]` (the n-th idle clip offered), `style:<n|item<n>|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
 //! `aexport:<folder>`, `snap:<name>` (a picture, `snap.rs`).
 
 use std::sync::atomic::Ordering;
@@ -112,7 +112,11 @@ impl Assembled {
                 self.style = match first {
                     "none" => super::hair::StyleChoice::None,
                     "default" => super::hair::StyleChoice::Default,
-                    n => n.parse().map_or(super::hair::StyleChoice::Default, super::hair::StyleChoice::Pick),
+                    // `item<n>`: the style one of whose grooms is at item n.
+                    n => match n.strip_prefix("item").and_then(|i| i.parse::<u32>().ok()) {
+                        Some(item) => self.head_styles.iter().position(|s| s.grooms.iter().any(|g| g.item == item)).map_or(super::hair::StyleChoice::Default, super::hair::StyleChoice::Pick),
+                        None => n.parse().map_or(super::hair::StyleChoice::Default, super::hair::StyleChoice::Pick),
+                    },
                 };
                 self.stale = true;
             }
