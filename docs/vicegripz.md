@@ -646,8 +646,35 @@ are per character and not among the plain payloads.
   references to entity records) are read; their entities are placed
   with the interior's and marked as of a set. They are the records an
   interior's own list leaves out (131,581 of them; none is left over).
-  A set is something the title switches on or off (states of a room);
-  all of them are drawn here, and the categories can hide them.
+  A set is something the title switches on or off (states of a room,
+  some of them exclusive): an instance (`CMloInstanceDef`) names the sets
+  it shows from the start (`defaultEntitySets`), and only those are drawn
+  (the first set where it names none). The World panel lists the picked
+  entity's interior's sets with a switch each (`World::show_sets`).
+- **Scattered props** (`instanced.rs`). A map's `rage__fwInstancedMapData`
+  holds a `PropInstanceList` of `rage__fwPropInstanceListDef` records, each
+  an entity's members (`archetypeName`, `lodDist`, ...) and an
+  `InstanceList` of `rage__fwPropInstanceListDef__InstanceData`: 64 bytes,
+  a 3x4 matrix in the world's space (rows of the turn and scale, the
+  position last; shears occur), then `Tint` at +52 (a palette row in its
+  top byte, or what reads as a colour). The instances lie in a block of
+  the graphics segment, which the array's reference names
+  (`schema::reference_in`). 692,336 lists in 96,707 maps of the world
+  archive, 26.5 million instances in all archives, of 13,111 models only
+  245 of which any map places as an entity: plants, rocks, litter. A pass
+  keeps them beside the scan's index (`.props`, 26 bytes an instance: the
+  position in steps across its list's box, the turn and scale as half
+  floats, the tint; 672 MB for the world archive), read from the mapped
+  file as a region asks; a region takes each list within its `lodDist` of
+  the middle and its instances within the radius, nearest list first, up
+  to 250,000 (`scene::Region::props`). The window draws them as a layer
+  of their own, one instanced draw per model and part, in the category
+  *Scattered props*, not picked or edited.
+- **Grass lists** (`rage__fwGrassInstanceListDef`, 202,144 in 55,809 maps)
+  are not drawn: each states an archetype (359 of them, placed nowhere
+  else), a box (most over a hundred metres across) and a draw distance,
+  but no instances (196,530 have none; the rest hold names and 64-bit
+  keys). The grass is scattered by the title itself.
 - Left out: the directories
   whose root lists entities under a name (groups, within a few metres
   of their own origin): nothing found in the maps places them (their

@@ -75,6 +75,10 @@ pub struct Placement {
     /// with (kept in byte 72 of its index record, 0 in indexes written
     /// before it was read).
     pub tint: u8,
+    /// For an entity of an interior's optional set: 1 + the set's number
+    /// among its interior's `entitySets`; 0 for any other (byte 73 of its
+    /// record).
+    pub set: u8,
 }
 
 /// The finest level of detail, and the finest of things without a
@@ -247,6 +251,7 @@ impl Fields {
             inside: 0,
             marks: 0,
             tint: self.tint.and_then(|at| u32_at(record, at)).map_or(0, |t| t.min(255) as u8),
+            set: 0,
         })
     }
 }
@@ -393,6 +398,9 @@ pub struct Index {
     /// the interiors' entities, which are among `placements`.
     pub instances: Vec<Placement>,
     pub interiors: crate::interior::Placed,
+    /// Per instance of `instances`: its optional sets (not kept in the
+    /// file either).
+    pub instance_sets: Vec<crate::interior::InstanceSets>,
 }
 
 impl Index {
@@ -428,6 +436,7 @@ pub(crate) fn placement_bytes(p: &Placement) -> [u8; RECORD] {
         out[48 + 4 * i..52 + 4 * i].copy_from_slice(&v.to_le_bytes());
     }
     out[72] = p.tint;
+    out[73] = p.set;
     out
 }
 
@@ -491,6 +500,7 @@ pub(crate) fn placement_of(r: &[u8]) -> Option<Placement> {
         inside: 0,
         marks: u16::from_le_bytes([*r.get(2)?, *r.get(3)?]),
         tint: r.get(72).copied().unwrap_or(0),
+        set: r.get(73).copied().unwrap_or(0),
     })
 }
 
@@ -806,6 +816,7 @@ pub fn open(
     };
     let mut indexes = Vec::new();
     let mut inners = Vec::new();
+    let mut stores = Vec::new();
     for file in files {
         if crate::Kind::of_file(&file)? != crate::Kind::Archive {
             continue;
@@ -831,10 +842,18 @@ pub fn open(
             })?
             .ok_or_else(|| Error::Unsupported("the pass over the interiors was stopped".into()))?,
         };
-        // An archive without maps, models and interiors has nothing to
-        // draw.
-        if index.placements.is_empty() && index.models.is_empty() && inner.interiors.is_empty() {
+        let props = match crate::instanced::load(cache, &file, scanned.items.len())? {
+            Some(props) => props,
+            None => crate::instanced::build(cache, &file, mapped.bytes(), &scanned.items, |done| progress(&file, done, scanned.items.len()))?
+                .ok_or_else(|| Error::Unsupported("the pass over the lists of props was stopped".into()))?,
+        };
+        // An archive without maps, models, interiors and props has
+        // nothing to draw.
+        if index.placements.is_empty() && index.models.is_empty() && inner.interiors.is_empty() && props.lists().is_empty() {
             continue;
+        }
+        if !props.lists().is_empty() {
+            stores.push(props);
         }
         indexes.push(index);
         inners.push(inner);
@@ -845,11 +864,13 @@ pub fn open(
         });
     }
     let mut index = World::merged(indexes).index;
-    let (instances, entities, placed) = crate::interior::placed(&inners);
+    let (instances, entities, placed, sets) = crate::interior::placed(&inners);
     index.placements.extend(entities);
     index.instances = instances;
     index.interiors = placed;
+    index.instance_sets = sets;
     out.world = World::new(index);
+    out.world.props = stores;
     Ok(out)
 }
 
@@ -873,6 +894,12 @@ pub struct World {
     by_level: [f32; 8],
     /// The first archetype of each name, by its number.
     archetypes: std::collections::HashMap<u32, u32>,
+    /// The props the archives' instance lists scatter (`instanced.rs`).
+    pub props: Vec<crate::instanced::Store>,
+    /// The optional sets chosen per interior instance (its `inside`
+    /// number; bits by set number), where one was chosen: the others show
+    /// their defaults ([`World::sets_shown`]).
+    chosen_sets: std::sync::Mutex<std::collections::HashMap<u32, u64>>,
 }
 
 fn cell(position: [f32; 3]) -> (i32, i32) {
@@ -922,7 +949,35 @@ impl World {
             defaults,
             by_level,
             archetypes,
+            props: Vec::new(),
+            chosen_sets: Default::default(),
         }
+    }
+
+    /// The optional sets of the interior instance `inside` (as a
+    /// placement's `inside` names it, from 1).
+    pub fn instance_sets(&self, inside: u32) -> Option<&crate::interior::InstanceSets> {
+        self.index.instance_sets.get(inside.checked_sub(1)? as usize)
+    }
+
+    /// The sets the instance `inside` shows, as bits by set number: those
+    /// chosen, else its defaults (the sets it names, else the first).
+    pub fn sets_shown(&self, inside: u32) -> u64 {
+        let chosen = self.chosen_sets.lock().ok().and_then(|c| c.get(&inside).copied());
+        chosen.unwrap_or_else(|| self.instance_sets(inside).map_or(0, crate::interior::InstanceSets::default_mask))
+    }
+
+    /// Shows the sets `mask` of the instance `inside`.
+    pub fn show_sets(&self, inside: u32, mask: u64) {
+        if let Ok(mut chosen) = self.chosen_sets.lock() {
+            chosen.insert(inside, mask);
+        }
+    }
+
+    /// Whether `p` is drawn as far as optional sets go: not of a set, or
+    /// of one its instance shows.
+    pub fn set_shown(&self, p: &Placement) -> bool {
+        p.set == 0 || p.inside == 0 || (self.sets_shown(p.inside) >> (p.set - 1)) & 1 == 1
     }
 
     /// The archetype a placement's model hash names, if one is defined.
@@ -1275,6 +1330,7 @@ mod tests {
             inside: 0,
             marks: 0,
             tint: 5,
+            set: 0,
         };
         let back = placement_of(&placement_bytes(&p)).unwrap();
         assert_eq!(back.tint, 5);

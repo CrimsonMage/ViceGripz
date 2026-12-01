@@ -23,6 +23,7 @@ pub mod gather;
 pub mod groom;
 pub mod hair;
 pub mod image;
+pub mod instanced;
 pub mod interior;
 pub mod look;
 pub mod map;

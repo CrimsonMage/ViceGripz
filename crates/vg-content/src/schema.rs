@@ -158,6 +158,30 @@ impl Struct {
 /// What a reference of the directory at the start of `system` leads to:
 /// the type of the block it names and where in `system` it points.
 pub fn reference(system: &[u8], value: u64) -> Option<(u32, usize)> {
+    match reference_in(system, value)? {
+        Reached { kind, segment: Segment::System, at, end } if end <= system.len() => Some((kind, at)),
+        _ => None,
+    }
+}
+
+/// Where a reference leads, in either segment of the image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reached {
+    /// The type of the block it names.
+    pub kind: u32,
+    /// The segment the block lies in, where the reference points, and
+    /// where the block ends.
+    pub segment: Segment,
+    pub at: usize,
+    pub end: usize,
+}
+
+/// What a reference of the directory at the start of `system` leads to,
+/// in the system segment or the graphics segment: an array of the
+/// directory may keep its elements in a block of the graphics segment
+/// (the instances of a `rage__fwPropInstanceListDef`). Whether the place
+/// lies in the segment's bytes is the caller's to check (`end`).
+pub fn reference_in(system: &[u8], value: u64) -> Option<Reached> {
     let number = (value & 0xf_ffff) as usize;
     let offset = usize::try_from(value >> 20).ok()?;
     let table = self::system(system, 0x38)?;
@@ -167,8 +191,8 @@ pub fn reference(system: &[u8], value: u64) -> Option<(u32, usize)> {
     }
     let record = system.get(table + 16 * (number - 1)..table + 16 * number)?;
     let size = u32_at(record, 4)? as usize;
-    let start = self::system(record, 8)?;
-    (offset < size && start + size <= system.len()).then_some((u32_at(record, 0)?, start + offset))
+    let (segment, start) = pointer(u64_at(record, 8)?)?;
+    (offset < size).then_some(Reached { kind: u32_at(record, 0)?, segment, at: start + offset, end: start + size })
 }
 
 /// The array at `at` of `system`: what its reference leads to (a block's

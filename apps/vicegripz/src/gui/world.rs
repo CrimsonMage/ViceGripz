@@ -32,6 +32,7 @@ mod goto;
 mod map;
 mod named;
 mod panel;
+mod props;
 mod smoke;
 mod tiles;
 #[cfg(test)]
@@ -249,6 +250,8 @@ struct Shown {
     /// stand-in until the finer models it stands in for are there, so a
     /// flight leaves no holes where they are still loading.
     outgoing: Vec<Instance>,
+    /// The props of instance lists, a layer of their own (`props.rs`).
+    props: Vec<Instance>,
 }
 
 impl Shown {
@@ -951,7 +954,7 @@ impl WorldView {
         };
         let idle = shown.loading.running.load(Ordering::Acquire) == 0 && self.planning.is_none();
         crate::gui::frames::REGION_IDLE.store(idle, Ordering::Relaxed);
-        let response = self.view.show(ui, &shown.drawn());
+        let response = self.view.show_layers(ui, &[&shown.drawn(), &shown.props]);
         if shown.loading.running.load(Ordering::Acquire) == 0 {
             shown.outgoing.clear();
         }

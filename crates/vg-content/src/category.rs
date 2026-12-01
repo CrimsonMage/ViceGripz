@@ -49,6 +49,9 @@ pub enum Category {
     /// bridges, walls.
     Structure,
     Prop,
+    /// Scattered by an instance list (`instanced.rs`): plants, rocks,
+    /// litter.
+    Scattered,
 }
 
 /// A model at least this many metres across (its box's diagonal times
@@ -56,7 +59,7 @@ pub enum Category {
 pub const LARGE: f32 = 30.0;
 
 impl Category {
-    pub const ALL: [Category; 20] = [
+    pub const ALL: [Category; 21] = [
         Category::Point,
         Category::Door,
         Category::Ladder,
@@ -77,6 +80,7 @@ impl Category {
         Category::Light,
         Category::Structure,
         Category::Prop,
+        Category::Scattered,
     ];
 
     pub fn name(self) -> &'static str {
@@ -101,6 +105,7 @@ impl Category {
             Category::Light => "Light fittings",
             Category::Structure => "Buildings and structures",
             Category::Prop => "Props",
+            Category::Scattered => "Scattered props (instance lists)",
         }
     }
 
@@ -127,6 +132,7 @@ impl Category {
             Category::Light => "light",
             Category::Structure => "structure",
             Category::Prop => "prop",
+            Category::Scattered => "scattered",
         }
     }
 
@@ -153,6 +159,7 @@ impl Category {
             Category::Light => "a CExtensionDefLightEffect on the entity or its archetype",
             Category::Structure => "a static model 30 m or more across",
             Category::Prop => "a static model under 30 m across",
+            Category::Scattered => "an instance of a rage__fwPropInstanceListDef of a map's rage__fwInstancedMapData",
         }
     }
 
@@ -179,6 +186,7 @@ impl Category {
             Category::Light => [1.0, 0.95, 0.6],
             Category::Structure => [0.8, 0.78, 0.74],
             Category::Prop => [0.55, 0.5, 0.45],
+            Category::Scattered => [0.35, 0.7, 0.2],
         };
         [r, g, b, 1.0]
     }
@@ -318,6 +326,7 @@ mod tests {
             inside: 0,
             marks: 0,
             tint: 0,
+            set: 0,
         }
     }
 
@@ -370,7 +379,7 @@ mod tests {
         // Scaled down, a large model is a prop.
         let small = Placement { scale: [0.1, 0.1], ..placement(1) };
         assert_eq!(of_(&world, &small, false), Category::Prop);
-        assert_eq!(Category::ALL.len(), Category::Prop as usize + 1);
+        assert_eq!(Category::ALL.len(), Category::Scattered as usize + 1);
     }
 
     #[test]
