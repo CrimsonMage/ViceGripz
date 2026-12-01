@@ -1068,9 +1068,13 @@ panel's Speed then shows) a fixed time a frame, `VG_CAPTURE_BY_STEP`
 names the pictures by the flight's steps, and `VG_CRUISE_WAIT` holds
 the flight at each step until the region is wholly loaded: a reference
 with nothing missing. Holes are then the pixels in the background's
-colour in a run that are geometry in the reference (water, which the
-viewer does not draw, is background in both). `VG_NO_AHEAD` turns the
-streaming ahead off (three loading threads), to measure against.
+colour in a run that are geometry in the reference (the sea is drawn,
+so a reference is taken again by a build that draws it). `VG_NO_AHEAD` turns the
+streaming ahead off (three loading threads), to measure against. The pictures
+are shrunk and written on a thread of their own: written on the
+window's thread, the PNG kept every thirtieth frame cost 130 to 150 ms
+and was the whole of a flight's slowest hundredth of frames (p99 about
+150 ms with the capture, 17 ms without it).
 ## The look of the window
 
 One theme module (`gui/theme.rs`) sets egui's style: a deep purple
@@ -1261,6 +1265,9 @@ What joins the pieces, and how firm it is:
 | Wheel size | the wheels are of one size in their own space (a rim's damage bones half a unit from the axle, a car tyre's box 0.79), scaled so the tyre reaches the radius: 0.07 × the distance between the axles + 0.12 m, within 0.28 to 0.55, with a slider | a guess: the tyre's size is in vehicle data that is not plain |
 | A body's moving parts | each point of a body rides on one bone of the vehicle's skeleton: the bones' slot of its vertex block has no stride and says where an array of a bone per point starts, one or two bytes a point as the meshlet group's first word says (bits 29 and 30 set: one bone for all in bits 17-28; else bits 17-21 the shift, two bytes if bits 17-28 are not clear), as the title's rigid mesh programs (`MSR_VS_TransformSkinD_NoDeform` and kin) read it; its meshlet culling reads a bone per meshlet too, behind the references (-1 where a meshlet spans several). Doors (`door_dside_f`, `door_pside_r`, ...) swing out about the vertical through their bone, the `bonnet` lifts its front and the `boot` its back about the crosswise axis, `wheel_turn_lf`/`rf` turn; each bone under a moved one goes with it (a door's window and trim) | the bones and the reading firm; which way each panel opens a guess by the names |
 | Damaged panels | a part `dmg_<panel>_<NN>` (`dmg_bonnet_03`, `dmg_bumper_f_02`) replaces the body's bone of that name: its points name no bones (its skeleton is one bone named after the part), so the name ties them; shown, the body's triangles with a point on that bone or any bone under it go, and the part moves as that bone does | the bone names firm; that the whole branch goes a guess |
+| Liveries | a part `<place>_livery` (a golf cart's club colours) is of the slot `livery`, one at a time; of one panel's damaged versions also one at a time | names; liveries as textures are in no plain data found |
+| Fittings | the body's sirens and light bars (`siren*`, `lightbar*`, `emg_*`), interior fittings (`int_acc*`), roof fittings, wipers: bones by name, hidden like a damaged panel's (`rigid::EXTRAS`); the title has no `extra_N` bones | the bones firm; the families a choice |
+| Rims by family | the word after `rim_` (`uni`, `race`, `street`, `lowrider` ...) narrows the rim list | names |
 | A part's bone list | a part's list at +0x28: a character's the hashes of the bones its skin names (as many as +0x14 says, ascending); a vehicle's a mask of the skeleton's bones (+0x14 the bone count, 425, one bit a bone, 32 a word, no running counts), not hashes (`model::part_bones`): of the bones its points ride on, those that move or come off (an ambulance's first part: the root and its side doors; its second: the shell, the bonnet, the grille, the wings, the rear doors) | the shape firm; what the mask is for a reading |
 | Rim and tyre | street rims and car tyres; offroad or truck where most of the vehicle's parts are `offr`; motorbike for a bike; every rim and tyre in a list | a guess |
 | A weapon | `w_<class>_<name>_<NN>`; its attachments `<weapon>_<slot>_<NN>`, the shared ones `w_at_...` | names |
