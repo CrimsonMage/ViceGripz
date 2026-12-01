@@ -132,12 +132,12 @@ pub fn decode(library: &Library, id: u64, side: u32, reach: Reach) -> Option<Dec
 /// palette, so it is never streamed), folded into its grid where its
 /// width is not a multiple of 8 or is past the device's limit
 /// (`gpu::palette_grid`); a strip of rows of 256 that fits is kept as it
-/// is.
+/// is. One past the device's limit is noted on stderr.
 fn palette_strip(id: u64, library: &Library, mip: BcMip, entries: u32, rows: u32) -> Option<PlainTexture> {
     let width = mip.width;
     let (width, height) = if width & 7 == 0 && width <= super::gpu::LARGEST_SIDE { (width, 1) } else { (entries, rows) };
     let bytes = mip.bytes.get(..(entries * rows * 4) as usize)?.to_vec();
-    if height > 1 {
+    if mip.width > super::gpu::LARGEST_SIDE {
         let file = library.find(id).map(|(file, _)| file.path().display().to_string()).unwrap_or_default();
         eprintln!("texture {id:016x} ({file}): a tint palette {} wide folded into {rows} rows of {entries}", mip.width);
     }
