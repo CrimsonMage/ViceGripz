@@ -68,7 +68,12 @@ fn head_of(rig: &Rig) -> Option<f32> {
 /// the neck's, the head's, the ears'), so a tail hangs with the neck
 /// (`posing`: the stance, for the GPU's keys, and each bone's move from
 /// the bind pose). The simulation that follows is not done here.
-pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &[Matrix]), hair_name: Option<&str>, on_gpu: &HashSet<u64>, built: &mut Built) {
+///
+/// `scalp`: the worn head's points over the ears and behind the
+/// hairline; the default style is the first of the preferred ones whose
+/// grooms' roots cover most of it ([`covering_style`]).
+#[allow(clippy::too_many_arguments)]
+pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &[Matrix]), hair_name: Option<&str>, scalp: &[[f32; 3]], on_gpu: &HashSet<u64>, built: &mut Built) {
     let Some(head) = head_of(rig) else {
         return;
     };
@@ -77,7 +82,7 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &
     let chosen = match hair.choice {
         StyleChoice::None => None,
         StyleChoice::Pick(k) => (!fitting.is_empty()).then(|| k % fitting.len()),
-        StyleChoice::Default => groom::default_style(&fitting, head, hair_name.map(groom::Wanted::of).unwrap_or_default()),
+        StyleChoice::Default => covering_style(data, &fitting, head, hair_name.map(groom::Wanted::of).unwrap_or_default(), scalp),
     };
     if let Some(k) = chosen {
         let growth = Growth { styling: hair.curls, segments: STYLE_SEGMENTS, most: 120_000, ..Growth::default() };
@@ -107,12 +112,53 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &
     built.styles = fitting;
 }
 
+/// Styles tried for their coverage of the scalp, and the share of the
+/// scalp's points a style must cover to be taken at once.
+const COVERAGE_TRIED: usize = 24;
+const COVERED: f32 = 0.8;
+/// How far from a scalp point a root may be for the point to count as
+/// covered (about the spacing of the roots of a dense groom).
+const COVER_REACH: f32 = 0.02;
+
+/// The default style: of the styles [`groom::preferred_styles`] ranks
+/// first (up to [`COVERAGE_TRIED`]), the first whose grooms' roots cover
+/// [`COVERED`] of the scalp, else the one that covers most. Without a
+/// scalp, the first preferred. (The preferences alone chose styles
+/// whose top left strips of the crown bare.)
+fn covering_style(data: &Data, fitting: &[Style], head: f32, wanted: groom::Wanted, scalp: &[[f32; 3]]) -> Option<usize> {
+    let preferred = groom::preferred_styles(fitting, head, wanted);
+    if scalp.is_empty() {
+        return preferred.first().copied();
+    }
+    let mut best: Option<(f32, usize)> = None;
+    for &k in preferred.iter().take(COVERAGE_TRIED) {
+        let roots: Vec<[f32; 3]> = fitting[k].grooms.iter().filter_map(|g| read_groom(data, g)).flat_map(|g| guide_roots(&g)).collect();
+        let covered = groom::scalp_coverage(&roots, scalp, COVER_REACH);
+        if covered >= COVERED {
+            return Some(k);
+        }
+        if best.is_none_or(|(c, _)| covered > c) {
+            best = Some((covered, k));
+        }
+    }
+    best.map(|(_, k)| k).or(preferred.first().copied())
+}
+
+fn read_groom(data: &Data, entry: &groom::Entry) -> Option<groom::Groom> {
+    let archive = data.archives.get(usize::from(entry.archive))?;
+    let image = vg_content::image::load(archive.file.bytes(), &archive.items, entry.item as usize).ok()?;
+    groom::Groom::read(&image)
+}
+
+/// The first point of each of a groom's guides: where its hair grows.
+fn guide_roots(groom: &groom::Groom) -> Vec<[f32; 3]> {
+    (0..groom.points.len() / groom.points_per_guide.max(1)).filter_map(|k| groom.guide(k).first().map(|p| [p[0], p[1], p[2]])).collect()
+}
+
 /// One groom grown and pushed as a piece of ribbons: its item, its
 /// strands and whether it curled.
 fn grow_layer(data: &Data, entry: &groom::Entry, growth: &Growth, rig: &Rig, (stance, skins): (Stance, &[Matrix]), on_gpu: &HashSet<u64>, built: &mut Built) -> Option<(u32, usize, bool)> {
-    let archive = data.archives.get(usize::from(entry.archive))?;
-    let image = vg_content::image::load(archive.file.bytes(), &archive.items, entry.item as usize).ok()?;
-    let groom = groom::Groom::read(&image)?;
+    let groom = read_groom(data, entry)?;
     let mut strands = groom::strands(&groom, growth);
     skin_strands(&groom, growth, rig, skins, &mut strands);
     let curled = growth.styling && !groom.curls.is_empty();

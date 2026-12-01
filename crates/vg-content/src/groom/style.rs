@@ -174,27 +174,51 @@ impl Wanted {
 /// eighth whose hang ranks as its length class does; without a class,
 /// the densest of them. `None` when none fits.
 pub fn default_style(fitting: &[Style], head: f32, wanted: Wanted) -> Option<usize> {
+    preferred_styles(fitting, head, wanted).first().copied()
+}
+
+/// The styles of `fitting` in the order [`default_style`] prefers them:
+/// those of its pool (tailed, curling as wanted) whose hang ranks in the
+/// length class's eighth first, then the others of the pool by how many
+/// eighths away they rank, each eighth densest first.
+pub fn preferred_styles(fitting: &[Style], head: f32, wanted: Wanted) -> Vec<usize> {
     // A ponytail's hair takes a style with a tail where there is one.
     let tailed: Vec<usize> = (0..fitting.len()).filter(|&i| !wanted.tail || fitting[i].has_tail(head)).collect();
     let shaped = if tailed.is_empty() { (0..fitting.len()).collect() } else { tailed };
     let alike: Vec<usize> = shaped.iter().copied().filter(|&i| wanted.curly.is_none_or(|c| fitting[i].curled() == c)).collect();
-    let pool = if alike.is_empty() { shaped } else { alike };
-    if pool.is_empty() {
-        return None;
-    }
+    let mut pool = if alike.is_empty() { shaped } else { alike };
     let Some(class) = wanted.length else {
-        return pool.iter().copied().max_by_key(|&i| fitting[i].bytes());
+        pool.sort_by_key(|&i| std::cmp::Reverse(fitting[i].bytes()));
+        return pool;
     };
-    let mut by_hang = pool;
-    by_hang.sort_by(|&a, &b| fitting[a].hang(head).total_cmp(&fitting[b].hang(head)));
-    // Classes 1 to 8 take an eighth each of the styles from the shortest;
-    // within its eighth, the densest.
+    pool.sort_by(|&a, &b| fitting[a].hang(head).total_cmp(&fitting[b].hang(head)));
+    // Classes 1 to 8 take an eighth each of the styles from the shortest.
     let class = class.clamp(1, 8) as usize;
-    let n = by_hang.len();
-    let (lo, hi) = ((class - 1) * n / 8, (class * n / 8).max((class - 1) * n / 8 + 1).min(n));
-    by_hang[lo..hi].iter().copied().max_by_key(|&i| fitting[i].bytes())
+    let n = pool.len();
+    let eighth = |rank: usize| (rank * 8 / n.max(1) + 1).min(8);
+    let mut ranked: Vec<(usize, usize)> = pool.iter().enumerate().map(|(rank, &i)| (eighth(rank).abs_diff(class), i)).collect();
+    ranked.sort_by_key(|&(away, i)| (away, std::cmp::Reverse(fitting[i].bytes())));
+    ranked.into_iter().map(|(_, i)| i).collect()
 }
 
+/// The share of a head's scalp points (`scalp`) that have a strand root
+/// within `reach` of them: how much of the scalp a style's grooms cover
+/// (a style whose top layer leaves strips of the crown bare scores low).
+pub fn scalp_coverage(roots: &[[f32; 3]], scalp: &[[f32; 3]], reach: f32) -> f32 {
+    if scalp.is_empty() {
+        return 0.0;
+    }
+    let cell = |p: [f32; 3]| p.map(|c| (c / reach).floor() as i32);
+    let mut grid: std::collections::HashMap<[i32; 3], Vec<[f32; 3]>> = std::collections::HashMap::new();
+    for &r in roots {
+        grid.entry(cell(r)).or_default().push(r);
+    }
+    let near = |p: [f32; 3]| {
+        let c = cell(p);
+        (-1..=1).any(|dx| (-1..=1).any(|dy| (-1..=1).any(|dz| grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz]).is_some_and(|list| list.iter().any(|r| (0..3).map(|k| (r[k] - p[k]).powi(2)).sum::<f32>() <= reach * reach)))))
+    };
+    scalp.iter().filter(|&&p| near(p)).count() as f32 / scalp.len() as f32
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +269,15 @@ mod tests {
         assert_eq!(default_style(&curled, 0.55, Wanted { length: None, curly: Some(false), tail: false }), Some(2));
         assert_eq!(Wanted::of("hairafro_fr1_000_curly_l02_non_non_n_full.#dr"), Wanted { length: Some(2), curly: Some(true), tail: false });
         assert_eq!(curly("hairbob_fr1_000_straight_l03"), Some(false));
+    }
+
+    #[test]
+    fn coverage_counts_the_scalp_points_near_a_root() {
+        let scalp = [[0.0, 0.0, 0.7], [0.05, 0.0, 0.7], [0.1, 0.0, 0.7], [0.15, 0.0, 0.7]];
+        let roots = [[0.0, 0.0, 0.705], [0.052, 0.0, 0.7]];
+        assert_eq!(scalp_coverage(&roots, &scalp, 0.015), 0.5);
+        assert_eq!(scalp_coverage(&[], &scalp, 0.015), 0.0);
+        assert_eq!(scalp_coverage(&roots, &[], 0.015), 0.0);
     }
 
     #[test]

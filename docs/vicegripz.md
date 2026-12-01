@@ -1393,6 +1393,24 @@ What the data gives and does not, for the characters:
   and whose box starts a brow's (a lash line's) height over the head
   bone is grown with the hair, finer (`groom::face_grooms`); their
   roots lie 2 to 3 mm from the head's skin.
+- **Per-head data the archives' tables name** (read through the
+  native table reader, the members named by the hash of the head's own
+  name): each head has a `.#fid` member beside its `.#dd`: 240 bytes of
+  system and exactly 128 KiB of graphics, which start with a word 1, an
+  offset and a step per axis (three floats each), then one 8-byte
+  record per point of the head's finest level (8,983 for a head),
+  decoded as the program `CS_BlendshapeTranslationsHSSGraphOutputExtract`
+  decodes such a table: 24 bits of x (the first word's high bits), 24 of
+  y (its low byte and the second word's low half), 16 of z, each times
+  its step plus its offset; up to 9 mm, largest about the nose and
+  mouth. Which point takes which record is a mapping the title builds at
+  run time (`CS_ComputeBlendshapeMappings`, from records not found in the
+  head's file): taken in the points' own order the offsets tear the face
+  (not applied). The 163 named cutscene heads also have `.#cg` (12 KB),
+  `.#cgc` (some 4 MB of small whole numbers, not offsets) and `.#fc`
+  (776 bytes) members; the protagonist's head has none of these. No
+  member of the character, animation, story or levels archives is named
+  by a skin texture's id or name hash.
 - **Skin under clothes.** The body comes in sections, the upper body and
   arms (`hand_...`) and the lower body and legs (`feet_...`), each in
   variants cut to fit what is worn over them, named for it:
@@ -1488,6 +1506,13 @@ What the data gives and does not, for the characters:
   styles that fit `fr1`'s head two are such ponytails (tails of 23 and
   26 cm below the head bone, high on the head); none is as long, as low
   or as wavy as the protagonist's in the opening shot.
+  **Coverage**: the default style is the first of the preferred ones (the
+  rules above, as a ranking: `groom::preferred_styles`) whose grooms'
+  guide roots come within 2 cm of 80% of the worn head's scalp points
+  (its points more than 5 cm over the head bone, the face left out;
+  `groom::scalp_coverage`), else of the first 24 the one that covers
+  most: the length rule alone chose styles whose top left strips of the
+  crown bare.
   **Strands** in the Characters panel steps through the styles whose
   grooms together cover the head (`groom::fits_head`), densest first,
   with a switch per layer and one for the curls; none draws the shell
