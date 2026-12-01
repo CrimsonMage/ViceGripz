@@ -31,6 +31,7 @@ mod choose;
 mod goto;
 mod lights;
 mod map;
+mod timecycle;
 mod named;
 mod panel;
 mod props;
@@ -308,6 +309,8 @@ pub struct WorldView {
     data: Option<Arc<Data>>,
     /// The world's lights, read for the night (`world/lights.rs`).
     lights: lights::WorldLights,
+    /// The title's weathers the view is lit by (`world/timecycle.rs`).
+    timecycle: timecycle::Timecycle,
     /// The map's tiles, the Map's view, the minimap and the compass over
     /// the 3D view (`map.rs`, `tiles.rs`), and the ground's height found
     /// last under the eye (where, and the height if anything stands
@@ -502,6 +505,7 @@ impl WorldView {
             task: None,
             data: None,
             lights: lights::WorldLights::default(),
+            timecycle: timecycle::Timecycle::default(),
             tiles: tiles::Tiles::default(),
             map_view: map::MapView::default(),
             minimap: map::Minimap::default(),
@@ -779,7 +783,7 @@ impl WorldView {
         // The tiles shown are drawn (the Map's, or the minimap's).
         let map_shown = self.data.is_some() && (!region || (self.minimap.shown && self.shown.is_some()));
         let tiles = map_shown && self.tiles.pending();
-        self.task.is_none() && self.then_region.is_none() && !loading && uploaded && !stepping && !naming && !tiles && self.lights.settled()
+        self.task.is_none() && self.then_region.is_none() && !loading && uploaded && !stepping && !naming && !tiles && self.lights.settled() && self.timecycle.settled()
     }
 
     fn poll_index(&mut self) {
@@ -977,6 +981,7 @@ impl WorldView {
         // The gizmo takes the pointer before the camera does.
         let gizmo = self.last_rect.and_then(|rect| self.gizmo(ui, rect));
         if let (Some(data), Some(shown)) = (&self.data, &self.shown) {
+            self.timecycle.feed(&mut self.view, (&self.root, &self.cache), &data.world.water, ui.ctx());
             self.lights.feed(&mut self.view, data, &self.cache, shown.circle, ui.ctx());
         }
         let Some(shown) = &mut self.shown else {

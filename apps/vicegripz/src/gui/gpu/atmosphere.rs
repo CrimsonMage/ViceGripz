@@ -1,0 +1,481 @@
+//! The timecycle's sky and atmosphere on the GPU, for a view whose frame
+//! carries conditions (`Frame::daylight`): the sky's tables (`sky.wgsl`),
+//! the light on surfaces made from them (`ibl.wgsl`'s `_table` entry
+//! points, into the view's own cubes), the fog, haze and shafts and the
+//! sky after the colour pass (`atmosphere.wgsl`), the automatic exposure
+//! (`exposure.wgsl`) and the tone curve onto the window (`grade.wgsl`).
+//!
+//! The light is physical (lux, cd/m²) and every target holds it
+//! exposed: the colour pass multiplies by the last frame's exposure,
+//! copied into its uniforms on the GPU before it runs.
+
+use eframe::egui_wgpu::wgpu;
+use wgpu::util::DeviceExt as _;
+
+use super::air::{self, AIR_BYTES};
+use super::device::{self, Sky};
+
+/// The programs' sources, each after the shared air.
+pub const SKY_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("sky.wgsl"));
+pub const ATMOSPHERE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("atmosphere.wgsl"));
+pub const EXPOSURE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("exposure.wgsl"));
+pub const GRADE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("grade.wgsl"));
+pub const WATER_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("water.wgsl"));
+
+/// Floats of a water quad as the water pass takes it: its rectangle,
+/// then its height and kind (`Frame::water`).
+pub const WATER_QUAD: usize = 8;
+/// The water's surface target: height and kind (plus one) per pixel.
+const WATER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
+
+/// The tables' sizes: the transmittance, the light scattered more than
+/// once, the sky about the eye, the surroundings for the light on
+/// surfaces.
+const TRANSMITTANCE: [u32; 2] = [256, 64];
+const MULTISCATTER: [u32; 2] = [32, 32];
+const SKY: [u32; 2] = [192, 108];
+const SURROUNDINGS: [u32; 2] = [128, 64];
+/// The cubes of the light on surfaces (as `device.rs`'s).
+const IRRADIANCE_SIZE: u32 = 32;
+const PREFILTER_SIZE: u32 = 128;
+const PREFILTER_MIPS: u32 = 6;
+/// Bytes of the histogram.
+const HISTOGRAM_BYTES: u64 = 64 * 4;
+/// Where the exposure lies in the scene's frame uniforms (`eye.w` after
+/// the clip matrix and three cascade matrices).
+const FRAME_EXPOSURE_OFFSET: u64 = 64 * 4 + 12;
+
+/// The programs every view shares.
+pub struct Programs {
+    transmittance: wgpu::ComputePipeline,
+    multiscatter: wgpu::ComputePipeline,
+    sky: wgpu::ComputePipeline,
+    surroundings: wgpu::ComputePipeline,
+    irradiance: wgpu::ComputePipeline,
+    prefilter: wgpu::ComputePipeline,
+    atmosphere: wgpu::ComputePipeline,
+    histogram: wgpu::ComputePipeline,
+    adapt: wgpu::ComputePipeline,
+    pub grade: wgpu::RenderPipeline,
+    grade_layout: wgpu::BindGroupLayout,
+    water: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
+}
+
+impl Programs {
+    /// `target` is the window's format.
+    pub fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Programs {
+        let sky = device::module(device, "sky", SKY_WGSL);
+        let ibl = device::module(device, "ibl", device::IBL_WGSL);
+        let atmosphere = device::module(device, "atmosphere", ATMOSPHERE_WGSL);
+        let exposure = device::module(device, "exposure", EXPOSURE_WGSL);
+        let grade = device::module(device, "grade", GRADE_WGSL);
+        let water = device::module(device, "water", WATER_WGSL);
+        let uniform = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(AIR_BYTES) },
+            count: None,
+        };
+        let grade_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("grade"), entries: &[uniform, device::plain_texture(4)] });
+        let opaque = wgpu::ColorTargetState { format: target, blend: None, write_mask: wgpu::ColorWrites::ALL };
+        Programs {
+            transmittance: device::compute(device, &sky, "cs_transmittance"),
+            multiscatter: device::compute(device, &sky, "cs_multiscatter"),
+            sky: device::compute(device, &sky, "cs_sky"),
+            surroundings: device::compute(device, &sky, "cs_surroundings"),
+            irradiance: device::compute(device, &ibl, "cs_irradiance_table"),
+            prefilter: device::compute(device, &ibl, "cs_prefilter_table"),
+            atmosphere: device::compute(device, &atmosphere, "cs_atmosphere"),
+            histogram: device::compute(device, &exposure, "cs_histogram"),
+            adapt: device::compute(device, &exposure, "cs_adapt"),
+            grade: device::fullscreen(device, "grade", &grade, &grade_layout, opaque),
+            grade_layout,
+            water: water_pipeline(device, &water),
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                address_mode_u: wgpu::AddressMode::Repeat,
+                ..Default::default()
+            }),
+        }
+    }
+}
+
+/// The water pass: quads as instances, a depth buffer of its own (one
+/// sample a pixel, reversed), the surface's height and kind written.
+fn water_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
+    let attributes = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+    let buffers = [Some(wgpu::VertexBufferLayout { array_stride: (WATER_QUAD * 4) as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attributes })];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("water"),
+        layout: None,
+        vertex: wgpu::VertexState { module, entry_point: Some("vs_water"), compilation_options: Default::default(), buffers: &buffers },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: device::DEPTH,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("fs_water"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: WATER_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn table(device: &wgpu::Device, label: &str, size: [u32; 2], format: wgpu::TextureFormat) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        view_formats: &[],
+    })
+}
+
+fn cube(device: &wgpu::Device, label: &str, size: u32, mips: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 6 },
+        mip_level_count: mips,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: device::HDR,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        view_formats: &[],
+    })
+}
+
+fn view_of(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// A cube's mip as the six layers a compute program writes.
+fn cube_mip(texture: &wgpu::Texture, mip: u32) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        base_mip_level: mip,
+        mip_level_count: Some(1),
+        ..Default::default()
+    })
+}
+
+fn quad_buffer(device: &wgpu::Device, quads: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("water quads"),
+        size: quads * (WATER_QUAD * 4) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn storage(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::STORAGE | usage, mapped_at_creation: false })
+}
+
+/// What one view's frame binds after its colour pass, made for its size.
+struct Sized {
+    size: [u32; 2],
+    water_surface: wgpu::TextureView,
+    water_depth: wgpu::TextureView,
+    water: wgpu::BindGroup,
+    atmosphere: wgpu::BindGroup,
+    histogram: wgpu::BindGroup,
+    grade: wgpu::BindGroup,
+}
+
+/// One view's atmosphere: its uniforms, tables, cubes and exposure.
+pub struct Atmosphere {
+    air: wgpu::Buffer,
+    transmittance: wgpu::TextureView,
+    multiscatter: wgpu::TextureView,
+    sky_table: wgpu::TextureView,
+    surroundings: wgpu::TextureView,
+    irradiance: wgpu::Texture,
+    prefiltered: wgpu::Texture,
+    /// The cubes as the scene binds them.
+    pub sky: Sky,
+    exposure: wgpu::Buffer,
+    histogram: wgpu::Buffer,
+    /// The water quads near the eye (`WATER_QUAD` floats each).
+    quads: wgpu::Buffer,
+    tables_made: Option<Vec<u32>>,
+    surroundings_made: Option<Vec<u32>>,
+    sized: Option<Sized>,
+}
+
+/// What the passes after the colour pass read from the view.
+pub struct Targets<'a> {
+    pub size: [u32; 2],
+    pub resolved: &'a wgpu::TextureView,
+    pub depth: &'a wgpu::TextureView,
+    pub shadow: &'a wgpu::TextureView,
+    pub compare: &'a wgpu::Sampler,
+}
+
+impl Atmosphere {
+    pub fn new(device: &wgpu::Device, shared: &device::Shared) -> Atmosphere {
+        let irradiance = cube(device, "timecycle irradiance", IRRADIANCE_SIZE, 1);
+        let prefiltered = cube(device, "timecycle prefiltered", PREFILTER_SIZE, PREFILTER_MIPS);
+        let cube_view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::Cube), ..Default::default() });
+        let sky = Sky { irradiance: cube_view(&irradiance), prefiltered: cube_view(&prefiltered), table: shared.sky.table.clone() };
+        // A first exposure for a sunlit scene; the next frames adapt.
+        let first: [f32; 4] = [1e-4, 1e-4f32.log2(), 0.0, 0.0];
+        let exposure = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("exposure"),
+            contents: super::bytes_of(&first),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        });
+        Atmosphere {
+            air: device.create_buffer(&wgpu::BufferDescriptor { label: Some("air"), size: AIR_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
+            transmittance: view_of(&table(device, "transmittance", TRANSMITTANCE, device::HDR)),
+            multiscatter: view_of(&table(device, "multiple scattering", MULTISCATTER, device::HDR)),
+            sky_table: view_of(&table(device, "sky about the eye", SKY, wgpu::TextureFormat::Rgba32Float)),
+            surroundings: view_of(&table(device, "surroundings", SURROUNDINGS, device::HDR)),
+            irradiance,
+            prefiltered,
+            sky,
+            exposure,
+            histogram: storage(device, "histogram", HISTOGRAM_BYTES, wgpu::BufferUsages::empty()),
+            quads: quad_buffer(device, 256),
+            tables_made: None,
+            surroundings_made: None,
+            sized: None,
+        }
+    }
+
+    /// A bind group of `pipeline`'s first group from `(binding, resource)`:
+    /// exactly the bindings its entry point uses (its layout is made from
+    /// them).
+    fn bind(device: &wgpu::Device, pipeline: &wgpu::ComputePipeline, entries: &[(u32, wgpu::BindingResource)]) -> wgpu::BindGroup {
+        let entries: Vec<wgpu::BindGroupEntry> = entries.iter().map(|(binding, resource)| wgpu::BindGroupEntry { binding: *binding, resource: resource.clone() }).collect();
+        device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("atmosphere"), layout: &pipeline.get_bind_group_layout(0), entries: &entries })
+    }
+
+    fn run(encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::ComputePipeline, bind: &wgpu::BindGroup, groups: [u32; 3]) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("atmosphere"), timestamp_writes: None });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, bind, &[]);
+        pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
+    }
+
+    fn groups(size: [u32; 2]) -> [u32; 3] {
+        [size[0].div_ceil(8), size[1].div_ceil(8), 1]
+    }
+
+    /// Before the frame's passes: writes the uniforms, makes the tables
+    /// and the light on surfaces again where what they depend on changed,
+    /// makes the sky about the eye, and hands the last frame's exposure
+    /// to the scene's uniforms `frame`.
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, programs: &Programs, floats: &[f32], frame: &wgpu::Buffer) {
+        use wgpu::BindingResource as R;
+        queue.write_buffer(&self.air, 0, super::bytes_of(floats));
+        let air = || R::Buffer(self.air.as_entire_buffer_binding());
+        let tables_key = air::tables_key(floats);
+        if self.tables_made.as_ref() != Some(&tables_key) {
+            let bind = Self::bind(device, &programs.transmittance, &[(0, air()), (4, R::TextureView(&self.transmittance))]);
+            Self::run(encoder, &programs.transmittance, &bind, Self::groups(TRANSMITTANCE));
+            let entries = [(0, air()), (1, R::TextureView(&self.transmittance)), (3, R::Sampler(&programs.sampler)), (5, R::TextureView(&self.multiscatter))];
+            let bind = Self::bind(device, &programs.multiscatter, &entries);
+            Self::run(encoder, &programs.multiscatter, &bind, Self::groups(MULTISCATTER));
+            self.tables_made = Some(tables_key);
+        }
+        let read_tables = [(0, air()), (1, R::TextureView(&self.transmittance)), (2, R::TextureView(&self.multiscatter)), (3, R::Sampler(&programs.sampler))];
+        let mut entries = read_tables.to_vec();
+        entries.push((6, R::TextureView(&self.sky_table)));
+        let bind = Self::bind(device, &programs.sky, &entries);
+        Self::run(encoder, &programs.sky, &bind, Self::groups(SKY));
+        let surroundings_key = air::surroundings_key(floats);
+        if self.surroundings_made.as_ref() != Some(&surroundings_key) {
+            // No light scattered more than once is read here.
+            let mut entries: Vec<_> = read_tables.iter().filter(|(binding, _)| *binding != 2).cloned().collect();
+            entries.extend([(7, R::TextureView(&self.sky_table)), (8, R::TextureView(&self.surroundings))]);
+            let bind = Self::bind(device, &programs.surroundings, &entries);
+            Self::run(encoder, &programs.surroundings, &bind, Self::groups(SURROUNDINGS));
+            self.bake_cubes(device, encoder, programs);
+            self.surroundings_made = Some(surroundings_key);
+        }
+        encoder.copy_buffer_to_buffer(&self.exposure, 0, frame, FRAME_EXPOSURE_OFFSET, 4);
+    }
+
+    /// The light on surfaces from the surroundings: the irradiance and
+    /// the reflections for each roughness.
+    fn bake_cubes(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, programs: &Programs) {
+        use wgpu::BindingResource as R;
+        let mut run = |pipeline: &wgpu::ComputePipeline, target: &wgpu::TextureView, size: u32, roughness: f32, samples: u32| {
+            let mut bytes = Vec::new();
+            for v in [0.0f32, 0.0, 1.0, 0.0, roughness] {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            for v in [size, samples, 0] {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("timecycle sky"), contents: &bytes, usage: wgpu::BufferUsages::UNIFORM });
+            let entries = [(0, R::Buffer(params.as_entire_buffer_binding())), (1, R::TextureView(target)), (3, R::TextureView(&self.surroundings)), (4, R::Sampler(&programs.sampler))];
+            let bind = Self::bind(device, pipeline, &entries);
+            Self::run(encoder, pipeline, &bind, [size.div_ceil(8), size.div_ceil(8), 6]);
+        };
+        run(&programs.irradiance, &cube_mip(&self.irradiance, 0), IRRADIANCE_SIZE, 0.0, 256);
+        for mip in 0..PREFILTER_MIPS {
+            let roughness = mip as f32 / (PREFILTER_MIPS - 1) as f32;
+            run(&programs.prefilter, &cube_mip(&self.prefiltered, mip), PREFILTER_SIZE >> mip, roughness, 128);
+        }
+    }
+
+    /// The bind groups of the passes after the colour pass, made again
+    /// for a new size.
+    fn sized(&mut self, device: &wgpu::Device, programs: &Programs, targets: &Targets) {
+        use wgpu::BindingResource as R;
+        if self.sized.as_ref().is_some_and(|s| s.size == targets.size) {
+            return;
+        }
+        let lit_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("lit"),
+            size: wgpu::Extent3d { width: targets.size[0], height: targets.size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: device::HDR,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            view_formats: &[],
+        });
+        let lit = view_of(&lit_texture);
+        let target = |label: &str, format: wgpu::TextureFormat| {
+            view_of(&device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: targets.size[0], height: targets.size[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            }))
+        };
+        let water_surface = target("water surface", WATER_FORMAT);
+        let water_depth = target("water depth", device::DEPTH);
+        let air = || R::Buffer(self.air.as_entire_buffer_binding());
+        let entries = [
+            (0, air()),
+            (1, R::TextureView(&self.transmittance)),
+            (2, R::TextureView(&self.multiscatter)),
+            (3, R::Sampler(&programs.sampler)),
+            (4, R::TextureView(targets.resolved)),
+            (5, R::TextureView(targets.depth)),
+            (6, R::TextureView(targets.shadow)),
+            (7, R::Sampler(targets.compare)),
+            (8, R::TextureView(&self.sky_table)),
+            (9, R::TextureView(&self.sky.irradiance)),
+            (10, R::Buffer(self.exposure.as_entire_buffer_binding())),
+            (11, R::TextureView(&lit)),
+            (14, R::TextureView(&water_surface)),
+        ];
+        let atmosphere = Self::bind(device, &programs.atmosphere, &entries);
+        let histogram_entries = [(10, R::Buffer(self.exposure.as_entire_buffer_binding())), (12, R::TextureView(&lit)), (13, R::Buffer(self.histogram.as_entire_buffer_binding()))];
+        let histogram = Self::bind(device, &programs.histogram, &histogram_entries);
+        let grade = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("grade"),
+            layout: &programs.grade_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: air() }, wgpu::BindGroupEntry { binding: 4, resource: R::TextureView(&lit) }],
+        });
+        let water = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("water"),
+            layout: &programs.water.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: air() }, wgpu::BindGroupEntry { binding: 5, resource: R::TextureView(targets.depth) }],
+        });
+        self.sized = Some(Sized { size: targets.size, water_surface, water_depth, water, atmosphere, histogram, grade });
+    }
+
+    /// The water quads' surfaces where nothing solid is nearer.
+    fn water_pass(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, programs: &Programs, quads: &[[f32; WATER_QUAD]]) {
+        let bytes = (quads.len() * WATER_QUAD * 4) as u64;
+        if bytes > self.quads.size() {
+            self.quads = quad_buffer(device, (quads.len() as u64).next_power_of_two());
+        }
+        if !quads.is_empty() {
+            queue.write_buffer(&self.quads, 0, super::bytes_of(quads.as_flattened()));
+        }
+        let Some(sized) = &self.sized else {
+            return;
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("water"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &sized.water_surface,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: -1e9, g: 0.0, b: 0.0, a: 0.0 }), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &sized.water_depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        if !quads.is_empty() {
+            pass.set_pipeline(&programs.water);
+            pass.set_bind_group(0, &sized.water, &[]);
+            pass.set_vertex_buffer(0, self.quads.slice(..bytes));
+            pass.draw(0..6, 0..quads.len() as u32);
+        }
+    }
+
+    /// After the colour pass: the water's surfaces, the atmosphere into
+    /// the frame's light, then its histogram and the next frame's
+    /// exposure.
+    pub fn after(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, programs: &Programs, targets: &Targets, water: &[[f32; WATER_QUAD]]) {
+        self.sized(device, programs, targets);
+        self.water_pass(device, queue, encoder, programs, water);
+        let Some(sized) = &self.sized else {
+            return;
+        };
+        Self::run(encoder, &programs.atmosphere, &sized.atmosphere, Self::groups(targets.size));
+        let half = [targets.size[0].div_ceil(2), targets.size[1].div_ceil(2)];
+        Self::run(encoder, &programs.histogram, &sized.histogram, [half[0].div_ceil(16), half[1].div_ceil(16), 1]);
+        let adapt = Self::bind(device, &programs.adapt, &[
+            (0, wgpu::BindingResource::Buffer(self.air.as_entire_buffer_binding())),
+            (10, wgpu::BindingResource::Buffer(self.exposure.as_entire_buffer_binding())),
+            (13, wgpu::BindingResource::Buffer(self.histogram.as_entire_buffer_binding())),
+        ]);
+        Self::run(encoder, &programs.adapt, &adapt, [1, 1, 1]);
+    }
+
+    /// Puts the frame's light on the window through the tone curve.
+    pub fn paint(&self, pass: &mut wgpu::RenderPass<'static>, programs: &Programs) -> bool {
+        let Some(sized) = &self.sized else {
+            return false;
+        };
+        pass.set_pipeline(&programs.grade);
+        pass.set_bind_group(0, &sized.grade, &[]);
+        pass.draw(0..3, 0..1);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::naga;
+
+    #[test]
+    fn the_atmosphere_programs_are_valid_wgsl() {
+        for source in [SKY_WGSL, ATMOSPHERE_WGSL, EXPOSURE_WGSL, GRADE_WGSL, WATER_WGSL] {
+            let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        }
+    }
+}

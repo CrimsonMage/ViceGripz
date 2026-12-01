@@ -23,14 +23,19 @@ struct FrameUniforms {
     sun_colour: vec4<f32>,
     // The far end of each cascade along the view, w their count.
     splits: vec4<f32>,
-    // x the families' shading on, y lamps lit, z grime level, w flat.
+    // x the families' shading on, y the emissive materials' scale (0
+    // unlit; 1 lit under the fixed day and night, cd/m² per unit under
+    // the timecycle), z grime level, w flat.
     switches: vec4<f32>,
     // The target's width and height and their inverses.
     screen: vec4<f32>,
     // xyz the direction looked in, w the ambient occlusion's strength.
     forward: vec4<f32>,
     // x the lights that light surfaces (the first of `lights`), y the
-    // lights drawn as glows (all of them).
+    // lights drawn as glows (all of them), z what their colours are
+    // multiplied by (1, or candela per unit under the timecycle), w the
+    // share of the sky's light that reaches what stands indoors (1 under
+    // the fixed day and night).
     lights: vec4<f32>,
 }
 
@@ -101,6 +106,10 @@ const COAT: u32 = 15u;
 const WATER: u32 = 16u;
 
 const PI: f32 = 3.14159265;
+// Added to an instance's palette row when it stands indoors (`view3d.rs`).
+const INDOORS: f32 = 256.0;
+// The share of the direct light's illuminance bounced about a room.
+const INDOOR_BOUNCE: f32 = 0.02;
 const AMBIENT: f32 = 0.38;
 // Mips of the prefiltered sky (roughness 0 to 1).
 const PREFILTER_MIPS: f32 = 5.0;
@@ -377,7 +386,7 @@ fn point_lights(s: Surface, world: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>) -> 
             continue;
         }
         let lobes = sun_light(s, to_light * inverseSqrt(d2), v, wrap);
-        sum += (s.albedo * lobes.diffuse + lobes.specular) * light.colour.rgb * (window * window / d2);
+        sum += (s.albedo * lobes.diffuse + lobes.specular) * light.colour.rgb * frame.lights.z * (window * window / d2);
     }
     return sum;
 }
@@ -709,7 +718,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     if has(10u) {
         albedo = garment_palette(to_srgb(t.colour.rgb));
     } else if has(9u) {
-        albedo *= palette_tint(in.stream.b, in.colour.w);
+        albedo *= palette_tint(in.stream.b, in.colour.w % INDOORS);
     }
 
     let v = normalize(frame.eye.xyz - in.world);
@@ -763,9 +772,9 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
         }
         case 4u: { // lamp
             roughness = 0.2;
-            if frame.switches.y > 0.5 {
+            if frame.switches.y > 0.0 {
                 let glow = select(albedo, to_linear(t.emissive.rgb), has(5u));
-                s.emissive = glow * 12.0 * max(part.more.x, 0.05);
+                s.emissive = glow * 12.0 * max(part.more.x, 0.05) * frame.switches.y;
             }
         }
         case 5u: { // rubber
@@ -904,12 +913,19 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     let r = reflect(-v, s.normal);
     let ssao = mix(1.0, ao_texel, frame.forward.w);
     let occlusion = s.occlusion * ssao;
-    let sky = frame.sun_colour.a;
+    // Indoors the sky's light comes through the windows only, and the
+    // direct light that comes in is bounced about the room (the title's
+    // probes; here a share of it, by the timecycle's interior tint).
+    let indoors = in.colour.w >= INDOORS - 0.5;
+    let sky = frame.sun_colour.a * select(1.0, frame.lights.w, indoors);
     let diffuse_sky = textureSampleLevel(irradiance, linear_clamp, s.normal, 0.0).rgb * s.albedo * env.z;
     let specular_sky = sky_specular(r, s.roughness) * (s.f0 * env.x + vec3<f32>(f90 * env.y));
     var ambient = (diffuse_sky + specular_sky * mix(0.4, 1.0, occlusion)) * occlusion * sky;
     if sheen > 0.0 {
         ambient += textureSampleLevel(irradiance, linear_clamp, s.normal, 0.0).rgb * albedo * env.w * sheen * occlusion * sky;
+    }
+    if indoors {
+        ambient += s.albedo * frame.sun_colour.rgb * frame.sun.w * (1.0 - frame.lights.w) * INDOOR_BOUNCE / PI * occlusion;
     }
 
     // Hair: two highlights along the strands, the second tinted.
@@ -990,7 +1006,9 @@ fn vs_glow(@builtin(vertex_index) corner_index: u32, @builtin(instance_index) in
     out.corner = corner;
     // Faint and bright lights nearer one another than their light is.
     let strength = max(luminance(light.colour.rgb), 1e-4);
-    out.colour = light.colour.rgb / strength * clamp(2.0 * sqrt(strength), 0.5, 6.0);
+    // Under the timecycle a glow grows with the root of the lights' scale
+    // only (a stand-in for the lamp's own small, bright surface).
+    out.colour = light.colour.rgb / strength * clamp(2.0 * sqrt(strength), 0.5, 6.0) * sqrt(frame.lights.z);
     return out;
 }
 

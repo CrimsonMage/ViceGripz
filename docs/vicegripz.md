@@ -136,6 +136,8 @@ from their parts (*Assembled models*).
 | File access, chunks to pixels, the scan and its index, audio to samples, shader records to text, statistics; the asset-policy guard (`policy.rs`) and the first run's copy of the old cache (`migrate.rs`) | `crates/vg-content` |
 | Memory images (`image.rs`), the types a directory describes (`schema.rs`), vertex blocks and meshlet groups (`mesh.rs`), models with materials (`model.rs`), placements and the world index (`world.rs`), interiors and their instances (`interior.rs`), a region as things to draw (`scene.rs`), the software rasterizer (`raster.rs`) | `crates/vg-content` |
 | Extensions, time archetypes, scenario points (`marks.rs`); one category per placement (`category.rs`) | `crates/vg-content` |
+| The title's weathers and time of day: keyframes, the sun, what a renderer takes (`timecycle.rs`, `timecycle/`) | `crates/vg-content` |
+| The timecycle's sky, atmosphere, water, exposure and tone curve on the GPU (`gui/gpu/atmosphere.rs`, `gui/gpu/air.rs` and their programs); the hour and weather of a view (`gui/daylight.rs`, `gui/world/timecycle.rs`) | `apps/vicegripz` |
 | Every model with its facts and category (`catalogue.rs`), how a part is coloured from its material (`look.rs`), skeletons (`skeleton.rs`) | `crates/vg-content` |
 | The dictionary of names (`names.rs`) and the pass that gathers it (`gather.rs`); scenario types' activity groups (`activity.rs`); player interactables and why (`usable.rs`) | `crates/vg-content` |
 | The names in the World view: groups, legend, filters, what a pick says (`gui/world/named.rs`); the self-test's steps (`gui/world/smoke.rs`) | `apps/vicegripz` |
@@ -1731,11 +1733,101 @@ a dozen rarer hashes stay unnamed and are shaded as plain. The families:
 | gun | `weapon*` | `weapon_standard` as `standard`; `weapon` (its first map an index into per-weapon colours) in the picked finish | both traced in part |
 | foliage | `trees*`, `*grass*`, `*leaves*`, `*foliage*` | cut out, two-sided, the sun through from behind | guessed |
 | coat | `*clearcoat*` | colour under a clear coat | the ray-traced path ignores the coat (guessed) |
-| water | the sea | a plane at sea level (0 m) under the eye: dark, waves in its normal, reflecting the sky by Fresnel | the title's water is its own system (ocean simulation, tessellation programs) from data not read: a stand-in |
+| water | the level's water quads (`vg_content::water`); without them or the timecycle the sea | under the timecycle each quad's surface, shaded after the colour pass over what lies under it (*Time of day, weather and the atmosphere*); else a plane at sea level under the eye | the title's water is its own system (ocean simulation, tessellation programs) from data not read: a stand-in |
 
 The world's views draw the sea, and every 3D view has a **Night**
 switch (☽, smoke step `night`): a dim blue moon for the sun, the sky
 light at a thirtieth, a higher exposure, and the lamps and signs lit.
+Under the timecycle (next) the switch goes to 23:00 or 13:00.
+
+## Time of day, weather and the atmosphere
+
+**The timecycle** (`vg_content::timecycle`). The title's weathers are
+plain XML payloads of the common archive, one `timecycle_keyframe_data`
+per weather (27 in the dump: `Sunny`, `HIGHPRESSURE`, `CLOUDS`,
+`OVERCAST`, `Rain`, `Fog`, `misty`, `THUNDER`, `SandStorm`, the
+`CLOUDSCAPE_*` and others), named by a `CContentsOfWeatherXmlFile`;
+48 more payloads are its modifiers (`timecycle_modifier_data`, not
+used yet). A file holds one cycle with regions `GLOBAL` and `URBAN`, each
+some 1,400 variables of 13 keyframes: the direct light's colour and
+strength (`light_dir_col_*`, `light_dir_mult`), the sky's light on
+surfaces (`ambient_sky_intensity` and its colour), a physically based
+atmosphere (`sky_new_*`: planet radius 6,360 km, top 100 km, Rayleigh
+and Mie colours and scale heights 8 and 1.2 km, Mie asymmetry 0.78, an
+ozone layer), the sun's illuminance (`sky_scattering_sun_illuminance`
+99,968 lux) and colour through the day, the fog near the ground
+(`local_atmosphere_fog_*`: 0.0002 to 0.0007 per metre, holding to 100 m
+and falling off by e every 400 to 900 m), the haze's phase asymmetry
+(0.65), the automatic exposure (`postfx_exposure_*`: key 0.18, the
+shares left out at either end, limits, a compensation curve) and a
+filmic tone curve (`postfx_tonemap_filmic_*`: Hable's a 0.10, b 0.40,
+c 0.10, d 0.20, e 0.01, f 0.30, white 4). The files do not say which
+hour each keyframe is: read from the values (moonlit keyframes 0 to 2
+and 11, 12; twilights 2 and 10; the warming sun of 8 to 10) they are
+taken as 00, 03, 05, 06, 07, 10, 13, 16, 18, 19, 20, 21 and 23 h. The
+sun is computed (the files' `sun_direction_override` is 0): the textbook
+solar position at 26° north in mid-July (rising 06:20, setting 19:40),
+the world's +x east and +y north; the moon is taken full, opposite the
+sun. The atmosphere's colours are turned back into coefficients by the
+scale that makes the files' defaults Earth's measured ones (Rayleigh
+5.8, 13.6, 33.1 per 1,000 km; ozone 0.65, 1.88, 0.085).
+
+The World view reads the weathers once on a thread (under a second;
+`VG_TIMECYCLE=off` keeps the fixed day and night); its toolbar then has
+an hour slider (default 16:00) and a weather list, and the self-test
+the steps `time:<hour>` and `weather:<name>`. The Models view keeps the
+fixed light.
+
+**The frame under the timecycle** (`gui/gpu/atmosphere.rs`, `air.rs`,
+the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
+`exposure.wgsl`, `grade.wgsl`, `water.wgsl`). The light is physical
+(lux, cd/m²) and every target holds it multiplied by the exposure:
+
+- *The sky's tables*, made on the GPU: the transmittance from any height
+  and angle (256 by 64, made again when the air changes), the light
+  scattered more than once (32 by 32, Hillaire's approximation, a ground
+  of albedo 0.3), and each frame the sky about the eye (192 by 108, its
+  rows squeezed toward the horizon) lit by the sun and the moon.
+- *The light on surfaces*: the sky with the lit ground below it as a
+  latitude-longitude table, times the timecycle's sky light, made into
+  the view's own irradiance and prefiltered cubes (as `ibl.wgsl` makes
+  the procedural ones) whenever the hour, the weather or the eye's height
+  (by 50 m) changes. Indoors (a placement put through an interior's
+  instance) a sixth of that sky light is taken, plus 2% of the direct
+  light bounced (the title's probes do this for real).
+- *The direct light*: the sun through the air (its transmittance at the
+  eye's height, so a low sun comes out orange) times the timecycle's tint
+  and strength, or after sunset the moon; its shadows are the cascades,
+  cast from it.
+- *After the colour pass*, one compute program per pixel: the water quads'
+  surfaces (drawn into a target of their own where nothing solid is
+  nearer), then the fog and the air between the eye and what the pixel
+  shows, marched in 24 steps through the shadow cascades over the first
+  400 m (the haze lit by the sun in shafts, by its Henyey-Greenstein
+  phase) and 8 beyond, the air's own scattering (aerial perspective) from
+  the same tables; then the sky with the sun's and the moon's discs where
+  nothing is drawn. Water: the sky and the sun's glint reflected by
+  Fresnel off a surface of a few waves, over what lies under it seen
+  through the water (absorbed by colour on its way down and up, red the
+  most) and the water's own scattered light, the reflection fading in
+  over the first 0.3 m of depth so the shallows and the tidal flats show
+  through and the waterline is soft; the shore up to 1.5 m above the sea
+  (0.3 m) is darkened as wet.
+- *The exposure*: a histogram of the frame's log luminance (every second
+  pixel each way), the mean between the timecycle's shares left out, taken
+  to its key, corrected by its compensation curve (its input's scale is
+  not known: the scene's log2 luminance less 13 is used, and the
+  correction never darkens beyond one stop over the key alone, else a
+  moonlit street falls into the curve's toe), within its limits read as
+  EV at ISO 100; the exposure moves 8% of the way a frame, and the next
+  frame is drawn with it (copied into the scene's uniforms on the GPU).
+- *The tone curve*: the timecycle's Hable curve over the light times 0.6
+  (the title's curve is a table made from these parameters and not read;
+  0.6 puts a sunlit scene's mean at a middle grey).
+
+Lamps and signs are emissive at 25 cd/m² per unit of their emissive
+colour times multiplier, always on (the sun outshines them by day); the
+world's lights light the surfaces at 150 cd per unit of their colour.
 
 **The world's lights at night** (a first pass: `vg_content::lights`,
 `gui/lamps.rs`, `gui/world/lights.rs`). The maps list their lights for
@@ -1772,8 +1864,11 @@ index from the draw's table (eight entries, as the G-buffer programs take
 them); a head's drawable names none of them, so they are chosen while
 the title runs.
 
-What is not the title's: the sun and sky (its time of day, weather,
-light probes, ray-traced shadows and global illumination are not read),
+What is not the title's: the sun's place (computed), the keyframes'
+hours (read from the values), the exposure's scale and the tone curve's
+table (above), its light probes, ray-traced shadows and global
+illumination (stand-ins: the sky's light cut indoors and a share of the
+direct light bounced),
 the subsurface scattering (the title blurs the diffuse light in screen
 space and adds a transmittance; here a wrap), hair (strands from grooms
 there, cards here), the eye's and the paint's layers in detail, and

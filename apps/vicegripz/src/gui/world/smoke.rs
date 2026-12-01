@@ -76,8 +76,8 @@ impl WorldView {
         match step.as_str() {
             s if crate::gui::snap::name(s).is_some() => self.snap = crate::gui::snap::name(s).map(str::to_owned),
             "wire" => self.view.wire = true,
-            "night" => self.view.night = true,
-            "day" => self.view.night = false,
+            "night" => self.view.set_night(true),
+            "day" => self.view.set_night(false),
             "lists" => self.lists_open = true,
             "lod" => {
                 self.by_distance = true;

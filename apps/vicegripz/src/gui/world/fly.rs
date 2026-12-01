@@ -189,7 +189,7 @@ impl WorldView {
     /// `budget:<millions of triangles>`.
     pub(super) fn smoke_fly_step(&mut self, ctx: &egui::Context, step: &str) {
         let (what, value) = step.split_once(':').unwrap_or((step, ""));
-        if self.smoke_points_step(ctx, what, value) {
+        if self.view.daylight.step(step) || self.smoke_points_step(ctx, what, value) {
             return;
         }
         let number = value.parse::<f32>().unwrap_or(0.0);
