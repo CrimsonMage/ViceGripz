@@ -624,24 +624,7 @@ fn visit(bytes: &[u8], items: &[Item], at: usize, index: &mut Index) -> Result<(
             let Some(system) = image::load_system(bytes, items, at)? else {
                 return Ok(());
             };
-            index.archetypes.extend(crate::marks::archetypes(&system));
-            index.points.extend(crate::marks::points(&system).into_iter().map(|p| crate::marks::Point {
-                item: at as u32,
-                ..p
-            }));
-            let Some(map) = placements(&system) else {
-                return Ok(());
-            };
-            if map.world {
-                index.counts.maps += 1;
-                index.placements.extend(map.placements.iter().map(|p| Placement {
-                    item: at as u32,
-                    ..*p
-                }));
-            } else {
-                index.counts.other_directories += 1;
-                index.counts.other_entities += map.placements.len() as u64;
-            }
+            add_directory(&system, at, index);
         }
         Kind::Pages if item.packed => {
             let Some(system) = image::load_system(bytes, items, at)? else {
@@ -671,6 +654,23 @@ fn visit(bytes: &[u8], items: &[Item], at: usize, index: &mut Index) -> Result<(
         _ => {}
     }
     Ok(())
+}
+
+/// Adds what the system segment of the directory at item `at` holds of
+/// the world (archetypes, scenario points, a map's placements) to `index`.
+pub(crate) fn add_directory(system: &[u8], at: usize, index: &mut Index) {
+    index.archetypes.extend(crate::marks::archetypes(system));
+    index.points.extend(crate::marks::points(system).into_iter().map(|p| crate::marks::Point { item: at as u32, ..p }));
+    let Some(map) = placements(system) else {
+        return;
+    };
+    if map.world {
+        index.counts.maps += 1;
+        index.placements.extend(map.placements.iter().map(|p| Placement { item: at as u32, ..*p }));
+    } else {
+        index.counts.other_directories += 1;
+        index.counts.other_entities += map.placements.len() as u64;
+    }
 }
 
 /// Items looked at between two saves of the index.
@@ -782,7 +782,7 @@ pub fn open(
             continue;
         };
         let mapped = crate::map::Mapped::open(&file)?;
-        let index = match load(cache, &file, scanned.items.len())? {
+        let mut index = match load(cache, &file, scanned.items.len())? {
             Some(index) if index.complete() => index,
             _ => build(cache, &file, mapped.bytes(), &scanned.items, |done, _| {
                 progress(&file, done, scanned.items.len())
@@ -791,13 +791,15 @@ pub fn open(
         if !index.complete() {
             return Err(Error::Unsupported("the world index was stopped".into()));
         }
-        let inner = match crate::interior::load(cache, &file, scanned.items.len())? {
+        let mut inner = match crate::interior::load(cache, &file, scanned.items.len())? {
             Some(inner) => inner,
             None => crate::interior::build(cache, &file, mapped.bytes(), &scanned.items, |done| {
                 progress(&file, done, scanned.items.len())
             })?
             .ok_or_else(|| Error::Unsupported("the pass over the interiors was stopped".into()))?,
         };
+        // Directories the scan cannot load, through the native tables.
+        crate::sealed::add(cache, &file, mapped.bytes(), &scanned.items, &mut index, &mut inner, &mut |done| progress(&file, done, scanned.items.len()))?;
         let props = match crate::instanced::load(cache, &file, scanned.items.len())? {
             Some(props) => props,
             None => crate::instanced::build(cache, &file, mapped.bytes(), &scanned.items, |done| progress(&file, done, scanned.items.len()))?

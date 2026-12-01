@@ -320,7 +320,7 @@ music) and streams without a format are listed but not decoded.
 
 | What | Why |
 |---|---|
-| Names of anything in an archive, and which payload is which file | the table of contents is encrypted |
+| Names of anything in an archive, and which payload is which file | the native tables (`vicegripz rpf9`) give every member a type and hashes of its name; the reader resolves no names, and the dictionary names about 11k of the 263k 32-bit hashes (drawables, maps and texture databases carry 64-bit hashes only) |
 | The *unread* stretches of archives | neither zlib streams nor known stored files; high entropy |
 | Texture names | not in the `.ttpf`; ids only |
 | Audio streams of several interleaved channels | their block layout is not decoded |
@@ -334,7 +334,7 @@ music) and streams without a format are listed but not decoded.
 | Hair | the hair drawables are placeholders of one triangle at the crown; no other plain payload names them; five coarse distant shells are the only hair geometry (*Assembled models*) |
 | Scripts (missions, safe codes and other game logic) | see *Scripts* below: their payloads are found, their format is not read |
 | What a material's parameters other than its textures mean; which shader draws it | the hashes of their names are read, nothing more |
-| Most scenario types' and model sets' names; the names of most extension types | not in any plain payload (*Names* below): 12 of 1,638 scenario types are named |
+| Most scenario types' and model sets' names; the names of most extension types | not in any plain payload (*Names* below): 12 of 1,638 scenario types are named there; 96 with names composed of their words (`compose.rs`), 24.4% of the points |
 
 ## Memory images
 
@@ -715,15 +715,20 @@ are per character and not among the plain payloads.
   of their own origin): nothing found in the maps places them (their
   names occur in their own directories and in one unknown type of
   record in a few maps, an offset from some host at most, naming 12 of
-  the 6,296 groups). **191 directories that describe entities do not
-  load**: their page map counts two system pages, and what follows the
-  first page is no zlib stream but a payload of its own form: a plain
-  table (a count, then per section a tag and a size) and sections whose
-  sizes are multiples of 16 and whose bytes are noise, the same 8 bytes
-  starting sections of different content in different files. That is
-  what a block cipher leaves; it is not read here (it would need a
-  key). The interiors those directories define are missing, and the
-  597 instances of them place nothing.
+  the 6,296 groups). **285 directories that describe entities do not
+  load from the scan** (281 in the world archive, 4 in the shared
+  minigame pack): their page map counts two system pages, and what
+  follows the first page is no zlib stream but ciphered sections. With
+  the owner's native table reader's workspace set
+  (`VG_RPF9_WORKSPACE`, the folder `vicegripz rpf9 --workspace` takes),
+  `vg-content/src/sealed.rs` matches each to the member of the native
+  table it lies in, once (kept in the cache), and reads the member the
+  reader decodes as the scan reads a directory. Measured: all 285 read;
+  87,347 more placements (85,174 of them interiors' entities), 187 more
+  interiors (1,358), placed by 250 more instances (2,242 of 2,590), and
+  72,797 more archetypes defined. 348 instances still place nothing:
+  their interiors are defined in no archive the reader opens. What a
+  sealed directory holds cannot be edited in place.
 - **One world from all archives.** A pack archive's maps mostly place
   models of the world archive, so `world`, `render-region` and the
   window take the dump's folder: every scanned archive's index is read
