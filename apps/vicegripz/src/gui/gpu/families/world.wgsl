@@ -276,3 +276,9 @@ fn layer_mix(first: vec3<f32>, second: vec3<f32>, share: f32, stream: vec4<f32>,
     let t1 = select(by_first, by_second, tints.w >= 1.1);
     return mix(first * mix(vec3<f32>(1.0), t0, tints.x), second * mix(vec3<f32>(1.0), t1, tints.y), share);
 }
+
+// An emissive material's glow colour (bit 18, `look::emissive_colour`:
+// its `emissivecolormultiplier`), white for others.
+fn emissive_colour() -> vec3<f32> {
+    return select(vec3<f32>(1.0), uber.overlay_mode.xyz, has(18u));
+}

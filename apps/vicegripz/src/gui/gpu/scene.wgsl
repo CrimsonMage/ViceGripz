@@ -800,7 +800,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             roughness = 0.2;
             if frame.switches.y > 0.0 {
                 let glow = select(albedo, to_linear(t.emissive.rgb), has(5u));
-                s.emissive = glow * 12.0 * max(part.more.x, 0.05) * frame.switches.y;
+                s.emissive = glow * emissive_colour() * 12.0 * max(part.more.x, 0.05) * frame.switches.y;
             }
         }
         case 5u: { // rubber

@@ -383,6 +383,10 @@ pub struct Look {
     /// which colour each takes (1 the palette's row by the first colour
     /// stream's blue, 2 the next row by the second stream's alpha).
     pub layer_tints: Option<[u32; 4]>,
+    /// An emissive material's `emissivecolormultiplier` (`standard_emissive_layer`
+    /// and its kin), as f32 bits: the glow's colour is the emissive map's
+    /// times it.
+    pub emissive_colour: Option<[u32; 3]>,
     /// A dirt shader's values (`with_dirt`), as f32 bits in the layout of
     /// the GPU's material values: the dirt coordinates' bias xy, the
     /// factor, the colour's intensity; the roughness, the overlay switch,
@@ -816,6 +820,7 @@ pub fn look(material: &Material, mesh: &Mesh, library: &Library, own: Option<&Pa
         layer_scale,
         layer_blend: layer_blend(material).filter(|_| layer.is_some()),
         layer_tints: layer_tints(material).filter(|_| layer.is_some()),
+        emissive_colour: material.value(hash("emissivecolormultiplier")).filter(|v| v.count >= 3).map(|v| [v.value[0], v.value[1], v.value[2]].map(f32::to_bits)),
         dirt: in_role(material, library, own, Role::Dirt).map(|(id, _)| id),
         ..Look::default()
     };

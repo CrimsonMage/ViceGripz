@@ -208,6 +208,9 @@ impl Gpu {
         // A texture larger than the device takes starts at the first mip
         // that fits.
         let largest = device.limits().max_texture_dimension_2d;
+        if plain.width.max(plain.height) > largest {
+            eprintln!("texture {id:016x}: {:?} {}x{}, {} levels, past the device's {largest}", plain.format, plain.width, plain.height, plain.levels);
+        }
         let skip = (skip..plain.levels).find(|&s| (plain.width >> s) <= largest && (plain.height >> s) <= largest).unwrap_or(skip);
         let (width, height) = ((plain.width >> skip).max(1), (plain.height >> skip).max(1));
         plain.mips.retain(|m| m.level >= skip && m.level < plain.levels);
