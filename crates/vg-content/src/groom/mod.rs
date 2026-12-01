@@ -42,7 +42,7 @@ use crate::scan::Item;
 mod grow;
 mod style;
 
-pub use grow::{Growth, ribbons, strands};
+pub use grow::{Growth, Strand, ribbons, strands};
 pub use style::{Style, Wanted, curly, default_style, length_class, styles};
 
 /// The word at +0x1c of a groom's root.
