@@ -179,7 +179,7 @@ pub fn box_fits_head(low: [f32; 3], high: [f32; 3], head: f32) -> bool {
     let top = high[2] - head;
     let middle = (low[0] + high[0]) * 0.5;
     let width = high[0] - low[0];
-    (0.12..0.22).contains(&top) && middle.abs() < 0.05 && (0.12..0.5).contains(&width) && low[1] < -0.06 && high[1] > 0.06 && low[2] > head - 0.45
+    (0.12..0.22).contains(&top) && middle.abs() < 0.05 && (0.12..0.5).contains(&width) && low[1] < -0.06 && high[1] > 0.06 && low[2] > head - 0.7
 }
 
 /// A curl: a 2D path a strand's points are moved along, across the

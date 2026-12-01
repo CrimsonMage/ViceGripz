@@ -482,7 +482,7 @@ impl ModelsView {
         let mut action = self.smoke_step(world, state, &ctx);
         ui.add_space(2.0);
         if self.assembling {
-            let cx = assembled::Context { data: &data, facts: &self.facts, categories: self.categories.as_deref(), shaders: &self.shaders };
+            let cx = assembled::Context { data: &data, facts: &self.facts, categories: self.categories.as_deref(), shaders: &self.shaders, cache: &self.cache, root: &self.root };
             kit::toolbar(ui, |ui| {
                 mode_switch(ui, &mut self.assembling);
                 self.assembled.top_row(ui, &cx, state);
@@ -504,7 +504,7 @@ impl ModelsView {
         }
         ui.add_space(4.0);
         if self.assembling {
-            let cx = assembled::Context { data: &data, facts: &self.facts, categories: self.categories.as_deref(), shaders: &self.shaders };
+            let cx = assembled::Context { data: &data, facts: &self.facts, categories: self.categories.as_deref(), shaders: &self.shaders, cache: &self.cache, root: &self.root };
             let line = self.assembled.show(ui, &cx, state);
             return (line, action);
         }

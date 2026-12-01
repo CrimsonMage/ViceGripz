@@ -59,6 +59,24 @@ impl Style {
     pub fn hang(&self, head: f32) -> f32 {
         head - self.low[2]
     }
+
+    /// Whether one of its grooms is a tail of hair gathered behind the
+    /// head ([`is_tail`]): a ponytail's.
+    pub fn has_tail(&self, head: f32) -> bool {
+        self.grooms.iter().any(|g| is_tail(g, head))
+    }
+}
+
+/// Whether a groom is a tail of hair gathered behind the head (a
+/// ponytail, a plait): narrow across (under 20 cm), behind the head
+/// bone (the front is -y; its middle at least 4 cm back) and hanging
+/// at least 15 cm below it. Read off the grooms' boxes; the title's
+/// own word for which grooms make a ponytail is in variation data that
+/// is not plain.
+pub fn is_tail(g: &Entry, head: f32) -> bool {
+    let width = g.high[0] - g.low[0];
+    let middle_back = (g.low[1] + g.high[1]) * 0.5;
+    width < 0.2 && middle_back > 0.04 && head - g.low[2] > 0.15
 }
 
 /// The styles of a catalogue's grooms (in archive order): each word's
@@ -109,23 +127,30 @@ pub struct Wanted {
     pub length: Option<u32>,
     /// Whether it curls.
     pub curly: Option<bool>,
+    /// Whether it is gathered in a tail behind (`hairponytail...`).
+    pub tail: bool,
 }
 
 impl Wanted {
     pub fn of(name: &str) -> Wanted {
-        Wanted { length: length_class(name), curly: curly(name) }
+        let garment = name.split('_').find(|w| w.starts_with("hair")).unwrap_or_default();
+        Wanted { length: length_class(name), curly: curly(name), tail: garment.contains("ponytail") }
     }
 }
 
 /// The style to show by default among `fitting` (styles that fit the
 /// head at height `head`), for a hair drawable whose name says `wanted`
-/// (a guess: which grooms a drawable stands for is not plain): among
+/// (a guess: which grooms a drawable stands for is not plain): for a
+/// ponytail the styles with a tail ([`Style::has_tail`]); among those
 /// the styles that curl as it does (if any do), the densest of the
 /// eighth whose hang ranks as its length class does; without a class,
 /// the densest of them. `None` when none fits.
 pub fn default_style(fitting: &[Style], head: f32, wanted: Wanted) -> Option<usize> {
-    let alike: Vec<usize> = (0..fitting.len()).filter(|&i| wanted.curly.is_none_or(|c| fitting[i].curled() == c)).collect();
-    let pool = if alike.is_empty() { (0..fitting.len()).collect() } else { alike };
+    // A ponytail's hair takes a style with a tail where there is one.
+    let tailed: Vec<usize> = (0..fitting.len()).filter(|&i| !wanted.tail || fitting[i].has_tail(head)).collect();
+    let shaped = if tailed.is_empty() { (0..fitting.len()).collect() } else { tailed };
+    let alike: Vec<usize> = shaped.iter().copied().filter(|&i| wanted.curly.is_none_or(|c| fitting[i].curled() == c)).collect();
+    let pool = if alike.is_empty() { shaped } else { alike };
     if pool.is_empty() {
         return None;
     }
@@ -178,7 +203,7 @@ mod tests {
         assert_eq!(curly("hairbob_fr1_000_full"), None);
         let style = |low_z: f32, bytes: u64| Style { grooms: vec![groom(0, 1, [0.0, 0.0, low_z], [0.0; 3], bytes)], low: [0.0, 0.0, low_z], high: [0.0; 3] };
         let fitting = [style(0.6, 10), style(0.3, 20), style(0.5, 90), style(0.1, 30)];
-        let wanted = |length| Wanted { length, curly: None };
+        let wanted = |length| Wanted { length, curly: None, tail: false };
         assert_eq!(default_style(&fitting, 0.55, wanted(None)), Some(2));
         // The longest class: the lowest hanging eighth (here one style);
         // the shortest: the highest.
@@ -188,9 +213,25 @@ mod tests {
         // Curly hair takes a curled style where there is one.
         let mut curled = fitting.clone();
         curled[1].grooms[0].curled = true;
-        assert_eq!(default_style(&curled, 0.55, Wanted { length: None, curly: Some(true) }), Some(1));
-        assert_eq!(default_style(&curled, 0.55, Wanted { length: None, curly: Some(false) }), Some(2));
-        assert_eq!(Wanted::of("hairafro_fr1_000_curly_l02_non_non_n_full.#dr"), Wanted { length: Some(2), curly: Some(true) });
+        assert_eq!(default_style(&curled, 0.55, Wanted { length: None, curly: Some(true), tail: false }), Some(1));
+        assert_eq!(default_style(&curled, 0.55, Wanted { length: None, curly: Some(false), tail: false }), Some(2));
+        assert_eq!(Wanted::of("hairafro_fr1_000_curly_l02_non_non_n_full.#dr"), Wanted { length: Some(2), curly: Some(true), tail: false });
         assert_eq!(curly("hairbob_fr1_000_straight_l03"), Some(false));
+    }
+
+    #[test]
+    fn a_ponytail_takes_a_style_with_a_tail() {
+        let head = 0.55;
+        let top = groom(10, 7, [-0.08, -0.1, 0.5], [0.08, 0.1, 0.71], 500);
+        let tail = groom(12, 7, [-0.05, 0.06, 0.2], [0.05, 0.14, 0.55], 50);
+        let long = Style::of(vec![groom(20, 8, [-0.12, -0.1, 0.1], [0.12, 0.12, 0.71], 900)]);
+        let ponytail = Style::of(vec![top, tail]);
+        assert!(is_tail(&tail, head) && !is_tail(&top, head));
+        assert!(ponytail.has_tail(head) && !long.has_tail(head));
+        let fitting = [long, ponytail];
+        let wanted = Wanted::of("hairponytail_fr1_000_wavy_l08_non_sb_n_full");
+        assert!(wanted.tail);
+        assert_eq!(default_style(&fitting, head, wanted), Some(1));
+        assert_eq!(default_style(&fitting, head, Wanted { tail: false, ..wanted }), Some(0));
     }
 }

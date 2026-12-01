@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use eframe::egui;
-use vg_content::assembly::{IDENTITY, Placed, Role};
+use vg_content::assembly::{IDENTITY, Matrix, Placed, Role};
 use vg_content::groom::{self, Growth, Style};
 use vg_content::look::{Family, Look, tint};
 use vg_content::pose::{Rig, Stance};
@@ -61,7 +61,12 @@ fn head_of(rig: &Rig) -> Option<f32> {
 /// Grows the style asked for on the head of `rig` into `built`: the
 /// styles that fit (densest first), and per layer not hidden a piece of
 /// ribbons. `hair_name` is the hair drawable worn (for the default).
-pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, stance: Stance, hair_name: Option<&str>, on_gpu: &HashSet<u64>, built: &mut Built) {
+///
+/// The strands are grown in the rest pose and moved with the head as one
+/// (`posing`: the stance, for the GPU's keys, and the head bone's move
+/// from the bind pose); the title skins each guide to eight bones and
+/// simulates it, which is not done here.
+pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, Matrix), hair_name: Option<&str>, on_gpu: &HashSet<u64>, built: &mut Built) {
     let Some(head) = head_of(rig) else {
         return;
     };
@@ -80,7 +85,7 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, stance: Stance, ha
         let mut grown = Grown { style: k, layers: Vec::new() };
         for g in &layers {
             let share = Growth { segments: (growth.segments as u64 * g.bytes / total).max(2_000) as usize, ..growth };
-            if let Some(layer) = grow_layer(data, g, &share, stance, on_gpu, built) {
+            if let Some(layer) = grow_layer(data, g, &share, posing, on_gpu, built) {
                 grown.layers.push(layer);
             }
         }
@@ -91,11 +96,14 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, stance: Stance, ha
 
 /// One groom grown and pushed as a piece of ribbons: its item, its
 /// strands and whether it curled.
-fn grow_layer(data: &Data, entry: &groom::Entry, growth: &Growth, stance: Stance, on_gpu: &HashSet<u64>, built: &mut Built) -> Option<(u32, usize, bool)> {
+fn grow_layer(data: &Data, entry: &groom::Entry, growth: &Growth, (stance, head_move): (Stance, Matrix), on_gpu: &HashSet<u64>, built: &mut Built) -> Option<(u32, usize, bool)> {
     let archive = data.archives.get(usize::from(entry.archive))?;
     let image = vg_content::image::load(archive.file.bytes(), &archive.items, entry.item as usize).ok()?;
     let groom = groom::Groom::read(&image)?;
-    let strands = groom::strands(&groom, growth);
+    let mut strands = groom::strands(&groom, growth);
+    for point in strands.iter_mut().flat_map(|s| s.0.iter_mut()) {
+        *point = vg_content::assembly::apply(&head_move, *point);
+    }
     let curled = growth.styling && !groom.curls.is_empty();
     // Curled or not, the same groom is another model.
     let key = posed_key(0xff00_0000 | entry.item, usize::from(curled), 0, Some(stance));
