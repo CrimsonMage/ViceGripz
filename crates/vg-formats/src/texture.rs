@@ -121,6 +121,24 @@ pub struct Mip {
     pitch: u32,
 }
 
+impl Mip {
+    /// Where the mip starts in its slice's chain, in bytes (0 for a mip in
+    /// the tail, which is the chain's first block).
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    /// Blocks per row of the mip (0 for a mip in the tail).
+    pub fn pitch(&self) -> u32 {
+        self.pitch
+    }
+
+    /// Where the mip starts inside the tail block, if it is in the tail.
+    pub fn tail_slot(&self) -> Option<u64> {
+        self.tail
+    }
+}
+
 /// Where every element of a texture lies in its tiled memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
@@ -373,6 +391,12 @@ impl Layout {
         })
     }
 
+    /// Bytes of one slice's mip chain (one layer of blocks for a volume):
+    /// array slice `n` starts `n` times this far in.
+    pub fn slice_size(&self) -> u64 {
+        self.slice_size
+    }
+
     /// The byte offset of element (`x`, `y`) of `mip`, in array slice
     /// `layer` of a 2D texture or at depth `layer` of a volume.
     pub fn offset(&self, mip: u32, x: u32, y: u32, layer: u32) -> Result<u64, Error> {
@@ -606,6 +630,17 @@ mod tests {
         assert_eq!(starts, [0x2000, 0x1000, 0x800, 0x600, 0x500, 0x400, 0x300]);
         assert_eq!(layout.size, 0x4000);
         assert_eq!(layout.mips[2].tail, Some(0x800));
+    }
+
+    #[test]
+    fn mips_tell_their_place_in_the_chain() {
+        // 64x32 RGBA8 in 4 KiB blocks of 32x32, two slices.
+        let layout = Layout::new(&desc(Dimension::Tex2d, [64, 32, 2], 7, RGBA8, Swizzle::SW_4KB_S)).unwrap();
+        assert_eq!(layout.slice_size(), 0x4000);
+        assert_eq!((layout.mips[0].offset(), layout.mips[0].pitch(), layout.mips[0].tail_slot()), (0x2000, 2, None));
+        assert_eq!((layout.mips[1].offset(), layout.mips[1].pitch()), (0x1000, 1));
+        assert_eq!((layout.mips[2].offset(), layout.mips[2].tail_slot()), (0, Some(0x800)));
+        assert_eq!(layout.offset(0, 0, 0, 1), Ok(layout.slice_size() + 0x2000));
     }
 
     #[test]
