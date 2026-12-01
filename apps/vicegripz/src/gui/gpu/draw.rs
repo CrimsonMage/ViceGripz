@@ -601,10 +601,10 @@ impl Gpu {
             values[7] = [r, g, b, 0];
         }
         let flags = flags | u32::from(glow.is_some()) << 18;
-        // Bit 19: the microdetail (its values ninth to eleventh).
+        // Bit 19: the microdetail (its values ninth to twelfth).
         let detail = part.look.microdetail.filter(|_| uber.is_none() && self.detail.is_some());
         if let Some(rows) = detail {
-            values[8..11].copy_from_slice(&rows);
+            values[8..12].copy_from_slice(&rows);
         }
         let flags = flags | u32::from(detail.is_some()) << 19;
         // Bit 16: a decal's height blend (its values fifth and sixth).
