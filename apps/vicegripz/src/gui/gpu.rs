@@ -463,18 +463,29 @@ fn halved(image: &Image) -> Image {
     Image { width, height, rgba }
 }
 
+/// The largest side the viewer asks the device for (`gui::mod`'s
+/// limits).
+pub const LARGEST_SIDE: u32 = 8192;
+
+/// A tint palette's strip (one texel high, its width telling its rows and
+/// their length: [`palette_shape`]) as a grid, a row of entries per texel
+/// row, which `palette_tint` reads as it reads the strip: its entries a
+/// row and rows. None for any other picture. (One of 128 rows of 64 is
+/// 8194 wide, past the device's limit.)
+pub fn palette_grid(width: u32, height: u32) -> Option<(u32, u32)> {
+    let (rows, entries) = palette_shape(width);
+    let whole = height == 1 && rows > 1 && rows * entries + (width & 7) == width;
+    whole.then_some((entries, rows)).filter(|&(e, r)| e.max(r) <= LARGEST_SIDE)
+}
+
 /// A picture fitted to a device that takes textures up to `largest` a
-/// side. A tint palette's strip (one texel high, its width telling its
-/// rows and their length: [`palette_shape`]) wider than that is folded
-/// into a grid, a row of entries per texel row (`palette_tint` reads
-/// either; one of 128 rows of 64 is 8194 wide). Others are halved until
-/// they fit.
+/// side: a tint palette's strip too wide folded into its grid
+/// ([`palette_grid`]), others halved until they fit.
 fn fit_to(image: Image, largest: u32) -> Image {
     if image.width <= largest && image.height <= largest {
         return image;
     }
-    let (rows, entries) = palette_shape(image.width);
-    if image.height == 1 && rows > 1 && rows * entries + (image.width & 7) == image.width && rows.max(entries) <= largest {
+    if let Some((entries, rows)) = palette_grid(image.width, image.height) {
         eprintln!("texture: a tint palette {} wide folded into {rows} rows of {entries}", image.width);
         let rgba = image.rgba[..(rows * entries * 4) as usize].to_vec();
         return Image { width: entries, height: rows, rgba };
@@ -538,6 +549,8 @@ mod tests {
         // 128 rows of 64 entries: 8194 wide (k = 2).
         let width = 128 * 64 + 2;
         let rgba: Vec<u8> = (0..width).flat_map(|x| [(x % 251) as u8, (x / 251) as u8, 0, 255]).collect();
+        assert_eq!(palette_grid(width, 1), Some((64, 128)));
+        assert_eq!((palette_grid(width, 2), palette_grid(1000, 1)), (None, None));
         let grid = fit_to(Image { width, height: 1, rgba: rgba.clone() }, 8192);
         assert_eq!((grid.width, grid.height), (64, 128));
         // Row 3's entry 5 is the strip's texel 3 * 64 + 5.

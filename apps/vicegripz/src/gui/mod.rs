@@ -586,7 +586,7 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
             label: Some("vicegripz"),
             required_features: features,
             required_limits: wgpu::Limits {
-                max_texture_dimension_2d: 8192,
+                max_texture_dimension_2d: gpu::LARGEST_SIDE,
                 max_immediate_size: if features.contains(wgpu::Features::IMMEDIATES) { 128 } else { 0 },
                 // A part binds the frame's textures and its material's
                 // (up to a four-layer material's thirteen more).
