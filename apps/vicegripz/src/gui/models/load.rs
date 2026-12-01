@@ -94,7 +94,7 @@ fn texture(library: Option<&Library>, parameter: u32, id: u64) -> Texture {
     }
 }
 
-fn piece(image: &vg_content::image::Image, library: Option<&Library>, n: usize, (hash, d): (u32, &model::Drawable), gpu: &mut Vec<(u64, CpuModel)>, ids: &mut Vec<u64>) -> Piece {
+fn piece(image: &vg_content::image::Image, library: Option<&Library>, archive: &std::path::Path, n: usize, (hash, d): (u32, &model::Drawable), gpu: &mut Vec<(u64, CpuModel)>, ids: &mut Vec<u64>) -> Piece {
     let mut out = Piece {
         name: model::drawable_name(&image.system, d.at),
         hash,
@@ -123,6 +123,7 @@ fn piece(image: &vg_content::image::Image, library: Option<&Library>, n: usize, 
             let loaded = Loaded {
                 parts: vec![Part { mesh, material: geometry.material }],
                 materials: d.materials.clone(),
+                archive: Some(archive.to_path_buf()),
                 ..Loaded::default()
             };
             let looks = vg_content::scene::part_looks(&loaded, library);
@@ -147,7 +148,7 @@ pub fn read(data: &Data, model: u32) -> Result<Shown, String> {
         .drawables
         .iter()
         .enumerate()
-        .map(|(n, (hash, d))| piece(&image, library, n, (*hash, d), &mut gpu, &mut ids))
+        .map(|(n, (hash, d))| piece(&image, library, &archive.path, n, (*hash, d), &mut gpu, &mut ids))
         .collect();
     let mut pieces = pieces;
     if found.root == Root::Fragment
@@ -201,7 +202,7 @@ fn merged(data: &Data, job: &Export) -> Result<Loaded, String> {
     let archive = data.archives.get(usize::from(entry.archive)).ok_or("its archive is not open")?;
     let image = vg_content::image::load(archive.file.bytes(), &archive.items, entry.item as usize).map_err(|e| e.to_string())?;
     let found = model::read(&image.system).ok_or("its image has no model at the root")?;
-    let mut out = Loaded::default();
+    let mut out = Loaded { archive: Some(archive.path.clone()), ..Loaded::default() };
     for (n, (_, d)) in found.drawables.iter().enumerate() {
         if job.piece.is_some_and(|p| p != n) {
             continue;

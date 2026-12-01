@@ -195,6 +195,8 @@ fn model(file: &Mapped, items: &[Item], library: Option<&Library>) -> Option<Mod
             (loaded, "No model at the root: the meshes its buffers pair up to".to_owned())
         }
     };
+    // Its textures are looked for in its own archive's dictionaries too.
+    let loaded = scene::Loaded { archive: Some(file.path().to_path_buf()), ..loaded };
     let (low, high) = loaded.bounds()?;
     let looks = scene::part_looks(&loaded, library);
     let mut textures: Vec<(u64, Image)> = Vec::new();

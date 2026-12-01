@@ -1,0 +1,248 @@
+//! Where a model's textures are found. A material's texture names its
+//! texture two ways ([`TextureRef`]): by a 64-bit id, which the texture
+//! databases (`.ttpf`, [`Library`]) know, and by the hash of its name,
+//! which texture dictionaries in the archives' memory images
+//! (`dictionary.rs`) know.
+//!
+//! The order a reference is looked up in, measured on a dump:
+//!
+//! 1. the texture databases, by id: where a dictionary also holds the
+//!    reference's name, its texture is a small copy (4x4 to 128x128
+//!    against the database's 512x512 and up);
+//! 2. the dictionaries of the model's own archive, by name (the models
+//!    of a pack's archive, for one, have some of their textures there
+//!    and nowhere else);
+//! 3. the dictionaries shared by all, by name: those of `textures.rpf`
+//!    and `data.rpf` in the dump's folder ([`SHARED_ARCHIVES`]).
+//!
+//! Measured on a dump: `textures.rpf` holds 1,356 dictionaries of 1,972
+//! textures, `data.rpf` 75 of 880, a pack's world archive 145 of 113
+//! (copies), `levels.rpf` 1,009 of 9; the characters' archive none. A
+//! first pass over `levels.rpf` takes about half a minute (most of it
+//! reading the start of each of its half a million images), the others
+//! a second or less; after that the list kept in the cache folder is
+//! read.
+//!
+//! A texture found in a dictionary is known by a **key** of the same
+//! width as an id ([`Library::key`]): [`DICTIONARY_KEY`] set, the
+//! archive's place on the library's shelf above bit 32 and the name's
+//! hash below. Everything that keeps and decodes textures by their id
+//! takes keys alike ([`Library::decode`], [`Library::info`]); the
+//! databases are asked first, so a database id never reads as a key.
+//!
+//! An archive's dictionaries are looked for when a reference first needs
+//! them, read from the cache folder where a pass found them before
+//! (`dictionary::kept`), and kept on the shelf while the library lives.
+//! An archive whose scan index is not in the cache folder is passed
+//! over: it holds no dictionaries for this library.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::Error;
+use crate::dictionary::{self, Dictionaries};
+use crate::map::Mapped;
+use crate::model::TextureRef;
+use crate::pixels::Image;
+use crate::scan::{self, Item};
+use crate::textures::Library;
+
+/// The bit that marks a key as a dictionary texture's.
+pub const DICTIONARY_KEY: u64 = 1 << 63;
+
+/// The archives in a dump's folder whose dictionaries every model's
+/// textures are looked up in, in this order.
+pub const SHARED_ARCHIVES: [&str; 2] = ["textures.rpf", "data.rpf"];
+
+/// Where a reference's texture was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Found {
+    /// In a texture database, by id.
+    Database,
+    /// In a dictionary of the model's own archive, by name.
+    OwnDictionary,
+    /// In a dictionary of a shared archive, by name.
+    SharedDictionary,
+}
+
+/// What a texture is, whether a database or a dictionary holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextureInfo {
+    /// Texels across and down mip 0.
+    pub width: u32,
+    pub height: u32,
+    /// DXGI format number.
+    pub format: u32,
+    /// Mips, mip 0 included.
+    pub mips: u32,
+}
+
+/// An archive opened for its texture dictionaries.
+struct ArchiveTextures {
+    /// The archive and its payloads; `None` where it did not open, has no
+    /// complete scan index or holds no dictionary.
+    opened: Option<(Mapped, Vec<Item>)>,
+    dictionaries: Dictionaries,
+}
+
+impl ArchiveTextures {
+    /// The dictionaries of the archive at `path`, through `cache`.
+    fn open(cache: Option<&Path>, path: &Path) -> ArchiveTextures {
+        let index = cache.and_then(|cache| scan::load(cache, path).ok().flatten()).filter(scan::Index::complete);
+        let (Some(cache), Some(index), Ok(file)) = (cache, index, Mapped::open(path)) else {
+            return ArchiveTextures { opened: None, dictionaries: Dictionaries::default() };
+        };
+        let dictionaries = dictionary::kept(cache, path, file.bytes(), &index.items);
+        // Without dictionaries nothing is read from it again.
+        let opened = (!dictionaries.is_empty()).then_some((file, index.items));
+        ArchiveTextures { opened, dictionaries }
+    }
+
+    fn holds(&self, name_hash: u32) -> bool {
+        self.dictionaries.get(name_hash).is_some()
+    }
+}
+
+/// An archive's place on the shelf, opened once by whichever thread asks
+/// first (the others wait for it).
+type Slot = Arc<OnceLock<ArchiveTextures>>;
+
+/// The archives asked for so far, by their place on the shelf.
+#[derive(Default)]
+struct Opened {
+    slots: Vec<Slot>,
+    by_path: HashMap<PathBuf, u32>,
+}
+
+/// The texture dictionaries of archives, opened as they are asked for.
+#[derive(Default)]
+pub(crate) struct Shelf {
+    /// The folder the archives' scan indexes (and their dictionaries) are
+    /// kept in; without one no archive is opened.
+    cache: Option<PathBuf>,
+    /// The shared archives that exist, in lookup order.
+    shared: Vec<PathBuf>,
+    opened: Mutex<Opened>,
+}
+
+impl Shelf {
+    /// A shelf for the dump in `dir` (none for an empty path), its
+    /// archives' indexes under `cache`.
+    pub(crate) fn new(cache: Option<PathBuf>, dir: &Path) -> Shelf {
+        let in_dump = |name: &&str| (!dir.as_os_str().is_empty()).then(|| dir.join(name));
+        let shared = SHARED_ARCHIVES.iter().filter_map(in_dump).filter(|path| path.is_file()).collect();
+        Shelf { cache, shared, opened: Mutex::default() }
+    }
+
+    /// The archive at `path` and its place, opened if it is not yet. It
+    /// is opened outside the shelf's lock (a first pass over a large
+    /// archive takes minutes), so asking for other archives goes on.
+    fn slot(&self, path: &Path) -> Option<(u32, Slot)> {
+        let (at, slot) = {
+            let mut opened = self.opened.lock().ok()?;
+            match opened.by_path.get(path) {
+                Some(&at) => (at, Arc::clone(&opened.slots[at as usize])),
+                None => {
+                    let at = opened.slots.len() as u32;
+                    opened.slots.push(Slot::default());
+                    opened.by_path.insert(path.to_path_buf(), at);
+                    (at, Arc::clone(&opened.slots[at as usize]))
+                }
+            }
+        };
+        slot.get_or_init(|| ArchiveTextures::open(self.cache.as_deref(), path));
+        Some((at, slot))
+    }
+
+    /// The archive at place `at`, if it is open.
+    fn at(&self, at: u32) -> Option<Slot> {
+        let slot = self.opened.lock().ok()?.slots.get(at as usize).cloned()?;
+        slot.get().is_some().then_some(slot)
+    }
+}
+
+/// The key of the texture of `name_hash` in the archive at `slot`.
+fn dictionary_key(slot: u32, name_hash: u32) -> u64 {
+    DICTIONARY_KEY | u64::from(slot) << 32 | u64::from(name_hash)
+}
+
+/// The archive's place and the name hash a dictionary key holds.
+fn split_key(key: u64) -> Option<(u32, u32)> {
+    (key & DICTIONARY_KEY != 0).then_some((((key & !DICTIONARY_KEY) >> 32) as u32, key as u32))
+}
+
+/// The mip of a texture `width` by `height` with `mips` mips to read for
+/// at most `side` texels a side: the largest that fits, else the
+/// smallest there is.
+pub fn mip_for_side(width: u32, height: u32, mips: std::ops::Range<u32>, side: u32) -> u32 {
+    let fits = |mip: &u32| width.max(height) >> mip <= side;
+    mips.clone().find(fits).unwrap_or(mips.end.saturating_sub(1))
+}
+
+impl Library {
+    /// Where the texture of `reference` is found, for a model read from
+    /// the archive at `own` ([`Found`]; the order is this module's).
+    pub fn found(&self, reference: &TextureRef, own: Option<&Path>) -> Option<Found> {
+        let key = self.key(reference, own)?;
+        let Some((slot, _)) = split_key(key).filter(|_| self.find(key).is_none()) else {
+            return Some(Found::Database);
+        };
+        let own_slot = own.and_then(|path| self.shelf().slot(path)).map(|(at, _)| at);
+        Some(if own_slot == Some(slot) { Found::OwnDictionary } else { Found::SharedDictionary })
+    }
+
+    /// The key the texture of `reference` is known by, for a model read
+    /// from the archive at `own`: its id where a database holds it, else
+    /// a dictionary key ([`DICTIONARY_KEY`]); `None` where it is found
+    /// nowhere.
+    pub fn key(&self, reference: &TextureRef, own: Option<&Path>) -> Option<u64> {
+        if self.find(reference.id).is_some() {
+            return Some(reference.id);
+        }
+        let name_hash = reference.name_hash?;
+        let shelf = self.shelf();
+        let mut archives = own.into_iter().chain(shelf.shared.iter().map(PathBuf::as_path));
+        archives.find_map(|path| {
+            let (at, slot) = shelf.slot(path)?;
+            slot.get()?.holds(name_hash).then(|| dictionary_key(at, name_hash))
+        })
+    }
+
+    /// What the texture of `key` (an id or a dictionary key) is.
+    pub fn info(&self, key: u64) -> Option<TextureInfo> {
+        if let Some((_, entry)) = self.find(key) {
+            let (width, height, format, mips) = (entry.width, entry.height, entry.format, entry.mips());
+            return Some(TextureInfo { width, height, format, mips });
+        }
+        let (slot, name_hash) = split_key(key)?;
+        let slot = self.shelf().at(slot)?;
+        let placed = slot.get()?.dictionaries.get(name_hash)?;
+        Some(TextureInfo { width: placed.width, height: placed.height, format: placed.format, mips: placed.mips })
+    }
+
+    /// The texture of `reference` as pixels, for a model read from the
+    /// archive at `own`: its largest mip of at most `side` texels a side.
+    pub fn decode_ref(&self, reference: &TextureRef, own: Option<&Path>, side: u32) -> Result<Image, Error> {
+        let key = self
+            .key(reference, own)
+            .ok_or_else(|| Error::Unsupported(format!("no texture {:016x}", reference.id)))?;
+        self.decode(key, side)
+    }
+
+    /// The dictionary texture of `key` as pixels, its largest mip of at
+    /// most `side` texels a side.
+    pub(crate) fn decode_dictionary(&self, key: u64, side: u32) -> Result<Image, Error> {
+        let missing = || Error::Unsupported(format!("no texture {key:016x}"));
+        let (slot, name_hash) = split_key(key).ok_or_else(missing)?;
+        let slot = self.shelf().at(slot).ok_or_else(missing)?;
+        let archive = slot.get().ok_or_else(missing)?;
+        let placed = archive.dictionaries.get(name_hash).ok_or_else(missing)?;
+        let (file, items) = archive.opened.as_ref().ok_or_else(missing)?;
+        let mip = mip_for_side(placed.width, placed.height, 0..placed.mips, side);
+        archive.dictionaries.decode(file.bytes(), items, name_hash, mip)
+    }
+}
+
+#[cfg(test)]
+mod tests;

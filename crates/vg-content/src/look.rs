@@ -42,8 +42,10 @@
 //! layers blended by the stream and the grime multiplied in are what
 //! breaks the repeat up again.
 
+use std::path::Path;
+
 use crate::mesh::Mesh;
-use crate::model::Material;
+use crate::model::{Material, TextureRef};
 use crate::schema::hash;
 use crate::textures::{Library, is_srgb};
 
@@ -80,11 +82,12 @@ const PARAMETERS: [&str; 19] = [
 ];
 
 /// The texture of `material` whose parameter's name is one of `names`,
-/// the first name first, if a database holds it.
-fn by_name(material: &Material, library: &Library, names: &[&str]) -> Option<u64> {
+/// the first name first, if it is found (`sources.rs`; `own` is the
+/// archive the model was read from): its key.
+fn by_name(material: &Material, library: &Library, own: Option<&Path>, names: &[&str]) -> Option<u64> {
     names.iter().find_map(|n| {
         let h = hash(n);
-        material.textures.iter().find(|t| t.parameter == h && library.find(t.id).is_some()).map(|t| t.id)
+        material.textures.iter().filter(|t| t.parameter == h).find_map(|t| library.key(t, own))
     })
 }
 
@@ -93,25 +96,25 @@ fn by_name(material: &Material, library: &Library, names: &[&str]) -> Option<u64
 /// (`speculartex2`) and the detail map behind it (the material's
 /// texture parameter after `speculartex2`, whose name is not known), its
 /// values, and its shader's family.
-fn finish(look: Look, material: &Material, library: &Library) -> Look {
+fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>) -> Look {
     Look {
-        normal: by_name(material, library, &["bumptex", "lyr0normaltex"]),
-        specular: by_name(material, library, &["speculartex"]),
-        emissive: by_name(material, library, &["emissivetex"]),
-        packed: by_name(material, library, &["speculartex2"]),
-        detail: after(material, library, "speculartex2"),
+        normal: by_name(material, library, own, &["bumptex", "lyr0normaltex"]),
+        specular: by_name(material, library, own, &["speculartex"]),
+        emissive: by_name(material, library, own, &["emissivetex"]),
+        packed: by_name(material, library, own, &["speculartex2"]),
+        detail: after(material, library, own, "speculartex2"),
         values: Values::of(material),
         family: shader_families(library).get(&material.shader).copied().unwrap_or_default(),
         ..look
     }
 }
 
-/// The texture of the parameter right after the one named `name`, if a
-/// database holds it.
-fn after(material: &Material, library: &Library, name: &str) -> Option<u64> {
+/// The texture of the parameter right after the one named `name`, if it
+/// is found: its key.
+fn after(material: &Material, library: &Library, own: Option<&Path>, name: &str) -> Option<u64> {
     let h = hash(name);
     let at = material.textures.iter().position(|t| t.parameter == h)?;
-    material.textures.get(at + 1).map(|t| t.id).filter(|&id| library.find(id).is_some())
+    material.textures.get(at + 1).and_then(|t| library.key(t, own))
 }
 
 /// A material's values the shading takes, in thousandths (so a look
@@ -169,7 +172,9 @@ pub fn parameter_name(parameter: u32) -> Option<&'static str> {
 /// colour's set); its normal map (`bumptex`, else the first layer's
 /// `lyr0normaltex`), its `speculartex` and `emissivetex`, the family of
 /// shading its shader belongs to ([`Family`]), and which of the viewer's
-/// tints colours it (0 none: see [`Tint`]).
+/// tints colours it (0 none: see [`Tint`]). Its textures are known by
+/// their keys: a database's id or a dictionary texture's key
+/// ([`Library::key`]), each decoded by [`Library::decode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Look {
     pub colour: Option<u64>,
@@ -398,37 +403,41 @@ pub fn set_for(mesh: &Mesh) -> u8 {
 }
 
 /// The sRGB texture of `material` in the role `role`, with its width.
-fn in_role(material: &Material, library: &Library, role: Role) -> Option<(u64, u32)> {
-    material
-        .textures
-        .iter()
-        .filter(|t| Role::of(t.parameter) == role)
-        .find_map(|t| library.find(t.id).filter(|(_, e)| is_srgb(e.format)).map(|(_, e)| (t.id, e.width)))
+fn in_role(material: &Material, library: &Library, own: Option<&Path>, role: Role) -> Option<(u64, u32)> {
+    material.textures.iter().filter(|t| Role::of(t.parameter) == role).find_map(|t| srgb_key(t, library, own))
+}
+
+/// The key of the texture of `reference` and its width, where it is
+/// found in an sRGB format.
+pub fn srgb_key(reference: &TextureRef, library: &Library, own: Option<&Path>) -> Option<(u64, u32)> {
+    let key = library.key(reference, own)?;
+    library.info(key).filter(|info| is_srgb(info.format)).map(|info| (key, info.width))
 }
 
 /// How `mesh` drawn with `material` looks: the colour by its role
 /// (`diffusetex`, else the first layer, else `colour` as the caller
 /// chose it), the second layer where the mesh has a blend stream, and the
-/// grime.
-pub fn look(material: &Material, mesh: &Mesh, library: &Library, colour: Option<u64>) -> Look {
-    let named = in_role(material, library, Role::Colour).or_else(|| in_role(material, library, Role::Layer(0)));
+/// grime. Textures are known by their keys, found for a model read from
+/// the archive at `own` (`sources.rs`).
+pub fn look(material: &Material, mesh: &Mesh, library: &Library, own: Option<&Path>, colour: Option<u64>) -> Look {
+    let named = in_role(material, library, own, Role::Colour).or_else(|| in_role(material, library, own, Role::Layer(0)));
     // A terrain's tile colour (chosen by the caller) stays.
     let (id, _) = match named {
         Some(found) if !crate::scene::covers_its_tile(mesh) => found,
         _ => {
-            return finish(Look { colour, colour_set: set_for(mesh), ..Look::default() }, material, library);
+            return finish(Look { colour, colour_set: set_for(mesh), ..Look::default() }, material, library, own);
         }
     };
-    let layer = in_role(material, library, Role::Layer(1)).filter(|_| mesh.blend.len() == mesh.points.len());
+    let layer = in_role(material, library, own, Role::Layer(1)).filter(|_| mesh.blend.len() == mesh.points.len());
     let plain = Look {
         colour: Some(id),
         colour_set: set_for(mesh),
         layer: layer.map(|(id, _)| id),
         layer_set: set_for(mesh),
-        dirt: in_role(material, library, Role::Dirt).map(|(id, _)| id),
+        dirt: in_role(material, library, own, Role::Dirt).map(|(id, _)| id),
         ..Look::default()
     };
-    finish(plain, material, library)
+    finish(plain, material, library, own)
 }
 
 #[cfg(test)]

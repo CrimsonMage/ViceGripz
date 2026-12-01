@@ -118,15 +118,23 @@ pub fn transformed(mesh: &Mesh, m: &Matrix) -> Mesh {
     }
 }
 
-/// Models placed by matrices merged into one model (for an export).
+/// Models placed by matrices merged into one model (for an export). It
+/// keeps the archive the pieces were read from where they all agree
+/// (whose texture dictionaries its textures are looked up in first).
 pub fn merge(pieces: impl IntoIterator<Item = (Loaded, Matrix)>) -> Loaded {
     let mut out = Loaded::default();
+    let mut archives = Vec::new();
     for (loaded, matrix) in pieces {
         let base = out.materials.len();
         out.parts.extend(loaded.parts.iter().map(|p| Part { mesh: transformed(&p.mesh, &matrix), material: p.material + base }));
         out.materials.extend(loaded.materials);
         out.unread += loaded.unread;
         out.name = out.name.or(loaded.name);
+        archives.push(loaded.archive);
+    }
+    archives.dedup();
+    if let [Some(archive)] = archives.as_slice() {
+        out.archive = Some(archive.clone());
     }
     out
 }
@@ -1201,6 +1209,16 @@ mod tests {
         let flipped = transformed(&mesh, &mirror);
         assert_eq!(flipped.triangles, [[0, 2, 1]]);
         assert_eq!(flipped.points[1], [-1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_merge_keeps_the_archive_its_pieces_agree_on() {
+        const IDENTITY: Matrix = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let piece = |archive: &str| Loaded { archive: Some(archive.into()), ..Loaded::default() };
+        let same = merge([(piece("a.rpf"), IDENTITY), (piece("a.rpf"), IDENTITY)]);
+        assert_eq!(same.archive, Some("a.rpf".into()));
+        let mixed = merge([(piece("a.rpf"), IDENTITY), (piece("b.rpf"), IDENTITY)]);
+        assert_eq!(mixed.archive, None);
     }
 
     #[test]

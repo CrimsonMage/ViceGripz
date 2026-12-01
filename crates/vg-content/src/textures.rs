@@ -487,18 +487,27 @@ pub fn is_srgb(format: u32) -> bool {
     matches!(format, 29 | 72 | 75 | 78 | 91 | 93 | 99)
 }
 
-/// Every texture database under a folder, each texture found by its id.
+/// Every texture database under a folder, each texture found by its id,
+/// and the texture dictionaries of the archives (`sources.rs`), each
+/// texture found by the hash of its name.
 pub struct Library {
     files: Vec<TextureFile>,
     /// The folder it was opened from (empty for one made of files).
     root: std::path::PathBuf,
     /// (file, entry) by id; of two textures with one id the first stays.
     by_id: std::collections::HashMap<u64, (u32, u32)>,
+    /// The archives' texture dictionaries, opened as they are asked for.
+    shelf: crate::sources::Shelf,
 }
 
 impl Library {
-    /// Opens every texture database under `dir` (links followed). A file
-    /// that does not read is left out and counted.
+    /// Opens every texture database under `dir` (links followed), in the
+    /// order of their paths: for a dump's folder `data/ttdb` first, then
+    /// the packs' own `pack/<name>/data/ttdb`. A file that does not read
+    /// is left out and counted. The archives' texture dictionaries are
+    /// looked for through the default cache folder
+    /// ([`scan::default_cache`](crate::scan::default_cache); another is
+    /// named with [`Library::with_cache`]).
     pub fn open(dir: &Path) -> Result<(Library, usize), Error> {
         let mut files = Vec::new();
         let mut failed = 0;
@@ -511,7 +520,20 @@ impl Library {
                 Err(_) => failed += 1,
             }
         }
-        Ok((Library { root: dir.to_path_buf(), ..Library::of(files) }, failed))
+        let shelf = crate::sources::Shelf::new(crate::scan::default_cache(), dir);
+        Ok((Library { root: dir.to_path_buf(), shelf, ..Library::of(files) }, failed))
+    }
+
+    /// The library with the archives' scan indexes (and their texture
+    /// dictionaries) looked for under `cache`.
+    pub fn with_cache(self, cache: &Path) -> Library {
+        let shelf = crate::sources::Shelf::new(Some(cache.to_path_buf()), &self.root);
+        Library { shelf, ..self }
+    }
+
+    /// The archives' texture dictionaries.
+    pub(crate) fn shelf(&self) -> &crate::sources::Shelf {
+        &self.shelf
     }
 
     /// The folder the library was opened from (empty for one made of
@@ -520,6 +542,7 @@ impl Library {
         &self.root
     }
 
+    /// A library of database files already open, without dictionaries.
     pub fn of(files: Vec<TextureFile>) -> Library {
         let mut by_id = std::collections::HashMap::new();
         for (f, file) in files.iter().enumerate() {
@@ -527,7 +550,7 @@ impl Library {
                 by_id.entry(entry.id).or_insert((f as u32, e as u32));
             }
         }
-        Library { files, root: std::path::PathBuf::new(), by_id }
+        Library { files, root: std::path::PathBuf::new(), by_id, shelf: crate::sources::Shelf::default() }
     }
 
     /// Textures known (distinct ids).
@@ -535,32 +558,32 @@ impl Library {
         self.by_id.len()
     }
 
+    /// Whether no database texture is known.
     pub fn is_empty(&self) -> bool {
         self.by_id.is_empty()
     }
 
+    /// The database files, in the order they were opened.
     pub fn files(&self) -> &[TextureFile] {
         &self.files
     }
 
+    /// The database file and entry of texture `id`.
     pub fn find(&self, id: u64) -> Option<(&TextureFile, &Entry)> {
         let &(file, entry) = self.by_id.get(&id)?;
         let file = &self.files[file as usize];
         Some((file, &file.entries()[entry as usize]))
     }
 
-    /// The texture `id` as pixels: its largest mip of at most `side`
+    /// The texture `id` (a database id, or a dictionary texture's key,
+    /// [`Library::key`]) as pixels: its largest mip of at most `side`
     /// texels a side (the smallest there is, if all are larger).
     pub fn decode(&self, id: u64, side: u32) -> Result<Image, Error> {
-        let (file, entry) = self
-            .find(id)
-            .ok_or_else(|| Error::Unsupported(format!("no texture {id:016x}")))?;
+        let Some((file, entry)) = self.find(id) else {
+            return self.decode_dictionary(id, side);
+        };
         let mips = file.plan(entry)?.mips();
-        let small = |mip: &u32| entry.width.max(entry.height) >> mip <= side;
-        let mip = mips
-            .clone()
-            .find(small)
-            .unwrap_or(mips.end.saturating_sub(1));
+        let mip = crate::sources::mip_for_side(entry.width, entry.height, mips, side);
         file.decode(entry, mip, 0)
     }
 }

@@ -469,6 +469,9 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
         unread: 0,
     };
     let level = level_of(&drawable.levels, shade.request.low);
+    let data = shade.data;
+    let archive = data.world.index.models.get(placed.model as usize).and_then(|e| data.archives.get(usize::from(e.archive)));
+    let own = archive.map(|a| a.path.clone());
     for (k, geometry) in drawable.levels[level].iter().enumerate() {
         let Some(mut mesh) = model::mesh(image, geometry).map(tidied) else {
             piece.unread += 1;
@@ -497,7 +500,7 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
         }
         let key = posed_key(placed.model, level, k, shade.posing.map(|p| p.stance));
         let (low, high) = mesh.bounds();
-        let loaded = Loaded { parts: vec![Part { mesh, material: geometry.material }], materials: drawable.materials.clone(), ..Loaded::default() };
+        let loaded = Loaded { parts: vec![Part { mesh, material: geometry.material }], materials: drawable.materials.clone(), archive: own.clone(), ..Loaded::default() };
         let material = drawable.materials.get(geometry.material).cloned().unwrap_or_default();
         let looks: Vec<Look> = vg_content::scene::part_looks(&loaded, shade.data.library.as_ref())
             .into_iter()
@@ -547,7 +550,7 @@ pub fn merged(data: &Data, placed: &[Placed], low: bool) -> Result<Loaded, Strin
         };
         let level = level_of(&drawable.levels, low);
         if let Some(loaded) = vg_content::scene::drawable_level(&image, entry.at as usize, Some(level)) {
-            pieces.push((loaded, p.matrix));
+            pieces.push((Loaded { archive: Some(archive.path.clone()), ..loaded }, p.matrix));
         }
     }
     let out = vg_content::assembly::merge(pieces);

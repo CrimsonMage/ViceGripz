@@ -173,10 +173,16 @@ The bit layout is in the module comment of `ttpf.rs`. In words:
 
 - A **cube map's streamed level is the whole cube again** at that size,
   every smaller mip with it, as one six-slice texture, so each level can
-  be used without the ones before; a level of 128 KiB or more is filled up
-  to a multiple of 64 KiB. (Checked by halving each mip and comparing it
-  with the next: mean differences of 0.2 to 3 of 255 against 10 to 200 for
-  a mismatched picture.)
+  be used without the ones before; any part of a cube over 128 KiB is
+  filled up to a multiple of 64 KiB. (Checked by halving each mip and
+  comparing it with the next: mean differences of 0.2 to 3 of 255 against
+  10 to 200 for a mismatched picture.) A cube is in the 4 KiB standard
+  mode whatever its record's bits say, so that mode is tried first; a mip
+  is read from the last part that holds it, an earlier one where that
+  fails. With these rules all 357,115 entries of the dump's 57 databases
+  (`data/ttdb` and each `pack/<name>/data/ttdb`) are placed whole and
+  read, and all 567 cubes read from mip 0 (the ignored tests of
+  `crates/vg-content/tests/dump.rs`).
 
 **How far it reads.** Every texture of the dump surveyed has a place for
 every mip, and `vicegripz check` decodes all of them. Not read:
@@ -373,6 +379,26 @@ paired by sizes any more.
   first of a material's textures, in parameter order, that the databases
   hold in an sRGB format** (normals and masks are stored plain). The
   databases under `pack/` are part of the set.
+- **Texture dictionaries.** A texture's name record states, besides the
+  id, the hash of the texture's name (where +0x10 holds 6, at +0x18).
+  Textures in no database are found by that hash in **texture
+  dictionaries**: memory images whose root is laid out like a dictionary
+  of drawables, its entries textures (size, format and mips at
+  +0x38..+0x42, a full mip chain in the graphics segment in 4 KiB
+  standard blocks; each dictionary comes as a small copy and a full one,
+  the larger kept). A reference is looked up in the databases by id,
+  then in the dictionaries of the model's own archive, then in those of
+  `textures.rpf` and `data.rpf` (`vg_content::sources`). An archive's
+  dictionaries are found by one pass the first time they are asked for
+  (half a minute for `levels.rpf`, a second or less for the others) and
+  kept in the cache folder. Measured with `vicegripz models`: a pack's
+  world archive (`core_restofworld.rpf`) finds 5,834 of its 9,712
+  references (4,042 in the databases, 1,725 in its own dictionaries, 67
+  in the shared ones), `shared_minigame000.rpf` 65,868 of 73,426 (64,601
+  in the databases), `data.rpf` 10,603 of 13,413 (10,378); the region
+  about (-988, 342), radius 150, 56,166 of 65,726 (54,553), and 9,861 of
+  its 10,076 parts have a colour texture (9,732 from the databases
+  alone).
 
 Checked on every model read (`vicegripz models`): nearly every geometry of the finest level reads, the
 stored normals agree with the faces, and most materials have a colour

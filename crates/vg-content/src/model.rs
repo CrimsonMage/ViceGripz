@@ -32,8 +32,11 @@
 //! sixteen times its size in bytes in the upper half (a float 0x40, a
 //! vector of four 0x100), the constants packed as a shader's constant
 //! buffer is (a vector does not cross sixteen bytes). The list ends with
-//! a pair whose word is 0. A texture has at +0x30 a pointer to a pointer
-//! to its name and the 64-bit id the texture databases know it by.
+//! a pair whose word is 0. A texture has at +0x30 a pointer to its name
+//! record: at +8 the 64-bit id the texture databases know it by, and
+//! where +0x10 holds [`NAMED_BY_HASH`], at +0x18 the hash of its name
+//! (`schema::hash`), which texture dictionaries know it by
+//! (`dictionary.rs`); a texture in no database is found that way.
 //!
 //! An array here is a pointer, a 16-bit count and a 16-bit capacity.
 
@@ -62,13 +65,20 @@ pub struct Geometry {
     pub part: u16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureRef {
     /// The hash of the parameter's name.
     pub parameter: u32,
     /// The id the texture databases know the texture by.
     pub id: u64,
+    /// The hash of the texture's name, where its record states one: the
+    /// key texture dictionaries know it by (`dictionary.rs`).
+    pub name_hash: Option<u32>,
 }
+
+/// What marks a texture's name record that states the hash of the
+/// texture's name (at +0x10; the hash at +0x18).
+pub const NAMED_BY_HASH: u64 = 6;
 
 /// A value parameter of a material: a float or a vector of up to four.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -145,7 +155,7 @@ pub(crate) fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
 }
 
-fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
@@ -165,7 +175,7 @@ pub(crate) fn pointer(bytes: &[u8], at: usize) -> Option<usize> {
 }
 
 /// The array at `at`: where its elements start and how many there are.
-fn array(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
+pub(crate) fn array(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
     let start = pointer(bytes, at)?;
     let (count, capacity) = (u16_at(bytes, at + 8)?, u16_at(bytes, at + 10)?);
     (count > 0 && count <= capacity).then_some((start, usize::from(count)))
@@ -219,18 +229,26 @@ fn material(bytes: &[u8], at: usize) -> Option<Material> {
             else {
                 break;
             };
-            let id = pointer(bytes, table + place as usize * 2)
+            let reference = pointer(bytes, table + place as usize * 2)
                 .and_then(|texture| pointer(bytes, texture + 0x30))
-                .and_then(|named| u64_at(bytes, named + 8));
-            if let Some(id) = id.filter(|&id| id != 0) {
-                textures.push(TextureRef { parameter, id });
-            }
+                .and_then(|named| texture_ref(bytes, named, parameter));
+            textures.extend(reference);
         }
         if let Some(constants) = pointer(bytes, at + 8).and_then(|p| pointer(bytes, p)) {
             values = value_parameters(bytes, parameters + 8 + 8 * count, constants);
         }
     }
     Some(Material { shader, textures, values })
+}
+
+/// The texture the name record at `named` names, for `parameter`; `None`
+/// without an id.
+fn texture_ref(bytes: &[u8], named: usize, parameter: u32) -> Option<TextureRef> {
+    let id = u64_at(bytes, named + 8).filter(|&id| id != 0)?;
+    let name_hash = (u64_at(bytes, named + 0x10) == Some(NAMED_BY_HASH))
+        .then(|| u32_at(bytes, named + 0x18))
+        .flatten();
+    Some(TextureRef { parameter, id, name_hash })
 }
 
 /// The value parameters listed from `at` (after the textures), read from
@@ -492,14 +510,16 @@ pub mod synthetic {
             at
         }
 
-        /// A material with the textures (parameter hash, id) given.
-        pub fn material(&mut self, shader: u32, textures: &[(u32, u64)]) -> usize {
+        /// A material with the textures (parameter hash, id, name hash)
+        /// given; a texture without a name hash has a pointer in its
+        /// record where the mark would be.
+        pub fn material(&mut self, shader: u32, textures: &[(u32, u64, Option<u32>)]) -> usize {
             self.material_with_values(shader, textures, &[])
         }
 
         /// A material with textures and value parameters (hash, floats),
         /// the values packed as a shader's constants are.
-        pub fn material_with_values(&mut self, shader: u32, textures: &[(u32, u64)], values: &[(u32, &[f32])]) -> usize {
+        pub fn material_with_values(&mut self, shader: u32, textures: &[(u32, u64, Option<u32>)], values: &[(u32, &[f32])]) -> usize {
             let at = self.reserve(0x40);
             self.put(at, &shader.to_le_bytes());
             let table = self.reserve(8 * textures.len().max(1));
@@ -518,11 +538,18 @@ pub mod synthetic {
                     self.put(constants + 16 * k + 4 * i, &f.to_le_bytes());
                 }
             }
-            for (k, (parameter, id)) in textures.iter().enumerate() {
+            for (k, (parameter, id, name_hash)) in textures.iter().enumerate() {
                 self.put(parameters + 8 + 8 * k, &parameter.to_le_bytes());
                 self.put(parameters + 12 + 8 * k, &(4 * k as u32).to_le_bytes());
-                let named = self.reserve(16);
+                let named = self.reserve(0x20);
                 self.put(named + 8, &id.to_le_bytes());
+                match name_hash {
+                    Some(hash) => {
+                        self.put(named + 0x10, &super::NAMED_BY_HASH.to_le_bytes());
+                        self.put(named + 0x18, &hash.to_le_bytes());
+                    }
+                    None => self.point(named + 0x10, at),
+                }
                 let texture = self.reserve(0x50);
                 self.point(texture + 0x30, named);
                 self.point(table + 8 * k, texture);
@@ -613,7 +640,7 @@ mod tests {
         let mut b = Builder::default();
         let root = b.reserve(DRAWABLE);
         let plain = b.material(0x1111, &[]);
-        let textured = b.material_with_values(0x2222, &[(0xAAAA, 0x1234_5678_9ABC_DEF0), (0xBBBB, 7)], &[(0xCCCC, &[0.5]), (0xDDDD, &[1.0, 0.25, 0.0, 1.0])]);
+        let textured = b.material_with_values(0x2222, &[(0xAAAA, 0x1234_5678_9ABC_DEF0, None), (0xBBBB, 7, Some(0x5150_4E44))], &[(0xCCCC, &[0.5]), (0xDDDD, &[1.0, 0.25, 0.0, 1.0])]);
         let (vertices, triangles) = square();
         let fine = [(vertices.clone(), triangles.clone(), 1u16), (vertices.clone(), triangles.clone(), 0)];
         let coarse = [(vertices, triangles, 1u16)];
@@ -635,8 +662,8 @@ mod tests {
         assert_eq!(
             drawable.materials[1].textures,
             [
-                TextureRef { parameter: 0xAAAA, id: 0x1234_5678_9ABC_DEF0 },
-                TextureRef { parameter: 0xBBBB, id: 7 }
+                TextureRef { parameter: 0xAAAA, id: 0x1234_5678_9ABC_DEF0, name_hash: None },
+                TextureRef { parameter: 0xBBBB, id: 7, name_hash: Some(0x5150_4E44) }
             ]
         );
         // The values: a float and a vector, packed sixteen bytes apart.

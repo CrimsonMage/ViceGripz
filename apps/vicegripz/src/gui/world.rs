@@ -399,7 +399,7 @@ fn open_data(
         counts,
         archives: opened.archives,
         world: opened.world,
-        library: Library::open(root).ok().map(|(library, _)| library),
+        library: Library::open(root).ok().map(|(library, _)| library.with_cache(cache)),
     })
 }
 

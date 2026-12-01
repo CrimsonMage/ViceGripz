@@ -1,5 +1,6 @@
-//! Texture database files made up for tests (ours and those of crates that
-//! show them): the format's writer side, as far as a reader's tests need it.
+//! Files made up for tests (ours and those of crates that show them):
+//! texture databases, and archives of pages; the formats' writer side, as
+//! far as a reader's tests need it.
 
 use vg_game::ttpf::{DIRECTORY_MAGIC, DIRECTORY_VERSION, MAGIC, PAGE};
 
@@ -130,4 +131,24 @@ pub fn file(textures: &[Texture]) -> Vec<u8> {
 
 fn pages(tiled: &[u8]) -> u64 {
     (tiled.len() as u64).div_ceil(PAGE)
+}
+
+/// The bytes of an archive holding `pages` one after the other, each a
+/// zlib stream at a multiple of 16 bytes, behind a header whose table of
+/// contents is filler: what a scan (`scan.rs`) finds items in.
+pub fn archive(pages: &[&[u8]]) -> Vec<u8> {
+    const DATA_START: u32 = 0x80;
+    let mut out = vg_game::rpf::MAGIC.to_vec();
+    out.extend_from_slice(&DATA_START.to_le_bytes());
+    out.extend_from_slice(&(DATA_START - 16).to_le_bytes());
+    out.resize(vg_game::rpf::HEADER, 0);
+    out[0x24] = 1;
+    out[0x2c] = 1;
+    out.resize(DATA_START as usize, 0xA7);
+    for page in pages {
+        out.resize(out.len().next_multiple_of(16), 0);
+        out.extend(zlib_stored(page));
+    }
+    out.resize(out.len().next_multiple_of(4096), 0);
+    out
 }

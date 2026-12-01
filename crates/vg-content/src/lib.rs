@@ -14,6 +14,7 @@ pub mod audio;
 pub mod cachekey;
 pub mod catalogue;
 pub mod category;
+pub mod dictionary;
 pub mod dress;
 pub mod gather;
 pub mod groom;
@@ -37,6 +38,7 @@ pub mod scene;
 pub mod schema;
 pub mod shaders;
 pub mod skeleton;
+pub mod sources;
 pub mod stats;
 #[cfg(any(test, feature = "synthetic"))]
 pub mod synthetic;
