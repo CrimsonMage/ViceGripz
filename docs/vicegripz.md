@@ -383,7 +383,26 @@ paired by sizes any more.
   Some blocks have a byte per vertex between two streams that the table
   does not list; a block's vertex count is what every stream has room
   for. Slots 11, 14 to 19 (more coordinates, a 16-byte stream in 17)
-  are not read.
+  are not read. What slot 17 is, from the programs that read it (the
+  skinned mesh programs `MSNC_VS_TransformSkinD`, `..._PedTransformSkinAlpha`,
+  `..._PedTransformSkin_Decals` and the skinned shadow programs read the
+  header's word for it at +0x44):
+  - in garments and other skinned parts (8 bytes): the vertex's place in
+    a deformation lattice: a cell's number (15 bits; bit 15 set: none)
+    and three 16-bit fractions, by which the shadow program blends the
+    eight corners of a lattice cell whose displacements are made at run
+    time (none in a part's rest pose);
+  - in heads (16 bytes, tag 0x84, non-neutral on two in five of a head's
+    points, all in the face): a half float scale and fourteen signed
+    bytes (byte / 255 - 128 / 255, times the scale) that the programs
+    multiply into the vertex's bone matrices, so they act through the
+    face rig's bones; read off one program, not tried against an
+    animation. Neither is shape data with weights of its own (no morph
+    targets, no wrinkle maps), so no sliders are offered.
+  The textures the eight-bone skinning programs sample are world-space
+  fields (3D volumes and 2D maps placed by a box: wind, water, trails),
+  made at run time; the face's blendshape weights come from the
+  animation graph at run time (`CS_BlendshapeTranslationsHSSGraphOutputExtract`).
 
   This is how the title's own mesh programs read a block (`MS_VS_TransformD`
   and its kin, read from the shader archive's native programs): a
@@ -522,9 +541,10 @@ it keeps of the picture itself.
 
 **The material's values** (`model.rs`). After the texture parameters
 a material lists its value parameters: the hash of the name and a word
-whose low byte is 3, whose next byte is the value's place in the
-material's constants in bytes and whose upper half is sixteen times its
-size in bytes (a float 0x40, a vector of four 0x100). The constants are
+whose low byte is 3, whose bits 8 to 19 are the value's place in the
+material's constants in bytes and whose bits 20 to 31 its size in bytes
+(a float 4, a vector of four 16; a world material's values run past
+256 bytes, which a reading of one byte for the place wrapped). The constants are
 behind the pointer the pointer at +0x08 holds, packed as a shader's
 constant buffer is (a vector does not cross sixteen bytes: a float pair
 at 0x64 is followed by one at 0x70). Read so, `bumpiness` comes out as
@@ -536,6 +556,40 @@ took the offset field for a byte offset of the list and found nonsense
 `specularcolor`, `fresnel` and `hardalphablend` (`look::Values`); the
 layers' tints and coordinate sets are there to be read the same way and
 are not used yet.
+
+**The layers' coordinates.** Named by the hash of their names, a
+layered material's values include `lyr<n>uvset`, `lyr<n>uvscale` (two
+floats), `lyr<n>tint`, `lyr<n>bumpiness`, `lyr<n>fresnel`,
+`dirtuvscale`, `dirtintensity`, `dirtroughness`, `blendintensity`,
+`blendoffset`, `heightscale`, `heightuvset` and `emissivemultiplier`
+(found among the values of three regions' materials; most of the 585
+distinct names there are unnamed). As the title's world programs use
+them (`PS_DeferredTextured`, read from their translated code), a
+layer's set is the first where its `uvset` is 1 and the second
+otherwise, and its coordinates are scaled before its texture is read,
+u by the first factor and v about its far edge by the second
+(`u' = a u`, `v' = 1 - b (1 - v)`); some variants add offsets or a turn
+from other values, which are not named yet. The window now reads each
+layer by its own set and scale (a second layer at `uvset` 2 was read by
+the first set before).
+
+**The tint palette.** A material's `tintpalettetex` is a single row of
+sRGB texels whose width tells its own shape: its low three bits k, a
+row of 256 >> k entries, and the rows the width over that (37 is 4 rows
+of 8, 2051 64 rows of 32; it held for every one of 3,438 palettes seen
+while the title ran, by Vulkan-Victory's notes). The column is the
+colour stream's blue in 255ths and the row a value of the placement
+(not read: the first row here); the palette's colour multiplies the
+albedo. A reading of the translated programs did not find the lookup
+(none of the 273 mesh programs checked samples a texture by a vertex's
+colour as an ordinary texture read, the world's plain pixel programs
+tint by `lerp(1, colour.rgb, w)` with a value not yet named), so how
+the colour is applied is the usual one, not traced. The characters'
+`_Tint` programs have a palette of their own: the base map's green
+picks the column of a palette bound per draw, three rows from a
+per-draw constant (red and blue blend in the second and third); that
+palette and its rows are per character and not among the plain
+payloads, so garments keep their slot's colour.
 
 ## Placements, and the world
 
@@ -906,6 +960,30 @@ about 1 to 1.4 GB (the index of 3.7 million placements, 1.3 million
 archetype records and the points; the meshes go to the GPU and the
 copies are dropped).
 
+
+**Streaming ahead.** While the eye moves, what is drawn is chosen again
+every tenth of the radius. The eye's speed is followed (smoothed over a
+few frames), and with each choice the models a region about where the
+eye will be in 1.5 s draws, and the region about it now does not, are
+loaded after the region's own (`scene::ahead`), nearest that place's
+surface first (a placement's distance less its model's reach, so a
+large building comes before a small prop beside it), and kept on the
+GPU as what is drawn is. The models load on the machine's threads less
+two (three to six); what the plan before drew stays drawn while the new
+plan's models load. Textures are still decoded by those threads as a
+model first names them (no texture residency of their own here).
+
+**Measuring holes.** `VG_CAPTURE=<folder>` keeps every
+`VG_CAPTURE_EVERY`-th frame of a run as a small grey picture (and some
+as PNGs). For comparing two runs along one path: `VG_CRUISE_STEP=<s>`
+moves the steady flight (`cruise:<m/s>:<seconds>`, whose speed the
+panel's Speed then shows) a fixed time a frame, `VG_CAPTURE_BY_STEP`
+names the pictures by the flight's steps, and `VG_CRUISE_WAIT` holds
+the flight at each step until the region is wholly loaded: a reference
+with nothing missing. Holes are then the pixels in the background's
+colour in a run that are geometry in the reference (water, which the
+viewer does not draw, is background in both). `VG_NO_AHEAD` turns the
+streaming ahead off (three loading threads), to measure against.
 ## The look of the window
 
 One theme module (`gui/theme.rs`) sets egui's style: a deep purple
@@ -1241,10 +1319,17 @@ What the data gives and does not, for the characters:
   dominant guide's four turns (offset +0x24), so a curly strand winds
   and is shorter than its guides. Not ported: the simulation
   (`CS_PreSkinSimGuides` and the solver), the curl radius's per-strand
-  scaling (a runtime value), and the drawing program's ribbons turned
-  to the camera; the ribbons here face out from the head, v from root
-  to tip, in the hair's family and tint (up to 900,000 segments a style,
-  shared by its layers). Its guides are not skinned: the head does not
+  scaling (a runtime value). The strands are drawn as the strand drawing
+  program (`VS_HairStrandGeometry`) draws them: two vertices per strand
+  point, both on the strand, moved across it by half its width in the
+  vertex program, square to the strand and to the line to the eye (to
+  the sun into a shadow map), the ribbon's normal toward the eye; v
+  from root to tip, in the hair's family and tint (up to 900,000
+  segments a style, shared by its layers). The vertex layout is the
+  scene's own (`assembled/hair.rs`, `facing_ribbons`; `scene.wgsl`,
+  `facing_strand`): the strand's direction in the normal, the signed
+  half width in the second coordinates' first, -1 in the layer share as
+  the mark. Its guides are not skinned: the head does not
   move in either stance. Male body types have hair now.
 - **No texture variations**: a garment's material has no colour texture.
   Its `ped_standard_muv` program (as read from the title's pixel
@@ -1364,19 +1449,32 @@ into a G-buffer and lights it later; the window shades forward with the
 same quantities (albedo, reflectance, roughness, normal, occlusion).
 
 A material is drawn by its **family** (`look.rs`), chosen by its
-shader's name and, in an assembly, by what it names: paint (the picked
-colour, flakes, a clear coat of reflectance 0.02), chrome, glass (blended,
-its reflection by Fresnel), lamps (emissive when lit), rubber, decals,
-skin (the picked tone, light wrapped round the terminator, red the
-farthest, some light through where it is thin), hair (the strands of
-the previous section), eyes (a wet cornea: a sharp lobe of reflectance
-0.02 over the iris), cloth (the slot's colour, a sheen, the second
-packed map's red as the occlusion of its folds: a guess), jewellery and
-a weapon's metal, and the plain path for the world (its colour, layers
-and grime, the specular map's green as gloss: a guess). **Studio** in
-the row above every view turns the families off for the plain path
-(`VG_SHADING=simple` starts with it off); the flat and wire modes draw
-as before.
+shader's name and, in an assembly, by what it names. The shader archive
+names only the shaders that have programs of their own (their
+ray-traced resolve programs); a variant's name (`standard_decal`,
+`standard_vehicle_glass`, `standard_dirt_alpha`) is found by its hash
+among the archive's names with one of a few words (decal, alpha,
+emissive, cutout, doublesided, ground, cloth, secmo, lod, batch, glass)
+put in at a word boundary. The families:
+
+| Family | Shaders | Drawn as | Read from the title's programs |
+|---|---|---|---|
+| plain | `standard*`, `prop*`, `cable`, `trunk*`, `signs`, the layered and `uber` ground shaders, unnamed ones | colour (layers, grime), normal map, the specular map's red as metalness and green as perceptual roughness | `standard`: colour, normal, metal/roughness slots traced; the fourth map's alpha is a wetness/porosity term (not drawn) |
+| paint | a vehicle's material whose colour is in no database | the picked colour, a clear coat of reflectance 0.02, flakes | colour from a per-vehicle buffer (traced: the picker stands for it); flakes are a tiled three-channel texture there, procedural here; the coat's parameters were not found |
+| chrome, rubber | vehicle wheels, brake discs; tyres | metal, rough | guessed |
+| glass | `*glass*`, `*window*` (`standard_vehicle_glass`) | blended by Fresnel, tinted | no glass program to read (forward-only) |
+| lamp | `*emissive*`, `*reflector*`, `signs_emissive` | the emissive map times `emissivemultiplier`, lit with the lights switch or at night | `standard_emissive_layer`: emissive colour times a material value times a day/night fade (traced) |
+| decal | `*decal*`, `*licenseplate*`, `*advert*`, `*_alpha` | blended by its alpha | guessed |
+| skin, eye, hair, cloth | the characters' shaders | as before; a garment's second packed map's blue a brightness offset weighted by its green | `ped_standard_muv`, `ped_standard_skin`, `ped_standard_head` slots partly traced (the garment's red is a per-character tint mask, not occlusion) |
+| jewel | `*iridescence*`, `*sheen*`, `*diffraction*` | bright metal | guessed |
+| gun | `weapon*` | `weapon_standard` as `standard`; `weapon` (its first map an index into per-weapon colours) in the picked finish | both traced in part |
+| foliage | `trees*`, `*grass*`, `*leaves*`, `*foliage*` | cut out, two-sided, the sun through from behind | guessed |
+| coat | `*clearcoat*` | colour under a clear coat | the ray-traced path ignores the coat (guessed) |
+| water | the sea | a plane at sea level (0 m) under the eye: dark, waves in its normal, reflecting the sky by Fresnel | the title's water is its own system (ocean simulation, tessellation programs) from data not read: a stand-in |
+
+The world's views draw the sea, and every 3D view has a **Night**
+switch (☽, smoke step `night`): a dim blue moon for the sun, the sky
+light at a thirtieth, a higher exposure, and the lamps and signs lit.
 
 What is not the title's: the sun and sky (its time of day, weather,
 light probes, ray-traced shadows and global illumination are not read),

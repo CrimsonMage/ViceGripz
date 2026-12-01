@@ -151,6 +151,8 @@ impl WorldView {
                 let v: Vec<f32> = value.split(':').filter_map(|n| n.parse().ok()).collect();
                 if let [speed, seconds] = v[..] {
                     self.view.set_mode(Mode::Fly);
+                    // The panel's speed reads the flight's.
+                    self.view.speed = speed;
                     self.cruise = Some((speed, seconds));
                 }
             }

@@ -10,8 +10,8 @@
 //! one sun with cascaded shadows (`gpu/shadow.rs`), the sky as light
 //! (`gpu/ibl.wgsl`), ambient occlusion from the depth (`gpu/ssao.wgsl`),
 //! tone-mapped onto the window (`gpu/composite.wgsl`); normal maps
-//! (their frame from the screen-space slopes of the surface: the
-//! meshes' tangents are not read); glass, decals, hair's fringes and
+//! (in the frame of the meshes' tangents, else of the screen-space
+//! slopes of the surface); glass, decals, hair's fringes and
 //! lenses blended after the solid parts, the farthest first. [`STUDIO`]
 //! off is the plain path.
 //!
@@ -40,8 +40,10 @@ pub use draw::ViewCallback;
 
 /// Floats a vertex takes: position, normal, the texture coordinates of
 /// the colour and of the second layer, the second layer's share and the
-/// ambient occlusion; in the flat mode the position alone.
-const VERTEX: usize = 12;
+/// ambient occlusion, the tangent with the bitangent's sign (zero where
+/// the mesh has none), and the first colour stream's four bytes in the
+/// bits of one float; in the flat mode the position alone.
+pub const VERTEX: usize = 17;
 pub const FLAT_VERTEX: usize = 3;
 /// Floats an instance takes: three rows of four, then its colour.
 pub const INSTANCE: usize = 16;
@@ -149,12 +151,15 @@ impl CpuModel {
             let occludes = red >= mesh.colours.len() as u64 * 64;
             for (i, p) in mesh.points.iter().enumerate() {
                 let n = mesh.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
-                let uv = colour_uvs.get(i).copied().unwrap_or([0.0, 0.0]);
-                let uv2 = layer_uvs.get(i).copied().unwrap_or(uv);
+                let raw = colour_uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+                let uv = vg_content::look::uv_transform(raw, look.colour_scale);
+                let uv2 = layer_uvs.get(i).copied().map_or(uv, |t| vg_content::look::uv_transform(t, look.layer_scale));
                 let share = mesh.blend.get(i).map_or(0.0, |c| f32::from(c[0]) / 255.0);
                 let open = mesh.colours.get(i).filter(|_| occludes).map_or(1.0, |c| f32::from(c[0]) / 255.0);
+                let t = mesh.tangents.get(i).copied().unwrap_or([0.0; 4]);
+                let colour = f32::from_bits(u32::from_le_bytes(mesh.colours.get(i).copied().unwrap_or([255; 4])));
                 out.vertices.extend_from_slice(&[
-                    p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], uv2[0], uv2[1], share, open,
+                    p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], uv2[0], uv2[1], share, open, t[0], t[1], t[2], t[3], colour,
                 ]);
             }
             out.indices
@@ -268,6 +273,10 @@ pub struct Frame {
     pub shadow_first: f32,
     pub shadow_range: f32,
     pub occlusion_radius: f32,
+    /// Night: a moon for the sun, the lamps lit.
+    pub night: bool,
+    /// The sea's height, where the sea is drawn.
+    pub sea: Option<f32>,
 }
 
 /// Bytes uploaded in one frame at most, and the time spent uploading
@@ -291,7 +300,7 @@ pub struct Gpu {
     view: Option<draw::ViewTargets>,
     /// The textures' bind groups by the ids of the textures bound (0 for
     /// none).
-    materials: HashMap<[u64; 8], wgpu::BindGroup>,
+    materials: HashMap<[u64; 9], wgpu::BindGroup>,
     /// Everything is to be dropped at the next frame.
     clear: bool,
     /// Models to drop at the next frame (with the textures no other
@@ -550,13 +559,15 @@ mod tests {
             super::Part { first: 0, count: 3, look: textured, centre: [0.5, 0.5, 0.0] },
             super::Part { centre: [0.5, 0.5, 1.0], ..super::Part::plain(3, 6) }
         ]);
-        assert_eq!((cpu.triangles(), cpu.bytes()), (3, 7 * 48 + 9 * 4));
+        assert_eq!((cpu.triangles(), cpu.bytes()), (3, 7 * VERTEX * 4 + 9 * 4));
         // Position, normal, both sets (the second the first's here), no
         // second layer, open to the sky.
         assert_eq!(
-            &cpu.vertices[VERTEX..2 * VERTEX],
-            &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+            &cpu.vertices[VERTEX..2 * VERTEX - 1],
+            &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
         );
+        // No colour stream: white.
+        assert_eq!(cpu.vertices[2 * VERTEX - 1].to_bits(), u32::MAX);
         assert_eq!(bytes_of(&[1u32, 2]), [1, 0, 0, 0, 2, 0, 0, 0]);
         // The flat mode's: points only, all meshes as one part.
         let flat = CpuModel::flat(&model);

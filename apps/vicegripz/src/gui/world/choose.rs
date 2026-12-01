@@ -23,9 +23,16 @@ use vg_content::scene::{self, Region, Rule};
 use vg_content::world::{FINEST, Placement};
 
 use super::{
-    CpuModel, Data, FOLLOW_SLACK, FOLLOW_STEP, Instance, LOADERS, Loading, MARKER, MARKER_SIZE, MODEL_BYTES, Mode, POINT_BASE, POINT_RANGE, Shown,
+    CpuModel, Data, FOLLOW_SLACK, FOLLOW_STEP, Instance, Loading, loaders, MARKER, MARKER_SIZE, MODEL_BYTES, Mode, POINT_BASE, POINT_RANGE, Shown,
     WorldView, ground, key, named,
 };
+
+/// How far ahead the eye's way is planned, in seconds.
+const LEAD: f32 = 1.5;
+/// Below this speed (metres a second) nothing is planned ahead.
+const MOVING: f32 = 2.0;
+/// How much of each frame's speed the smoothed speed takes.
+const SMOOTHING: f32 = 0.2;
 
 /// What choosing needs of the view, taken at one moment.
 pub(super) struct Snapshot {
@@ -40,6 +47,8 @@ pub(super) struct Snapshot {
     edits: HashMap<u32, Edit>,
     terrain: HashSet<u64>,
     gathered: Option<Arc<named::Gathered>>,
+    /// Where the eye will be in a moment, if it is moving.
+    ahead: Option<[f32; 3]>,
 }
 
 /// What is to be drawn: the region and its instances (each with its
@@ -68,7 +77,10 @@ impl Snapshot {
     pub(super) fn plan(self) -> Plan {
         let world = &self.data.world;
         let (region, circle) = if self.by_distance {
-            let region = scene::region(world, self.eye, self.radius * 4.0, Rule::Kept(&self.before, FOLLOW_SLACK));
+            let mut region = scene::region(world, self.eye, self.radius * 4.0, Rule::Kept(&self.before, FOLLOW_SLACK));
+            if let Some(ahead) = self.ahead {
+                region.prefetch = scene::ahead(world, &region, ahead, self.radius * 4.0);
+            }
             (region, ([self.eye[0], self.eye[1]], self.radius * 4.0))
         } else if self.shown {
             let region = scene::region(world, [self.target[0], self.target[1], 0.0], self.radius, Rule::Levels(&FINEST));
@@ -140,7 +152,36 @@ impl WorldView {
             edits: self.edits.clone(),
             terrain: self.terrain.clone(),
             gathered: self.gathered.clone(),
+            ahead: self.ahead(),
         })
+    }
+
+    /// Where the eye will be [`LEAD`] seconds from now at its speed, if it
+    /// moves faster than [`MOVING`].
+    fn ahead(&self) -> Option<[f32; 3]> {
+        // `VG_NO_AHEAD`: no streaming ahead (to measure against).
+        if std::env::var_os("VG_NO_AHEAD").is_some() {
+            return None;
+        }
+        let speed = self.velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let eye = self.view.camera().eye;
+        (speed > MOVING).then(|| std::array::from_fn(|a| eye[a] + self.velocity[a] * LEAD))
+    }
+
+    /// Follows how fast the eye moves (smoothed over a few frames).
+    fn track_motion(&mut self) {
+        let eye = self.view.camera().eye;
+        let now = std::time::Instant::now();
+        if let Some((before, then)) = self.motion {
+            let dt = now.duration_since(then).as_secs_f32();
+            if dt > 1e-3 {
+                for a in 0..3 {
+                    let v = (eye[a] - before[a]) / dt;
+                    self.velocity[a] = self.velocity[a] * (1.0 - SMOOTHING) + v * SMOOTHING;
+                }
+            }
+        }
+        self.motion = Some((eye, now));
     }
 
     /// Chooses what is drawn from where the eye is, at once, and loads
@@ -161,6 +202,7 @@ impl WorldView {
     /// Chooses again, on a thread of its own, once the eye has moved a
     /// tenth of the radius; takes the plan when it is made.
     pub(super) fn follow_eye(&mut self, ctx: &egui::Context) {
+        self.track_motion();
         if let Some(plan) = self.planning.as_ref().and_then(|p| p.result.try_recv().ok()) {
             self.planning = None;
             let started = std::time::Instant::now();
@@ -213,7 +255,9 @@ impl WorldView {
         if let Some(wanted) = self.then_pick.take() {
             selected = place.get(&wanted).copied().into_iter().collect();
         }
-        let wanted: HashSet<u64> = instances.iter().map(|i| i.model).collect();
+        // What is wanted soon is kept on the GPU as what is drawn is.
+        let wanted: HashSet<u64> = instances.iter().map(|i| i.model).chain(region.prefetch.iter().map(key)).collect();
+        let outgoing = self.outgoing(&numbers);
         let (present, asked, texture_bytes, dropped) = self.make_room(&wanted, eye);
         let new = wanted.iter().filter(|k| !present.contains(k) && **k != MARKER).count();
         let point_count = numbers.iter().filter(|&&n| n >= POINT_BASE).count();
@@ -225,6 +269,7 @@ impl WorldView {
             region.unresolved,
             region.other_levels
         );
+        let threads = loaders();
         let loading = Arc::new(Loading {
             data,
             region,
@@ -236,12 +281,12 @@ impl WorldView {
             budget: (self.budget * 1e6) as u64,
             asked: Mutex::new(asked),
             present,
-            running: AtomicUsize::new(LOADERS),
+            running: AtomicUsize::new(threads),
             flat: self.flat,
         });
         // A short queue: the threads wait while the GPU takes what came.
         let (send, incoming) = sync_channel(16);
-        for _ in 0..LOADERS {
+        for _ in 0..threads {
             let (loading, send, ctx) = (Arc::clone(&loading), send.clone(), ctx.clone());
             std::thread::spawn(move || loading.run(&send, &ctx));
         }
@@ -255,7 +300,25 @@ impl WorldView {
             circle,
             loaded: 0,
             failed: 0,
+            outgoing,
         });
+    }
+
+    /// What the plan drawn now draws and a plan of the placements
+    /// `numbers` does not, to draw on while the new plan loads (not the
+    /// scenario points' markers), with what it still drew on itself.
+    fn outgoing(&self, numbers: &[u32]) -> Vec<Instance> {
+        let Some(old) = &self.shown else {
+            return Vec::new();
+        };
+        let kept: HashSet<u32> = numbers.iter().copied().collect();
+        let mut out: Vec<Instance> = old.instances.iter().zip(&old.placements).filter(|&(i, p)| *p < POINT_BASE && i.model != MARKER && !kept.contains(p)).map(|(i, _)| *i).collect();
+        // What the plan before that left, if its models are not all there
+        // yet either (plans may come faster than models load).
+        if old.loading.running.load(std::sync::atomic::Ordering::Acquire) > 0 {
+            out.extend_from_slice(&old.outgoing);
+        }
+        out
     }
 
     /// Drops the models on the GPU no longer wanted, the farthest from

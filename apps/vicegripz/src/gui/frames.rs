@@ -29,6 +29,12 @@ static UPLOADED: AtomicU64 = AtomicU64::new(0);
 /// A steady flight of the self-test is on: its frames are the ones
 /// measured.
 pub static CRUISING: AtomicBool = AtomicBool::new(false);
+/// Steps the steady flight has taken (`capture.rs` keys pictures by it
+/// when frames are compared along one path).
+pub static CRUISE_STEPS: AtomicU64 = AtomicU64::new(0);
+/// The world view's region is wholly loaded (nothing loading or being
+/// chosen).
+pub static REGION_IDLE: AtomicBool = AtomicBool::new(false);
 
 /// Adds the time since `since` to a part of this frame.
 pub fn note(part: Part, since: Instant) {
