@@ -390,8 +390,8 @@ pub struct Look {
     /// A material's microdetail (`detail_values`), as f32 bits: the
     /// intensity, the coordinates' scale, the mask; the layer, the
     /// rotation, the colour's amount, the roughness's amount down; its
-    /// amount up, the layer table's three words.
-    pub microdetail: Option<[[u32; 4]; 3]>,
+    /// amount up, the layer table's three words; the anti-tiling switch.
+    pub microdetail: Option<[[u32; 4]; 4]>,
     /// A dirt shader's values (`with_dirt`), as f32 bits in the layout of
     /// the GPU's material values: the dirt coordinates' bias xy, the
     /// factor, the colour's intensity; the roughness, the overlay switch,
@@ -874,10 +874,11 @@ fn layer_tints(material: &Material) -> Option<[u32; 4]> {
 /// after it (its y the intensity, zw the coordinates' scale; a scale of
 /// 24 both ways is no detail), then at 0x54 the mask (below 0: the packed
 /// map's red), 0x58 the layer (below 0: picked by the packed map's green
-/// from a table of three words of 2-bit fields at 0x84), 0x60 the rotation
+/// from a table of three words of 2-bit fields at 0x84), 0x5c a switch
+/// to read it twice at offsets a noise picks (against tiling), 0x60 the rotation
 /// in degrees, 0x64 the colour's amount, 0x68 and 0x6c the roughness's
 /// amounts down and up. None without them.
-fn detail_values(material: &Material) -> Option<[[u32; 4]; 3]> {
+fn detail_values(material: &Material) -> Option<[[u32; 4]; 4]> {
     let bump = material.value(hash("bumpiness"))?;
     let at = |after: u16, count: u8| material.values.iter().find(|v| v.offset == bump.offset + after && v.count >= count);
     let [_, intensity, u, v] = at(0x44, 4)?.value;
@@ -890,6 +891,7 @@ fn detail_values(material: &Material) -> Option<[[u32; 4]; 3]> {
         [intensity, u, v, one(0x54)?].map(f32::to_bits),
         [one(0x58)?, one(0x60).unwrap_or(0.0), one(0x64).unwrap_or(0.0), one(0x68).unwrap_or(0.0)].map(f32::to_bits),
         [one(0x6c).unwrap_or(0.0).to_bits(), table[0].to_bits(), table[1].to_bits(), table[2].to_bits()],
+        [one(0x5c).unwrap_or(0.0).to_bits(), 0, 0, 0],
     ])
 }
 

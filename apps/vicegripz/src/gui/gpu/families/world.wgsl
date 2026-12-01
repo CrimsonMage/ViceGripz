@@ -293,7 +293,7 @@ fn emissive_colour() -> vec3<f32> {
 // `overlay_amount` the layer (below 0: picked by the packed map's green
 // from 2-bit fields of `tint_mode.yzw`), the rotation in degrees, the
 // colour's amount, the roughness's amount down; `tint_mode.x` its amount
-// up.
+// up; `tint_scale.x` the anti-tiling switch (`detail_texel`).
 fn with_detail(t: Sampled, uv: vec2<f32>, scale: f32) -> Sampled {
     let a = uber.overlay_intensity;
     let b = uber.overlay_amount;
@@ -307,7 +307,7 @@ fn with_detail(t: Sampled, uv: vec2<f32>, scale: f32) -> Sampled {
     }
     let turn = fract(b.y / 360.0) * 6.2831853;
     let turned = vec2<f32>(cos(turn) * uv.x - sin(turn) * uv.y, sin(turn) * uv.x + cos(turn) * uv.y);
-    let d = textureSample(t_atlas, linear_repeat, turned * a.yz * scale, i32(round(layer))).rgb;
+    let d = detail_texel(turned * a.yz * scale, i32(round(layer)), uber.tint_scale.x != 0.0);
     let e = (d.xy * 2.0 - 1.0) * a.x * mask;
     let z = clamp(0.5 + (d.z - 0.5) * mask, 0.0, 1.0);
     var out = t;
@@ -318,3 +318,27 @@ fn with_detail(t: Sampled, uv: vec2<f32>, scale: f32) -> Sampled {
     out.specular = vec4<f32>(t.specular.r, clamp(rough, 0.0, 1.0), t.specular.ba);
     return out;
 }
+
+// A texel of the detail atlas's layer `layer` at `uv`; against tiling
+// (traced in `standard`'s program) read twice, at offsets that a noise
+// at a fiftieth of the coordinates steps through (eight steps: the sine
+// of each step's number times 0.477), blended by where between the steps
+// the noise is, eased by the two texels' difference. The title's noise is
+// a global texture in none of the texture databases; the scene's value
+// noise stands in.
+fn detail_texel(uv: vec2<f32>, layer: i32, against_tiling: bool) -> vec3<f32> {
+    if !against_tiling {
+        return textureSample(t_atlas, linear_repeat, uv, layer).rgb;
+    }
+    let gx = dpdx(uv);
+    let gy = dpdy(uv);
+    let k = value_noise(uv * 0.02) * 8.0;
+    let step = floor(k);
+    let first = sin(6.2831853 * fract(0.47746 * step));
+    let second = sin(6.2831853 * fract(0.47746 * (step + 1.0)));
+    let a = textureSampleGrad(t_atlas, linear_repeat, uv + first, layer, gx, gy).rgb;
+    let b = textureSampleGrad(t_atlas, linear_repeat, uv + second, layer, gx, gy).rgb;
+    let t = clamp(fract(k) - 0.1 * (dot(a, vec3<f32>(1.0)) - dot(b, vec3<f32>(1.0))), 0.0, 1.0);
+    return mix(a, b, t);
+}
+

@@ -1904,8 +1904,12 @@ in the part's material uniform):
   mask (a value, or the packed map's red). The layer is a value or picked
   by the packed map's green from a table of 2-bit fields. The values have
   no names; they stand at fixed places after `bumpiness` (a scale of 24
-  both ways is none). Not drawn yet: the anti-tiling second sample, the
-  four-layer materials' detail.
+  both ways is none). Against tiling a switch reads it twice at offsets
+  a noise steps through and blends the two (the title's noise is a global
+  texture, in none of the texture databases: a smooth value noise stands
+  in). The four-layer
+  materials' detail is another system: its values come from an engine
+  table indexed by a material-id texture, not found yet.
 - **Emissive layers** (`standard_emissive_layer*` and kin): the glow is
   the emissive map times `emissivecolormultiplier` (a colour).
 - **Parallax** (`*_pxm*`): the coordinates marched over `speculartex2`'s
