@@ -504,6 +504,12 @@ impl Gpu {
         let time_left = || started.elapsed() < UPLOAD_TIME;
         while budget > 0 && time_left() && !self.waiting_textures.is_empty() {
             let (id, image) = self.waiting_textures.remove(0);
+            // A picture wider or taller than the device takes is left out
+            // (its slot drawn as unbound) rather than failing the frame.
+            let largest = device.limits().max_texture_dimension_2d;
+            if image.width > largest || image.height > largest {
+                continue;
+            }
             let bytes = image.rgba.len() * 4 / 3;
             budget -= bytes as isize;
             crate::gui::frames::uploaded(bytes);
