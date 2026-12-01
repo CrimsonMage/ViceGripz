@@ -67,6 +67,8 @@ pub(super) struct Plan {
     region: Region,
     instances: Vec<Instance>,
     numbers: Vec<u32>,
+    /// The props of instance lists (`props.rs`).
+    props: Vec<Instance>,
 }
 
 /// A plan being made on a thread of its own.
@@ -147,7 +149,8 @@ impl Snapshot {
         placed.extend(points.filter(|(_, p)| near(p)).map(|(n, p)| (marker(p), POINT_BASE | n as u32)));
         placed.sort_by_key(|(i, _)| i.model);
         let (instances, numbers) = placed.into_iter().unzip();
-        Plan { eye: self.eye, circle, region, instances, numbers }
+        let props = super::props::instances(&region);
+        Plan { eye: self.eye, circle, region, instances, numbers, props }
     }
 }
 
@@ -260,7 +263,7 @@ impl WorldView {
         if self.view.streamer.is_none() {
             self.view.streamer = Some(crate::gui::view_textures::streamer(Arc::clone(&data), ctx));
         }
-        let Plan { eye, circle, region, instances, numbers } = plan;
+        let Plan { eye, circle, region, instances, numbers, props } = plan;
         if instances.iter().any(|i| i.model == MARKER)
             && let Ok(mut gpu) = self.view.gpu.lock()
             && !gpu.has_or_waits(MARKER)
@@ -275,14 +278,15 @@ impl WorldView {
             selected = place.get(&wanted).copied().into_iter().collect();
         }
         // What is wanted soon is kept on the GPU as what is drawn is.
-        let wanted: HashSet<u64> = instances.iter().map(|i| i.model).chain(region.prefetch.iter().map(key)).collect();
+        let wanted: HashSet<u64> = instances.iter().chain(&props).map(|i| i.model).chain(region.prefetch.iter().map(key)).collect();
         let outgoing = self.outgoing(&numbers);
         let (present, asked, texture_bytes, dropped) = self.make_room(&wanted, eye);
         let new = wanted.iter().filter(|k| !present.contains(k) && **k != MARKER).count();
         let point_count = numbers.iter().filter(|&&n| n >= POINT_BASE).count();
         self.message = format!(
-            "{} placements and {point_count} scenario points of {} models ({} on the GPU already, {new} to load, {dropped} dropped); not drawn: {} whose model no image names, {} of other levels of detail.",
+            "{} placements, {} scattered props and {point_count} scenario points of {} models ({} on the GPU already, {new} to load, {dropped} dropped); not drawn: {} whose model no image names, {} of other levels of detail.",
             instances.len() - point_count,
+            props.len(),
             region.models.len(),
             present.len(),
             region.unresolved,
@@ -320,6 +324,7 @@ impl WorldView {
             loaded: 0,
             failed: 0,
             outgoing,
+            props,
         });
     }
 

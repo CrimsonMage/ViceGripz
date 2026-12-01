@@ -680,6 +680,7 @@ mod tests {
             inside: 0,
             marks: 0,
             tint: 0,
+            set: 0,
         }
     }
 

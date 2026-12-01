@@ -228,6 +228,7 @@ pub fn load(dir: &Path, archives: &[Archive]) -> Result<Vec<Patch>, String> {
 /// applied to its placements; how many edits found their placement and
 /// how many did not.
 pub fn apply(world: World, patches: &[Patch]) -> (World, usize, usize) {
+    let props = world.props;
     let mut index = world.index;
     let mut found = 0;
     // An interior's entity stands in every copy of the interior: its
@@ -242,7 +243,9 @@ pub fn apply(world: World, patches: &[Patch]) -> (World, usize, usize) {
         }
     }
     let all: usize = patches.iter().map(|p| p.edits.len()).sum();
-    (World::new(index), found, all - found)
+    let mut patched = World::new(index);
+    patched.props = props;
+    (patched, found, all - found)
 }
 
 /// A map's system segment with the edits of `patch` for the map at
@@ -516,6 +519,7 @@ mod tests {
             inside: 0,
             marks: 0,
             tint: 0,
+            set: 0,
         };
         let moved = Edit {
             position: Some([9.0, 2.0, 3.0]),

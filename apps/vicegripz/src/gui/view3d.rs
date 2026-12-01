@@ -221,6 +221,22 @@ pub fn in_view(planes: &[[f32; 4]; 6], matrix: &[[f32; 4]; 3], low: [f32; 3], hi
 }
 
 /// The sphere about the box of `instance` in the world: middle, radius.
+/// The category of the props of instance lists, which are left out
+/// where they would be drawn smaller than [`LEAST_SCATTERED`] of the
+/// view's half height (tens of thousands of plants and stones in a wild
+/// region, most a few pixels across from where an orbit looks).
+const SCATTERED: u8 = vg_content::category::Category::Scattered as u8;
+const LEAST_SCATTERED: f32 = 1.0 / 400.0;
+
+/// Whether `instance` is drawn smaller than [`LEAST_SCATTERED`] of the
+/// view's half height from `eye` (`tan_half` the tangent of half the
+/// view's angle; 0 for a view without perspective, where nothing is).
+fn too_small(instance: &Instance, eye: [f32; 3], tan_half: f32) -> bool {
+    let [x, y, z, radius] = sphere(instance);
+    let far = ((x - eye[0]).powi(2) + (y - eye[1]).powi(2) + (z - eye[2]).powi(2)).sqrt();
+    tan_half > 0.0 && radius < far * tan_half * LEAST_SCATTERED
+}
+
 fn sphere(instance: &Instance) -> [f32; 4] {
     let m = &instance.matrix;
     let middle: [f32; 3] = std::array::from_fn(|i| (instance.low[i] + instance.high[i]) * 0.5);
@@ -548,7 +564,14 @@ impl View3d {
 
     /// What of `instances` (in the order of their models) is in view:
     /// the frame for the GPU.
-    fn frame(&mut self, instances: &[Instance], aspect: f32) -> Frame {
+    /// Whether `instance` is drawn: its category shown, in view, and not
+    /// a scattered prop too small to see ([`too_small`]).
+    fn draws(&self, instance: &Instance, planes: &[[f32; 4]; 6], eye: [f32; 3], tan_half: f32) -> bool {
+        let tiny = instance.category == SCATTERED && too_small(instance, eye, tan_half);
+        !tiny && self.shows(instance) && in_view(planes, &instance.matrix, instance.low, instance.high)
+    }
+
+    fn frame(&mut self, layers: &[&[Instance]], aspect: f32) -> Frame {
         let camera = self.camera();
         let clip = camera.clip_matrix(aspect);
         let planes = planes(&clip);
@@ -579,13 +602,13 @@ impl View3d {
         };
         let mut seen = 0;
         const GREY: [f32; 4] = [0.7, 0.7, 0.7, 1.0];
-        for run in instances.chunk_by(|a, b| a.model == b.model) {
+        for run in layers.iter().flat_map(|layer| layer.chunk_by(|a, b| a.model == b.model)) {
             if !gpu.has_model(run[0].model) {
                 continue;
             }
             let first = (frame.instances.len() / INSTANCE) as u32;
             for instance in run {
-                if self.shows(instance) && in_view(&planes, &instance.matrix, instance.low, instance.high) {
+                if self.draws(instance, &planes, frame.eye, frame.tan_half) {
                     frame.instances.extend(instance.matrix.iter().flatten());
                     frame.spheres.push(sphere(instance));
                     let category = usize::from(instance.category);
@@ -604,13 +627,19 @@ impl View3d {
                 seen += count as usize;
             }
         }
-        self.seen = (seen, instances.len());
+        self.seen = (seen, layers.iter().map(|layer| layer.len()).sum());
         frame
     }
 
     /// Draws the view into what is left of `ui` and takes the pointer
     /// and the keys.
     pub fn show(&mut self, ui: &mut egui::Ui, instances: &[Instance]) -> egui::Response {
+        self.show_layers(ui, &[instances])
+    }
+
+    /// As [`View3d::show`], the instances in layers (each in the order of
+    /// its models), drawn together without being copied into one list.
+    pub fn show_layers(&mut self, ui: &mut egui::Ui, layers: &[&[Instance]]) -> egui::Response {
         let size = ui.available_size().max(egui::vec2(64.0, 64.0));
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
         match self.mode {
@@ -625,7 +654,7 @@ impl View3d {
         if let (Some(streamer), Ok(mut gpu)) = (&self.streamer, self.gpu.lock()) {
             streamer.pump(&mut gpu);
         }
-        let frame = self.frame(instances, rect.width() / rect.height().max(1.0));
+        let frame = self.frame(layers, rect.width() / rect.height().max(1.0));
         let callback = super::gpu::ViewCallback { gpu: Arc::clone(&self.gpu), frame, size: rect.size() };
         ui.painter().add(eframe::egui_wgpu::Callback::new_paint_callback(rect, callback));
         response
@@ -810,7 +839,7 @@ mod tests {
         let mut view = View3d::new();
         view.look_at([0.0; 3], 20.0);
         let instance = Instance::plain(4, IDENTITY, [-1.0; 3], [1.0; 3]);
-        let frame = view.frame(&[instance, instance], 1.5);
+        let frame = view.frame(&[&[instance, instance]], 1.5);
         assert!(frame.draws.is_empty() && frame.instances.is_empty());
         assert_eq!(view.seen, (0, 2));
     }
@@ -835,4 +864,14 @@ mod tests {
         view.hidden = 1;
         assert!(view.shows(&timed) && !view.shows(&plain));
     }
+
+    #[test]
+    fn scattered_props_too_small_to_see_are_left_out() {
+        let at = |x: f32| Instance { category: SCATTERED, ..Instance::plain(1, [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], [-0.5; 3], [0.5; 3]) };
+        let tan_half = 0.577;
+        assert!(!too_small(&at(20.0), [0.0; 3], tan_half));
+        assert!(too_small(&at(2000.0), [0.0; 3], tan_half));
+        assert!(!too_small(&at(2000.0), [0.0; 3], 0.0), "nothing is too small without perspective");
+    }
+
 }

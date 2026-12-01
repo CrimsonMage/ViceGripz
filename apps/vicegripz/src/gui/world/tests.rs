@@ -18,6 +18,7 @@ fn a_turn_about_the_up_axis_turns_the_drawn_model_counter_clockwise() {
         inside: 0,
         marks: 0,
         tint: 0,
+        set: 0,
     };
     let quarter = Placement {
         rotation: yawed(p.rotation, 90.0),
@@ -74,6 +75,7 @@ fn edits_saved_as_patches_are_read_back_as_the_same_edits() {
         inside,
         marks: 0,
         tint: 0,
+        set: 0,
     };
     // Two archives; the third placement stands in an interior and
     // has the same record numbers as the first.

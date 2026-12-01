@@ -340,9 +340,14 @@ pub struct Region {
     pub unresolved: usize,
     /// Placements in range of other levels of detail, left out.
     pub other_levels: usize,
+    /// Placements in range of optional sets their interiors do not show.
+    pub hidden_sets: usize,
     /// Models not drawn yet but wanted soon (where the eye is going,
     /// [`ahead`]), nearest that place first: loaded after `models`.
     pub prefetch: Vec<ModelEntry>,
+    /// Props of the instance lists (`instanced.rs`): (model's number in
+    /// `models`, matrix, tint palette row), nearest list first.
+    pub props: Vec<(u32, [[f32; 4]; 3], u8)>,
     /// Placements drawn as the ground's underlay ([`add_underlay`]).
     pub underlay: Vec<u32>,
 }
@@ -442,6 +447,9 @@ pub fn add_underlay(world: &World, region: &mut Region, centre: [f32; 3], radius
     for (slot, _) in &mut region.instances {
         *slot += shift;
     }
+    for (slot, ..) in &mut region.props {
+        *slot += shift;
+    }
     models.append(&mut region.models);
     region.models = models;
     region.instances.extend(instances);
@@ -488,6 +496,11 @@ pub fn region(world: &World, centre: [f32; 3], radius: f32, rule: Rule) -> Regio
         if p.scale == [0.0, 0.0] {
             continue;
         }
+        // An optional set its interior does not show.
+        if !world.set_shown(p) {
+            out.hidden_sets += usize::from(far <= radius);
+            continue;
+        }
         let entry = world.model(p.model);
         // A model placed outside the radius may reach into it.
         let reach = entry.map_or(0.0, |m| m.sphere[3] * p.scale[0].abs().max(p.scale[1].abs()));
@@ -513,7 +526,45 @@ pub fn region(world: &World, centre: [f32; 3], radius: f32, rule: Rule) -> Regio
         });
         out.instances.push((slot, i));
     }
+    add_props(world, &mut out, &mut slots, flat, radius);
     out
+}
+
+/// Props of instance lists a region draws at most.
+pub const PROPS_MOST: usize = 250_000;
+
+/// The props of the instance lists about `centre` (seen from above) that
+/// `region` draws: each list within its own draw distance and the radius,
+/// nearest first, its instances within the radius, up to [`PROPS_MOST`].
+/// Their models join the region's after its placements'.
+fn add_props(world: &World, region: &mut Region, slots: &mut HashMap<(u8, u32, u32), u32>, centre: [f32; 2], radius: f32) {
+    let mut lists: Vec<(f32, usize, u32)> = Vec::new();
+    for (store, props) in world.props.iter().enumerate() {
+        for n in props.near(centre, radius) {
+            let list = &props.lists()[n as usize];
+            let far = list.distance_from(centre);
+            if far <= list.distance {
+                lists.push((far, store, n));
+            }
+        }
+    }
+    lists.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    for (_, store, n) in lists {
+        let props = &world.props[store];
+        let Some(entry) = world.model(props.lists()[n as usize].archetype) else {
+            continue;
+        };
+        let slot = *slots.entry((entry.archive, entry.item, entry.at)).or_insert_with(|| {
+            region.models.push(*entry);
+            region.models.len() as u32 - 1
+        });
+        let near = |m: &[[f32; 4]; 3]| (m[0][3] - centre[0]).powi(2) + (m[1][3] - centre[1]).powi(2) <= radius * radius;
+        region.props.extend(props.props(n).filter(|p| near(&p.matrix)).map(|p| (slot, p.matrix, p.tint)));
+        if region.props.len() >= PROPS_MOST {
+            region.props.truncate(PROPS_MOST);
+            break;
+        }
+    }
 }
 
 /// What a picture of a region was made of.
@@ -649,6 +700,7 @@ mod tests {
             inside: 0,
             marks: 0,
             tint: 0,
+            set: 0,
         };
         let index = Index { placements: vec![placement(1, 0.0), placement(2, 1000.0), placement(1, 1010.0)], models: vec![model(1, 10), model(2, 20)], ..Index::default() };
         let world = World::new(index);

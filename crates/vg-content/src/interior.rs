@@ -55,8 +55,11 @@ pub struct Interior {
     pub low: [f32; 3],
     pub high: [f32; 3],
     /// Its entities, in its own space; `ordinal` is the number of the
-    /// record among the directory's entity records.
+    /// record among the directory's entity records, `set` 1 + the number
+    /// of the optional set it is of (0 for none).
     pub entities: Vec<Placement>,
+    /// The names of its optional sets (`entitySets`), in their order.
+    pub sets: Vec<u32>,
 }
 
 /// What one directory holds of interiors.
@@ -65,6 +68,9 @@ pub struct Found {
     pub interiors: Vec<Interior>,
     /// The instances of a map, numbered among its instance records.
     pub instances: Vec<Placement>,
+    /// Per instance: the names of the sets it shows from the start
+    /// (`defaultEntitySets`).
+    pub defaults: Vec<Vec<u32>>,
     /// Entity records of a directory without a map's root: those no
     /// interior lists, in a directory of interiors and in any other.
     pub unlisted: u64,
@@ -150,19 +156,27 @@ fn interiors(
         let ordinals = array.map_or_else(Vec::new, |(o, element)| {
             listed(system, at + o, element, entity, fields.size, starts)
         });
-        let in_sets: Vec<usize> = sets.map_or_else(Vec::new, |(o, set, (e, element))| {
+        let mut set_names = Vec::new();
+        let in_sets: Vec<(usize, u8)> = sets.map_or_else(Vec::new, |(o, set, (e, element))| {
+            let named = set.offset("name", kind::NAME);
             schema::elements(system, at + o, false, Element::Struct(set.name), set.size as usize)
                 .into_iter()
-                .flat_map(|(_, set_at)| listed(system, set_at + e, element, entity, fields.size, starts))
+                .take(usize::from(u8::MAX - 1))
+                .enumerate()
+                .flat_map(|(k, (_, set_at))| {
+                    set_names.push(named.and_then(|n| u32_at(system, set_at + n)).unwrap_or(0));
+                    listed(system, set_at + e, element, entity, fields.size, starts).into_iter().map(move |o| (o, k as u8 + 1))
+                })
                 .collect()
         });
-        let marked = ordinals.into_iter().map(|o| (o, 0)).chain(in_sets.into_iter().map(|o| (o, crate::marks::mark::SET)));
+        let marked = ordinals.into_iter().map(|o| (o, 0, 0)).chain(in_sets.into_iter().map(|(o, k)| (o, crate::marks::mark::SET, k)));
         let entities = marked
-            .filter_map(|(ordinal, mark)| {
+            .filter_map(|(ordinal, mark, set)| {
                 let record = system.get(starts[ordinal]..starts[ordinal] + fields.size)?;
                 used[ordinal] = true;
                 let mut p = fields.read(record, ordinal as u32)?;
                 p.marks = mark | fields.extensions.map_or(0, |e| extensions.marks(system, starts[ordinal] + e));
+                p.set = set;
                 Some(p)
             })
             .collect();
@@ -172,10 +186,22 @@ fn interiors(
             low: low.and_then(|o| vec3_at(system, at + o)).unwrap_or_default(),
             high: high.and_then(|o| vec3_at(system, at + o)).unwrap_or_default(),
             entities,
+            sets: set_names,
         });
     }
     (out, used)
 }
+
+/// The names an array of names at `at` holds.
+fn names(system: &[u8], at: usize) -> Vec<u32> {
+    let Some((_, start, count)) = schema::array_at(system, at) else {
+        return Vec::new();
+    };
+    (0..count.min(MAX_NAMES)).filter_map(|n| u32_at(system, start + 4 * n)).collect()
+}
+
+/// Names of sets kept for an interior or an instance at most.
+const MAX_NAMES: usize = 4 * NAMES_PER_RECORD;
 
 /// The interiors and instances of the directory whose system segment is
 /// `system`.
@@ -186,10 +212,14 @@ pub fn read(system: &[u8]) -> Option<Found> {
     let mut out = Found::default();
     let is_map = find(MAP).is_some_and(|m| blocks.iter().any(|b| b.kind == m.name));
     if let Some((instance, fields)) = find(INSTANCE).and_then(|i| Some((i, Fields::of(i)?))) {
-        out.instances = records(&blocks, instance.name, fields.size)
-            .enumerate()
-            .filter_map(|(n, at)| fields.read(system.get(at..at + fields.size)?, n as u32))
-            .collect();
+        let defaults = instance.offset("defaultEntitySets", kind::ARRAY);
+        for (n, at) in records(&blocks, instance.name, fields.size).enumerate() {
+            let Some(p) = system.get(at..at + fields.size).and_then(|r| fields.read(r, n as u32)) else {
+                continue;
+            };
+            out.instances.push(p);
+            out.defaults.push(defaults.map_or_else(Vec::new, |o| names(system, at + o)));
+        }
     }
     let Some((entity, fields)) = find(ENTITY).and_then(|e| Some((e, Fields::of(e)?))) else {
         return Some(out);
@@ -272,13 +302,35 @@ pub struct Index {
     pub interiors: Vec<Interior>,
     /// Instances, `item` naming their map.
     pub instances: Vec<Placement>,
+    /// Per instance, the names of the sets it shows from the start.
+    pub defaults: Vec<Vec<u32>>,
 }
 
-pub(crate) const MAGIC: &[u8; 8] = b"VVINTER5";
+pub(crate) const MAGIC: &[u8; 8] = b"VVINTER6";
 const HEADER: usize = 128;
 const RECORD: usize = world::RECORD;
 const INTERIOR: u8 = 4;
 const INSTANCE_RECORD: u8 = 5;
+/// A record of up to [`NAMES_PER_RECORD`] names of sets: of the interior
+/// or the instance before it.
+const NAMES_RECORD: u8 = 6;
+const NAMES_PER_RECORD: usize = 18;
+
+/// The records of `names`, each after a type byte and a count.
+fn name_records(names: &[u32]) -> Vec<[u8; RECORD]> {
+    names
+        .chunks(NAMES_PER_RECORD)
+        .map(|chunk| {
+            let mut r = [0u8; RECORD];
+            r[0] = NAMES_RECORD;
+            r[1] = chunk.len() as u8;
+            for (i, name) in chunk.iter().enumerate() {
+                r[4 + 4 * i..8 + 4 * i].copy_from_slice(&name.to_le_bytes());
+            }
+            r
+        })
+        .collect()
+}
 
 /// Where the interiors of `archive` are kept under `cache`.
 pub fn index_path(cache: &Path, archive: &Path) -> PathBuf {
@@ -298,7 +350,10 @@ fn counts_words(c: &Counts) -> [u64; 6] {
 
 fn save(path: &Path, index: &Index) -> std::io::Result<()> {
     let mut out = MAGIC.to_vec();
-    let count = index.instances.len() + index.interiors.iter().map(|i| 1 + i.entities.len()).sum::<usize>();
+    let named = |names: &[u32]| names.len().div_ceil(NAMES_PER_RECORD);
+    let count = index.instances.len()
+        + index.defaults.iter().map(|d| named(d)).sum::<usize>()
+        + index.interiors.iter().map(|i| 1 + named(&i.sets) + i.entities.len()).sum::<usize>();
     for word in [index.file_size, index.modified, index.items, count as u64] {
         out.extend_from_slice(&word.to_le_bytes());
     }
@@ -317,14 +372,20 @@ fn save(path: &Path, index: &Index) -> std::io::Result<()> {
             r[16 + 4 * i..20 + 4 * i].copy_from_slice(&v.to_le_bytes());
         }
         out.extend_from_slice(&r);
+        for r in name_records(&interior.sets) {
+            out.extend_from_slice(&r);
+        }
         for p in &interior.entities {
             out.extend_from_slice(&world::placement_bytes(p));
         }
     }
-    for p in &index.instances {
+    for (n, p) in index.instances.iter().enumerate() {
         let mut r = world::placement_bytes(p);
         r[0] = INSTANCE_RECORD;
         out.extend_from_slice(&r);
+        for r in name_records(index.defaults.get(n).map_or(&[][..], Vec::as_slice)) {
+            out.extend_from_slice(&r);
+        }
     }
     let temporary = path.with_extension("interiors-new");
     std::fs::File::create(&temporary)?.write_all(&out)?;
@@ -365,32 +426,48 @@ pub fn load(cache: &Path, archive: &Path, items: usize) -> Result<Option<Index>,
         },
         ..Index::default()
     };
-    let float = |r: &[u8], at: usize| f32::from_le_bytes(r[at..at + 4].try_into().unwrap_or_default());
-    let int = |r: &[u8], at: usize| u32::from_le_bytes(r[at..at + 4].try_into().unwrap_or_default());
+    let mut last = 0;
     for r in records.chunks_exact(RECORD) {
-        match r[0] {
-            INTERIOR => index.interiors.push(Interior {
-                name: int(r, 4),
-                item: int(r, 8),
-                low: std::array::from_fn(|i| float(r, 16 + 4 * i)),
-                high: std::array::from_fn(|i| float(r, 28 + 4 * i)),
-                entities: Vec::with_capacity(int(r, 12) as usize),
-            }),
-            INSTANCE_RECORD => {
-                let Some(p) = world::placement_of(r) else {
-                    return Ok(None);
-                };
-                index.instances.push(p);
-            }
-            _ => {
-                let (Some(p), Some(interior)) = (world::placement_of(r), index.interiors.last_mut()) else {
-                    return Ok(None);
-                };
-                interior.entities.push(p);
-            }
+        if add_record(&mut index, r, last).is_none() {
+            return Ok(None);
+        }
+        if r[0] != NAMES_RECORD {
+            last = r[0];
         }
     }
     Ok(Some(index))
+}
+
+/// Adds the kept record `r` to `index`; `last` is the type of the record
+/// before it other than names. `None` for a record out of place.
+fn add_record(index: &mut Index, r: &[u8], last: u8) -> Option<()> {
+    let float = |at: usize| f32::from_le_bytes(r[at..at + 4].try_into().unwrap_or_default());
+    let int = |at: usize| u32::from_le_bytes(r[at..at + 4].try_into().unwrap_or_default());
+    match r[0] {
+        INTERIOR => index.interiors.push(Interior {
+            name: int(4),
+            item: int(8),
+            low: std::array::from_fn(|i| float(16 + 4 * i)),
+            high: std::array::from_fn(|i| float(28 + 4 * i)),
+            entities: Vec::with_capacity(int(12) as usize),
+            sets: Vec::new(),
+        }),
+        INSTANCE_RECORD => {
+            index.instances.push(world::placement_of(r)?);
+            index.defaults.push(Vec::new());
+        }
+        NAMES_RECORD => {
+            let names = (0..usize::from(r[1]).min(NAMES_PER_RECORD)).map(|i| int(4 + 4 * i));
+            // Of the instance read last, if it came after the last
+            // interior's entities; else of that interior.
+            match last {
+                INSTANCE_RECORD => index.defaults.last_mut()?.extend(names),
+                _ => index.interiors.last_mut()?.sets.extend(names),
+            }
+        }
+        _ => index.interiors.last_mut()?.entities.push(world::placement_of(r)?),
+    }
+    Some(())
 }
 
 /// Looks at the payload at `at` and adds what it holds to `index`.
@@ -410,6 +487,7 @@ fn visit(bytes: &[u8], items: &[Item], at: usize, index: &mut Index) -> Result<(
     };
     let item = at as u32;
     index.instances.extend(found.instances.iter().map(|p| Placement { item, ..*p }));
+    index.defaults.extend(found.defaults);
     let c = &mut index.counts;
     if !found.interiors.is_empty() {
         c.directories += 1;
@@ -475,11 +553,28 @@ pub struct Placed {
     pub counts: Counts,
 }
 
+/// An instance's optional sets: their names (its interior's), and the
+/// names of those it shows from the start.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InstanceSets {
+    pub names: Vec<u32>,
+    pub defaults: Vec<u32>,
+}
+
+impl InstanceSets {
+    /// The sets shown from the start, as bits by set number: those the
+    /// instance names, else the first.
+    pub fn default_mask(&self) -> u64 {
+        let named = self.names.iter().enumerate().filter(|(_, n)| self.defaults.contains(n)).fold(0u64, |m, (k, _)| m | 1u64.checked_shl(k as u32).unwrap_or(0));
+        if named != 0 || self.names.is_empty() { named } else { 1 }
+    }
+}
+
 /// The interiors of several archives (in a world's order) placed by
 /// their instances: the instances in the world (`archive` set), the
 /// interiors' entities in the world (`inside` naming their instance),
-/// and how far that went.
-pub fn placed(indexes: &[Index]) -> (Vec<Placement>, Vec<Placement>, Placed) {
+/// how far that went, and each instance's sets.
+pub fn placed(indexes: &[Index]) -> (Vec<Placement>, Vec<Placement>, Placed, Vec<InstanceSets>) {
     let mut defined = std::collections::HashMap::new();
     for (archive, index) in indexes.iter().enumerate() {
         for interior in &index.interiors {
@@ -488,6 +583,7 @@ pub fn placed(indexes: &[Index]) -> (Vec<Placement>, Vec<Placement>, Placed) {
     }
     let mut instances = Vec::new();
     let mut entities = Vec::new();
+    let mut sets = Vec::new();
     let mut used = std::collections::HashSet::new();
     let mut counts = Placed {
         interiors: defined.len() as u64,
@@ -501,7 +597,7 @@ pub fn placed(indexes: &[Index]) -> (Vec<Placement>, Vec<Placement>, Placed) {
         sum.unlisted += c.unlisted;
         sum.grouped += c.grouped;
         sum.unreadable += c.unreadable;
-        for instance in &index.instances {
+        for (n, instance) in index.instances.iter().enumerate() {
             let instance = Placement {
                 archive: archive as u8,
                 ..*instance
@@ -509,8 +605,10 @@ pub fn placed(indexes: &[Index]) -> (Vec<Placement>, Vec<Placement>, Placed) {
             instances.push(instance);
             counts.instances += 1;
             let Some(&(home, interior)) = defined.get(&instance.model) else {
+                sets.push(InstanceSets::default());
                 continue;
             };
+            sets.push(InstanceSets { names: interior.sets.clone(), defaults: index.defaults.get(n).cloned().unwrap_or_default() });
             counts.found += 1;
             used.insert(instance.model);
             let inside = instances.len() as u32;
@@ -525,7 +623,7 @@ pub fn placed(indexes: &[Index]) -> (Vec<Placement>, Vec<Placement>, Placed) {
         }
     }
     counts.used = used.len() as u64;
-    (instances, entities, counts)
+    (instances, entities, counts, sets)
 }
 
 #[cfg(test)]
@@ -647,8 +745,43 @@ mod tests {
         let found = read(&directory).unwrap();
         assert_eq!(found.unlisted, 0);
         let entities = &found.interiors[0].entities;
-        let got: Vec<(u32, u16)> = entities.iter().map(|p| (p.model, p.marks)).collect();
-        assert_eq!(got, [(hash("chair"), 0), (hash("sofa"), crate::marks::mark::SET)]);
+        let got: Vec<(u32, u16, u8)> = entities.iter().map(|p| (p.model, p.marks, p.set)).collect();
+        assert_eq!(got, [(hash("chair"), 0, 0), (hash("sofa"), crate::marks::mark::SET, 1)]);
+        assert_eq!(found.interiors[0].sets.len(), 1);
+    }
+
+    #[test]
+    fn an_instance_shows_the_sets_it_names_else_the_first() {
+        let sets = |defaults: &[u32]| InstanceSets { names: vec![10, 20, 30], defaults: defaults.to_vec() };
+        assert_eq!(sets(&[20, 30]).default_mask(), 0b110);
+        assert_eq!(sets(&[]).default_mask(), 0b001);
+        assert_eq!(sets(&[99]).default_mask(), 0b001);
+        assert_eq!(InstanceSets::default().default_mask(), 0);
+        // A world shows them so, until others are chosen.
+        let entity = |set: u8| Placement {
+            position: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0],
+            model: 1,
+            flags: 0,
+            distance: 0.0,
+            level: 0,
+            item: 0,
+            ordinal: 0,
+            children: 0,
+            child_distance: 0.0,
+            parent: -1,
+            archive: 0,
+            inside: 1,
+            marks: crate::marks::mark::SET,
+            tint: 0,
+            set,
+        };
+        let index = world::Index { instance_sets: vec![sets(&[20])], ..world::Index::default() };
+        let w = world::World::new(index);
+        assert_eq!((w.set_shown(&entity(0)), w.set_shown(&entity(1)), w.set_shown(&entity(2))), (true, false, true));
+        w.show_sets(1, 0b001);
+        assert_eq!((w.set_shown(&entity(1)), w.set_shown(&entity(2))), (true, false));
     }
 
     #[test]
@@ -691,7 +824,7 @@ mod tests {
             instances: found.instances,
             ..Index::default()
         };
-        let (instances, entities, counts) = placed(&[defined, maps]);
+        let (instances, entities, counts, _) = placed(&[defined, maps]);
         assert_eq!(instances[0].archive, 1);
         assert_eq!(
             counts,
