@@ -1559,8 +1559,16 @@ names only the shaders that have programs of their own (their
 ray-traced resolve programs); a variant's name (`standard_decal`,
 `standard_vehicle_glass`, `standard_dirt_alpha`) is found by its hash
 among the archive's names with one of a few words (decal, alpha,
-emissive, cutout, doublesided, ground, cloth, secmo, lod, batch, glass)
-put in at a word boundary. The families:
+emissive, cutout, doublesided, ground, cloth, secmo, lod, batch, glass,
+2lyr) put in at a word boundary, and, for a hash none of these give,
+with up to three of those words and blend, hbb, pxm, dirt, tnt added at
+the end (searched when a material first names the hash). Measured over
+three archives' materials: of 63 hashes no program names, these name
+47, on 99.7% of those materials (87,599 of 87,900); the most used `standard_decal_blend` (46,343 materials),
+`standard_decal` (28,686), `standard_pxm_decal` (5,671),
+`standard_alpha`, `standard_decal_hbb`, `ped_standard_muv_alpha` (386
+garments' materials), `standard_decal_blend_ground`; `a36cf645` (64) and
+a dozen rarer hashes stay unnamed and are shaded as plain. The families:
 
 | Family | Shaders | Drawn as | Read from the title's programs |
 |---|---|---|---|
@@ -1580,6 +1588,25 @@ put in at a word boundary. The families:
 The world's views draw the sea, and every 3D view has a **Night**
 switch (☽, smoke step `night`): a dim blue moon for the sun, the sky
 light at a thirtieth, a higher exposure, and the lamps and signs lit.
+
+**The world's lights at night** (a first pass: `vg_content::lights`,
+`gui/lamps.rs`, `gui/world/lights.rs`). The maps list their lights for
+the distance in a map's `DistantLODLightsSOA`: arrays of `position`,
+`RGB` (red in the top byte), `intensity` and `lightType` (1 a point, 2 a
+spot, 4 a capsule), in maps that hold no entities. Measured: the levels'
+archive holds 492,298 (129,503 points, 236,388 spots, 119,994 capsules,
+6,413 of type 32), about 9,400 within 300 m of the self-test's middle;
+the first pass over its directories takes 33 s, then the list is kept in
+the cache folder (`<archive>.lights`). At night the World view hands the
+view those about the region; each frame the nearest lit ones in view (up
+to 8,192, within 2 km) are drawn as glows (a square facing the eye,
+added to the colour, at least four pixels high) and the nearest 64
+light the surfaces (inverse square, eased to nothing at a reach of 3 to
+40 m by the fourth root of the intensity), spots and capsules as points.
+The intensity's unit is not known: the light at a metre is taken as its
+colour times the intensity times 0.02, a guess to the eye. Not read yet:
+the maps' `LODLightsSOA` (directions, falloffs, cones), the archetypes'
+and drawables' own light attributes, the light effect extensions.
 
 What is not the title's: the sun and sky (its time of day, weather,
 light probes, ray-traced shadows and global illumination are not read),

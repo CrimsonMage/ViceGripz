@@ -100,6 +100,9 @@ pub struct View3d {
     pub night: bool,
     /// The sea is drawn at sea level (the world's views).
     pub sea: bool,
+    /// The world's lights about what is shown, drawn at night
+    /// (`lamps.rs`).
+    pub lights: Vec<vg_content::lights::Light>,
 }
 
 /// How the models are drawn: textured, in their materials' plain
@@ -406,6 +409,7 @@ impl View3d {
             streamer: None,
             night: false,
             sea: false,
+            lights: Vec::new(),
         }
     }
 
@@ -628,7 +632,19 @@ impl View3d {
             }
         }
         self.seen = (seen, layers.iter().map(|layer| layer.len()).sum());
+        self.light_frame(&mut frame, &planes);
         frame
+    }
+
+    /// At night, the lights near the eye and in view (`lamps.rs`).
+    fn light_frame(&self, frame: &mut Frame, planes: &[[f32; 4]; 6]) {
+        if !self.night || self.lights.is_empty() {
+            return;
+        }
+        // A light just out of view still lights what is in it.
+        let near_view = |p: [f32; 3]| planes.iter().all(|q| q[0] * p[0] + q[1] * p[1] + q[2] * p[2] + q[3] >= -40.0 * (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt());
+        frame.lights = super::lamps::near(&self.lights, frame.eye, near_view);
+        frame.lit_by = super::lamps::LIT_BY;
     }
 
     /// Draws the view into what is left of `ui` and takes the pointer

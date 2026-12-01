@@ -25,6 +25,7 @@ pub mod hair;
 pub mod image;
 pub mod instanced;
 pub mod interior;
+pub mod lights;
 pub mod look;
 pub mod map;
 pub mod marks;

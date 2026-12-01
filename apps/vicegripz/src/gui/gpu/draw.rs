@@ -70,6 +70,8 @@ pub struct ViewTargets {
     occlusion_bind: wgpu::BindGroup,
     blur_bind: wgpu::BindGroup,
     instances: wgpu::Buffer,
+    /// The lights near the eye (`Frame::lights`).
+    lights: wgpu::Buffer,
     frames: u32,
 }
 
@@ -99,7 +101,7 @@ fn uniform(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
 }
 
-fn frame_bind(device: &wgpu::Device, shared: &Shared, frame: &wgpu::Buffer, shadow: &wgpu::TextureView, occlusion: &wgpu::TextureView) -> wgpu::BindGroup {
+fn frame_bind(device: &wgpu::Device, shared: &Shared, (frame, lights): (&wgpu::Buffer, &wgpu::Buffer), shadow: &wgpu::TextureView, occlusion: &wgpu::TextureView) -> wgpu::BindGroup {
     use wgpu::BindingResource as R;
     let entries = [
         wgpu::BindGroupEntry { binding: 0, resource: frame.as_entire_binding() },
@@ -111,6 +113,7 @@ fn frame_bind(device: &wgpu::Device, shared: &Shared, frame: &wgpu::Buffer, shad
         wgpu::BindGroupEntry { binding: 6, resource: R::TextureView(&shared.sky.prefiltered) },
         wgpu::BindGroupEntry { binding: 7, resource: R::TextureView(&shared.sky.table) },
         wgpu::BindGroupEntry { binding: 8, resource: R::TextureView(occlusion) },
+        wgpu::BindGroupEntry { binding: 9, resource: lights.as_entire_binding() },
     ];
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("frame"), layout: &shared.frame_layout, entries: &entries })
 }
@@ -163,9 +166,16 @@ impl ViewTargets {
                 wgpu::BindGroupEntry { binding: 4, resource: tv(&ao) },
             ],
         });
+        let lights = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lights"),
+            size: device::LIGHT_BYTES * device::MAX_LIGHTS,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         ViewTargets {
-            frame_bind: frame_bind(device, shared, &frame, &shadow_all, &ao),
-            frame_bare: frame_bind(device, shared, &frame, &shared.no_shadow, &shared.no_occlusion),
+            frame_bind: frame_bind(device, shared, (&frame, &lights), &shadow_all, &ao),
+            frame_bare: frame_bind(device, shared, (&frame, &lights), &shared.no_shadow, &shared.no_occlusion),
+            lights,
             size,
             colour,
             resolved,
@@ -250,6 +260,8 @@ fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], size: [u
     floats.extend([size[0] as f32, size[1] as f32, 1.0 / size[0] as f32, 1.0 / size[1] as f32]);
     let f = frame.axes[2];
     floats.extend([f[0], f[1], f[2], occlusion]);
+    let lights = frame.lights.len().min(device::MAX_LIGHTS as usize);
+    floats.extend([frame.lit_by.min(lights as u32) as f32, lights as f32, 0.0, 0.0]);
     bytes_of(&floats).to_vec()
 }
 
@@ -641,7 +653,15 @@ impl Gpu {
         });
         pass.set_bind_group(0, &view.frame_bind, &[]);
         pass.set_vertex_buffer(1, view.instances.slice(..));
-        self.record(&mut pass, shared, frame, solid, Pass::Opaque, 0) + self.record(&mut pass, shared, frame, blended, Pass::Blended, 0)
+        let triangles = self.record(&mut pass, shared, frame, solid, Pass::Opaque, 0) + self.record(&mut pass, shared, frame, blended, Pass::Blended, 0);
+        // The lights' glows over what is drawn (`vs_glow`).
+        let glows = frame.lights.len().min(device::MAX_LIGHTS as usize) as u32;
+        if glows > 0 && !frame.flat && !frame.wire {
+            pass.set_pipeline(&shared.glow);
+            pass.set_bind_group(0, &view.frame_bind, &[]);
+            pass.draw(0..6, 0..glows);
+        }
+        triangles
     }
 
     /// Draws `frame` into the view's targets. The triangles and instances
@@ -696,6 +716,10 @@ impl Gpu {
         }
         if !bytes.is_empty() {
             queue.write_buffer(&view.instances, 0, &bytes);
+        }
+        let lights = &frame.lights[..frame.lights.len().min(device::MAX_LIGHTS as usize)];
+        if !lights.is_empty() {
+            queue.write_buffer(&view.lights, 0, bytes_of(lights.as_flattened()));
         }
         let Some(view) = &self.view else {
             return (0, 0);
