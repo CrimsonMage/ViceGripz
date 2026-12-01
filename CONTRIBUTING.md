@@ -17,9 +17,6 @@ snapshots, documents, screenshots):
 - **lists of names or hashes** taken from a dump: the dictionary of names,
   indexes, catalogues, counts per name. The tools write those to the cache
   folder (`~/.cache/vicegripz`) and nowhere else;
-- keys, or anything meant to decrypt the game's encrypted data. ViceGripz
-  never reads the archives' encrypted table of contents; contributions
-  that work toward decrypting it are not accepted.
 
 Allowed:
 

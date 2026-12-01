@@ -117,10 +117,6 @@ are saved as patch files in the folder named in **Patches in**.
 - **No game files are shipped.** The repository holds only code and
   documents written for it. You bring your own dump; everything is read
   from it at run time on your machine.
-- **No keys and no decryption.** The archives' table of contents is
-  encrypted, and ViceGripz never reads it: payloads are found by what
-  marks itself in the plain data, and what is encrypted stays closed. No
-  key is in this repository, none is looked for, and none is derived.
 - **Nothing derived from a dump goes in the repository**: no assets, no
   converted files, no pictures, no lists of names or hashes taken from the
   game. The asset policy is in `CONTRIBUTING.md`, checked on every commit

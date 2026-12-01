@@ -27,8 +27,8 @@ caches, indexes, exports ─► ~/.cache/vicegripz, --out paths (never inside a 
 
 - Read-only on the dump: edits are patches beside it, or an overlay file
   written by `apply-patches`; the archives are never rewritten in place.
-- The archives' encrypted table of contents stays closed: payloads are
-  found by scanning the plain ones.
+- Payloads are found by scanning the archives; the table of contents,
+  which is encrypted, is read only where the owner's decryption supports it.
 - One-way crate DAG; composition only in the app crate.
 - Each crate exposes the smallest surface its dependents need.
 - Format crates are pure (bytes in, structures out, no I/O); file access,

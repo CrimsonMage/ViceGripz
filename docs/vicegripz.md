@@ -7,7 +7,7 @@ library. It never writes the dump.
 It is the first step toward a world viewer and editor for this engine's
 data. What stands today: the texture databases, the shader archive and
 the audio banks are read; the archives' payloads are found without their
-table of contents, which is encrypted and stays closed (below); models
+table of contents, which is encrypted (below); models
 are read whole with their materials; and the world's placements are
 joined to their models and drawn, a region at a time, on the GPU.
 
@@ -258,8 +258,8 @@ every mip, and `vicegripz check` decodes all of them. Not read:
   does not. (That holds for the 22 archives of the dump; a nested archive
   whose field at +0x22 is 2 where theirs is 1 has a larger last section.)
   The first 32 bytes of the table are the same in every archive.
-  **This reader stops there.** No key is in this repository, and none was
-  looked for: whether and how to read these tables is the owner's decision.
+  This reader stops at the header; reading the tables is the job of the
+  owner's decryption in `vg-content`.
 - The **payloads are not encrypted as a whole**, and can be found without
   the table (next section).
 
