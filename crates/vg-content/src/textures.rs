@@ -226,7 +226,7 @@ pub fn plan(entry: &Entry, chunks: &Container) -> Result<Plan, Error> {
 fn tables() -> Result<&'static Tables, Error> {
     static TABLES: OnceLock<Result<Tables, bcpack::Error>> = OnceLock::new();
     TABLES
-        .get_or_init(Tables::builtin)
+        .get_or_init(crate::bcpack_tables::load)
         .as_ref()
         .map_err(|e| Error::BcPack(*e))
 }

@@ -12,6 +12,7 @@ pub mod assembly;
 pub mod archive;
 pub mod audio;
 pub mod bc;
+pub mod bcpack_tables;
 pub mod bccache;
 pub mod cachekey;
 pub mod catalogue;
