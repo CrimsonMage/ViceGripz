@@ -159,8 +159,8 @@ fn instruction(i: &Instruction, wave64: bool) -> String {
 
 /// The names of the materials' shaders the shader archives under `path`
 /// (a folder, or one archive) hold, by the hash a material names its
-/// shader with: a program of a material's shader is named
-/// `<shader>:<entry>`. Shown, never kept.
+/// shader with: from the shaders' descriptions (`sgd5::shader_blocks`),
+/// and the programs named `<shader>:<entry>`. Shown, never kept.
 pub fn names(path: &Path) -> std::collections::HashMap<u32, String> {
     let mut out = std::collections::HashMap::new();
     let files = if path.is_dir() {
@@ -176,10 +176,16 @@ pub fn names(path: &Path) -> std::collections::HashMap<u32, String> {
         let Ok(shaders) = ShaderFile::open(&file) else {
             continue;
         };
-        for program in shaders.programs() {
+        let programs = shaders.programs();
+        for program in &programs {
             if let Some((shader, _)) = program.name.as_deref().and_then(|n| n.split_once(':')) {
                 out.insert(crate::schema::hash(&shader.to_lowercase()), shader.to_owned());
             }
+        }
+        // Every material shader's description names it, whether or not a
+        // program does.
+        for block in sgd5::shader_blocks(shaders.file.bytes(), programs.len() as u32) {
+            out.entry(crate::schema::hash(&block.name.to_lowercase())).or_insert_with(|| block.name.to_owned());
         }
     }
     out

@@ -82,6 +82,68 @@ pub fn records(file: &[u8]) -> impl Iterator<Item = Record<'_>> {
     memchr::memmem::find_iter(file, &MARKER).filter_map(|at| record_at(file, at))
 }
 
+/// A material shader's description in a shader file: its name and the
+/// numbers of its vertex and pixel programs. The file holds one per
+/// material shader (a material names its shader by the hash of this
+/// name), after the records: the name led by its length plus one and
+/// ended by a NUL, a u32 not known, a u32 count of vertex programs and
+/// their numbers (among all records), a u32 count of pixel programs and
+/// their numbers (counted from the first pixel program), then the
+/// shader's states and parameters (not read here).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShaderBlock<'a> {
+    /// Where the name's length byte is.
+    pub offset: usize,
+    pub name: &'a str,
+    pub vertex: Vec<u32>,
+    pub pixel: Vec<u32>,
+}
+
+/// Programs a shader lists at most (more is bytes that only look like a
+/// description).
+const MOST_PROGRAMS: u32 = 500;
+
+/// Every material shader's description in `file`, found by its shape: a
+/// name of letters, digits and `_` led by its length, then lists of
+/// program numbers under `programs` (the file's records).
+pub fn shader_blocks(file: &[u8], programs: u32) -> Vec<ShaderBlock<'_>> {
+    let mut out = Vec::new();
+    for nul in memchr::memchr_iter(0, file) {
+        if let Some(block) = block_ending_at(file, nul, programs) {
+            out.push(block);
+        }
+    }
+    out
+}
+
+/// The description whose name ends at the NUL at `nul`, if the bytes make
+/// one.
+fn block_ending_at(file: &[u8], nul: usize, programs: u32) -> Option<ShaderBlock<'_>> {
+    let mut start = nul;
+    while start > 0 && (file[start - 1].is_ascii_alphanumeric() || file[start - 1] == b'_') && nul - start < 120 {
+        start -= 1;
+    }
+    // The length byte is the one before the name, possibly inside the run
+    // (a length byte can itself look like a name's letter).
+    let lead = (start.saturating_sub(1)..nul.saturating_sub(2)).find(|&at| usize::from(file[at]) == nul - at)?;
+    let name = std::str::from_utf8(&file[lead + 1..nul]).ok()?;
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+        return None;
+    }
+    let list = |at: usize| -> Option<(Vec<u32>, usize)> {
+        let count = read_u32(file, at)?;
+        if count > MOST_PROGRAMS {
+            return None;
+        }
+        let numbers: Option<Vec<u32>> = (0..count as usize).map(|k| read_u32(file, at + 4 + 4 * k)).collect();
+        let numbers = numbers?;
+        numbers.iter().all(|&n| n < programs).then_some((numbers, at + 4 + 4 * count as usize))
+    };
+    let (vertex, next) = list(nul + 5)?;
+    let (pixel, _) = list(next)?;
+    Some(ShaderBlock { offset: lead, name, vertex, pixel })
+}
+
 /// The record whose marker is at `at`, if the bytes around it make one.
 fn record_at(file: &[u8], at: usize) -> Option<Record<'_>> {
     let size_before = read_u32(file, at.checked_sub(4)?)?;
@@ -152,6 +214,22 @@ fn inflate_raw(stream: &[u8], size: usize) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shader_description_names_its_programs() {
+        let mut file = b"junk".to_vec();
+        file.push(9);
+        file.extend(b"standard\0");
+        for word in [7u32, 2, 3, 4, 1, 5] {
+            file.extend(word.to_le_bytes());
+        }
+        file.extend([0u8; 8]);
+        let blocks = shader_blocks(&file, 100);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!((blocks[0].name, blocks[0].vertex.as_slice(), blocks[0].pixel.as_slice()), ("standard", &[3u32, 4][..], &[5u32][..]));
+        // Program numbers past the file's records are not a description.
+        assert!(shader_blocks(&file, 4).is_empty());
+    }
 
     /// A record around a stored deflate block of `payload`.
     fn record(name: &str, kind: u8, payload: &[u8]) -> Vec<u8> {

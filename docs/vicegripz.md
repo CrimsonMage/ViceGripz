@@ -1690,19 +1690,15 @@ same quantities (albedo, reflectance, roughness, normal, occlusion).
 A material is drawn by its **family** (`look.rs`), chosen by its
 shader's name and, in an assembly, by what it names. The shader archive
 names only the shaders that have programs of their own (their
-ray-traced resolve programs); a variant's name (`standard_decal`,
-`standard_vehicle_glass`, `standard_dirt_alpha`) is found by its hash
-among the archive's names with one of a few words (decal, alpha,
-emissive, cutout, doublesided, ground, cloth, secmo, lod, batch, glass,
-2lyr) put in at a word boundary, and, for a hash none of these give,
-with up to three of those words and blend, hbb, pxm, dirt, tnt added at
-the end (searched when a material first names the hash). Measured over
-three archives' materials: of 63 hashes no program names, these name
-47, on 99.7% of those materials (87,599 of 87,900); the most used `standard_decal_blend` (46,343 materials),
-`standard_decal` (28,686), `standard_pxm_decal` (5,671),
-`standard_alpha`, `standard_decal_hbb`, `ped_standard_muv_alpha` (386
-garments' materials), `standard_decal_blend_ground`; `a36cf645` (64) and
-a dozen rarer hashes stay unnamed and are shaded as plain. The families:
+ray-traced resolve programs), but it also holds a description of every
+material shader (913 on a dump: its name led by its length, then the
+lists of its vertex and pixel programs, its states and parameters;
+`vg_game::sgd5::shader_blocks`), and these name all 357 shaders the
+archives' materials use (2.32 million materials over the levels', data,
+characters' and story archives): `terrain_decal_ground`,
+`standard_decal_blend`, `water_micro_geom`, `minimap_interior`, ... A
+name no description gives is still looked for among the names with one
+to three variant words added. The families:
 
 | Family | Shaders | Drawn as | Read from the title's programs |
 |---|---|---|---|
