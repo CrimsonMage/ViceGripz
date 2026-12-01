@@ -802,6 +802,18 @@ about 1 to 1.4 GB (the index of 3.7 million placements, 1.3 million
 archetype records and the points; the meshes go to the GPU and the
 copies are dropped).
 
+
+**Streaming ahead.** While the eye moves, what is drawn is chosen again
+every tenth of the radius. The eye's speed is followed (smoothed over a
+few frames), and with each choice the models a region about where the
+eye will be in 1.5 s draws, and the region about it now does not, are
+loaded after the region's own (`scene::ahead`), nearest that place's
+surface first (a placement's distance less its model's reach, so a
+large building comes before a small prop beside it), and kept on the
+GPU as what is drawn is. The models load on the machine's threads less
+two (three to six); what the plan before drew stays drawn while the new
+plan's models load. Textures are still decoded by those threads as a
+model first names them (no texture residency of their own here).
 ## The look of the window
 
 One theme module (`gui/theme.rs`) sets egui's style: a deep purple

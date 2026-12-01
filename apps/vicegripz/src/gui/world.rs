@@ -63,7 +63,15 @@ const TEXTURE_BYTES: u64 = 512 << 20;
 /// Bytes of vertices and indices a region takes at most.
 const MODEL_BYTES: u64 = 1 << 30;
 /// Threads that load a region's models.
-const LOADERS: usize = 3;
+const LOADERS_FEWEST: usize = 3;
+const LOADERS_MOST: usize = 6;
+
+/// Threads that load a region's models: the machine's threads less two
+/// (the window and the GPU), at least three, at most six.
+fn loaders() -> usize {
+    let threads = std::thread::available_parallelism().map_or(LOADERS_FEWEST, std::num::NonZero::get);
+    threads.saturating_sub(2).clamp(LOADERS_FEWEST, LOADERS_MOST)
+}
 /// Following the eye: the share of the radius it moves before what is
 /// drawn is chosen again, and the share past a placement's range it
 /// stays drawn (so that levels of detail do not flip on a border).
@@ -125,11 +133,19 @@ impl Loading {
             || self.model_bytes.load(Ordering::Relaxed) >= MODEL_BYTES
     }
 
+    /// The model in `slot`: the region's models, then those wanted soon.
+    fn entry(&self, slot: usize) -> Option<&vg_content::world::ModelEntry> {
+        let drawn = self.region.models.len();
+        self.region.models.get(slot).or_else(|| self.region.prefetch.get(slot.checked_sub(drawn)?))
+    }
+
     /// Loads the model in `slot` and the textures it is the first to
     /// name.
     fn load(&self, slot: usize, out: &SyncSender<Loaded>) -> bool {
         let data = &self.data;
-        let entry = &self.region.models[slot];
+        let Some(entry) = self.entry(slot) else {
+            return false;
+        };
         if self.present.contains(&key(entry)) {
             return true;
         }
@@ -170,12 +186,12 @@ impl Loading {
         out.send(Loaded::Model(key(entry), cpu, model.name, terrain)).is_ok()
     }
 
-    /// A loading thread: the models in order, nearest first, until the
-    /// budget is spent or the region is given up.
+    /// A loading thread: the models in order, nearest first, then those
+    /// wanted soon, until the budget is spent or the region is given up.
     fn run(&self, out: &SyncSender<Loaded>, wake: &egui::Context) {
         loop {
             let slot = self.next.fetch_add(1, Ordering::Relaxed);
-            let go_on = slot < self.region.models.len()
+            let go_on = slot < self.region.models.len() + self.region.prefetch.len()
                 && !self.stop.load(Ordering::Relaxed)
                 && !self.over_budget();
             if !go_on || !self.load(slot, out) {
@@ -324,6 +340,10 @@ pub struct WorldView {
     /// What is drawn being chosen again on a thread of its own while
     /// the eye moves (`choose.rs`).
     planning: Option<choose::Planning>,
+    /// Where the eye was a frame ago and when, and how fast it moves
+    /// (smoothed, metres a second): where it will be is planned for too.
+    motion: Option<([f32; 3], std::time::Instant)>,
+    velocity: [f32; 3],
 }
 
 /// The product of two turns (x, y, z, w).
@@ -475,6 +495,8 @@ impl WorldView {
             point_details: None,
             cruise: None,
             planning: None,
+            motion: None,
+            velocity: [0.0; 3],
         }
     }
 
