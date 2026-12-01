@@ -7,7 +7,7 @@ library. It never writes the dump.
 It is the first step toward a world viewer and editor for this engine's
 data. What stands today: the texture databases, the shader archive and
 the audio banks are read; the archives' payloads are found without their
-table of contents, which is encrypted and stays closed (below); models
+table of contents; models
 are read whole with their materials; and the world's placements are
 joined to their models and drawn, a region at a time, on the GPU.
 
