@@ -1185,6 +1185,26 @@ there, cards here), the eye's and the paint's layers in detail, and
 every colour that comes from per-character or per-vehicle data that is
 not read.
 
+Measured (headless compositor at 60 Hz, 2560 by 1440, other jobs
+sharing the machine). The textured flight of *Keeping a flight fluid*
+(40 s north at 60 m/s): OpenGL before p50 16.67 / p95 16.94 / p99 17.20
+/ max 27.1 ms, 7 frames over 20 ms; wgpu at parity p50 16.67 / p95 16.86
+/ p99 17.13 / max 25.9 ms, 3 over 20 ms; with the lighting p50 16.67 /
+p95 16.88 / p99 17.15 / max 26.6 ms, 6 over 20 ms. The region view
+(150 m about the middle of the self-test, streaming to its 6 million
+triangles, about 5,800 frames) with `VG_FRAMES`, which now also logs
+the GPU's time for the views' passes (timestamps; `gui/gpu/timer.rs`):
+the plain path GPU p50 3.5 ms, 112 frames over 20 ms; the lighting as
+first written GPU p50 4.7 / max 9.7 ms, the window's encoding up to
+5.6 ms a frame once loaded, 1,038 frames over 20 ms; after one cascade
+for an orbit, leaving out casters under a hundredth of a cascade, 8
+occlusion samples and no state set twice, GPU p50 4.1 / p99 6.0–7.4 /
+max 6.8–7.6 ms, encoding about 3 ms once loaded, 242 and 349 frames
+over 20 ms in two runs (the frames over are those once most of the
+region is loaded, when the window's work and the GPU's together pass a
+display interval). The flight's GPU times come out in two groups (0.1
+to 0.2 ms and about 1.9 ms) that are not explained yet.
+
 ## Scripts
 
 Missions and the codes of safes are game logic: compiled scripts. The

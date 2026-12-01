@@ -34,7 +34,7 @@ fn hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
 }
 
-const SAMPLES: u32 = 12u;
+const SAMPLES: u32 = 8u;
 
 @compute @workgroup_size(8, 8, 1)
 fn cs_occlusion(@builtin(global_invocation_id) id: vec3<u32>) {

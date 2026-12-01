@@ -6,7 +6,9 @@
 //! repository).
 //!
 //! The parts are told by counters any code on the window's thread adds
-//! to ([`note`]); each frame takes and clears them.
+//! to ([`note`]); each frame takes and clears them. The GPU's time for
+//! the 3D views' passes ([`gpu_time`]) arrives a frame or two late and
+//! is noted against the frame it arrives in.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
@@ -22,6 +24,7 @@ pub enum Part {
 }
 
 static PARTS: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+static GPU: AtomicU64 = AtomicU64::new(0);
 static UPLOADED: AtomicU64 = AtomicU64::new(0);
 /// A steady flight of the self-test is on: its frames are the ones
 /// measured.
@@ -30,6 +33,11 @@ pub static CRUISING: AtomicBool = AtomicBool::new(false);
 /// Adds the time since `since` to a part of this frame.
 pub fn note(part: Part, since: Instant) {
     PARTS[part as usize].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+}
+
+/// Adds the GPU's time for a view's passes, in microseconds.
+pub fn gpu_time(us: u64) {
+    GPU.fetch_add(us, Ordering::Relaxed);
 }
 
 /// Adds bytes uploaded to the GPU this frame.
@@ -46,6 +54,8 @@ pub struct Record {
     /// Parts (of this frame's window work, and of the paint of the
     /// frame before, which runs after it).
     pub parts: [u64; 4],
+    /// The GPU's time for the 3D views' passes that arrived this frame.
+    pub gpu_us: u64,
     pub uploaded: u64,
     pub cruising: bool,
 }
@@ -83,6 +93,7 @@ impl Frames {
             interval_us: start.duration_since(last).as_micros() as u64,
             ui_us: start.elapsed().as_micros() as u64,
             parts: std::array::from_fn(|i| PARTS[i].swap(0, Ordering::Relaxed)),
+            gpu_us: GPU.swap(0, Ordering::Relaxed),
             uploaded: UPLOADED.swap(0, Ordering::Relaxed),
             cruising: CRUISING.load(Ordering::Relaxed),
         };
@@ -149,24 +160,30 @@ pub fn report(all: &[Record]) -> String {
         ms(p99),
         ms(max)
     );
+    let mut gpu: Vec<u64> = measured.iter().map(|r| r.gpu_us).filter(|&t| t > 0).collect();
+    if !gpu.is_empty() {
+        let [g50, g95, g99, gmax] = percentiles(&mut gpu, [0.5, 0.95, 0.99, 1.0]);
+        out += &format!("gpu (the 3D views' passes, {} frames timed): p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms\n", gpu.len(), ms(g50), ms(g95), ms(g99), ms(gmax));
+    }
     let mut worst = measured.clone();
     worst.sort_by_key(|r| std::cmp::Reverse(r.interval_us));
-    out += "worst: interval ui choose upload draw take (ms), uploaded bytes\n";
+    out += "worst: interval ui choose upload draw take gpu (ms), uploaded bytes\n";
     for r in worst.iter().take(20) {
         out += &format!(
-            "  {:7.2} {:7.2} {:7.2} {:7.2} {:7.2} {:7.2} {}\n",
+            "  {:7.2} {:7.2} {:7.2} {:7.2} {:7.2} {:7.2} {:7.2} {}\n",
             ms(r.interval_us),
             ms(r.ui_us),
             ms(r.parts[0]),
             ms(r.parts[1]),
             ms(r.parts[2]),
             ms(r.parts[3]),
+            ms(r.gpu_us),
             r.uploaded
         );
     }
-    out += "all: interval ui choose upload draw take uploaded cruising\n";
+    out += "all: interval ui choose upload draw take gpu uploaded cruising\n";
     for r in all {
-        out += &format!("{} {} {} {} {} {} {} {}\n", r.interval_us, r.ui_us, r.parts[0], r.parts[1], r.parts[2], r.parts[3], r.uploaded, u8::from(r.cruising));
+        out += &format!("{} {} {} {} {} {} {} {} {}\n", r.interval_us, r.ui_us, r.parts[0], r.parts[1], r.parts[2], r.parts[3], r.gpu_us, r.uploaded, u8::from(r.cruising));
     }
     out
 }
