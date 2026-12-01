@@ -470,8 +470,11 @@ impl<'a> Block<'a> {
 
     /// The normals, if the block has them in a form that is read.
     pub fn normals(&self) -> Option<Vec<[f32; 3]>> {
+        // Float normals are often not of unit length (132,115 of 143
+        // meshes' points, as another reader counted): made unit here, as
+        // every normal is before it is lit.
         if let Some(floats) = self.stream::<12>(slot::NORMAL, tag::FLOATS) {
-            return Some(floats.map(|v| floats3(&v)).collect());
+            return Some(floats.map(|v| unit(floats3(&v))).collect());
         }
         Some(self.frames()?.into_iter().map(|f| f.0).collect())
     }
@@ -1241,6 +1244,17 @@ pub(crate) mod tests {
         }
         let floats = Block::read(&floats).unwrap();
         assert_eq!(floats.points(), [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]);
+
+        // Float normals are made unit.
+        let mut both = vec![0u8; SLOTS * 4];
+        both[..4].copy_from_slice(&((SLOTS as u32 * 2) << 8 | u32::from(tag::FLOATS)).to_le_bytes());
+        let normals_at = SLOTS * 4 + 36;
+        both[slot::NORMAL * 4..slot::NORMAL * 4 + 4].copy_from_slice(&((normals_at as u32 / 2) << 8 | u32::from(tag::FLOATS)).to_le_bytes());
+        for v in [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 0.0, 0.0, 2.0, 3.0, 0.0, 4.0, 0.0, 0.0, 0.0] {
+            both.extend_from_slice(&v.to_le_bytes());
+        }
+        let normals = Block::read(&both).unwrap().normals().unwrap();
+        assert_eq!(normals, [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8], [0.0, 0.0, 1.0]]);
     }
 
     fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {

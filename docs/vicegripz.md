@@ -1119,19 +1119,50 @@ What the data gives and does not, for the characters:
   scalp of triangles whose corners are guides. Most are animals' fur;
   some fifty sit on a human head (their boxes top out 15 cm over
   `fr1`'s head bone, 17 over `mr1`'s), three are beards, three brows,
-  fifteen body hair. Which groom a `hair*` drawable stands for is in
-  the variation data that is not plain, so **Strands** in the
-  Characters panel steps through the grooms that fit the head
-  (`groom::fits_head`; none: the shell and its cards as before). The
-  groom drawn is grown as the interpolation program grows it: roots at
-  random places on the scalp's triangles (by area and the guides'
-  density byte), each strand the blend of its triangle's three guides
-  by the root's barycentric weights, its tip straying a little
-  (the program's styling pass, clumps and curls, is not ported), drawn
-  as ribbons facing out from the head, v from root to tip, in the
-  hair's family and tint (up to 400,000 segments). Its guides are not
-  skinned: the head does not move in either stance. Male body types
-  have hair now.
+  fifteen body hair. **Hairstyles** (`groom::styles`): a style is
+  several grooms (a top, a hairline, pieces at the nape, a fringe). The
+  layers of one style lie near one another in the archive and share
+  the word at +0xc8 of their root, one word per style (a run of grooms
+  with one word covers a head between them while the word changes from
+  one style to the next; a word shared by a thousand grooms of every
+  kind, beards and fur among them, is the exception and its grooms are
+  taken alone). So a style here is one word's grooms within 96 items.
+  That grouping is read off the data and checked by eye, not confirmed:
+  the title's own lists of which grooms make a style, and which style a
+  `hair*` drawable stands for, are in variation data that is not plain.
+  **Strands** in the Characters panel steps through the styles whose
+  grooms together cover the head (`groom::fits_head`), densest first,
+  with a switch per layer and one for the curls; none draws the shell
+  and its cards as before. The default for the hair drawable worn: the
+  style whose hang (how far below the head bone it reaches) ranks among
+  the fitting styles as the drawable's length class (`_l02_`: 2 of
+  1-8) does among those that curl as its name says (`curly`, `wavy`,
+  `coily`, an afro; `straight`), the densest in that eighth; without a
+  class, the densest of them (a guess). The strands are grown as the title's programs grow
+  them, in the rest pose: roots at random places on the scalp's
+  triangles (by area and the guides' density byte), each strand the
+  blend of its triangle's three guides by the root's barycentric
+  weights (`CS_InterpolateStrands`); then, for a styled groom, the
+  **styling pass** (`CS_InterpolateStrandStyle`): the groom's curls
+  (offset +0x20: each a box across the strand and samples of the place
+  across it and the share of the strand's length the point lands at)
+  are swept along the strand, one curl per strand (two random bits),
+  mirrored or not (one more), in a frame turned about the strand by the
+  dominant guide's four turns (offset +0x24), so a curly strand winds
+  and is shorter than its guides. Not ported: the simulation
+  (`CS_PreSkinSimGuides` and the solver), the curl radius's per-strand
+  scaling (a runtime value). The strands are drawn as the strand drawing
+  program (`VS_HairStrandGeometry`) draws them: two vertices per strand
+  point, both on the strand, moved across it by half its width in the
+  vertex program, square to the strand and to the line to the eye (to
+  the sun into a shadow map), the ribbon's normal toward the eye; v
+  from root to tip, in the hair's family and tint (up to 900,000
+  segments a style, shared by its layers). The vertex layout is the
+  scene's own (`assembled/hair.rs`, `facing_ribbons`; `scene.wgsl`,
+  `facing_strand`): the strand's direction in the normal, the signed
+  half width in the second coordinates' first, -1 in the layer share as
+  the mark. Its guides are not skinned: the head does not
+  move in either stance. Male body types have hair now.
 - **No texture variations**: a garment's material has no colour texture.
   Its `ped_standard_muv` program (as read from the title's pixel
   programs) samples four slots: the first map's red as an index (63
@@ -1207,7 +1238,7 @@ Decoded textures are kept between assemblies up to 384 MiB (read at
 `vpart:<name>`, `paint:<rrggbb>[:<rrggbb>]`, `radius:<m>`, `lights`,
 `dirt:<0-1>`; weapons `fit:<slot>:<name|#n|none>`; characters
 `slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
-`skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind`, `dress:on|off`, `groom:<n|none>` (the n-th groom that fits the head, from 0);
+`skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind`, `dress:on|off`, `style:<n|none|default>` (the n-th style that fits the head, from 0), `layer:<k>:off|on`, `curls:off|on`;
 the view `alod:high|low`, `abones`,
 `aflat`, `aturntable`, `abg:<0-3>` (the backdrop), `aturn:<degrees>`,
 `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the head, from that far), `simple`, `studio`,

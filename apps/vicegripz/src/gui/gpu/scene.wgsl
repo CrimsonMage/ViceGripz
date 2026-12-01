@@ -131,16 +131,37 @@ fn turn(i: Instance, v: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(i.row0.xyz, v), dot(i.row1.xyz, v), dot(i.row2.xyz, v));
 }
 
+// A strand's ribbon turned to face `toward` (a unit direction to the
+// eye or the sun), as the title's strand program draws its strands: the
+// vertex lies on the strand (`normal` its direction, `uv2.x` the signed
+// half width) and moves across it, square to the strand and to
+// `toward`; the ribbon's normal faces `toward`. Marked by `shade.x` < 0
+// (`hair.rs`, `facing_ribbons`). The world place and the normal.
+fn facing_strand(world: vec3<f32>, along: vec3<f32>, half_width: f32, toward: vec3<f32>) -> array<vec3<f32>, 2> {
+    let t = normalize(along);
+    var side = cross(t, toward);
+    if dot(side, side) < 1e-10 {
+        side = cross(t, vec3<f32>(0.0, 0.0, 1.0));
+    }
+    side = normalize(side);
+    return array<vec3<f32>, 2>(world + side * half_width, normalize(cross(side, t)));
+}
+
 @vertex
 fn vs_main(v: Vertex, i: Instance) -> Varyings {
     var out: Varyings;
-    let world = place(i, v.position);
+    var world = place(i, v.position);
     out.normal = turn(i, v.normal);
     out.tangent = vec4<f32>(turn(i, v.tangent.xyz), v.tangent.w);
     out.stream = v.colour;
+    if v.shade.x < 0.0 {
+        let faced = facing_strand(world, out.normal, v.uv2.x, normalize(frame.eye.xyz - world));
+        world = faced[0];
+        out.normal = faced[1];
+    }
     out.uv = v.uv;
     out.uv2 = v.uv2;
-    out.shade = v.shade;
+    out.shade = vec2<f32>(max(v.shade.x, 0.0), v.shade.y);
     out.world = world;
     out.colour = i.colour;
     out.position = frame.clip * vec4<f32>(world, 1.0);
@@ -155,13 +176,18 @@ fn vs_main(v: Vertex, i: Instance) -> Varyings {
 @vertex
 fn vs_shadow(v: Vertex, i: Instance) -> Varyings {
     var out: Varyings;
-    let world = place(i, v.position);
+    var world = place(i, v.position);
     out.normal = turn(i, v.normal);
     out.tangent = vec4<f32>(0.0);
     out.stream = v.colour;
+    if v.shade.x < 0.0 {
+        let faced = facing_strand(world, out.normal, v.uv2.x, normalize(frame.sun.xyz));
+        world = faced[0];
+        out.normal = faced[1];
+    }
     out.uv = v.uv;
     out.uv2 = v.uv2;
-    out.shade = v.shade;
+    out.shade = vec2<f32>(max(v.shade.x, 0.0), v.shade.y);
     out.world = world;
     out.colour = i.colour;
     out.position = frame.shadow[min(part.pass_, 2u)] * vec4<f32>(world, 1.0);

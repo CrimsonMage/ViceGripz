@@ -6,6 +6,7 @@
 //! here; textures are drawn wherever a database holds them.
 
 mod build;
+mod hair;
 mod smoke;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -159,12 +160,14 @@ pub struct Assembled {
     pub dress: bool,
     /// How a character stands (`vg_content::pose`).
     pub stance: Stance,
-    /// Which of the grooms that sit on the character's head is grown as
-    /// strands (`vg_content::groom`); none draws the hair shell instead.
-    pub groom: Option<usize>,
-    /// The grooms that fit the last character read, and the strands drawn.
-    head_grooms: Vec<vg_content::groom::Entry>,
-    strands: Option<(usize, usize)>,
+    /// The style worn as strands (`hair::StyleChoice`), its layers left
+    /// out (by groom item), and whether the groom's curls are applied.
+    pub style: hair::StyleChoice,
+    pub hidden_layers: HashSet<u32>,
+    pub curls: bool,
+    /// The styles that fit the last character read, and its strands.
+    head_styles: Vec<vg_content::groom::Style>,
+    strands: Option<hair::Grown>,
     found: Found,
     pub low: bool,
     pub view: View3d,
@@ -231,8 +234,10 @@ impl Assembled {
             pchoice: Vec::new(),
             dress: true,
             stance: Stance::Relaxed,
-            groom: Some(0),
-            head_grooms: Vec::new(),
+            style: hair::StyleChoice::Default,
+            hidden_layers: HashSet::new(),
+            curls: true,
+            head_styles: Vec::new(),
             strands: None,
             found: Found::default(),
             low: false,
@@ -500,8 +505,12 @@ impl Assembled {
             Kind::Ped => self.ped.and_then(|p| self.catalog.as_ref()?.peds.get(p)?.shells_skeleton),
             _ => None,
         };
-        let grooms = if kind == Kind::Ped { self.catalog.as_ref().map(|c| c.grooms.clone()).unwrap_or_default() } else { Vec::new() };
-        let groom = self.groom;
+        let hair = hair::HairRequest {
+            grooms: if kind == Kind::Ped { self.catalog.as_ref().map(|c| c.grooms.clone()).unwrap_or_default() } else { Vec::new() },
+            choice: self.style,
+            hidden: self.hidden_layers.clone(),
+            curls: self.curls,
+        };
         let on_gpu = self.on_gpu.clone();
         let textures_on_gpu: HashSet<u64> = self.view.gpu.lock().map(|g| g.texture_ids().collect()).unwrap_or_default();
         let data = Arc::clone(cx.data);
@@ -510,7 +519,7 @@ impl Assembled {
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
             let (placed, slot_tints, skeleton, found) = plan(&data);
-            let request = build::Request { kind, placed, low, slot_tints, skeleton, stance, shells_skeleton, grooms, groom, on_gpu, textures_on_gpu };
+            let request = build::Request { kind, placed, low, slot_tints, skeleton, stance, shells_skeleton, hair, on_gpu, textures_on_gpu };
             let built = build::read(&data, &cache, &request);
             let _ = send.send((built, found));
             ctx2.request_repaint();
@@ -547,7 +556,7 @@ impl Assembled {
         self.pieces = built.pieces;
         self.skeleton = built.skeleton;
         self.families = built.families;
-        self.head_grooms = built.grooms;
+        self.head_styles = built.styles;
         self.strands = built.strands;
         if first {
             self.started = std::time::Instant::now();
@@ -939,25 +948,6 @@ impl Assembled {
         });
         self.strands_row(ui);
         if kit::toggle(ui, &mut self.dress, "", "Hide skin under clothes", "The upper and lower body take the cut named for the garment over them (a t-shirt's, trousers'), so skin a garment hides is not drawn; long trousers over shoes hide the legs whole") {
-            self.stale = true;
-        }
-    }
-
-    /// The groom grown as strands: one of those that sit on the head (the
-    /// title's choice is in variation data that is not plain), or none.
-    fn strands_row(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            kit::label(ui, "Strands");
-            let note = match self.strands {
-                Some((_, grown)) => format!("{} grooms fit; {grown} strands", self.head_grooms.len()),
-                None if self.head_grooms.is_empty() => "no groom fits this head".to_owned(),
-                None => format!("{} grooms fit", self.head_grooms.len()),
-            };
-            ui.label(egui::RichText::new(note).color(theme::palette().dim).size(11.5));
-        });
-        let count = self.head_grooms.len().max(1);
-        let items: Vec<u32> = self.head_grooms.iter().map(|g| g.item).collect();
-        if Self::stepper(ui, "assembled-groom", &mut self.groom, count, true, |k| items.get(k).map_or_else(|| "groom".to_owned(), |i| format!("groom {} (item {i})", k + 1))) {
             self.stale = true;
         }
     }

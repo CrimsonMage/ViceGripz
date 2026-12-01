@@ -41,7 +41,7 @@ pub use draw::ViewCallback;
 /// ambient occlusion, the tangent with the bitangent's sign (zero where
 /// the mesh has none), and the first colour stream's four bytes in the
 /// bits of one float; in the flat mode the position alone.
-const VERTEX: usize = 17;
+pub const VERTEX: usize = 17;
 pub const FLAT_VERTEX: usize = 3;
 /// Floats an instance takes: three rows of four, then its colour.
 pub const INSTANCE: usize = 16;
