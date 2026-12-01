@@ -38,6 +38,11 @@ const ALLOWED_NAMES: &[&str] = &[
     "pre-commit",
 ];
 
+/// The project's own artwork, allowed by exact path: pictures we made,
+/// never anything from a game. Each must be a WebP picture within
+/// `MAX_BYTES`; nothing else about it is checked.
+const OWN_ARTWORK: &[&str] = &["docs/assets/vicegripz-banner.webp"];
+
 /// Leading bytes of formats that are never allowed: the title's
 /// containers and common media, archive and executable formats.
 const SIGNATURES: &[(&[u8], &str)] = &[
@@ -126,6 +131,9 @@ pub fn git(root: &Path, args: &[&str]) -> Result<Option<Vec<u8>>> {
 /// Everything wrong with the file at `path` holding `content`; empty if it
 /// is allowed.
 pub fn check(path: &str, content: &[u8]) -> Vec<String> {
+    if OWN_ARTWORK.contains(&path) {
+        return check_own_artwork(content);
+    }
     let mut problems = Vec::new();
     if !allowed_type(path) {
         problems.push("a file type the policy does not allow".to_owned());
@@ -154,6 +162,19 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let names = name_lines(text);
     if names > MAX_NAME_LINES {
         problems.push(format!("a list of names ({names} lines of one name each)"));
+    }
+    problems
+}
+
+/// One of [`OWN_ARTWORK`]: a WebP picture no larger than `MAX_BYTES`.
+fn check_own_artwork(content: &[u8]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let is_webp = content.len() >= 12 && content[..4] == *b"RIFF" && content[8..12] == *b"WEBP";
+    if !is_webp {
+        problems.push("project artwork must be a WebP picture".to_owned());
+    }
+    if content.len() > MAX_BYTES {
+        problems.push(format!("larger than {} KiB", MAX_BYTES / 1024));
     }
     problems
 }
@@ -240,6 +261,14 @@ mod tests {
         assert!(!check("notes.txt", b"RPF8 looks like an archive").is_empty());
         assert!(!check("blob.rs", &[0x66, 0x00, 0x67]).is_empty());
         assert!(!check("big.txt", &vec![b'a'; MAX_BYTES + 1]).is_empty());
+    }
+
+    #[test]
+    fn only_listed_artwork_may_be_a_picture() {
+        let webp = b"RIFF\x10\0\0\0WEBPVP8 ";
+        assert!(check("docs/assets/vicegripz-banner.webp", webp).is_empty());
+        assert!(!check("docs/assets/other.webp", webp).is_empty());
+        assert!(!check("docs/assets/vicegripz-banner.webp", b"\x89PNG\r\n").is_empty());
     }
 
     #[test]

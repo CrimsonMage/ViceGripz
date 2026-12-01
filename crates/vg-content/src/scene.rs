@@ -35,6 +35,9 @@ pub struct Loaded {
     /// The archive it was read from, if known: its texture dictionaries
     /// are searched before the shared ones (`sources.rs`).
     pub archive: Option<PathBuf>,
+    /// The textures its image holds itself (tint palettes): the library
+    /// finds them by id once it has been given them (`part_looks`).
+    pub in_image: Vec<crate::dictionary::InImage>,
 }
 
 impl Loaded {
@@ -90,9 +93,11 @@ pub fn drawable(image: &image::Image, at: usize) -> Option<Loaded> {
 /// level it lacks.
 pub fn drawable_level(image: &image::Image, at: usize, level: Option<usize>) -> Option<Loaded> {
     let drawable = model::drawable(&image.system, at)?;
+    let in_image = own_textures(image, &drawable);
     let mut out = Loaded {
         materials: drawable.materials.clone(),
         name: model::drawable_name(&image.system, at),
+        in_image,
         ..Loaded::default()
     };
     let geometries = match level {
@@ -109,6 +114,20 @@ pub fn drawable_level(image: &image::Image, at: usize, level: Option<usize>) -> 
         }
     }
     Some(out)
+}
+
+/// The textures a drawable's image holds itself that its materials name,
+/// copied out, each under the id the material names it by.
+fn own_textures(image: &image::Image, drawable: &model::Drawable) -> Vec<crate::dictionary::InImage> {
+    let Some(group) = drawable.own_textures else {
+        return Vec::new();
+    };
+    let named: std::collections::HashSet<u64> = drawable.materials.iter().flat_map(|m| &m.textures).map(|r| r.id).collect();
+    crate::dictionary::own_textures(&image.system, group)
+        .into_iter()
+        .filter(|(id, _)| named.contains(id))
+        .filter_map(|(id, texture)| crate::dictionary::in_image(&texture, &image.graphics, id))
+        .collect()
 }
 
 /// The model `entry` names, out of the archive of `archives` it lies in.
@@ -283,6 +302,9 @@ fn white_under(library: &Library, id: u64, mesh: &Mesh) -> bool {
 
 /// How each part of a model is drawn (`look.rs`).
 pub fn part_looks(model: &Loaded, library: Option<&Library>) -> Vec<crate::look::Look> {
+    if let Some(library) = library {
+        library.adopt(&model.in_image);
+    }
     model
         .parts
         .iter()
@@ -321,6 +343,8 @@ pub struct Region {
     /// Models not drawn yet but wanted soon (where the eye is going,
     /// [`ahead`]), nearest that place first: loaded after `models`.
     pub prefetch: Vec<ModelEntry>,
+    /// Placements drawn as the ground's underlay ([`add_underlay`]).
+    pub underlay: Vec<u32>,
 }
 
 /// The models a region about `ahead` (where the eye will be) draws that
@@ -353,6 +377,76 @@ pub enum Rule<'a> {
 /// looked into beyond the radius).
 const REACH: f32 = 512.0;
 
+/// The ground is loaded as if this share as far as it is: before props
+/// at a like distance (holes in a flight were mostly ground not there).
+const GROUND_SOONER: f32 = 0.3;
+
+/// Whether a model is shaped like ground (a terrain tile, a stand-in of
+/// many): wide and flat, at least 30 m across both ways and no taller
+/// than a third of its width. Which models cover a terrain tile is only
+/// known once they are loaded (`covers_its_tile`); this tells before.
+pub fn looks_like_ground(m: &ModelEntry) -> bool {
+    let (dx, dy, dz) = (m.high[0] - m.low[0], m.high[1] - m.low[1], m.high[2] - m.low[2]);
+    dx.min(dy) >= 30.0 && dz <= dx.max(dy) / 3.0
+}
+
+/// How far below its place an underlay of ground is drawn, so the ground
+/// drawn at its own level covers it where both are.
+pub const UNDERLAY_DROP: f32 = 0.6;
+
+/// The level of detail an underlay of ground is made of: the stand-ins
+/// of a few hundred metres to a kilometre (about 400 of them shaped like
+/// ground within 3 km of a city's middle; the next finer level has seven
+/// times as many, the coarser ones a few kilometres across each).
+pub const UNDERLAY_LEVEL: u8 = 3;
+
+/// The coarse ground about `centre`: the stand-ins of
+/// [`UNDERLAY_LEVEL`] shaped like ground within `radius`, the `most`
+/// nearest, that `region` does not draw already: an underlay drawn a
+/// little lower ([`UNDERLAY_DROP`]) under everything, so the ground is
+/// never empty while finer tiles load. Added to `region`, its models
+/// first (loaded before the rest), its placements in `region.underlay`.
+pub fn add_underlay(world: &World, region: &mut Region, centre: [f32; 3], radius: f32, most: usize) {
+    let placements = &world.index.placements;
+    let drawn: std::collections::HashSet<u32> = region.instances.iter().map(|&(_, p)| p).collect();
+    let flat = |i: u32| {
+        let p = placements[i as usize].position;
+        (p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2)
+    };
+    let mut near: Vec<u32> = world
+        .within([centre[0], centre[1]], radius)
+        .into_iter()
+        .filter(|&i| {
+            let p = &placements[i as usize];
+            p.level == UNDERLAY_LEVEL && p.scale != [0.0, 0.0] && !drawn.contains(&i) && world.model(p.model).is_some_and(looks_like_ground)
+        })
+        .collect();
+    near.sort_by(|&a, &b| flat(a).total_cmp(&flat(b)).then(a.cmp(&b)));
+    near.truncate(most);
+    let mut slots: HashMap<(u8, u32, u32), u32> = HashMap::new();
+    let mut models: Vec<ModelEntry> = Vec::new();
+    let mut instances = Vec::new();
+    for i in near {
+        let Some(entry) = world.model(placements[i as usize].model) else {
+            continue;
+        };
+        let slot = *slots.entry((entry.archive, entry.item, entry.at)).or_insert_with(|| {
+            models.push(*entry);
+            models.len() as u32 - 1
+        });
+        instances.push((slot, i));
+        region.underlay.push(i);
+    }
+    // The underlay's models first: the rest move up.
+    let shift = models.len() as u32;
+    for (slot, _) in &mut region.instances {
+        *slot += shift;
+    }
+    models.append(&mut region.models);
+    region.models = models;
+    region.instances.extend(instances);
+}
+
 /// The placements drawn about `centre` by `rule`, nearest first, with
 /// their models.
 pub fn region(world: &World, centre: [f32; 3], radius: f32, rule: Rule) -> Region {
@@ -380,7 +474,9 @@ pub fn region(world: &World, centre: [f32; 3], radius: f32, rule: Rule) -> Regio
         .into_iter()
         .map(|i| {
             let far = distance(i);
-            (far - reach_of(i).min(REACH), far, i)
+            let surface = far - reach_of(i).min(REACH);
+            let ground = world.model(placements[i as usize].model).is_some_and(looks_like_ground);
+            (if ground { surface * GROUND_SOONER } else { surface }, far, i)
         })
         .collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
@@ -523,6 +619,14 @@ mod tests {
     use crate::model::TextureRef;
     use crate::synthetic;
     use crate::textures::TextureFile;
+
+    #[test]
+    fn ground_is_wide_and_flat() {
+        let m = |low: [f32; 3], high: [f32; 3]| ModelEntry { name: 0, item: 0, root: crate::model::Root::Drawable, at: 0, sphere: [0.0; 4], low, high, archive: 0 };
+        assert!(looks_like_ground(&m([0.0, 0.0, -5.0], [200.0, 200.0, 20.0])));
+        assert!(!looks_like_ground(&m([0.0, 0.0, 0.0], [40.0, 40.0, 90.0])));
+        assert!(!looks_like_ground(&m([0.0, 0.0, 0.0], [2.0, 3.0, 0.5])));
+    }
 
     #[test]
     fn what_is_ahead_is_loaded_before_the_eye_is_there() {

@@ -4,7 +4,7 @@
 //!
 //! `vehicle`, `weapon`, `ped` (the kind), `pick:<name>` or `pick:#<n>`,
 //! `random[:<seed>]`; vehicles: `rim:<name|#n|none>`, `tyre:...`,
-//! `vpart:<name>` (shown or hidden), `paint:<rrggbb>[:<rrggbb>]`,
+//! `vpart:<name>` (shown or hidden), `vopen:<doors|bonnet|boot|steer>:<degrees>`, `paint:<rrggbb>[:<rrggbb>]`,
 //! `radius:<m>`, `lights`, `dirt:<0-1>`; weapons:
 //! `fit:<slot>:<name|#n|none>`; characters:
 //! `slot:<slot>:<#drawable|name|none>[:<#variant|words>]`, `tint:<slot>:<rrggbb>`,
@@ -12,9 +12,7 @@
 //! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
 //! `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the top of the
 //! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed|clip[<n>]` (the n-th idle clip offered), `style:<n|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
-//! `aexport:<folder>`, `ashot:<name>` (a picture of the window as it
-//! stands, `<name>.png` in the folder `VG_SHOT_DIR` names, outside the
-//! repository: several pictures in one run).
+//! `aexport:<folder>`, `snap:<name>` (a picture, `snap.rs`).
 
 use std::sync::atomic::Ordering;
 
@@ -26,30 +24,6 @@ use super::super::super::gpu::STUDIO;
 use super::super::super::state::State;
 use super::build::Kind;
 use super::{Assembled, Context};
-
-/// Asks for a picture of the window as this frame draws it, written to
-/// `<name>.png` in the folder `VG_SHOT_DIR` names (`taken` set once it
-/// is written: the next step waits for it); says what it did.
-fn shoot(ctx: &egui::Context, name: &str, taken: std::sync::Arc<std::sync::atomic::AtomicBool>) -> String {
-    let Some(dir) = std::env::var_os("VG_SHOT_DIR").map(std::path::PathBuf::from) else {
-        return "ashot: set VG_SHOT_DIR".into();
-    };
-    if let Err(e) = vg_content::ensure_outside_repo(&dir).map_err(|e| e.to_string()).and_then(|()| std::fs::create_dir_all(&dir).map_err(|e| e.to_string())) {
-        taken.store(true, Ordering::Release);
-        return format!("ashot: {e}");
-    }
-    let out = dir.join(format!("{name}.png"));
-    let said = format!("picture {}", out.display());
-    ctx.request_screenshot(move |image| {
-        let picture = vg_content::pixels::Image { width: image.size[0] as u32, height: image.size[1] as u32, rgba: image.as_raw().to_vec() };
-        if let Err(e) = crate::export::write_png(&out, &picture) {
-            eprintln!("{e:#}");
-        }
-        taken.store(true, Ordering::Release);
-    });
-    ctx.request_repaint();
-    said
-}
 
 /// A colour written `rrggbb`.
 fn colour(text: &str) -> Option<[f32; 3]> {
@@ -70,14 +44,10 @@ fn choose(value: &str, names: impl Iterator<Item = String>) -> Option<Option<usi
 }
 
 impl Assembled {
-    fn ready_for_step(&mut self) -> bool {
-        if self.shot_taken.as_ref().is_some_and(|t| !t.load(Ordering::Acquire)) {
-            return false;
-        }
-        self.shot_taken = None;
+    fn ready_for_step(&self) -> bool {
         let uploaded = self.view.gpu.lock().is_ok_and(|gpu| gpu.settled());
         let clips_settled = self.clips_reading.is_none() && (self.kind != Kind::Ped || self.ped.is_none() || self.offered_for == self.ped || self.clips.is_none());
-        clips_settled && !self.smoke.is_empty() && self.catalog.is_some() && self.reading.is_none() && !self.stale && self.exporting.is_none() && uploaded
+        clips_settled && self.snap.is_none() && !self.smoke.is_empty() && self.catalog.is_some() && self.reading.is_none() && !self.stale && self.exporting.is_none() && uploaded
     }
 
     pub(super) fn smoke_step(&mut self, cx: &Context, state: &State, ctx: &egui::Context) {
@@ -107,6 +77,7 @@ impl Assembled {
             "random" => self.random(first.parse().ok()),
             "rim" | "tyre" => self.wheel_step(what, first),
             "vpart" => self.part_step(first),
+            "vopen" => self.open_step(first, rest.get(1).and_then(|d| d.parse().ok()).unwrap_or(60.0)),
             "paint" => {
                 for (slot, text) in [(tint::PRIMARY, first), (tint::SECONDARY, rest.get(1).copied().unwrap_or_default())] {
                     if let Some(c) = colour(text) {
@@ -146,6 +117,7 @@ impl Assembled {
                 self.stale = true;
             }
             "layer" => self.layer_step(first, rest.get(1).copied().unwrap_or("off")),
+            "snap" => self.snap = Some(first.to_owned()),
             "curls" => {
                 self.curls = first != "off";
                 self.stale = true;
@@ -164,7 +136,6 @@ impl Assembled {
                     self.export_to(cx, std::path::Path::new(first).join(name), ctx);
                 }
             }
-            "ashot" => self.shot_step(ctx, first),
             _ => self.message = format!("unknown step {what}"),
         }
     }
@@ -186,13 +157,6 @@ impl Assembled {
 
     /// Turns the orbit about the top of the assembly (a character's head),
     /// `distance` metres away.
-    /// `ashot:<name>`: a picture, the next step waiting for it.
-    fn shot_step(&mut self, ctx: &egui::Context, name: &str) {
-        let taken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.message = shoot(ctx, name, std::sync::Arc::clone(&taken));
-        self.shot_taken = Some(taken);
-    }
-
     /// Turns layer `k` (from 0) of the style shown off or on.
     fn layer_step(&mut self, k: &str, state: &str) {
         let item = k.parse::<usize>().ok().and_then(|k| self.strands.as_ref().and_then(|g| self.head_styles.get(g.style)).and_then(|s| s.grooms.get(k)).map(|g| g.item));
@@ -242,6 +206,19 @@ impl Assembled {
             }
             self.stale = true;
         }
+    }
+
+    /// `vopen:<doors|bonnet|boot|steer>:<degrees>`.
+    fn open_step(&mut self, what: &str, degrees: f32) {
+        let panels = &mut self.vchoice.panels;
+        match what {
+            "doors" => panels.doors = degrees,
+            "bonnet" => panels.bonnet = degrees,
+            "boot" => panels.boot = degrees,
+            "steer" => panels.steer = degrees,
+            _ => return,
+        }
+        self.stale = true;
     }
 
     fn part_step(&mut self, name: &str) {

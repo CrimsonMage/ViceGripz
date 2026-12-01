@@ -110,6 +110,8 @@ pub struct ModelsView {
     message: String,
     /// Steps of the self-test, done one at a time once the view is idle.
     pub smoke: Vec<String>,
+    /// The picture a self-test step waits for (`snap.rs`).
+    pub snap: Option<String>,
     /// Vehicles, weapons and characters put together (`assembled/`).
     assembled: assembled::Assembled,
     assembling: bool,
@@ -187,12 +189,24 @@ impl ModelsView {
             scan: None,
             message: String::new(),
             smoke: Vec::new(),
+            snap: None,
             assembled: assembled::Assembled::new(),
             assembling: false,
         }
     }
 
     /// Nothing is being read or uploaded, and no step is left.
+    /// The picture this view's or the Assembled mode's step waits for.
+    pub fn snap_wanted(&self) -> Option<String> {
+        self.snap.clone().or_else(|| self.assembled.snap.clone())
+    }
+
+    /// The picture is written: the steps go on.
+    pub fn snap_written(&mut self) {
+        self.snap = None;
+        self.assembled.snap = None;
+    }
+
     pub fn settled(&self) -> bool {
         let assembled = !self.assembling || self.assembled.settled();
         self.data.is_some() && self.pane.settled() && self.smoke.is_empty() && self.scan.is_none() && assembled

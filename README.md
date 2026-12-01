@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/vicegripz-banner.webp" alt="ViceGripz" width="100%">
+</p>
+
 # ViceGripz
 
 A viewer and editor for the content of an Xbox Series game dump, for Linux.

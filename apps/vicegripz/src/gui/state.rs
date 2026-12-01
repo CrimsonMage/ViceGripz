@@ -1,9 +1,7 @@
 //! What the window remembers between runs (the folder last opened, the
-//! folder last exported to), where exports go, and playing a sound.
+//! folder last exported to) and where exports go.
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-
 
 /// Kept as two lines in a file in the cache folder.
 pub struct State {
@@ -67,59 +65,6 @@ impl State {
     }
 }
 
-/// A sound playing through the system's player program.
-#[derive(Default)]
-pub struct Player {
-    child: Option<Child>,
-}
-
-/// Player programs tried in turn: PipeWire's, PulseAudio's, ALSA's.
-const PLAYERS: [&str; 3] = ["pw-play", "paplay", "aplay"];
-
-impl Player {
-    /// Plays the WAV file at `path`, stopping what plays.
-    pub fn play(&mut self, path: &Path) -> Result<(), String> {
-        self.stop();
-        for program in PLAYERS {
-            let spawned = Command::new(program)
-                .arg(path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
-            if let Ok(child) = spawned {
-                self.child = Some(child);
-                return Ok(());
-            }
-        }
-        Err(format!("no player program found ({})", PLAYERS.join(", ")))
-    }
-
-    pub fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-
-    pub fn playing(&mut self) -> bool {
-        let running = self
-            .child
-            .as_mut()
-            .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
-        if !running {
-            self.child = None;
-        }
-        running
-    }
-}
-
-impl Drop for Player {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,12 +89,5 @@ mod tests {
         // A folder inside this source tree is refused.
         state.export = concat!(env!("CARGO_MANIFEST_DIR"), "/exports").to_owned();
         assert!(state.target("a.png").is_err());
-    }
-
-    #[test]
-    fn a_player_that_is_not_started_is_not_playing() {
-        let mut player = Player::default();
-        assert!(!player.playing());
-        player.stop();
     }
 }

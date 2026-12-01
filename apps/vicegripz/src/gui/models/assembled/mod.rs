@@ -192,8 +192,6 @@ pub struct Assembled {
     dice: Dice,
     /// Steps of the self-test, done one at a time once idle.
     pub smoke: Vec<String>,
-    /// A picture a step asked for, set once it is written.
-    shot_taken: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The animation archive's clips (`clips.rs`), being opened, and
     /// whether opening was tried; the idles offered to the character
     /// shown (by its number); whether the stance was picked by hand.
@@ -203,6 +201,8 @@ pub struct Assembled {
     offered: Vec<clips::Offered>,
     offered_for: Option<usize>,
     stance_by_hand: bool,
+    /// The picture a self-test step waits for (`snap.rs`).
+    pub snap: Option<String>,
 }
 
 fn identity() -> Matrix {
@@ -272,13 +272,13 @@ impl Assembled {
             message: String::new(),
             dice: Dice(0x9e37_79b9_7f4a_7c15),
             smoke: Vec::new(),
-            shot_taken: None,
             clips: None,
             clips_reading: None,
             clips_tried: false,
             offered: Vec::new(),
             offered_for: None,
             stance_by_hand: false,
+            snap: None,
         }
     }
 
@@ -534,6 +534,7 @@ impl Assembled {
             hidden: self.hidden_layers.clone(),
             curls: self.curls,
         };
+        let panels = self.vchoice.panels;
         let on_gpu = self.on_gpu.clone();
         let textures_on_gpu: HashSet<u64> = self.view.gpu.lock().map(|g| g.texture_ids().collect()).unwrap_or_default();
         let data = Arc::clone(cx.data);
@@ -545,7 +546,7 @@ impl Assembled {
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
             let (placed, slot_tints, skeleton, found) = plan(&data);
-            let request = build::Request { kind, placed, low, slot_tints, skeleton, stance, clip, shells_skeleton, hair, on_gpu, textures_on_gpu };
+            let request = build::Request { kind, placed, low, slot_tints, skeleton, stance, clip, shells_skeleton, hair, panels, on_gpu, textures_on_gpu };
             let built = build::read(&data, &cache, &request);
             let _ = send.send((built, found));
             ctx2.request_repaint();
@@ -845,6 +846,21 @@ impl Assembled {
                     changed = true;
                 }
             });
+        });
+        kit::section(ui, "asm-panels", "Doors and wheels", "", true, |ui| {
+            kit::note(ui, "Each point of the body rides on a bone; these turn the doors', bonnet's and boot's bones about their hinges and the front hubs about theirs.");
+            let panels = &mut self.vchoice.panels;
+            for (label, value, range, tip) in [
+                ("Doors", &mut panels.doors, 0.0..=75.0, "The side doors swung out"),
+                ("Bonnet", &mut panels.bonnet, 0.0..=70.0, "The bonnet lifted"),
+                ("Boot", &mut panels.boot, 0.0..=70.0, "The boot lifted"),
+                ("Steer", &mut panels.steer, -35.0..=35.0, "The front wheels turned, to the left above 0"),
+            ] {
+                ui.horizontal(|ui| {
+                    kit::label(ui, label);
+                    changed |= ui.add(egui::Slider::new(value, range).suffix("°").fixed_decimals(0)).on_hover_text(tip).changed();
+                });
+            }
         });
         changed |= self.vehicle_parts(ui, vehicle);
         if changed {

@@ -86,13 +86,16 @@ cyan sheet of handwritten notes is such a texture: R near 0, B 255,
 the writing in G. An `.rpf` shows its header and two lists: its
 payloads as a scan found them (a button scans, with progress and a stop),
 filtered by kind, each shown as text, as a hex view or, for an audio bank,
-as its streams with play and stop; and its shader records with the text of
+as its streams with play, pause, stop and a seek bar; and its shader records with the text of
 the one picked. Export buttons write the picture, a payload or a stream
 into a folder the window remembers. The line at the bottom says what is
 not read and why. Files are opened and decoded on background threads,
 files are mapped and never read whole, pictures are kept up to 256 MiB and
-1,024 thumbnails. Sound is played by the system's player program
-(`pw-play`, `paplay` or `aplay`), given a WAV written to the cache folder.
+1,024 thumbnails. Sound plays in the window on the default output device
+(`cpal`: ALSA, PipeWire through it): any stream the reader decodes (Opus,
+XMA, PCM, the interleaved multichannel ones), its channels folded down to
+the device's and its rate converted. Without a device (a headless run) it
+plays silently, keeping time, and nothing fails.
 `vicegripz gui <dir> --open <file> --entry N --screenshot <png>` draws,
 writes a picture of the window and closes: the self-test (it prints
 the seconds from the window's opening to the picture and the status
@@ -103,7 +106,10 @@ pick,select2,move,gizmo,scale,revert,save,load,lod,fly,stream,lists,wire`
 does those steps, one a frame, once the region is loaded; the steps of a
 flight and of the categories are under *Flying the whole map*, those
 of the Models view under *The Models view*; `--channel r|g|b|a` shows
-a texture by one channel).
+a texture by one channel). In any view's steps, `snap:<name>` takes a
+picture once what is shown has settled (`<name>.png` beside the
+`--screenshot` picture, or a path) and goes on with the next steps, so
+one start of the viewer takes a set of pictures (`gui/snap.rs`).
 
 An archive that is scanned has a third view, **World**: the world of the
 whole folder (every scanned archive's maps and models), as a map of its
@@ -575,8 +581,15 @@ from other values, which are not named yet. The window now reads each
 layer by its own set and scale (a second layer at `uvset` 2 was read by
 the first set before).
 
-**The tint palette.** A material's `tintpalettetex` is a single row of
-sRGB texels whose width tells its own shape: its low three bits k, a
+**The tint palette.** A material's `tintpalettetex` is in no texture
+database or dictionary: the model's image holds it itself. The
+drawable's materials' group lists such textures at +0x30 (each of a
+dictionary texture's form, its name record holding the id the materials
+name it by), and a palette's texels lie as they are in the graphics
+segment, not tiled (`dictionary::own_textures`, `scene::Loaded::in_image`;
+the library finds them by id once a model has been read). Over eight
+regions this resolved 30,421 references that were missing. A palette is a
+single row of sRGB texels whose width tells its own shape: its low three bits k, a
 row of 256 >> k entries, and the rows the width over that (37 is 4 rows
 of 8, 2051 64 rows of 32; it held for every one of 3,438 palettes seen
 while the title ran, by Vulkan-Victory's notes). The world's mesh
@@ -828,7 +841,7 @@ when textures read faster): 962 models instead of 959.
 | | Without the table | Needs more |
 |---|---|---|
 | Textures | every one, every mip, by id | names |
-| Audio | every plain stream, by id | names; interleaved music |
+| Audio | every stream, by id, interleaved multichannel music included | names |
 | Shaders | every record with its name | — |
 | Models | nearly every one, with normals, texture coordinates, materials and their layers, grime and occlusion, its skeleton, its own name and a category | the materials' values (tints, coordinate sets); skinning |
 | The world | placements of all archives joined to models, interiors placed by their instances with their entity sets; doors, ladders, time archetypes and scenario points with their hours and activity groups where named; player interactables with their evidence; the whole map flown, flat or textured, with levels of detail by the files' distances; exported as glTF | entity groups (nothing places them); terrain blending; names of most scenario types |
@@ -978,6 +991,19 @@ GPU as what is drawn is. The models load on the machine's threads less
 two (three to six); what the plan before drew stays drawn while the new
 plan's models load. Textures are still decoded by those threads as a
 model first names them (no texture residency of their own here).
+
+**The ground first.** Holes in a flight were mostly ground tiles not
+loaded yet. A model shaped like ground (`scene::looks_like_ground`: at
+least 30 m across both ways and no taller than a third of its width; a
+terrain tile, a stand-in of many) is ordered as if at 0.3 of its
+surface's distance, before props at a like distance, and the ground
+the eye reaches in 3.5 s (the rest: 1.5 s) is loaded ahead too. Under
+everything lies an underlay (`scene::add_underlay`): the 64 nearest
+stand-ins of level of detail 3 shaped like ground within two radii,
+loaded first and drawn 0.6 m lower, so the ground drawn at its own
+level covers it where both are and it fills in where nothing finer is
+loaded yet. (Within 3 km of the city's middle about 400 stand-ins of
+level 3 are shaped like ground, 2,800 of level 2, 140 of level 4.)
 
 **Measuring holes.** `VG_CAPTURE=<folder>` keeps every
 `VG_CAPTURE_EVERY`-th frame of a run as a small grey picture (and some
@@ -1178,6 +1204,9 @@ What joins the pieces, and how firm it is:
 | Where a part stands | at its slot's bone where one is known by name (`bonnet`, `mod_bed_attach`, `bumper_f`, `roof`, ...), else in the body's space; a part even about x keeps x = 0 | a guess: the title's kit data is not plain |
 | Wheels | the shared `rim_<family>_<NNN>` and `tyre_<family>_<NNN>`, placed at the bones `wheel_lf`, `wheel_rr`, `wheel_lm1`, `wheel_f` ... by the bone's frame, turned half a circle on the right | firm by the bone names |
 | Wheel size | the wheels are of one size in their own space (a rim's damage bones half a unit from the axle, a car tyre's box 0.79), scaled so the tyre reaches the radius: 0.07 × the distance between the axles + 0.12 m, within 0.28 to 0.55, with a slider | a guess: the tyre's size is in vehicle data that is not plain |
+| A body's moving parts | each point of a body rides on one bone of the vehicle's skeleton: the bones' slot of its vertex block has no stride and says where an array of a bone per point starts, one or two bytes a point as the meshlet group's first word says (bits 29 and 30 set: one bone for all in bits 17-28; else bits 17-21 the shift, two bytes if bits 17-28 are not clear), as the title's rigid mesh programs (`MSR_VS_TransformSkinD_NoDeform` and kin) read it; its meshlet culling reads a bone per meshlet too, behind the references (-1 where a meshlet spans several). Doors (`door_dside_f`, `door_pside_r`, ...) swing out about the vertical through their bone, the `bonnet` lifts its front and the `boot` its back about the crosswise axis, `wheel_turn_lf`/`rf` turn; each bone under a moved one goes with it (a door's window and trim) | the bones and the reading firm; which way each panel opens a guess by the names |
+| Damaged panels | a part `dmg_<panel>_<NN>` (`dmg_bonnet_03`, `dmg_bumper_f_02`) replaces the body's bone of that name: its points name no bones (its skeleton is one bone named after the part), so the name ties them; shown, the body's triangles with a point on that bone or any bone under it go, and the part moves as that bone does | the bone names firm; that the whole branch goes a guess |
+| A part's bone list | a part's list at +0x28: a character's the hashes of the bones its skin names (as many as +0x14 says, ascending); a vehicle's a mask of the skeleton's bones (+0x14 the bone count, 425, one bit a bone, 32 a word, no running counts), not hashes (`model::part_bones`): of the bones its points ride on, those that move or come off (an ambulance's first part: the root and its side doors; its second: the shell, the bonnet, the grille, the wings, the rear doors) | the shape firm; what the mask is for a reading |
 | Rim and tyre | street rims and car tyres; offroad or truck where most of the vehicle's parts are `offr`; motorbike for a bike; every rim and tyre in a list | a guess |
 | A weapon | `w_<class>_<name>_<NN>`; its attachments `<weapon>_<slot>_<NN>`, the shared ones `w_at_...` | names |
 | Where an attachment goes | its root bone is `AAP_<slot>` (an anchor), and what it attaches to has a bone `WAP_<slot>`: the receiver `WAP_Barrel`, `WAP_Mag`, the barrel `WAP_Muzzle`; the anchor is placed on the point; a muzzle point also takes a suppressor (`AAP_Suppressor`) or a choke, an optics point a scope (`AAP_Scope`) | firm by the bone names; the muzzle and optics aliases a guess |
@@ -1369,27 +1398,47 @@ What the data gives and does not, for the characters:
   showing through the slim jeans in the shoes' blue, and the "flat blue
   boots" were boots none of whose textures is in a database, drawn in
   that tint.
-- **Where a garment's textures come from** (looked into, not drawn
-  yet). A pair of jeans or boots whose textures are in no database
-  names in each of its four texture slots one stand-in texture (the
-  checker `givemechecker`): the real ones are chosen while the title
-  runs. The choice is in plain metadata of the archives' `PSIN`
-  payloads (the title's structured metadata: a schema section `LSCH`,
-  enums, the data; a reference is a block number in its low 20 bits
-  and an offset): asset databases in `packs.rpf` (maps keyed by 64-bit
-  keys: drawables with tags such as `pants`, `jeans`, `slim`, albedo
-  and normal textures by id, materials naming an id map and a second
-  map), a catalogue of items and their variants (each variant's
-  drawable, albedo, normal and material keys), and in `data.rpf` a
-  library of fabrics (some 8,000 records of `tiletint` colours,
-  `sheencolor`, `tilescale`, `tilerotation`, `tilemetallic`, tile and
-  colour textures, translucency profiles): the stuff of the layered
-  garment the characters' pixel program builds from a map of material
-  numbers. Two links are missing: the 64-bit key a drawable's name
-  hashes to (none of the usual 64-bit hashes of its name matched), and
-  any catalogue variant of `fb1`'s jeans and boots (their keys, found by
-  their tags, are in no catalogue). A t-shirt that binds its textures
-  directly draws them.
+- **Where a garment's textures come from** (`vg_content::wardrobe`).
+  A garment drawable such as a pair of jeans or boots names one
+  stand-in texture (the checker `givemechecker`) in each of its texture
+  slots; the real ones are chosen while the title runs, from the
+  archive's plain metadata. That metadata comes in two containers with
+  the same structs: `PSIN` payloads (`vg_game::pso`: a schema section
+  `LSCH` and blocks; a reference is a block number in its low 20 bits
+  and an offset) and page directories (`schema.rs`). The characters'
+  archive holds asset databases (maps keyed by 64-bit asset keys:
+  `drawables` with `properties` of tag words such as `pants`, `jeans`,
+  `slim`; `normals`; `materials` naming two textures), a catalogue of
+  items and their variants, and catalogue variants in page directories;
+  a variant's `Asset` has `Drawable`, `Albedo`, `Normal` and `Material`
+  keys. An asset key is the hash of the asset's name, read in the
+  title's executable: MurmurHash3 (x64, 128 bits, seed 0) of the name
+  lower-cased with `\` as `/`, the low half, with only the low byte of
+  the length mixed in at the end. A texture database's id is the same
+  hash of the texture's name, so the variant's keys are texture ids.
+  What they hold (looked at on a dump): the `Normal` is the garment's
+  normal map (BC5 or BC1, 512 or 1024 a side), drawn; the `Albedo` of a
+  layered garment (shader `ped_standard_muv`: jeans, boots, the
+  jumpsuits) is in pure colours (green, orange, blue), or one black
+  texture 2,698 variants share, so it is not drawn as a colour: the
+  characters' pixel program (`PS_DeferredPedTexturedNC`, traced) reads
+  it as the coordinates of a tint palette (green the column, red and
+  blue the weights of three rows the draw names) whose colour replaces
+  it, then lays up to a draw's count of fabric layers over it (128-byte
+  records: two colours, a tile texture tiled with a random hexagonal
+  scatter, a mask, a tile normal, weights for albedo and material); the
+  palette, the rows and the records come from data not yet found; other garments' albedo is their colour (a camo
+  vest's print, wood, a chain). Measured on a dump: 98.6% of the asset
+  databases' drawable keys are keys of drawable names the images state;
+  the characters' archive gives variants for 6,224 drawables (2,170 from
+  the payload catalogue, the rest from page directories, some of which
+  are read whole as their page maps do not read) and reads in about 0.8
+  s, when a character is first dressed. `data.rpf` holds a library of
+  fabrics (some 8,000 records of `tiletint` colours, `sheencolor`,
+  `tilescale`, `tilerotation`, `tilemetallic`, tile textures,
+  translucency profiles): the stuff of the layered garment the
+  characters' pixel program builds from a material's map of material
+  numbers; not drawn yet.
 - **Head blends and overlays**: no parent heads or overlay textures
   were found among the parts; not offered.
 - **Props** (hats, glasses, watches) are ordinary parts here, stored in
@@ -1412,7 +1461,11 @@ legs).
 
 **Paint and tints.** A vehicle's material that names a colour texture
 no database holds is its paint: the most named such id the primary
-colour, the others the secondary (a guess), each a picker; a vehicle's
+colour, the others the secondary (a guess), each a picker. Checked
+since the archives' texture dictionaries are read: on the ambulance,
+the `akane` and the `allander` the paint ids (the checker stand-in and
+two others) are found in no dictionary either, own or shared, so they
+stay paint. A vehicle's
 material with no texture at all is glass (the windows and lamp covers
 looked at have none). A weapon's `weapon` shader takes the finish's
 colour; a character's skin without a colour texture the skin tone,
@@ -1457,9 +1510,7 @@ idle offered), `dress:on|off`, `style:<n|none|default>` (the n-th style that fit
 the view `alod:high|low`, `abones`,
 `aflat`, `aturntable`, `abg:<0-3>` (the backdrop), `aturn:<degrees>`,
 `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the head, from that far), `simple`, `studio`,
-`aexport:<folder>`, `ashot:<name>` (a picture of the window as it
-stands, `<name>.png` in the folder `VG_SHOT_DIR` names; the next step
-waits until it is written: several pictures in one run). For example `vicegripz gui <dir> --open
+`aexport:<folder>`, `snap:<name>` (a picture). For example `vicegripz gui <dir> --open
 <dir>/levels.rpf --smoke models,assembled,weapon,pick:<weapon>,fit:muzzle:<suppressor>
 --screenshot <png>`. `VG_PIECES=<file>` appends where each model an
 assembly reads lies (its archive, item and drawable), a line each, for

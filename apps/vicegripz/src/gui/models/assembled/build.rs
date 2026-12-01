@@ -14,6 +14,11 @@
 //! * a character's skin without a colour texture takes the skin tone,
 //!   hair the hair tint, and cloth (its colours are a material's values,
 //!   not read) the tint of its slot.
+//!
+//! A vehicle's body and damaged parts are posed on their bones as
+//! `vg_content::rigid` does (doors, bonnet, boot open, the front wheels'
+//! hubs turned), and a damaged part shown takes the intact panel's place:
+//! the body's triangles on the bones the damaged part rides on go.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -21,9 +26,11 @@ use std::sync::{Arc, Mutex};
 
 use vg_content::assembly::{Placed, Role};
 use vg_content::look::{Family, Look, tint};
+use vg_content::wardrobe::Variant;
 use vg_content::model::{self, LEVELS};
 use vg_content::scene::{Loaded, Part};
 use vg_content::pose::{self, Rig, Stance};
+use vg_content::rigid::{self, Panels};
 use vg_content::skeleton::Skeleton;
 
 use super::super::super::gpu::CpuModel;
@@ -82,6 +89,76 @@ pub struct Built {
 /// A character's pose for its parts: the rig, each bone's move from the
 /// bind pose, and the stance (part of the GPU's keys: a part posed is
 /// another model than the part as stored).
+/// A vehicle's rigid parts as asked: each bone's move and the bones
+/// whose intact panels are hidden (a damaged part shown on them).
+struct Rigid {
+    moves: HashMap<usize, vg_content::assembly::Matrix>,
+    hidden: HashSet<usize>,
+    /// The body's skeleton (a damaged part's panel is found in it by
+    /// name).
+    skeleton: Skeleton,
+}
+
+impl Rigid {
+    /// Whether it changes nothing.
+    fn is_rest(&self) -> bool {
+        self.moves.is_empty() && self.hidden.is_empty()
+    }
+
+    /// A mesh of a piece `placed` posed: the body's without its hidden
+    /// panels; a damaged part's (in its panel bone's frame, where it is
+    /// placed) moved whole as that panel.
+    fn pose(&self, mesh: &vg_content::mesh::Mesh, placed: &Placed) -> vg_content::mesh::Mesh {
+        if !is_damage(&placed.role) {
+            return rigid::posed(&rigid::without_bones(mesh, &self.hidden), &self.moves);
+        }
+        match damaged_panel(&placed.role, &self.skeleton).and_then(|b| self.moves.get(&b)) {
+            Some(m) => {
+                use vg_content::assembly::{inverse_rigid, mul, transformed};
+                // In the part's own space: placed⁻¹ · move · placed.
+                transformed(mesh, &mul(&inverse_rigid(&placed.matrix), &mul(m, &placed.matrix)))
+            }
+            None => mesh.clone(),
+        }
+    }
+}
+
+/// Whether a vehicle's part is a damaged panel (`dmg_bonnet_03`).
+fn is_damage(role: &Role) -> bool {
+    matches!(role, Role::Part(name) if name.starts_with("dmg"))
+}
+
+/// The rigid parts of a vehicle from `request`: the moves by the body's
+/// skeleton, and the bones of the panels the damaged parts shown replace
+/// with every bone under them ([`damaged_panel`]).
+fn rigid(request: &Request, images: &[Option<Loaded3>]) -> Option<Rigid> {
+    let body = request.placed.iter().zip(images).find(|(p, _)| p.role == Role::Body)?.1.as_ref()?;
+    let skeleton = vg_content::skeleton::read(&body.0.system, body.1.at)?;
+    // Which way each panel lies from its hinge, from the body's points.
+    let level = level_of(&body.1.levels, request.low);
+    let meshes: Vec<_> = body.1.levels[level].iter().filter_map(|g| model::mesh(&body.0, g)).collect();
+    let moves = rigid::moves(&skeleton, &request.panels, &rigid::middles(&skeleton, &meshes));
+    let mut hidden = HashSet::new();
+    for placed in &request.placed {
+        if let Some(panel) = damaged_panel(&placed.role, &skeleton) {
+            hidden.extend(rigid::under(&skeleton, panel));
+        }
+    }
+    // The body's root and shell carry everything else.
+    hidden.retain(|&b| skeleton.bones.get(b).and_then(|b| b.name.as_deref()).is_some_and(|n| !matches!(n, "chassis" | "bodyshell")));
+    Some(Rigid { moves, hidden, skeleton })
+}
+
+/// The body's bone of the panel a damaged part replaces
+/// ([`vg_content::assembly::damaged_panel`]).
+fn damaged_panel(role: &Role, body: &Skeleton) -> Option<usize> {
+    let Role::Part(name) = role else {
+        return None;
+    };
+    let panel = vg_content::assembly::damaged_panel(name)?;
+    body.bones.iter().position(|b| b.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(panel)))
+}
+
 struct Posing {
     rig: Rig,
     /// Every bone's frame posed, and its move from the bind pose.
@@ -271,6 +348,31 @@ fn garment_layer(slot: &str) -> u8 {
     }
 }
 
+/// The catalogue variant a character's garment is worn in: the first
+/// whose normal map a database holds (`vg_content::wardrobe`).
+fn garment_variant(shade: &Shade, placed: &Placed, name: Option<&str>) -> Option<Variant> {
+    let data = shade.data;
+    // The body, the head and the hair keep their own shading.
+    let worn = !matches!(&placed.role, Role::Part(p) if matches!(p.as_str(), "head" | "body" | "hands" | "feet" | "eyes" | "teeth" | "hair shell"));
+    let name = name.filter(|_| shade.request.kind == Kind::Ped && worn)?;
+    let library = data.library.as_ref()?;
+    let archive = data.world.index.models.get(placed.model as usize)?.archive;
+    let wardrobe = data.wardrobe(archive);
+    wardrobe.of(vg_content::assembly::stem(name)).iter().find(|v| library.find(v.normal).is_some()).copied()
+}
+
+/// A garment's look with its variant's normal map (the drawable names a
+/// stand-in). The variant's albedo is left out: a layered garment's is a
+/// tint palette's coordinates, not its colour (`vg_content::wardrobe`).
+fn dressed(mut look: Look, variant: Option<&Variant>) -> Look {
+    if let Some(variant) = variant
+        && matches!(look.family, Family::Cloth | Family::Plain)
+    {
+        look.normal = Some(variant.normal);
+    }
+    look
+}
+
 /// What is asked: the models placed, the level, and per placed model the
 /// tint its cloth takes (characters).
 pub struct Request {
@@ -289,6 +391,8 @@ pub struct Request {
     /// The hair as strands (`super::hair`): the grooms, the style asked
     /// for, its hidden layers, the curls.
     pub hair: super::hair::HairRequest,
+    /// How far a vehicle's panels are open.
+    pub panels: Panels,
     /// Keys and textures already on the GPU (not sent again).
     pub on_gpu: HashSet<u64>,
     pub textures_on_gpu: HashSet<u64>,
@@ -309,6 +413,7 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     let mut built = Built { pieces: Vec::new(), gpu: Vec::new(), textures: Vec::new(), families: HashMap::new(), skeleton: None, styles: Vec::new(), strands: None };
     let whole = request.skeleton.and_then(|m| skeleton_of(data, m));
     let posing = whole.as_ref().filter(|_| request.kind == Kind::Ped).map(|s| posing(s, request, &images));
+    let rigid = if request.kind == Kind::Vehicle { rigid(request, &images).filter(|r| !r.is_rest()) } else { None };
     if let Some(p) = &posing {
         let hair_name = request.placed.iter().zip(&images).find(|(placed, _)| placed.role == Role::Part("hair".into())).and_then(|(_, found)| {
             let (image, drawable, _) = found.as_ref()?;
@@ -328,7 +433,8 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
             continue;
         }
         let slot_tint = request.slot_tints.get(n).copied().unwrap_or(tint::NONE);
-        let shade = Shade { data, request, paint: &paint, slot_tint, posing: posing.as_ref() };
+        let rigid = rigid.as_ref().filter(|_| placed.role == Role::Body || is_damage(&placed.role));
+        let shade = Shade { data, request, paint: &paint, slot_tint, posing: posing.as_ref(), rigid };
         let piece = read_piece(&shade, placed, found, &mut built.gpu, &mut ids);
         for sub in &piece.subs {
             *built.families.entry(sub.family).or_default() += 1;
@@ -426,6 +532,8 @@ struct Shade<'a> {
     paint: &'a HashMap<u64, u8>,
     slot_tint: u8,
     posing: Option<&'a Posing>,
+    /// A vehicle's body or damaged part posed, its hidden panels gone.
+    rigid: Option<&'a Rigid>,
 }
 
 /// A mesh as an assembly draws it: no vertex colours as occlusion (the
@@ -537,17 +645,26 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
         if let Some(cards) = cards {
             push_cards(shade, placed, level, k, cards, &mut piece, gpu);
         }
-        let key = posed_key(placed.model, level, k, shade.posing.map(|p| p.stance));
+        if let Some(r) = shade.rigid {
+            mesh = r.pose(&mesh, placed);
+        }
+        // A posed vehicle's pieces are sent each time (bit 62 marks them).
+        let key = match shade.rigid {
+            Some(_) => key(placed.model, level, k) | 1 << 62,
+            None => posed_key(placed.model, level, k, shade.posing.map(|p| p.stance)),
+        };
         let (low, high) = mesh.bounds();
         let loaded = Loaded { parts: vec![Part { mesh, material: geometry.material }], materials: drawable.materials.clone(), archive: own.clone(), ..Loaded::default() };
         let material = drawable.materials.get(geometry.material).cloned().unwrap_or_default();
+        let variant = garment_variant(shade, placed, piece.name.as_deref());
         let looks: Vec<Look> = vg_content::scene::part_looks(&loaded, shade.data.library.as_ref())
             .into_iter()
             .map(|l| assembled_look(l, &material, shade.request.kind, &placed.role, shade.paint, shade.slot_tint, shade.data))
+            .map(|l| dressed(l, variant.as_ref()))
             .collect();
         let family = looks.first().map_or(Family::Plain, |l| l.family);
         piece.subs.push(Sub { key, material: geometry.material, shader: material.shader, family, triangles: loaded.triangles(), low, high });
-        if !shade.request.on_gpu.contains(&key) {
+        if shade.rigid.is_some() || !shade.request.on_gpu.contains(&key) {
             ids.extend(looks.iter().flat_map(Look::ids));
             gpu.push((key, CpuModel::new(&loaded, &looks)));
         }
@@ -611,6 +728,17 @@ pub fn merged(data: &Data, placed: &[Placed], low: bool) -> Result<Loaded, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_part_names_the_panel_it_replaces() {
+        let bone = |name: &str| vg_content::skeleton::Bone { name: Some(name.into()), parent: None, at: [0.0; 3], turn: [0.0, 0.0, 0.0, 1.0] };
+        let body = Skeleton { bones: vec![bone("chassis"), bone("bonnet"), bone("bumper_f")], signature: 0 };
+        let part = |name: &str| Role::Part(name.into());
+        assert_eq!(damaged_panel(&part("dmg_bonnet_03"), &body), Some(1));
+        assert_eq!(damaged_panel(&part("dmg_bumper_f_02"), &body), Some(2));
+        assert_eq!(damaged_panel(&part("bonnet_02"), &body), None);
+        assert_eq!(damaged_panel(&Role::Body, &body), None);
+    }
 
     #[test]
     fn keys_tell_models_levels_and_geometries_apart() {

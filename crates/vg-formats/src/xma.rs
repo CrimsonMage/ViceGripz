@@ -97,11 +97,7 @@ pub struct Frame {
 
 /// Reads the frame that starts at bit `start` of the stream `data`.
 pub fn read_frame(data: &[u8], start: usize) -> Option<Frame> {
-    let mut cursor = StreamCursor { data, at: start };
-    let length = cursor.read(LENGTH_BITS as usize)?;
-    if length == FILLER || length < LENGTH_BITS {
-        return None;
-    }
+    let length = frame_length(data, start)?;
     let mut cursor = StreamCursor { data, at: start };
     let mut out = vec![0u8; (length as usize).div_ceil(8)];
     for i in 0..length as usize {
@@ -117,36 +113,40 @@ pub fn read_frame(data: &[u8], start: usize) -> Option<Frame> {
     })
 }
 
-/// Where the frame after one that ends at bit `end` starts: right there,
-/// or, past filler or the packet's end, at the next packet's first frame.
-/// Packets follow each other; the skip count of a packet is not used (the
-/// title's streams are each a file of their own).
-fn next_frame(data: &[u8], end: usize) -> Option<usize> {
-    let mut at = end;
+/// The length in bits of the frame that starts at bit `start` of `data`;
+/// `None` for filler, or when `data` ends inside the length field.
+pub fn frame_length(data: &[u8], start: usize) -> Option<u32> {
+    let length = StreamCursor { data, at: start }.read(LENGTH_BITS as usize)?;
+    (length != FILLER && length >= LENGTH_BITS).then_some(length)
+}
+
+/// Where the first frame at or after bit `at` of the stream starts: `at`
+/// itself when a frame starts there, else, past filler or the packet's
+/// end, the first frame of this stream's next packet that has one (a
+/// packet's skip count says how many packets of other streams follow it).
+/// `None` when `data` ends first.
+pub fn next_frame(data: &[u8], at: usize) -> Option<usize> {
+    let mut index = at.checked_sub(1)? / PACKET_BITS;
+    let in_packet = at - index * PACKET_BITS;
+    if PACKET_BITS - in_packet >= LENGTH_BITS as usize {
+        let length = (StreamCursor { data, at }).peek_raw(LENGTH_BITS)?;
+        if length != FILLER && length >= LENGTH_BITS {
+            return Some(at);
+        }
+    }
     loop {
-        let index = at / PACKET_BITS;
-        let in_packet = at % PACKET_BITS;
-        if in_packet == 0 {
-            let header = packet(data, index)?;
-            if header.frames > 0 {
-                return Some(at + PACKET_HEADER_BITS + header.first_frame_bit as usize);
-            }
-            at += PACKET_BITS;
-            continue;
+        index += 1 + packet(data, index)?.skip as usize;
+        let header = packet(data, index)?;
+        if header.frames > 0 {
+            return Some(
+                index * PACKET_BITS + PACKET_HEADER_BITS + header.first_frame_bit as usize,
+            );
         }
-        let room = PACKET_BITS - in_packet;
-        let cursor = StreamCursor { data, at };
-        if room >= LENGTH_BITS as usize {
-            let length = cursor.peek_raw(LENGTH_BITS)?;
-            if length != FILLER && length >= LENGTH_BITS {
-                return Some(at);
-            }
-        }
-        at = (index + 1) * PACKET_BITS;
     }
 }
 
-/// Reads stream bits across packets, past their headers.
+/// Reads stream bits across packets, past their headers and the packets
+/// of other streams.
 struct StreamCursor<'a> {
     data: &'a [u8],
     at: usize,
@@ -158,7 +158,10 @@ impl StreamCursor<'_> {
         let mut value = 0u32;
         for _ in 0..count {
             if self.at.is_multiple_of(PACKET_BITS) {
-                self.at += PACKET_HEADER_BITS;
+                // A packet just ended (frames never start on a boundary).
+                let ended = self.at / PACKET_BITS - 1;
+                let skip = packet(self.data, ended)?.skip as usize;
+                self.at += skip * PACKET_BITS + PACKET_HEADER_BITS;
             }
             let byte = *self.data.get(self.at / 8)?;
             value = value << 1 | u32::from(byte >> (7 - self.at % 8) & 1);
@@ -609,5 +612,39 @@ mod tests {
         assert_eq!(second.bits, 20);
         // Filler after it: no more frames.
         assert_eq!(second.next, None);
+    }
+
+    #[test]
+    fn a_packet_skip_count_passes_over_other_streams() {
+        // Packet 0 (ours, skip 1), packet 1 (another stream's), packet 2
+        // (ours): a frame starts in packet 0 and ends in packet 2, and the
+        // next starts right after it.
+        let mut stream = vec![0u8; 3 * PACKET_BYTES];
+        let header =
+            |frames: u32, first: u32, skip: u32| (frames << 26 | first << 11 | skip).to_be_bytes();
+        stream[..4].copy_from_slice(&header(1, 0, 1));
+        stream[PACKET_BYTES..PACKET_BYTES + 4].copy_from_slice(&header(1, 0, 0));
+        stream[2 * PACKET_BYTES..2 * PACKET_BYTES + 4].copy_from_slice(&header(1, 50, 0));
+        let frame_bits = PACKET_BITS - 32 + 50;
+        let mut put = |at: usize, value: u32, count: usize| {
+            for i in 0..count {
+                if value >> (count - 1 - i) & 1 == 1 {
+                    stream[(at + i) / 8] |= 0x80 >> ((at + i) % 8);
+                }
+            }
+        };
+        put(32, frame_bits as u32, 15);
+        put(2 * PACKET_BITS + 32 + 50, 30, 15);
+        // The other stream's packet holds ones that must not be read.
+        put(PACKET_BITS + 32, u32::MAX, 32);
+        let frame = read_frame(&stream, 32).unwrap();
+        assert_eq!(frame.bits, frame_bits);
+        assert_eq!(frame.next, Some(2 * PACKET_BITS + 32 + 50));
+        assert_eq!(frame_length(&stream, frame.next.unwrap()), Some(30));
+        // From the end of a packet, the next one of this stream is found.
+        assert_eq!(
+            next_frame(&stream, PACKET_BITS),
+            Some(2 * PACKET_BITS + 32 + 50)
+        );
     }
 }

@@ -86,6 +86,72 @@ impl DictionaryTexture {
     }
 }
 
+/// A texture a model's image holds itself, its pixels copied out: found
+/// by the id the model's materials name it by. Only a single row of
+/// texels is taken (a tint palette, `look.rs`): such a row lies in the
+/// image as it is, not tiled (measured: a ramp of colours for its width,
+/// then other data; its start not on a 4 KiB boundary).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InImage {
+    pub id: u64,
+    /// Its form (one row, one mip); its pixels are `pixels`.
+    pub texture: DictionaryTexture,
+    /// The row, as many units of its format as it is wide.
+    pub pixels: std::sync::Arc<[u8]>,
+}
+
+impl InImage {
+    /// Its row as pixels.
+    pub fn decode(&self) -> Result<Image, Error> {
+        pixels::to_rgba(self.texture.format, &self.pixels, self.texture.width, 1)
+    }
+
+    /// Its row as plain mips (`bc.rs`): one mip of one row of texels.
+    pub fn decode_bc(&self) -> crate::bc::BcMips {
+        let row_bytes = self.pixels.len() as u32;
+        let mip = crate::bc::BcMip { level: 0, width: self.texture.width, height: 1, row_bytes, rows: 1, bytes: self.pixels.to_vec() };
+        crate::bc::BcMips { format: self.texture.format, mips: vec![mip] }
+    }
+}
+
+/// The texture `texture` a model's image holds itself, its row copied out
+/// of the graphics segment, found by `id`; `None` unless it is a single
+/// row of one mip in a format given as texels, whose bytes lie within the
+/// segment.
+pub fn in_image(texture: &DictionaryTexture, graphics: &[u8], id: u64) -> Option<InImage> {
+    let (unit_bytes, 1) = crate::bc::unit(texture.format)? else {
+        return None;
+    };
+    if (texture.height, texture.depth, texture.mips) != (1, 1, 1) {
+        return None;
+    }
+    let size = usize::try_from(texture.width * unit_bytes).ok()?;
+    let pixels = graphics.get(texture.data..texture.data.checked_add(size)?)?.into();
+    Some(InImage { id, texture: DictionaryTexture { data: 0, ..texture.clone() }, pixels })
+}
+
+/// Textures a model's image holds itself listed at most.
+const MAX_OWN: usize = 256;
+
+/// The textures a drawable's image holds itself (tint palettes, for one):
+/// its materials' group at `group` has at +0x30 a pointer to a list of
+/// pointers to textures of the form above, which ends where an entry is
+/// no texture. Each comes with the id its name record holds (at +8, as a
+/// material's reference has it), which is how materials name them.
+pub fn own_textures(system: &[u8], group: usize) -> Vec<(u64, DictionaryTexture)> {
+    let Some(list) = pointer(system, group + 0x30) else {
+        return Vec::new();
+    };
+    (0..MAX_OWN)
+        .map_while(|i| {
+            let object = pointer(system, list + 8 * i)?;
+            let texture = texture_at(system, object, 0)?;
+            let id = pointer(system, object + 0x30).and_then(|record| u64_at(system, record + 8))?;
+            Some((id, texture))
+        })
+        .collect()
+}
+
 /// The texture at `at` of the system segment `system`, keyed
 /// `name_hash`, if what lies there has a texture's form.
 fn texture_at(system: &[u8], at: usize, name_hash: u32) -> Option<DictionaryTexture> {

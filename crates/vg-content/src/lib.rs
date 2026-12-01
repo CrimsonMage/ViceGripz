@@ -37,6 +37,7 @@ pub mod pixels;
 pub mod policy;
 pub mod pose;
 pub mod raster;
+pub mod rigid;
 pub mod scan;
 pub mod scene;
 pub mod schema;
@@ -48,6 +49,7 @@ pub mod stats;
 pub mod synthetic;
 pub mod textures;
 pub mod usable;
+pub mod wardrobe;
 pub mod world;
 
 use std::path::Path;
