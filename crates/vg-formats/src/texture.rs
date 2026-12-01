@@ -571,6 +571,32 @@ mod tests {
         }
     }
 
+    /// The address bit each coordinate bit lands on, for single bits of x
+    /// and y in a texture of `format` and `swizzle` large enough for whole
+    /// blocks.
+    fn bit_positions(format: u32, swizzle: Swizzle, x_bits: u32, y_bits: u32) -> (Vec<u32>, Vec<u32>) {
+        let layout = Layout::new(&desc(Dimension::Tex2d, [4096, 4096, 1], 1, format, swizzle)).unwrap();
+        let bit = |x, y| layout.offset(0, x, y, 0).unwrap().trailing_zeros();
+        ((0..x_bits).map(|i| bit(1 << i, 0)).collect(), (0..y_bits).map(|i| bit(0, 1 << i)).collect())
+    }
+
+    #[test]
+    fn display_64kb_blocks_of_bc_elements_interleave_as_measured() {
+        // 8-byte elements (BC1): x0 y0 x1 x2 y1 y2 x3 y3 x4 y4 x5 y5 x6
+        // from bit 3; a block is 128 x 64 elements.
+        let (x, y) = bit_positions(BC1, Swizzle::SW_64KB_D, 7, 6);
+        assert_eq!(x, [3, 5, 6, 9, 11, 13, 15]);
+        assert_eq!(y, [4, 7, 8, 10, 12, 14]);
+        // 16-byte elements (BC7): x0 y0 x1 y1 y2 x2 y3 x3 y4 x4 y5 x5 from
+        // bit 4; a block is 64 x 64 elements.
+        let (x, y) = bit_positions(BC7, Swizzle::SW_64KB_D, 6, 6);
+        assert_eq!(x, [4, 6, 9, 11, 13, 15]);
+        assert_eq!(y, [5, 7, 8, 10, 12, 14]);
+        // The standard mode differs below 256 bytes: BC7 y0 y1 x0 x1.
+        let (x, y) = bit_positions(BC7, Swizzle::SW_64KB_S, 2, 2);
+        assert_eq!((x, y), (vec![6, 7], vec![4, 5]));
+    }
+
     #[test]
     fn mips_are_stored_smallest_first_with_a_tail() {
         // 64x32 RGBA8, 4 KiB blocks of 32x32: mips 0 and 1 have blocks of
