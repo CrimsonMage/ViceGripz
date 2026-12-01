@@ -474,9 +474,9 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     let paint = paint_slots(&materials, data);
     let mut built = Built { pieces: Vec::new(), gpu: Vec::new(), textures: Vec::new(), families: HashMap::new(), skeleton: None, styles: Vec::new(), strands: None };
     let whole = request.skeleton.and_then(|m| skeleton_of(data, m));
-    let posing = whole.as_ref().filter(|_| request.kind == Kind::Ped).map(|s| posing(s, request, &images));
+    let posing = whole.as_ref().filter(|_| matches!(request.kind, Kind::Ped | Kind::Animal)).map(|s| posing(s, request, &images));
     let rigid = if request.kind == Kind::Vehicle { rigid(request, &images).filter(|r| !r.is_rest()) } else { None };
-    if let Some(p) = &posing {
+    if let Some(p) = posing.as_ref().filter(|_| request.kind == Kind::Ped) {
         let hair_name = request.placed.iter().zip(&images).find(|(placed, _)| placed.role == Role::Part("hair".into())).and_then(|(_, found)| {
             let (image, drawable, _) = found.as_ref()?;
             model::drawable_name(&image.system, drawable.at)
@@ -507,7 +507,8 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     // An animal's fur grows from the grooms named for its fur drawables.
     if request.kind == Kind::Animal {
         let fur: Vec<String> = built.pieces.iter().filter_map(|p| p.name.clone()).filter(|n| n.contains("_fur_")).collect();
-        super::hair::grow_fur(data, &request.hair, &fur, &request.on_gpu, &mut built);
+        let fur_posing = posing.as_ref().map(|p| (&p.rig, p.stance, p.skins.as_slice()));
+        super::hair::grow_fur(data, &request.hair, &fur, fur_posing, &request.on_gpu, &mut built);
     }
     built.skeleton = match &posing {
         Some(p) => Some(p.rig.skeleton(&p.posed)),

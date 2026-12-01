@@ -101,6 +101,9 @@ impl Clips {
 /// How a dictionary ranks for `person`: 0 its own standing idle, 1 a
 /// generic one of its sex; `None` if it is none of those.
 fn rank(dictionary: &str, person: &str) -> Option<u8> {
+    if person.starts_with("cr") && !person.contains(' ') {
+        return animal_rank(dictionary, person);
+    }
     let words: Vec<&str> = dictionary.split('@').collect();
     let standing_idle = words.windows(2).any(|w| w[0] == "standing" && w[1].starts_with("idle"));
     const LEFT_OUT: [&str; 12] = ["trans", "turn", "glance", "meander", "intro", "outro", "react", "to_", "scanning", "slope", "wall", "facing"];
@@ -150,13 +153,7 @@ impl super::Assembled {
         if self.offered_for == Some(ped) {
             return;
         }
-        let Some(person) = self.catalog.as_ref().and_then(|c| c.peds.get(ped)).map(|p| (!p.animal).then(|| p.name.clone())) else {
-            return;
-        };
-        // An animal has no idles offered (yet): settled with none.
-        let Some(person) = person else {
-            self.offered.clear();
-            self.offered_for = Some(ped);
+        let Some(person) = self.catalog.as_ref().and_then(|c| c.peds.get(ped)).map(|p| p.name.clone()) else {
             return;
         };
         self.offered = clips.offer(&person);
@@ -202,9 +199,33 @@ impl super::Assembled {
     }
 }
 
+/// How a dictionary ranks for the animal `animal`
+/// (`cr<x>_<species>_<kind>_<sex>_<NN>`): a creature's standing idle
+/// whose words name its species (`...@mammal@cat@normal@idle`), the plain
+/// idle first, then its variations; no transition, turn or alert.
+fn animal_rank(dictionary: &str, animal: &str) -> Option<u8> {
+    let species = animal.split('_').nth(1)?;
+    let words: Vec<&str> = dictionary.split('@').collect();
+    const LEFT_OUT: [&str; 8] = ["trans", "turn", "alerted", "getup", "interaction", "intro", "outro", "to_"];
+    let creature = words.contains(&"creatures") && words.contains(&species) && words.last().is_some_and(|w| w.starts_with("idle"));
+    if !creature || words.iter().any(|w| LEFT_OUT.iter().any(|l| w.contains(l))) || words.contains(&"sit") {
+        return None;
+    }
+    Some(if words.windows(2).any(|w| w == ["normal", "idle"]) { 0 } else { 1 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_animal_takes_its_species_idles() {
+        let cat = "crm_cat_shorthairamerican_m_00";
+        assert_eq!(rank("gameplay@creatures@land@mammal@cat@normal@idle", cat), Some(0));
+        assert_eq!(rank("gameplay@creatures@land@mammal@dog@normal@idle", cat), None);
+        assert_eq!(rank("gameplay@creatures@land@mammal@cat@normal@idle@turn", cat), None);
+        assert_eq!(rank("gameplay@creatures@land@mammal@cat@alerted@idle", cat), None);
+    }
 
     #[test]
     fn idles_rank_the_characters_own_first_then_the_generic() {

@@ -95,14 +95,12 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &
         StyleChoice::Default => covering_style(data, &fitting, head, hair_name.map(groom::Wanted::of).unwrap_or_default(), scalp),
     };
     if let Some(k) = chosen {
-        let growth = Growth { styling: hair.curls, segments: STYLE_SEGMENTS, most: 120_000, ..Growth::default() };
-        let layers: Vec<groom::Entry> = fitting[k].grooms.iter().copied().filter(|g| !hair.hidden.contains(&g.item)).collect();
-        // The budget is shared by the layers, by their buffers' sizes.
-        let total: u64 = layers.iter().map(|g| g.bytes).sum::<u64>().max(1);
+        let growth = Growth { styling: hair.curls, ..Growth::default() };
+        let layers: Vec<(groom::Entry, groom::Groom)> =
+            fitting[k].grooms.iter().filter(|g| !hair.hidden.contains(&g.item)).filter_map(|g| Some((*g, read_groom(data, g)?))).collect();
         let mut grown = Grown { style: k, layers: Vec::new() };
-        for g in &layers {
-            let share = Growth { segments: (growth.segments as u64 * g.bytes / total).max(2_000) as usize, ..growth };
-            if let Some(layer) = grow_layer(data, g, &share, rig, posing, on_gpu, built) {
+        for (g, share) in layer_budgets(&layers, &growth) {
+            if let Some(layer) = grow_read(&g.0, g.1.clone(), &share, Some((rig, posing.0, posing.1)), on_gpu, built) {
                 grown.layers.push(layer);
             }
         }
@@ -132,13 +130,14 @@ fn own_style(hair: &HairRequest, name: &str) -> Style {
 
 /// An animal's fur: the grooms the archive names for each of its fur
 /// drawables (`<drawable stem>_head`, `_body`, `_tail`, ...:
-/// `groom::named`; the fur drawables are placeholders), grown as stored.
-pub fn grow_fur(data: &Data, hair: &HairRequest, drawables: &[String], on_gpu: &HashSet<u64>, built: &mut Built) {
+/// `groom::named`; the fur drawables are placeholders), skinned by the
+/// animal's pose where it has one.
+pub fn grow_fur(data: &Data, hair: &HairRequest, drawables: &[String], posing: Option<(&Rig, Stance, &[Matrix])>, on_gpu: &HashSet<u64>, built: &mut Built) {
     let fur = Growth { segments: 600_000, most: 150_000, width: 0.0006, styling: hair.curls, ..Growth::default() };
     for name in drawables {
         let wanted: Vec<(u8, u32)> = groom::named::layer_hashes(name).into_iter().filter_map(|(_, h)| hair.named.get(&h).copied()).collect();
         for g in hair.grooms.iter().filter(|g| wanted.contains(&(g.archive, g.item))) {
-            grow_groom(data, g, &fur, None, on_gpu, built);
+            grow_groom(data, g, &fur, posing, on_gpu, built);
         }
     }
 }
@@ -192,10 +191,40 @@ fn grow_layer(data: &Data, entry: &groom::Entry, growth: &Growth, rig: &Rig, (st
     grow_groom(data, entry, growth, Some((rig, stance, skins)), on_gpu, built)
 }
 
+/// Strands a square metre of scalp grows: some 30,000 on a head (a
+/// tenth of a square metre of scalp in all), each ribbon far wider than a
+/// hair.
+const STRANDS_PER_SQUARE_METRE: f32 = 300_000.0;
+
+/// Each layer's own budget: as many strands as its scalp's area holds
+/// ([`STRANDS_PER_SQUARE_METRE`]), all cut down alike where the style's
+/// segments would pass [`STYLE_SEGMENTS`]. (Shared by the buffers' sizes,
+/// a long tail's many points took the budget and left the crown's layer
+/// a few strands: a bare patch.)
+fn layer_budgets<'a>(layers: &'a [(groom::Entry, groom::Groom)], growth: &Growth) -> Vec<(&'a (groom::Entry, groom::Groom), Growth)> {
+    let points = |g: &groom::Groom| if growth.styling && !g.curls.is_empty() { g.points_per_guide.max(growth.styled_points) } else { g.points_per_guide };
+    let strands: Vec<f32> = layers.iter().map(|(_, g)| (g.scalp_area() * STRANDS_PER_SQUARE_METRE).clamp(2_000.0, 120_000.0)).collect();
+    let segments: f32 = layers.iter().zip(&strands).map(|((_, g), n)| n * points(g).saturating_sub(1) as f32).sum();
+    let scale = (STYLE_SEGMENTS as f32 / segments.max(1.0)).min(1.0);
+    layers
+        .iter()
+        .zip(strands)
+        .map(|(layer, n)| {
+            let most = (n * scale).max(1_000.0) as usize;
+            (layer, Growth { most, segments: most * points(&layer.1).max(2), ..*growth })
+        })
+        .collect()
+}
+
 /// A groom grown, skinned by `posing` where there is one (else as
 /// stored), and pushed as a piece of ribbons.
 fn grow_groom(data: &Data, entry: &groom::Entry, growth: &Growth, posing: Option<(&Rig, Stance, &[Matrix])>, on_gpu: &HashSet<u64>, built: &mut Built) -> Option<(u32, usize, bool)> {
     let groom = read_groom(data, entry)?;
+    grow_read(entry, groom, growth, posing, on_gpu, built)
+}
+
+/// [`grow_groom`] for a groom already read.
+fn grow_read(entry: &groom::Entry, groom: groom::Groom, growth: &Growth, posing: Option<(&Rig, Stance, &[Matrix])>, on_gpu: &HashSet<u64>, built: &mut Built) -> Option<(u32, usize, bool)> {
     let mut strands = groom::strands(&groom, growth);
     if let Some((rig, _, skins)) = posing {
         skin_strands(&groom, growth, rig, skins, &mut strands);

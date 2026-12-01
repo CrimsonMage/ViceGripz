@@ -1541,6 +1541,17 @@ What the data gives and does not, for the characters:
   `ear(s)`, `legs`, `arms`, `feet`, `mane`, `hands`, `beard`, `wings`,
   `rear`, and an animal now wears them (grown as stored: animals are not
   posed).
+  **Each layer's own budget**: a style's layers grow as many strands as
+  their scalps' areas hold (300,000 a square metre: some 30,000 on a
+  head), all cut down alike where the style would pass 900,000
+  segments; shared by the buffers' sizes before, a long tail's many
+  points took the budget and left the crown's layer a bare patch.
+  **Animals** wear their body and fur at first, their accessories
+  (harness, collar, costume, hat, ...) a choice in their slots, and stand
+  in an idle of their species where one is found (a creature's
+  dictionary whose words name the species, `...@mammal@cat@normal@idle`
+  first; no transition, turn, alert or sitting), their fur skinned with
+  them.
   **Coverage**: the default style is the first of the preferred ones (the
   rules above, as a ranking: `groom::preferred_styles`) whose grooms'
   guide roots come within 2 cm of 80% of the worn head's scalp points
