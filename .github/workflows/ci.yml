@@ -27,8 +27,10 @@ jobs:
       # Installs the toolchain rust-toolchain.toml names.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      # The window loads its system libraries at run time; no packages to
-      # install for the build.
+      # The window loads its graphics libraries at run time; only the audio
+      # player's ALSA headers are needed to build (cpal links alsa-sys).
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
       - name: Lints (command line)
         run: cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings
       - name: Lints (with the window)
