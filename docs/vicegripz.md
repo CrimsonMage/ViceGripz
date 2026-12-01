@@ -1353,6 +1353,33 @@ What the data gives and does not, for the characters:
   strand takes the blend of its three guides' skins by its root's place
   and moves with those bones, so a tail hangs with the neck in an idle.
   The simulation that follows in the title is not done.
+- **Checked layer by layer** (measured on cs_lucia's and fr1's heads,
+  their eyes and hair, outside the window). The bind pose is the parts
+  as stored (every bone's move is none). *Heads*: every head of a body
+  type has the same 2,958 points and 3,362 triangles, its points within
+  2 mm (median) to 1.3 cm of another head's: one face shaped a little
+  per character, not a likeness (the title's shapes on top come from
+  its blendshape programs at run time, `CS_ComputeBlendshapeMappings`,
+  `CS_BlendshapeTranslationsHSSGraphOutputExtract`, from data not
+  read). *Eyes*: the eye caps sit 6 cm apart at the front of the
+  sockets, 6 to 14 mm from the head's nearest points (the lids). *Hair*:
+  a groom's guide roots lie on the head's skin (6 to 7 mm from its
+  nearest point, as many inside as out). *Posed* in Lucia's idle: the
+  face moves with the head bone as one (0.5 mm at most off it; the neck
+  bends, up to 1.8 cm), and the eyes and the guide roots keep their
+  distances to the head to a tenth of a millimetre. *Slot 17 of a head*
+  (16 bytes a point): the skinning program that reads it
+  (`CS_PedStandardSkinning_9`) takes a half float scale (from 0) and
+  fourteen bytes, each `(byte - 128) / 255` times the scale, as seven
+  pairs, one pair per bone influence, picked by the influence's number;
+  the scales reach 150 and the values 75, so they are not offsets in
+  metres; read as factors on the bones' moves they do nothing in a pose
+  where the face's bones do not move, as in the idles here. **Brows and
+  lashes** are grooms too (their drawables are placeholders): the
+  densest groom whose kind word is the hash of `brows` (or `lashes`)
+  and whose box starts a brow's (a lash line's) height over the head
+  bone is grown with the hair, finer (`groom::face_grooms`); their
+  roots lie 2 to 3 mm from the head's skin.
 - **Skin under clothes.** The body comes in sections, the upper body and
   arms (`hand_...`) and the lower body and legs (`feet_...`), each in
   variants cut to fit what is worn over them, named for it:

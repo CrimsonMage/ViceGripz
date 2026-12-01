@@ -44,7 +44,7 @@ mod grow;
 mod style;
 
 pub use grow::{Growth, Strand, ribbons, strand_skins, strands};
-pub use style::{Style, Wanted, curly, default_style, is_tail, length_class, styles};
+pub use style::{Style, Wanted, curly, default_style, face_grooms, is_tail, length_class, styles};
 
 /// The word at +0x1c of a groom's root.
 pub const ROOT_TYPE: u32 = 0x7d8f_3db3;
