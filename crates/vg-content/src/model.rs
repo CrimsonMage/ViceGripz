@@ -28,9 +28,9 @@
 //! texture parameters, then from +8 a pair per parameter (the hash of its
 //! name, and a word). A texture's word is four times its place in the
 //! table; behind the textures come the values, whose word is 3 in its
-//! low byte, the value's place in the constants in bytes in the next and
-//! sixteen times its size in bytes in the upper half (a float 0x40, a
-//! vector of four 0x100), the constants packed as a shader's constant
+//! low byte, the value's place in the constants in bytes in bits 8 to 19
+//! and its size in bytes in bits 20 to 31 (a float 4, a vector of four
+//! 16), the constants packed as a shader's constant
 //! buffer is (a vector does not cross sixteen bytes). The list ends with
 //! a pair whose word is 0. A texture has at +0x30 a pointer to a pointer
 //! to its name and the 64-bit id the texture databases know it by.
@@ -245,8 +245,8 @@ fn value_parameters(bytes: &[u8], at: usize, constants: usize) -> Vec<Value> {
         if word & 0xff != 3 {
             break;
         }
-        let offset = ((word >> 8) & 0xff) as u16;
-        let size = (word >> 16) as usize / 16;
+        let offset = ((word >> 8) & 0xfff) as u16;
+        let size = (word >> 20) as usize;
         if size == 0 || size > 16 || !size.is_multiple_of(4) {
             break;
         }
@@ -511,7 +511,7 @@ pub mod synthetic {
             self.point(at + 8, holder);
             for (k, (parameter, floats)) in values.iter().enumerate() {
                 let pair = parameters + 8 + 8 * (textures.len() + k);
-                let word = 3 | ((16 * k as u32) << 8) | ((floats.len() as u32 * 4 * 16) << 16);
+                let word = 3 | ((16 * k as u32) << 8) | ((floats.len() as u32 * 4) << 20);
                 self.put(pair, &parameter.to_le_bytes());
                 self.put(pair + 4, &word.to_le_bytes());
                 for (i, f) in floats.iter().enumerate() {

@@ -11,7 +11,7 @@ use vg_content::groom::{self, Growth, Style};
 use vg_content::look::{Family, Look, tint};
 use vg_content::pose::{Rig, Stance};
 
-use super::super::super::gpu::{CpuModel, Part as GpuPart};
+use super::super::super::gpu::{CpuModel, Part as GpuPart, VERTEX};
 use super::super::super::kit;
 use super::super::super::theme;
 use super::super::super::world::Data;
@@ -128,20 +128,23 @@ fn bounds(strands: &[groom::Strand]) -> ([f32; 3], [f32; 3]) {
 /// The strands as ribbons the vertex program turns to the camera, as the
 /// title's strand drawing program (`VS_HairStrandGeometry`) does: two
 /// vertices per strand point, both on the strand, in the scene's vertex
-/// layout (12 floats) read so (`gpu/scene.wgsl`, `facing_strand`):
+/// layout ([`VERTEX`] floats, the first twelve) read so (`gpu/scene.wgsl`,
+/// `facing_strand`):
 ///
 /// * position: the strand point;
 /// * normal: the strand's direction there (unit, root to tip);
 /// * uv: across the ribbon (one strand's seventh of the card pattern,
 ///   which strand by its number) and v from root (0) to tip (1);
 /// * uv2: x the signed half width (metres, - one side, + the other), y v;
-/// * shade: x -1 (the mark of a facing ribbon), y 1 (open).
+/// * shade: x -1 (the mark of a facing ribbon), y 1 (open);
+/// * no tangent, a white colour stream.
 ///
 /// The vertex program moves each vertex its half width across the strand,
 /// square to the strand and to the line to the eye (to the sun in a
 /// shadow pass), and takes the ribbon's normal toward the eye.
 fn facing_ribbons(strands: &[groom::Strand], width: f32, look: Look) -> CpuModel {
-    const STRIDE: usize = 12;
+    const STRIDE: usize = VERTEX;
+    let white = f32::from_bits(u32::MAX);
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
     for (n, (points, widths)) in strands.iter().enumerate() {
@@ -159,7 +162,7 @@ fn facing_ribbons(strands: &[groom::Strand], width: f32, look: Look) -> CpuModel
             let half = 0.5 * width * widths[k];
             for side in [0.0f32, 1.0] {
                 let p = points[k];
-                vertices.extend_from_slice(&[p[0], p[1], p[2], tangent[0], tangent[1], tangent[2], (column + side) / 7.0, v, (side * 2.0 - 1.0) * half, v, -1.0, 1.0]);
+                vertices.extend_from_slice(&[p[0], p[1], p[2], tangent[0], tangent[1], tangent[2], (column + side) / 7.0, v, (side * 2.0 - 1.0) * half, v, -1.0, 1.0, 0.0, 0.0, 0.0, 0.0, white]);
             }
         }
         for k in 0..count as u32 - 1 {

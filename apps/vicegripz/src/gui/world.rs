@@ -468,6 +468,7 @@ impl WorldView {
             shown: None,
             view: View3d {
                 palette: named::palette(),
+                sea: true,
                 ..View3d::new()
             },
             message: String::new(),
