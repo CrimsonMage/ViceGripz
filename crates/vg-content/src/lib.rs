@@ -36,6 +36,7 @@ pub mod pixels;
 pub mod policy;
 pub mod pose;
 pub mod raster;
+pub mod rigid;
 pub mod scan;
 pub mod scene;
 pub mod schema;

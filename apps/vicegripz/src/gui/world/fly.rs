@@ -156,6 +156,13 @@ impl WorldView {
                     self.cruise = Some((speed, seconds));
                 }
             }
+            // budget:<millions>: the region's triangle budget (a
+            // reference flight without one: a large number).
+            "budget" => {
+                if let Ok(millions) = value.parse::<f32>() {
+                    self.budget = millions.max(0.1);
+                }
+            }
             "nextgroup" => {
                 if let Some(g) = group {
                     self.jump_group(ctx, g);
@@ -178,7 +185,8 @@ impl WorldView {
     /// `show:<category>`, `only:<category>`, `hour:<h>`, `pickpoint`,
     /// `nextgroup:<group>`, `hidegroup:<group>`, `onlygroup:<group>`,
     /// `onlytype` (the picked point's), `waitnames` (until the names
-    /// are there), `cruise:<m/s>:<seconds>` (a steady flight).
+    /// are there), `cruise:<m/s>:<seconds>` (a steady flight),
+    /// `budget:<millions of triangles>`.
     pub(super) fn smoke_fly_step(&mut self, ctx: &egui::Context, step: &str) {
         let (what, value) = step.split_once(':').unwrap_or((step, ""));
         if self.smoke_points_step(ctx, what, value) {

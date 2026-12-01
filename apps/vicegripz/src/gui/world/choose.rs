@@ -27,8 +27,14 @@ use super::{
     WorldView, ground, key, named,
 };
 
-/// How far ahead the eye's way is planned, in seconds.
+/// How far ahead the eye's way is planned, in seconds; for the ground,
+/// which a flight misses most, farther.
 const LEAD: f32 = 1.5;
+const GROUND_LEAD: f32 = 3.5;
+/// The underlay of coarse ground reaches this many radii about the eye,
+/// at most this many stand-ins.
+const UNDERLAY_REACH: f32 = 2.0;
+const UNDERLAY_MOST: usize = 64;
 /// Below this speed (metres a second) nothing is planned ahead.
 const MOVING: f32 = 2.0;
 /// How much of each frame's speed the smoothed speed takes.
@@ -47,8 +53,9 @@ pub(super) struct Snapshot {
     edits: HashMap<u32, Edit>,
     terrain: HashSet<u64>,
     gathered: Option<Arc<named::Gathered>>,
-    /// Where the eye will be in a moment, if it is moving.
-    ahead: Option<[f32; 3]>,
+    /// Where the eye will be in a moment and a while later (for the
+    /// ground), if it is moving.
+    ahead: Option<([f32; 3], [f32; 3])>,
 }
 
 /// What is to be drawn: the region and its instances (each with its
@@ -78,8 +85,13 @@ impl Snapshot {
         let world = &self.data.world;
         let (region, circle) = if self.by_distance {
             let mut region = scene::region(world, self.eye, self.radius * 4.0, Rule::Kept(&self.before, FOLLOW_SLACK));
-            if let Some(ahead) = self.ahead {
+            scene::add_underlay(world, &mut region, self.eye, self.radius * UNDERLAY_REACH, UNDERLAY_MOST);
+            if let Some((ahead, far_ahead)) = self.ahead {
                 region.prefetch = scene::ahead(world, &region, ahead, self.radius * 4.0);
+                // The ground farther ahead than the rest.
+                let have: HashSet<u64> = region.prefetch.iter().map(key).collect();
+                let ground = scene::ahead(world, &region, far_ahead, self.radius * 4.0).into_iter().filter(|m| scene::looks_like_ground(m) && !have.contains(&key(m)));
+                region.prefetch.extend(ground);
             }
             (region, ([self.eye[0], self.eye[1]], self.radius * 4.0))
         } else if self.shown {
@@ -91,6 +103,7 @@ impl Snapshot {
             (region, (self.centre, self.radius))
         };
         let uses = self.gathered.as_ref().map(|g| &g.uses);
+        let underlay: HashSet<u32> = region.underlay.iter().copied().collect();
         let mut placed: Vec<(Instance, u32)> = region
             .instances
             .iter()
@@ -99,11 +112,15 @@ impl Snapshot {
                 let model = key(entry);
                 let p = self.effective(placement);
                 let what = category::of(world, &p, self.terrain.contains(&model), uses);
+                let mut matrix = p.matrix();
+                if underlay.contains(&placement) {
+                    matrix[2][3] -= scene::UNDERLAY_DROP;
+                }
                 let instance = Instance {
                     category: what as u8,
                     hours: category::hours(world, &p),
                     tint: p.tint,
-                    ..Instance::plain(model, p.matrix(), entry.low, entry.high)
+                    ..Instance::plain(model, matrix, entry.low, entry.high)
                 };
                 (instance, placement)
             })
@@ -157,16 +174,17 @@ impl WorldView {
         })
     }
 
-    /// Where the eye will be [`LEAD`] seconds from now at its speed, if it
-    /// moves faster than [`MOVING`].
-    fn ahead(&self) -> Option<[f32; 3]> {
+    /// Where the eye will be [`LEAD`] and [`GROUND_LEAD`] seconds from now
+    /// at its speed, if it moves faster than [`MOVING`].
+    fn ahead(&self) -> Option<([f32; 3], [f32; 3])> {
         // `VG_NO_AHEAD`: no streaming ahead (to measure against).
         if std::env::var_os("VG_NO_AHEAD").is_some() {
             return None;
         }
         let speed = self.velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
         let eye = self.view.camera().eye;
-        (speed > MOVING).then(|| std::array::from_fn(|a| eye[a] + self.velocity[a] * LEAD))
+        let at = |lead: f32| std::array::from_fn(|a| eye[a] + self.velocity[a] * lead);
+        (speed > MOVING).then(|| (at(LEAD), at(GROUND_LEAD)))
     }
 
     /// Follows how fast the eye moves (smoothed over a few frames).
