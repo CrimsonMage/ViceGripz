@@ -309,6 +309,18 @@ pub struct Region {
     pub unresolved: usize,
     /// Placements in range of other levels of detail, left out.
     pub other_levels: usize,
+    /// Models not drawn yet but wanted soon (where the eye is going,
+    /// [`ahead`]), nearest that place first: loaded after `models`.
+    pub prefetch: Vec<ModelEntry>,
+}
+
+/// The models a region about `ahead` (where the eye will be) draws that
+/// `now` does not, nearest that place's surface first: what to load
+/// before the eye is there, so that its finer models are ready when the
+/// plan made there wants them.
+pub fn ahead(world: &World, now: &Region, ahead: [f32; 3], radius: f32) -> Vec<ModelEntry> {
+    let have: std::collections::HashSet<(u8, u32, u32)> = now.models.iter().map(|m| (m.archive, m.item, m.at)).collect();
+    region(world, ahead, radius, Rule::Distance).models.into_iter().filter(|m| !have.contains(&(m.archive, m.item, m.at))).collect()
 }
 
 /// Which placements about a point are drawn.
@@ -502,6 +514,36 @@ mod tests {
     use crate::model::TextureRef;
     use crate::synthetic;
     use crate::textures::TextureFile;
+
+    #[test]
+    fn what_is_ahead_is_loaded_before_the_eye_is_there() {
+        use crate::world::{Index, ModelEntry, Placement, World};
+        let model = |name: u32, item: u32| ModelEntry { name, item, root: crate::model::Root::Drawable, at: 0, sphere: [0.0, 0.0, 0.0, 1.0], low: [-1.0; 3], high: [1.0; 3], archive: 0 };
+        let placement = |name: u32, x: f32| Placement {
+            position: [x, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0],
+            model: name,
+            flags: 0,
+            distance: 0.0,
+            level: 0,
+            item: 0,
+            ordinal: 0,
+            children: 0,
+            child_distance: 0.0,
+            parent: -1,
+            archive: 0,
+            inside: 0,
+            marks: 0,
+        };
+        let index = Index { placements: vec![placement(1, 0.0), placement(2, 1000.0), placement(1, 1010.0)], models: vec![model(1, 10), model(2, 20)], ..Index::default() };
+        let world = World::new(index);
+        let now = region(&world, [0.0; 3], 300.0, Rule::Distance);
+        assert_eq!(now.models.iter().map(|m| m.item).collect::<Vec<_>>(), vec![10]);
+        // Ahead: the model there that is not drawn now, not the one that is.
+        let soon = ahead(&world, &now, [1000.0, 0.0, 0.0], 300.0);
+        assert_eq!(soon.iter().map(|m| m.item).collect::<Vec<_>>(), vec![20]);
+    }
 
     #[test]
     fn the_colour_texture_is_the_first_stored_in_srgb() {
