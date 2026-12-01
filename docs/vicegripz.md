@@ -2067,13 +2067,17 @@ for and said so:
   (before: cut out and two-sided).
 - **Cables** (`cable`; `MSNC_VS_Cable`, `PS_Cable_Deferred`): the mesh is
   a strip along the cable, each point twice; its normal stream is the
-  cable's direction, its second set the signed radius and the sway's
-  weight. The vertex stage widens the strip across the view to
+  cable's direction, its first set's x -1 or 1 across it, its second set
+  the radius and the sway's weight (the program takes the side from that
+  set's sign; as read here its x is 0 to 1 and its y runs to -20, so the
+  side is taken from the first set and the weight kept to 0 to 1). The vertex stage widens the strip across the view to
   `radiusscale` times the radius, never under half a pixel, swings it in
   the wind by `windamount` (phases in the colour stream's red and green),
   and passes the pixel's coverage; the pixel stage keeps a screen door of
   the coverage and a fade (at a distance the title sets per draw: 400 m
-  here), rounds the normal about the cable, bends it by the normal map at
+  here), rounds the normal about the cable (a quarter turn each side, the
+  edges the silhouette; the program's half turn per unit of its signed
+  coordinate is not met by the coordinates as read), bends it by the normal map at
   half its slope, turns it toward the eye where the cable is thinner than
   a pixel, and colours it by the texture times `cablediffuse` blended
   toward `cablediffuse2` by the colour stream's alpha, with the metalness
@@ -2084,7 +2088,17 @@ for and said so:
   power per channel, times `emissivemultiplier` (by night a second
   multiplier where one is stated), faded as the surface turns from the eye
   (a power), tinted by the albedo by a share. The title then multiplies
-  per-instance colours made at run time (taken as 1).
+  per-instance colours made at run time (taken as 1). Calibrated to the
+  scene's lamps (a multiplier of 150, a neon sign's, glows as a lamp's 12).
+- **Values named by another hash**: a material does not always name a
+  value by its name's hash. The shader's description pairs two hashes
+  per value, and the materials of these shaders use the second: a neon
+  sign's `emissivemultiplier` (150) and a tree's `alphascale`,
+  `roughness` and `bumpiness` are not found by `hash(name)`. The
+  programs here find the two they need by their place (the day multiplier
+  right before the night one, `alphascale` 0x10 before the leaves'
+  threshold); `look::Values` (bumpiness, `emissivemultiplier`) still asks
+  by name and takes its defaults for them.
 - **Water on meshes** (`water_micro_geom`, `water_fountain`, `_bath`,
   `_bucket`, ...): their own programs only place the mesh; the title
   shades them with its water surface (its resolve), so they take the

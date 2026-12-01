@@ -31,6 +31,9 @@ const FLORA_NOISE_CELLS: f32 = 64.0;
 // The distance a cable has faded out by (the title's per-draw distance,
 // which is not read): it fades from a tenth to three quarters of it.
 const CABLE_FADE_DISTANCE: f32 = 400.0;
+// The emissive layers' glow per unit of their multiplier, in the scene's
+// emissive scale (`emissive_layer`).
+const EMISSIVE_PER_MULTIPLIER: f32 = 0.08;
 // The stand-in for a tree's branches bending in the wind: metres of sway
 // per metre of wind speed per square metre of height.
 const BEND_PER_HEIGHT: f32 = 0.0004;
@@ -222,8 +225,11 @@ fn grass_sway(v: Vertex, i: Instance, world: vec3<f32>) -> vec3<f32> {
 
 // A cable (`MSNC_VS_Cable`, traced). The mesh is a strip along the
 // cable, each point twice; its "normal" is the cable's direction, the
-// second set's x the signed radius (its sign the side) and y how much it
-// sways, the colour stream's red and green the sway's phases. The wind
+// first set's x -1 or 1 across it, the second set's x the radius and y how
+// much it sways, the colour stream's red and green the sway's phases. (The
+// program takes the side from the second set's sign; as read here that
+// set's x is 0 to 1 and its y runs below 0, so the side is the first set's
+// and the sway's weight is kept to 0 to 1.) The wind
 // swings it (in x, y, and up as it swings out); the strip is widened
 // across the view to the radius, never under half a pixel (in a shadow
 // cascade, across the sun, to the radius). It passes the coordinates
@@ -237,10 +243,10 @@ fn cable_vertex(base: FloraVertex, v: Vertex, shadow: bool) -> FloraVertex {
         let strength = frame.wind.xy * 0.25;
         let dx = sin(values.z * strength.x * sin(FLORA_TAU * fract(0.31 * frame.wind.z + v.colour.r)));
         let dy = sin(values.z * strength.y * sin(FLORA_TAU * fract(0.27 * frame.wind.z + v.colour.g)));
-        p += vec3<f32>(dx, dy, dx * dx + dy * dy) * v.uv2.y;
+        p += vec3<f32>(dx, dy, dx * dx + dy * dy) * clamp(v.uv2.y, 0.0, 1.0);
     }
     let along = normalize(base.normal);
-    let side_sign = select(-1.0, 1.0, v.uv2.x >= 0.0);
+    let side_sign = select(-1.0, 1.0, v.uv.x >= 0.0);
     let radius = values.x * abs(v.uv2.x);
     // The cable from the eye's side (the title's camera-relative place).
     let to_eye = frame.eye.xyz - p;
@@ -263,7 +269,7 @@ fn cable_vertex(base: FloraVertex, v: Vertex, shadow: bool) -> FloraVertex {
     let distance = length(to_eye);
     let fade = 1.0 - smoothstep(0.1 * CABLE_FADE_DISTANCE, 0.75 * CABLE_FADE_DISTANCE, distance);
     let alpha = max(0.5 * fade, max(values.y * fade, coverage));
-    out.uv = vec2<f32>(0.5 * (side_sign * v.uv.x + 1.0), values.w * v.uv.y);
+    out.uv = vec2<f32>(0.5 * (v.uv.x + 1.0), values.w * v.uv.y);
     out.uv2 = vec2<f32>(coverage, alpha);
     // The face's normal (away from the eye; the pixel stage rounds it)
     // and the cable's direction as the tangent.
@@ -405,8 +411,9 @@ struct FloraSurface {
 // more), faded as the surface turns from the eye (a power, where it
 // states one), and tinted by the albedo by its share. The title then
 // multiplies per instance colours that are made at run time (taken as
-// 1). In the scene's emissive scale (the lamps' 12 per unit, by the
-// frame's emissive scale: 0 by the fixed day).
+// 1). In the scene's emissive scale (by the frame's emissive scale: 0 by
+// the fixed day), calibrated to the scene's lamps: a multiplier of 150 (a
+// neon sign's) glows as a lamp's 12.
 fn emissive_layer(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> vec3<f32> {
     let values = flora_row(0u);
     let tint = flora_row(1u).rgb;
@@ -418,7 +425,7 @@ fn emissive_layer(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> ve
         glow *= pow(clamp(dot(v, normalize(in.normal)), 0.0, 1.0), values.w);
     }
     glow *= mix(vec3<f32>(1.0), s.albedo * in.stream.rgb, values.z);
-    return glow * 12.0 * frame.switches.y;
+    return glow * EMISSIVE_PER_MULTIPLIER * frame.switches.y;
 }
 
 // The roughness of leaves and grass: the specular map's green, rising
@@ -447,8 +454,9 @@ fn leaves_surface(s: FloraSurface, t: Sampled, v: vec3<f32>, rise: f32) -> Flora
 }
 
 // A cable's surface (`PS_Cable_Deferred`, traced): the face's normal
-// turned about the cable by half a turn per unit across it (a round
-// tube), bent by the normal map at half its slope, and turned toward the
+// turned about the cable across it (a round tube: the program turns it by
+// half a turn per unit of its signed coordinate; from the first set's -1
+// to 1 here, a quarter turn each side, so the edges are the silhouette), bent by the normal map at half its slope, and turned toward the
 // eye where the cable covers less than a pixel; the colour texture times
 // the material's two colours blended by the colour stream's alpha; the
 // metalness and the gloss the material's, both colour and gloss dimmed
@@ -457,7 +465,7 @@ fn cable_surface(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> Flo
     var out = s;
     let along = normalize(in.tangent.xyz);
     let face = normalize(in.normal);
-    let angle = 3.14159265 * (2.0 * in.uv.x - 1.0);
+    let angle = 0.5 * 3.14159265 * (2.0 * in.uv.x - 1.0);
     let turned = face * cos(angle) + cross(along, face) * sin(angle) + along * dot(along, face) * (1.0 - cos(angle));
     var n = -turned;
     if has(3u) {
