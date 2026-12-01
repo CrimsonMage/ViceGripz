@@ -1794,7 +1794,7 @@ how it blends is known, what is drawn of it as said here); the rest by
 their names (10.5%); the minimap and other special shaders (1.3%) not
 the world's.
 
-Ported from the traced programs since (each in `scene.wgsl`, its values
+Ported from the traced programs since (each in `gpu/families/world.wgsl`, its values
 in the part's material uniform):
 
 - **Decals**: the alpha is the colour's alpha times the vertices' alpha;

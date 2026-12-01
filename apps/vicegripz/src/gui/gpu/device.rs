@@ -255,7 +255,7 @@ impl SceneProgram<'_> {
 }
 
 /// The sources of the programs.
-pub const SCENE_WGSL: &str = include_str!("scene.wgsl");
+pub const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), include_str!("families/world.wgsl"));
 pub const COMPOSITE_WGSL: &str = include_str!("composite.wgsl");
 pub const MIPS_WGSL: &str = include_str!("mips.wgsl");
 pub const IBL_WGSL: &str = include_str!("ibl.wgsl");
