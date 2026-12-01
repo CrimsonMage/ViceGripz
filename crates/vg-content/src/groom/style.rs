@@ -50,6 +50,11 @@ impl Style {
         box_fits_head(self.low, self.high, head)
     }
 
+    /// Whether any of its grooms carries curls.
+    pub fn curled(&self) -> bool {
+        self.grooms.iter().any(|g| g.curled)
+    }
+
     /// How far below the head bone it hangs (long hair hangs lower).
     pub fn hang(&self, head: f32) -> f32 {
         head - self.low[2]
@@ -87,27 +92,53 @@ pub fn length_class(name: &str) -> Option<u32> {
     name.split(['_', '.']).find_map(|w| w.strip_prefix('l').filter(|n| n.len() == 2).and_then(|n| n.parse().ok()))
 }
 
+/// Whether a hair drawable's name says its hair curls (`curly`, `coily`,
+/// `wavy`, `kinky`, an `afro`) or hangs straight (`straight`); `None`
+/// if it says neither.
+pub fn curly(name: &str) -> Option<bool> {
+    let words: Vec<&str> = name.split(['_', '.']).collect();
+    let curls = words.iter().any(|w| matches!(*w, "curly" | "coily" | "wavy" | "kinky") || w.starts_with("hairafro"));
+    let straight = words.contains(&"straight");
+    (curls || straight).then_some(curls)
+}
+
+/// What a hair drawable's name says about its hair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Wanted {
+    /// Its length class (1-8).
+    pub length: Option<u32>,
+    /// Whether it curls.
+    pub curly: Option<bool>,
+}
+
+impl Wanted {
+    pub fn of(name: &str) -> Wanted {
+        Wanted { length: length_class(name), curly: curly(name) }
+    }
+}
+
 /// The style to show by default among `fitting` (styles that fit the
-/// head at height `head`): for a hair drawable whose name states a
-/// length class, the style whose hang ranks as that class does among
-/// them (a guess: which groom a drawable stands for is not plain);
-/// otherwise the densest. `None` when none fits.
-pub fn default_style(fitting: &[Style], head: f32, length: Option<u32>) -> Option<usize> {
-    if fitting.is_empty() {
+/// head at height `head`), for a hair drawable whose name says `wanted`
+/// (a guess: which grooms a drawable stands for is not plain): among
+/// the styles that curl as it does (if any do), the densest of the
+/// eighth whose hang ranks as its length class does; without a class,
+/// the densest of them. `None` when none fits.
+pub fn default_style(fitting: &[Style], head: f32, wanted: Wanted) -> Option<usize> {
+    let alike: Vec<usize> = (0..fitting.len()).filter(|&i| wanted.curly.is_none_or(|c| fitting[i].curled() == c)).collect();
+    let pool = if alike.is_empty() { (0..fitting.len()).collect() } else { alike };
+    if pool.is_empty() {
         return None;
     }
-    let densest = (0..fitting.len()).max_by_key(|&i| fitting[i].bytes());
-    let Some(class) = length else {
-        return densest;
+    let Some(class) = wanted.length else {
+        return pool.iter().copied().max_by_key(|&i| fitting[i].bytes());
     };
-    let mut by_hang: Vec<usize> = (0..fitting.len()).collect();
+    let mut by_hang = pool;
     by_hang.sort_by(|&a, &b| fitting[a].hang(head).total_cmp(&fitting[b].hang(head)));
-    // Classes 1 to 8 spread over the styles from the shortest.
-    let share = (class.clamp(1, 8) - 1) as f32 / 7.0;
-    let at = (share * (by_hang.len() - 1) as f32).round() as usize;
-    // Among a few neighbours of that rank, the densest.
-    let lo = at.saturating_sub(2);
-    let hi = (at + 3).min(by_hang.len());
+    // Classes 1 to 8 take an eighth each of the styles from the shortest;
+    // within its eighth, the densest.
+    let class = class.clamp(1, 8) as usize;
+    let n = by_hang.len();
+    let (lo, hi) = ((class - 1) * n / 8, (class * n / 8).max((class - 1) * n / 8 + 1).min(n));
     by_hang[lo..hi].iter().copied().max_by_key(|&i| fitting[i].bytes())
 }
 
@@ -116,7 +147,7 @@ mod tests {
     use super::*;
 
     fn groom(item: u32, family: u32, low: [f32; 3], high: [f32; 3], bytes: u64) -> Entry {
-        Entry { archive: 0, item, low, high, family, kind: 0, coarser: 0, bytes }
+        Entry { archive: 0, item, low, high, family, kind: 0, coarser: 0, bytes, curled: false }
     }
 
     #[test]
@@ -144,11 +175,22 @@ mod tests {
     fn the_default_follows_the_length_class_or_the_density() {
         assert_eq!(length_class("hairafro_fr1_000_curly_l02_non_non_n_full.#dr"), Some(2));
         assert_eq!(length_class("hairbob_fr1_000_straight_full"), None);
+        assert_eq!(curly("hairbob_fr1_000_full"), None);
         let style = |low_z: f32, bytes: u64| Style { grooms: vec![groom(0, 1, [0.0, 0.0, low_z], [0.0; 3], bytes)], low: [0.0, 0.0, low_z], high: [0.0; 3] };
         let fitting = [style(0.6, 10), style(0.3, 20), style(0.5, 90), style(0.1, 30)];
-        assert_eq!(default_style(&fitting, 0.55, None), Some(2));
-        // The longest class: among the lowest hanging, the densest.
-        assert_eq!(default_style(&fitting, 0.55, Some(8)), Some(2));
-        assert_eq!(default_style(&[], 0.55, Some(2)), None);
+        let wanted = |length| Wanted { length, curly: None };
+        assert_eq!(default_style(&fitting, 0.55, wanted(None)), Some(2));
+        // The longest class: the lowest hanging eighth (here one style);
+        // the shortest: the highest.
+        assert_eq!(default_style(&fitting, 0.55, wanted(Some(8))), Some(3));
+        assert_eq!(default_style(&fitting, 0.55, wanted(Some(1))), Some(0));
+        assert_eq!(default_style(&[], 0.55, wanted(Some(2))), None);
+        // Curly hair takes a curled style where there is one.
+        let mut curled = fitting.clone();
+        curled[1].grooms[0].curled = true;
+        assert_eq!(default_style(&curled, 0.55, Wanted { length: None, curly: Some(true) }), Some(1));
+        assert_eq!(default_style(&curled, 0.55, Wanted { length: None, curly: Some(false) }), Some(2));
+        assert_eq!(Wanted::of("hairafro_fr1_000_curly_l02_non_non_n_full.#dr"), Wanted { length: Some(2), curly: Some(true) });
+        assert_eq!(curly("hairbob_fr1_000_straight_l03"), Some(false));
     }
 }

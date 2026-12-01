@@ -43,7 +43,7 @@ mod grow;
 mod style;
 
 pub use grow::{Growth, ribbons, strands};
-pub use style::{Style, default_style, length_class, styles};
+pub use style::{Style, Wanted, curly, default_style, length_class, styles};
 
 /// The word at +0x1c of a groom's root.
 pub const ROOT_TYPE: u32 = 0x7d8f_3db3;
@@ -96,6 +96,9 @@ pub struct Entry {
     pub coarser: u8,
     /// Bytes of its buffer: the denser grooms are the larger.
     pub bytes: u64,
+    /// Whether it carries curls (looked at only for grooms whose box
+    /// could sit on a head: [`could_be_hair`]).
+    pub curled: bool,
 }
 
 /// The root of a groom, if `system` is one: its box and class words.
@@ -124,7 +127,11 @@ pub fn catalogue(bytes: &[u8], items: &[Item], archive: u8) -> Vec<Entry> {
             continue;
         };
         if let Some((low, high, family, kind)) = root(&system) {
-            out.push(Entry { archive, item: at as u32, low, high, family, kind, coarser: 0, bytes: items[at + 1].unpacked });
+            let mut entry = Entry { archive, item: at as u32, low, high, family, kind, coarser: 0, bytes: items[at + 1].unpacked, curled: false };
+            if could_be_hair(&entry) {
+                entry.curled = crate::image::load(bytes, items, at).is_ok_and(|image| !curls(&image.graphics).is_empty());
+            }
+            out.push(entry);
         }
     }
     finest(out)
@@ -145,6 +152,14 @@ fn finest(found: Vec<Entry>) -> Vec<Entry> {
         out.push(entry);
     }
     out
+}
+
+/// Whether a groom's box could be (a layer of) a head's hair: its top
+/// between the height of a child's head and a tall man's, centred left
+/// to right, no wider than shoulders. Only such grooms' buffers are
+/// unpacked by [`catalogue`] (to see whether they curl).
+pub fn could_be_hair(entry: &Entry) -> bool {
+    (0.55..0.95).contains(&entry.high[2]) && ((entry.low[0] + entry.high[0]) * 0.5).abs() < 0.06 && entry.high[0] - entry.low[0] < 0.5
 }
 
 /// Whether a groom's box covers a scalp on a head whose bone stands at
@@ -445,7 +460,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_head_groom_is_told_by_its_box() {
-        let entry = |low: [f32; 3], high: [f32; 3]| Entry { archive: 0, item: 0, low, high, family: 0, kind: 0, coarser: 0, bytes: 0 };
+        let entry = |low: [f32; 3], high: [f32; 3]| Entry { archive: 0, item: 0, low, high, family: 0, kind: 0, coarser: 0, bytes: 0, curled: false };
         // A scalp over a head bone at 0.555, a beard, a dog's fur.
         assert!(fits_head(&entry([-0.08, -0.1, 0.56], [0.08, 0.1, 0.71]), 0.555));
         assert!(!fits_head(&entry([-0.09, -0.16, 0.53], [0.09, -0.03, 0.68]), 0.649));

@@ -19,6 +19,10 @@ use super::super::super::world::Data;
 use super::build::{Built, Piece, Sub, posed_key};
 use super::Assembled;
 
+/// Segments a whole style may take (shared by its layers by their
+/// buffers' sizes): about 1.8 million triangles of ribbons.
+const STYLE_SEGMENTS: usize = 900_000;
+
 /// Which style a character wears as strands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StyleChoice {
@@ -69,10 +73,10 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, stance: Stance, ha
     let chosen = match hair.choice {
         StyleChoice::None => None,
         StyleChoice::Pick(k) => (!fitting.is_empty()).then(|| k % fitting.len()),
-        StyleChoice::Default => groom::default_style(&fitting, head, hair_name.and_then(groom::length_class)),
+        StyleChoice::Default => groom::default_style(&fitting, head, hair_name.map(groom::Wanted::of).unwrap_or_default()),
     };
     if let Some(k) = chosen {
-        let growth = Growth { styling: hair.curls, ..Growth::default() };
+        let growth = Growth { styling: hair.curls, segments: STYLE_SEGMENTS, most: 120_000, ..Growth::default() };
         let layers: Vec<groom::Entry> = fitting[k].grooms.iter().copied().filter(|g| !hair.hidden.contains(&g.item)).collect();
         // The budget is shared by the layers, by their buffers' sizes.
         let total: u64 = layers.iter().map(|g| g.bytes).sum::<u64>().max(1);
@@ -131,8 +135,10 @@ impl Assembled {
             StyleChoice::Pick(k) => Some(k),
             StyleChoice::Default => self.strands.as_ref().map(|g| g.style).or(Some(0)),
         };
-        let firsts: Vec<(u32, usize)> = self.head_styles.iter().map(|s| (s.grooms[0].item, s.grooms.len())).collect();
-        let label = |k: usize| firsts.get(k).map_or_else(|| "style".to_owned(), |(item, n)| format!("style {} ({n} layers, item {item})", k + 1));
+        let firsts: Vec<(u32, usize, bool)> = self.head_styles.iter().map(|s| (s.grooms[0].item, s.grooms.len(), s.curled())).collect();
+        let label = |k: usize| {
+            firsts.get(k).map_or_else(|| "style".to_owned(), |(item, n, curled)| format!("style {} ({n} layers{}, item {item})", k + 1, if *curled { ", curls" } else { "" }))
+        };
         if Self::stepper(ui, "assembled-style", &mut shown, count, true, label) {
             self.style = shown.map_or(StyleChoice::None, StyleChoice::Pick);
             self.hidden_layers.clear();
