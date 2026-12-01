@@ -1876,6 +1876,8 @@ in the part's material uniform):
   alpha where asked) and the overlay (the sixteenth texture) is laid over
   it by an intensity and an amount per layer, the first stream's alpha
   taking it away. Not drawn yet: the parallax, the detail array.
+- **Emissive layers** (`standard_emissive_layer*` and kin): the glow is
+  the emissive map times `emissivecolormultiplier` (a colour).
 - **Parallax** (`*_pxm*`): the coordinates marched over `speculartex2`'s
   blue in up to fifteen steps by `heightscale` (and `heightbias`, as
   depth), faded out from 3 to 18 m.

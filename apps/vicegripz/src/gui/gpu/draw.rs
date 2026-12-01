@@ -591,6 +591,12 @@ impl Gpu {
             values[6] = tints;
         }
         let flags = flags | u32::from(tints.is_some()) << 17;
+        // Bit 18: an emissive material's glow colour (its values eighth).
+        let glow = part.look.emissive_colour.filter(|_| uber.is_none());
+        if let Some([r, g, b]) = glow {
+            values[7] = [r, g, b, 0];
+        }
+        let flags = flags | u32::from(glow.is_some()) << 18;
         // Bit 16: a decal's height blend (its values fifth and sixth).
         if let Some(height) = height {
             (values[4], values[5]) = (height.values[0], height.values[1]);
