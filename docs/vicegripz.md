@@ -1532,8 +1532,16 @@ names only the shaders that have programs of their own (their
 ray-traced resolve programs); a variant's name (`standard_decal`,
 `standard_vehicle_glass`, `standard_dirt_alpha`) is found by its hash
 among the archive's names with one of a few words (decal, alpha,
-emissive, cutout, doublesided, ground, cloth, secmo, lod, batch, glass)
-put in at a word boundary. The families:
+emissive, cutout, doublesided, ground, cloth, secmo, lod, batch, glass,
+2lyr) put in at a word boundary, and, for a hash none of these give,
+with up to three of those words and blend, hbb, pxm, dirt, tnt added at
+the end (searched when a material first names the hash). Measured over
+three archives' materials: of 63 hashes no program names, these name
+47, on 99.7% of those materials (87,599 of 87,900); the most used `standard_decal_blend` (46,343 materials),
+`standard_decal` (28,686), `standard_pxm_decal` (5,671),
+`standard_alpha`, `standard_decal_hbb`, `standard_decal_blend_ground`;
+`a36cf645` (64) and a hash on 386 garments' materials stay unnamed and
+are shaded as plain. The families:
 
 | Family | Shaders | Drawn as | Read from the title's programs |
 |---|---|---|---|

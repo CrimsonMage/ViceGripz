@@ -105,7 +105,7 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
         detail: after(material, library, own, "speculartex2"),
         palette: by_name(material, library, own, &["tintpalettetex"]),
         values: Values::of(material),
-        family: shader_families(library).get(&material.shader).copied().unwrap_or_default(),
+        family: shader_families(library).get(material.shader).unwrap_or_default(),
         ..look
     }
 }
@@ -393,27 +393,105 @@ const SHADER_WORDS: [ShaderWords; 17] = [
     (Family::Plain, &["standard", "prop", "cable", "trunk", "signs"], &[], &["ped_"]),
 ];
 
-/// The families of the materials' shaders by the hash a material names
-/// its shader with, from the shader archives of the folder the library
-/// was opened from (read once, on first use; empty for a library made of
-/// files).
-pub fn shader_families(library: &Library) -> &'static std::collections::HashMap<u32, Family> {
-    static FAMILIES: std::sync::OnceLock<std::collections::HashMap<u32, Family>> = std::sync::OnceLock::new();
+/// The families of the materials' shaders, by the hash a material names
+/// its shader with: from the names the shader archives of the library's
+/// folder state, those names with one variant word put in, and, for a
+/// hash none of these give, a search of the names with up to three
+/// variant words added at the end ([`APPENDED_WORDS`]: measured on a
+/// dump, `standard_decal_blend` is the most used such shader, on 46,000
+/// materials of three archives, `standard_decal_blend_ground` another).
+pub struct ShaderFamilies {
+    known: std::collections::HashMap<u32, Family>,
+    /// The archives' names, lower case.
+    names: Vec<String>,
+    /// Hashes searched for, and what was found.
+    searched: std::sync::Mutex<std::collections::HashMap<u32, Option<Family>>>,
+}
+
+impl ShaderFamilies {
+    fn of_names(names: Vec<String>) -> ShaderFamilies {
+        let mut known: std::collections::HashMap<u32, Family> = variants(names.iter()).filter_map(|n| Some((hash(&n), Family::of_shader(&n)?))).collect();
+        known.extend(names.iter().filter_map(|n| Some((hash(n), Family::of_shader(n)?))));
+        ShaderFamilies { known, names, searched: std::sync::Mutex::default() }
+    }
+
+    /// The family of the shader of hash `shader`, if its name is found.
+    pub fn get(&self, shader: u32) -> Option<Family> {
+        if let Some(&family) = self.known.get(&shader) {
+            return Some(family);
+        }
+        if let Some(&found) = self.searched.lock().ok()?.get(&shader) {
+            return found;
+        }
+        let found = appended_name(&self.names, shader).and_then(|n| Family::of_shader(&n));
+        self.searched.lock().ok()?.insert(shader, found);
+        found
+    }
+}
+
+/// Words a shader's name gains at its end in the variants no program is
+/// named for: [`VARIANT_WORDS`] and the decal's blends and layers.
+const APPENDED_WORDS: [&str; 16] =
+    ["decal", "alpha", "emissive", "cutout", "doublesided", "ground", "cloth", "secmo", "lod", "batch", "glass", "blend", "hbb", "pxm", "dirt", "tnt"];
+
+/// The one-at-a-time hash carried on over `bytes` from `state`, not
+/// finished (so a name's hash is carried on word by word).
+fn hash_on(mut state: u32, bytes: &[u8]) -> u32 {
+    for &b in bytes {
+        state = state.wrapping_add(u32::from(b));
+        state = state.wrapping_add(state << 10);
+        state ^= state >> 6;
+    }
+    state
+}
+
+fn hash_finish(mut state: u32) -> u32 {
+    state = state.wrapping_add(state << 3);
+    state ^= state >> 11;
+    state.wrapping_add(state << 15)
+}
+
+/// The name among `names` with one to three of [`APPENDED_WORDS`] added
+/// whose hash is `wanted`.
+fn appended_name(names: &[String], wanted: u32) -> Option<String> {
+    for name in names {
+        let base = hash_on(0, name.as_bytes());
+        for a in APPENDED_WORDS {
+            let one = hash_on(hash_on(base, b"_"), a.as_bytes());
+            if hash_finish(one) == wanted {
+                return Some(format!("{name}_{a}"));
+            }
+            for b in APPENDED_WORDS {
+                let two = hash_on(hash_on(one, b"_"), b.as_bytes());
+                if hash_finish(two) == wanted {
+                    return Some(format!("{name}_{a}_{b}"));
+                }
+                for c in APPENDED_WORDS {
+                    if hash_finish(hash_on(hash_on(two, b"_"), c.as_bytes())) == wanted {
+                        return Some(format!("{name}_{a}_{b}_{c}"));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The shader families of the library's folder (read once, on first
+/// use; none for a library made of files).
+pub fn shader_families(library: &Library) -> &'static ShaderFamilies {
+    static FAMILIES: std::sync::OnceLock<ShaderFamilies> = std::sync::OnceLock::new();
     FAMILIES.get_or_init(|| {
         let root = library.root();
-        if root.as_os_str().is_empty() {
-            return std::collections::HashMap::new();
-        }
-        let names = crate::shaders::names(root);
-        let mut families: std::collections::HashMap<u32, Family> = variants(names.values()).filter_map(|n| Some((hash(&n), Family::of_shader(&n)?))).collect();
-        families.extend(names.into_iter().filter_map(|(h, n)| Some((h, Family::of_shader(&n)?))));
-        families
+        let names = if root.as_os_str().is_empty() { Vec::new() } else { crate::shaders::names(root).into_values().map(|n| n.to_lowercase()).collect() };
+        ShaderFamilies::of_names(names)
     })
 }
 
 /// Words a material shader's name is varied by (`standard` and
-/// `standard_decal`, `standard_dirt` and `standard_dirt_alpha`).
-const VARIANT_WORDS: [&str; 11] = ["decal", "alpha", "emissive", "cutout", "doublesided", "ground", "cloth", "secmo", "lod", "batch", "glass"];
+/// `standard_decal`, `standard_dirt` and `standard_dirt_alpha`,
+/// `prop_batch` and `prop_2lyr_batch`).
+const VARIANT_WORDS: [&str; 12] = ["decal", "alpha", "emissive", "cutout", "doublesided", "ground", "cloth", "secmo", "lod", "batch", "glass", "2lyr"];
 
 /// Names the shader archive's names give with one of [`VARIANT_WORDS`]
 /// put in at a word boundary or added to the end: the archive names
@@ -547,6 +625,17 @@ mod tests {
         );
         mesh.uvs = vec![[0.0, 0.0], [uv, 0.0], [0.0, uv], [uv, uv]];
         mesh
+    }
+
+    #[test]
+    fn a_shader_named_by_no_program_is_found_with_words_added() {
+        let families = ShaderFamilies::of_names(vec!["standard".to_owned(), "standard_vehicle".to_owned()]);
+        assert_eq!(families.get(hash("standard_decal_blend_ground")), Some(Family::Decal));
+        assert_eq!(families.get(hash("standard_vehicle_glass")), Some(Family::Glass));
+        assert_eq!(families.get(hash("standard")), Some(Family::Plain));
+        assert_eq!(families.get(hash("no_such_shader")), None);
+        // Asked again, the search is not run again.
+        assert_eq!(families.get(hash("standard_decal_blend_ground")), Some(Family::Decal));
     }
 
     #[test]
