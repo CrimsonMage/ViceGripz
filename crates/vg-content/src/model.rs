@@ -11,7 +11,8 @@
 //!   an array of as many pointers to drawables.
 //!
 //! A drawable: +0x10 a pointer to its materials' group (there at +0x10 an
-//! array of pointers to materials); +0x20 the middle and radius of a
+//! array of pointers to materials, and at +0x30 a pointer to a list of
+//! the textures the image holds itself, `dictionary.rs`); +0x20 the middle and radius of a
 //! sphere about it, +0x30 and +0x40 the corners of its box; +0x50 four
 //! pointers, one per level of detail from the finest (0 for a level it
 //! lacks), each to an array of pointers to parts; +0xa8 a pointer to its
@@ -121,6 +122,10 @@ pub struct Drawable {
     /// The geometries of each level of detail, the finest first.
     pub levels: [Vec<Geometry>; LEVELS],
     pub materials: Vec<Material>,
+    /// Where its materials' group lies: there at +0x30 the list of the
+    /// textures the image holds itself, such as tint palettes
+    /// (`dictionary::own_textures`).
+    pub own_textures: Option<usize>,
 }
 
 impl Drawable {
@@ -324,6 +329,7 @@ pub fn drawable(bytes: &[u8], at: usize) -> Option<Drawable> {
         high,
         levels,
         materials,
+        own_textures: Some(group),
     })
 }
 

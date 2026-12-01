@@ -242,3 +242,30 @@ fn a_dictionary_whose_first_entry_is_no_texture_is_passed_over() {
     builder.array(root + 0x30, &[drawable]);
     assert!(!first_may_be_texture(&builder.finish().system));
 }
+
+#[test]
+fn a_row_held_in_a_models_image_is_copied_out_and_found_by_its_id() {
+    // A palette of 8 texels lying as it is at 0x10 of the graphics segment.
+    let row: Vec<u8> = (0..8u8).flat_map(|k| [k * 30, 255 - k * 30, k, 255]).collect();
+    let mut graphics = vec![0u8; 0x10];
+    graphics.extend(&row);
+    let texture = DictionaryTexture { name_hash: 0, name: None, width: 8, height: 1, depth: 1, mips: 1, format: RGBA8, data: 0x10 };
+    let held = in_image(&texture, &graphics, 0xabcd).unwrap();
+    assert_eq!((&held.pixels[..], held.texture.data), (&row[..], 0));
+    assert_eq!(held.decode().unwrap().rgba, row);
+    // Not one row, or past the segment's end: nothing.
+    assert!(in_image(&DictionaryTexture { height: 2, ..texture.clone() }, &graphics, 1).is_none());
+    assert!(in_image(&texture, &graphics[..0x20], 1).is_none());
+
+    // A library finds it by its id once a model has given it.
+    let library = crate::textures::Library::of(Vec::new());
+    let reference = crate::model::TextureRef { parameter: 1, id: 0xabcd, name_hash: None };
+    assert_eq!(library.key(&reference, None), None);
+    library.adopt(&[held]);
+    assert_eq!(library.key(&reference, None), Some(0xabcd));
+    assert_eq!(library.found(&reference, None), Some(crate::sources::Found::InImage));
+    assert_eq!(library.info(0xabcd).map(|i| (i.width, i.height, i.mips)), Some((8, 1, 1)));
+    let plain = library.decode_bc(0xabcd, 0).unwrap();
+    assert_eq!((plain.mips[0].row_bytes, plain.mips[0].rows, &plain.mips[0].bytes), (32, 1, &row));
+    assert_eq!(library.decode(0xabcd, 16).unwrap().rgba, row);
+}
