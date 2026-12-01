@@ -149,8 +149,9 @@ impl CpuModel {
             let occludes = red >= mesh.colours.len() as u64 * 64;
             for (i, p) in mesh.points.iter().enumerate() {
                 let n = mesh.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
-                let uv = colour_uvs.get(i).copied().unwrap_or([0.0, 0.0]);
-                let uv2 = layer_uvs.get(i).copied().unwrap_or(uv);
+                let raw = colour_uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+                let uv = vg_content::look::uv_transform(raw, look.colour_scale);
+                let uv2 = layer_uvs.get(i).copied().map_or(uv, |t| vg_content::look::uv_transform(t, look.layer_scale));
                 let share = mesh.blend.get(i).map_or(0.0, |c| f32::from(c[0]) / 255.0);
                 let open = mesh.colours.get(i).filter(|_| occludes).map_or(1.0, |c| f32::from(c[0]) / 255.0);
                 let t = mesh.tangents.get(i).copied().unwrap_or([0.0; 4]);

@@ -452,9 +452,10 @@ it keeps of the picture itself.
 
 **The material's values** (`model.rs`). After the texture parameters
 a material lists its value parameters: the hash of the name and a word
-whose low byte is 3, whose next byte is the value's place in the
-material's constants in bytes and whose upper half is sixteen times its
-size in bytes (a float 0x40, a vector of four 0x100). The constants are
+whose low byte is 3, whose bits 8 to 19 are the value's place in the
+material's constants in bytes and whose bits 20 to 31 its size in bytes
+(a float 4, a vector of four 16; a world material's values run past
+256 bytes, which a reading of one byte for the place wrapped). The constants are
 behind the pointer the pointer at +0x08 holds, packed as a shader's
 constant buffer is (a vector does not cross sixteen bytes: a float pair
 at 0x64 is followed by one at 0x70). Read so, `bumpiness` comes out as
@@ -466,6 +467,38 @@ took the offset field for a byte offset of the list and found nonsense
 `specularcolor`, `fresnel` and `hardalphablend` (`look::Values`); the
 layers' tints and coordinate sets are there to be read the same way and
 are not used yet.
+
+**The layers' coordinates.** Named by the hash of their names, a
+layered material's values include `lyr<n>uvset`, `lyr<n>uvscale` (two
+floats), `lyr<n>tint`, `lyr<n>bumpiness`, `lyr<n>fresnel`,
+`dirtuvscale`, `dirtintensity`, `dirtroughness`, `blendintensity`,
+`blendoffset`, `heightscale`, `heightuvset` and `emissivemultiplier`
+(found among the values of three regions' materials; most of the 585
+distinct names there are unnamed). As the title's world programs use
+them (`PS_DeferredTextured`, read from their translated code), a
+layer's set is the first where its `uvset` is 1 and the second
+otherwise, and its coordinates are scaled before its texture is read,
+u by the first factor and v about its far edge by the second
+(`u' = a u`, `v' = 1 - b (1 - v)`); some variants add offsets or a turn
+from other values, which are not named yet. The window now reads each
+layer by its own set and scale (a second layer at `uvset` 2 was read by
+the first set before).
+
+**No vertex-colour palette.** The tint palette was looked for as a
+lookup by the colour stream's blue channel: none of the 273 mesh
+programs of the families that read the colour stream (`MS_VS_*D`)
+samples a texture by a vertex's colour (they pass the colour stream to
+the pixel stage untouched), nor do the 165 world pixel programs, the
+vehicle and the prop ones. The world's plain programs multiply the
+colour by `lerp(1, colour.rgb, w)`, `w` a material value and a
+texture's alpha (which value is not named yet: not drawn); the layered
+ones take its red and green as weights of their layers' blend. The one
+palette found is the characters' `_Tint` programs': the base map's
+green picks the column of a palette bound per draw, three rows from a
+per-draw constant (red and blue blend in the second and third), the
+result replacing the colour; the palette and the rows are per
+character and not among the plain payloads, so it is not drawn
+(garments keep their slot's colour).
 
 ## Placements, and the world
 

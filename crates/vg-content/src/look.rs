@@ -174,8 +174,13 @@ pub fn parameter_name(parameter: u32) -> Option<&'static str> {
 pub struct Look {
     pub colour: Option<u64>,
     pub colour_set: u8,
+    /// How the colour's coordinates are scaled (`lyr0uvscale`), as the
+    /// bits of two floats (1, 1 or 0, 0 for none).
+    pub colour_scale: [u32; 2],
     pub layer: Option<u64>,
     pub layer_set: u8,
+    /// The second layer's scale (`lyr1uvscale`).
+    pub layer_scale: [u32; 2],
     pub dirt: Option<u64>,
     pub normal: Option<u64>,
     pub specular: Option<u64>,
@@ -391,6 +396,31 @@ pub fn density(mesh: &Mesh, uvs: &[[f32; 2]], width: u32) -> Option<f32> {
     (area > 0.0).then(|| (uv_area / area).sqrt() as f32 * width as f32)
 }
 
+/// The coordinates layer `n` of a layered material is read by, as the
+/// title's programs choose them: `lyr<n>uvset` 1 the first set, else the
+/// second (where the mesh has one), and `lyr<n>uvscale` the scale
+/// (`uv_transform`); a material without them the first set, unscaled.
+fn layer_coordinates(material: &Material, mesh: &Mesh, n: u8) -> (u8, [u32; 2]) {
+    let set = material.value(hash(&format!("lyr{n}uvset"))).map(|v| v.value[0]);
+    let set = match set {
+        Some(s) if s != 1.0 && !mesh.uvs2.is_empty() => 1,
+        _ => set_for(mesh),
+    };
+    let scale = material.value(hash(&format!("lyr{n}uvscale"))).filter(|v| v.count >= 2).map_or([1.0, 1.0], |v| [v.value[0], v.value[1]]);
+    (set, scale.map(f32::to_bits))
+}
+
+/// Texture coordinates scaled as the title's programs scale a layer's:
+/// u by the first factor, v about its far edge by the second (v grows
+/// downward: `1 - b (1 - v)`).
+pub fn uv_transform(uv: [f32; 2], scale: [u32; 2]) -> [f32; 2] {
+    let [a, b] = scale.map(f32::from_bits);
+    if (a == 1.0 && b == 1.0) || scale == [0, 0] {
+        return uv;
+    }
+    [a * uv[0], 1.0 - b * (1.0 - uv[1])]
+}
+
 /// The set of coordinates a texture is read by: the first, or the
 /// second where the mesh has no first.
 pub fn set_for(mesh: &Mesh) -> u8 {
@@ -420,11 +450,15 @@ pub fn look(material: &Material, mesh: &Mesh, library: &Library, colour: Option<
         }
     };
     let layer = in_role(material, library, Role::Layer(1)).filter(|_| mesh.blend.len() == mesh.points.len());
+    let (colour_set, colour_scale) = layer_coordinates(material, mesh, 0);
+    let (layer_set, layer_scale) = layer_coordinates(material, mesh, 1);
     let plain = Look {
         colour: Some(id),
-        colour_set: set_for(mesh),
+        colour_set,
+        colour_scale,
         layer: layer.map(|(id, _)| id),
-        layer_set: set_for(mesh),
+        layer_set,
+        layer_scale,
         dirt: in_role(material, library, Role::Dirt).map(|(id, _)| id),
         ..Look::default()
     };
@@ -482,5 +516,8 @@ mod tests {
         tiled.uvs.clear();
         assert_eq!(set_for(&tiled), 1);
         assert_eq!(density(&Mesh::default(), &[], 64), None);
+        // A layer's scale: u times the first, v about its far edge.
+        assert_eq!(uv_transform([0.5, 0.75], [2.0f32, 4.0].map(f32::to_bits)), [1.0, 0.0]);
+        assert_eq!(uv_transform([0.5, 0.75], [0, 0]), [0.5, 0.75]);
     }
 }
