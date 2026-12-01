@@ -1,0 +1,191 @@
+//! Inside an interior: one placed interior entered, its rooms listed and
+//! shown or hidden, and what is drawn cut down to the rooms seen from the
+//! eye's room through the portals (`vg_content::rooms::visible`); the
+//! world about it only where a portal to the outside is seen.
+
+use std::collections::HashSet;
+
+use eframe::egui;
+use vg_content::rooms;
+
+use super::*;
+use crate::gui::kit;
+
+/// An interior entered.
+pub(super) struct Inside {
+    /// The instance's number in the world's instances.
+    pub(super) instance: usize,
+    /// Rooms hidden by hand.
+    pub(super) hidden: HashSet<u16>,
+    /// Draw only the rooms seen through the portals (else every room).
+    pub(super) portals: bool,
+    /// The room the eye stands in (none: outside the rooms), and the
+    /// rooms seen from there this frame (the first the outside).
+    pub(super) eye_room: Option<u16>,
+    pub(super) seen: Vec<bool>,
+    /// The inspector's section was opened for it.
+    pub(super) opened: bool,
+}
+
+/// How far from the eye an interior is entered at most, without one
+/// picked (metres).
+const ENTER_REACH: f32 = 80.0;
+
+impl WorldView {
+    /// The instance to enter: the picked placement's interior, else the
+    /// one the eye stands in, else the nearest to the eye.
+    fn instance_to_enter(&self, data: &Data) -> Option<usize> {
+        let world = &data.world;
+        let picked = self.picked().first().map(|&p| world.index.placements[p as usize].inside).filter(|&i| i != 0);
+        if let Some(i) = picked {
+            return Some(i as usize - 1);
+        }
+        let eye = self.view.camera().eye;
+        if let Some(at) = world.room_at(eye) {
+            return Some(at.instance);
+        }
+        let far = |p: &Placement| (0..3).map(|a| (p.position[a] - eye[a]).powi(2)).sum::<f32>();
+        world.index.instances.iter().enumerate().filter(|(n, p)| world.layout(*n).is_some() && far(p) < ENTER_REACH * ENTER_REACH).min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|(n, _)| n)
+    }
+
+    /// Enters the interior to enter (the eye stays where it is unless
+    /// `go_in`: then it stands in the middle of its largest room).
+    pub(super) fn enter_interior(&mut self, go_in: bool) {
+        let Some(data) = self.data.clone() else {
+            return;
+        };
+        let Some(instance) = self.instance_to_enter(&data) else {
+            self.message = "No interior picked or near the eye.".into();
+            return;
+        };
+        if go_in && let Some(layout) = data.world.layout(instance) {
+            let volume = |r: &rooms::Room| (0..3).map(|a| (r.high[a] - r.low[a]).max(0.0)).product::<f32>();
+            if let Some(room) = layout.rooms.iter().skip(1).max_by(|a, b| volume(a).total_cmp(&volume(b))) {
+                let middle: [f32; 3] = std::array::from_fn(|a| (room.low[a] + room.high[a]) * 0.5);
+                let at = rooms::world_of(&data.world.index.instances[instance], middle);
+                self.view.mode = super::super::view3d::Mode::Fly;
+                self.view.eye = at;
+            }
+        }
+        self.inside = Some(Inside { instance, hidden: HashSet::new(), portals: true, eye_room: None, seen: Vec::new(), opened: false });
+    }
+
+    /// What the eye sees of the interior entered this frame: its room
+    /// and the rooms seen from there.
+    pub(super) fn inside_frame(&mut self, rect: egui::Rect) {
+        let (Some(inside), Some(data)) = (&mut self.inside, &self.data) else {
+            return;
+        };
+        let Some(layout) = data.world.layout(inside.instance) else {
+            return;
+        };
+        let instance = &data.world.index.instances[inside.instance];
+        let camera = self.view.camera();
+        inside.eye_room = layout.room_at(rooms::local(instance, camera.eye));
+        let aspect = rect.width() / rect.height().max(1.0);
+        let project = |p: [f32; 3]| camera.project(rooms::world_of(instance, p), aspect).map(|s| [s[0], s[1]]);
+        inside.seen = if inside.portals { rooms::visible(layout, inside.eye_room.unwrap_or(0), &project) } else { vec![true; layout.rooms.len().max(1)] };
+    }
+
+    /// The instances to draw while an interior is entered: of its
+    /// entities those of the rooms seen and not hidden, of the rest of
+    /// the world what stands outside if the outside is seen; `None` when
+    /// none is entered.
+    pub(super) fn inside_drawn(&self, shown: &Shown) -> Option<(Vec<Instance>, bool)> {
+        let (inside, data) = (self.inside.as_ref()?, self.data.as_ref()?);
+        let outside = inside.seen.first().copied().unwrap_or(true) && !inside.hidden.contains(&0);
+        let mine = inside.instance as u32 + 1;
+        let keep = |p: &Placement| {
+            if p.inside == mine {
+                inside.seen.get(usize::from(p.room)).copied().unwrap_or(true) && !inside.hidden.contains(&p.room)
+            } else {
+                outside
+            }
+        };
+        let drawn = shown.instances.iter().zip(&shown.placements).filter(|(_, n)| data.world.index.placements.get(**n as usize).is_none_or(keep)).map(|(i, _)| *i).collect();
+        Some((drawn, outside))
+    }
+
+    /// Draws the region's layers (cut down to what an interior entered
+    /// shows), noting whether its loading is idle; `None` without a
+    /// region.
+    pub(super) fn show_region_layers(&mut self, ui: &mut egui::Ui) -> Option<egui::Response> {
+        if let Some(rect) = self.last_rect {
+            self.inside_frame(rect);
+        }
+        let inside_drawn = self.shown.as_ref().and_then(|s| self.inside_drawn(s));
+        let shown = self.shown.as_ref()?;
+        let idle = shown.loading.running.load(Ordering::Acquire) == 0 && self.planning.is_none();
+        crate::gui::frames::REGION_IDLE.store(idle, Ordering::Relaxed);
+        Some(match inside_drawn {
+            Some((drawn, outside)) => {
+                let props: &[Instance] = if outside { &shown.props } else { &[] };
+                self.view.show_layers(ui, &[&drawn, props])
+            }
+            None => self.view.show_layers(ui, &[&shown.drawn(), &shown.props]),
+        })
+    }
+
+    /// The interior section of the inspector: enter or leave, the rooms
+    /// with their entities, the eye's room, the culling by portals.
+    pub(super) fn interior_section(&mut self, ui: &mut egui::Ui) {
+        let Some(data) = self.data.clone() else {
+            return;
+        };
+        let Some(inside) = &mut self.inside else {
+            kit::note(ui, "Enter the interior picked, or the one about the eye: its rooms are listed here and what is drawn is cut to the rooms seen through its portals.");
+            ui.horizontal(|ui| {
+                if kit::button(ui, "\u{1f6aa}", "Enter", "Enter the interior picked or nearest, where the eye is").clicked() {
+                    self.enter_interior(false);
+                }
+                if kit::button(ui, "\u{2192}", "Go in", "Enter it and stand in its largest room").clicked() {
+                    self.enter_interior(true);
+                }
+            });
+            return;
+        };
+        let Some(layout) = data.world.layout(inside.instance) else {
+            self.inside = None;
+            return;
+        };
+        let instance = &data.world.index.instances[inside.instance];
+        let name = self.gathered.as_ref().and_then(|g| g.names.dictionary.lower(instance.model)).map_or_else(|| format!("{:08x}", instance.model), str::to_owned);
+        let eye = inside.eye_room.map_or("outside the rooms".to_owned(), |r| format!("room {r}"));
+        kit::note(ui, &format!("{name}: {} rooms, {} portals; the eye is {eye}.", layout.rooms.len(), layout.portals.len()));
+        let mut leave = false;
+        ui.horizontal(|ui| {
+            kit::toggle(ui, &mut inside.portals, "\u{25a3}", "Through portals", "Draw only the rooms seen from the eye's room through the portals (else every room)");
+            leave = kit::button(ui, "\u{2715}", "Leave", "Draw everything again").clicked();
+        });
+        let mine = inside.instance as u32 + 1;
+        let mut counts = vec![0usize; layout.rooms.len()];
+        for p in data.world.index.placements.iter().filter(|p| p.inside == mine) {
+            if let Some(c) = counts.get_mut(usize::from(p.room)) {
+                *c += 1;
+            }
+        }
+        let dictionary = self.gathered.as_ref().map(|g| &g.names.dictionary);
+        for (n, room) in layout.rooms.iter().enumerate() {
+            let n = n as u16;
+            let mut shown = !inside.hidden.contains(&n);
+            let seen = inside.seen.get(usize::from(n)).copied().unwrap_or(true);
+            ui.horizontal(|ui| {
+                if kit::eye(ui, &mut shown, "Show or hide this room") {
+                    if shown {
+                        inside.hidden.remove(&n);
+                    } else {
+                        inside.hidden.insert(n);
+                    }
+                }
+                let label = dictionary.and_then(|d| d.lower(room.name)).map_or_else(|| if n == 0 { "outside".to_owned() } else { format!("room {n}") }, str::to_owned);
+                let tc = dictionary.and_then(|d| d.lower(room.timecycle)).unwrap_or("");
+                let text = format!("{n}. {label}: {} entities{}{}", counts[usize::from(n)], if seen { "" } else { ", not seen" }, if tc.is_empty() { String::new() } else { format!(", {tc}") });
+                ui.label(egui::RichText::new(text).color(if seen { theme::palette().text } else { theme::palette().dim }))
+                    .on_hover_text(format!("Flags {:#x}, floor {}, {} portals; timecycle modifiers {:08x} / {:08x}", room.flags, room.floor, room.portals, room.timecycle, room.timecycle2));
+            });
+        }
+        if leave {
+            self.inside = None;
+        }
+    }
+}

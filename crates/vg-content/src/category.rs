@@ -327,6 +327,7 @@ mod tests {
             marks: 0,
             tint: 0,
             set: 0,
+            room: 0,
         }
     }
 

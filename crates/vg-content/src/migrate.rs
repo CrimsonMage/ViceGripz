@@ -129,7 +129,7 @@ mod tests {
         std::fs::create_dir(&old).unwrap();
         write(&old, "a.rpf-0000000000000001.index", b"VVINDEX1 rest");
         write(&old, "a.rpf-0000000000000001.world", b"VVWORLD4 rest");
-        write(&old, "a.rpf-0000000000000001.interiors", b"VVINTER6 rest");
+        write(&old, "a.rpf-0000000000000001.interiors", b"VVINTER7 rest");
         write(&old, "names-0000000000000002.dict", b"VVNAMES1 rest");
         write(&old, "window-state", b"theme=sunset\n");
         // An older format, a file too short to tell, and a stranger.

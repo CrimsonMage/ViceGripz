@@ -60,6 +60,10 @@ pub struct Interior {
     pub entities: Vec<Placement>,
     /// The names of its optional sets (`entitySets`), in their order.
     pub sets: Vec<u32>,
+    /// Its rooms (the first the outside) and the portals between them
+    /// (`rooms.rs`); each entity's room is its `room`.
+    pub rooms: Vec<crate::rooms::Room>,
+    pub portals: Vec<crate::rooms::Portal>,
 }
 
 /// What one directory holds of interiors.
@@ -107,14 +111,15 @@ fn records(blocks: &[image::Block], kind_of: u32, size: usize) -> impl Iterator<
         .flat_map(move |b| (0..b.size as usize / size).map(move |n| b.offset + n * size))
 }
 
-/// The entity records an interior's array at `at` names: their numbers
-/// among the directory's entity records (which start at `starts`).
-fn listed(system: &[u8], at: usize, element: Element, entity: u32, size: usize, starts: &[usize]) -> Vec<usize> {
+/// The entity records an interior's array at `at` names, by the places of
+/// the array: their numbers among the directory's entity records (which
+/// start at `starts`), `None` for a place whose record is not found.
+fn listed_by_place(system: &[u8], at: usize, element: Element, entity: u32, size: usize, starts: &[usize]) -> Vec<Option<usize>> {
     let Some((_, start, count)) = schema::array_at(system, at) else {
         return Vec::new();
     };
     (0..count)
-        .filter_map(|n| {
+        .map(|n| {
             let record = match element {
                 Element::Pointer => u64_at(system, start + 8 * n)
                     .and_then(|r| schema::reference(system, r))
@@ -132,7 +137,7 @@ fn listed(system: &[u8], at: usize, element: Element, entity: u32, size: usize, 
 /// those records some interior lists.
 fn interiors(
     system: &[u8],
-    blocks: &[image::Block],
+    (structs, blocks): (&[schema::Struct], &[image::Block]),
     (definition, set): (&schema::Struct, Option<&schema::Struct>),
     (entity, fields, starts): (u32, &Fields, &[usize]),
     extensions: &crate::marks::Extensions,
@@ -153,30 +158,50 @@ fn interiors(
         let Some(name) = name.and_then(|n| u32_at(system, at + n)) else {
             continue;
         };
-        let ordinals = array.map_or_else(Vec::new, |(o, element)| {
-            listed(system, at + o, element, entity, fields.size, starts)
+        let places = array.map_or_else(Vec::new, |(o, element)| {
+            listed_by_place(system, at + o, element, entity, fields.size, starts)
         });
+        let (rooms, portals, attached) = crate::rooms::read(system, structs, definition, at);
+        // The room of each place of the `entities` array.
+        let mut room_of = vec![0u16; places.len()];
+        for (r, list) in attached.iter().enumerate() {
+            for &place in list {
+                if let Some(slot) = room_of.get_mut(place as usize) {
+                    *slot = r as u16;
+                }
+            }
+        }
         let mut set_names = Vec::new();
-        let in_sets: Vec<(usize, u8)> = sets.map_or_else(Vec::new, |(o, set, (e, element))| {
+        let in_sets: Vec<(usize, u8, u16)> = sets.map_or_else(Vec::new, |(o, set, (e, element))| {
             let named = set.offset("name", kind::NAME);
+            let locations = set.offset("locations", kind::ARRAY);
             schema::elements(system, at + o, false, Element::Struct(set.name), set.size as usize)
                 .into_iter()
                 .take(usize::from(u8::MAX - 1))
                 .enumerate()
                 .flat_map(|(k, (_, set_at))| {
                     set_names.push(named.and_then(|n| u32_at(system, set_at + n)).unwrap_or(0));
-                    listed(system, set_at + e, element, entity, fields.size, starts).into_iter().map(move |o| (o, k as u8 + 1))
+                    let rooms = locations.map_or_else(Vec::new, |l| crate::rooms::words(system, set_at + l));
+                    listed_by_place(system, set_at + e, element, entity, fields.size, starts)
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(move |(n, o)| Some((o?, k as u8 + 1, rooms.get(n).map_or(0, |&r| r as u16))))
                 })
                 .collect()
         });
-        let marked = ordinals.into_iter().map(|o| (o, 0, 0)).chain(in_sets.into_iter().map(|(o, k)| (o, crate::marks::mark::SET, k)));
+        let marked = places
+            .iter()
+            .zip(&room_of)
+            .filter_map(|(o, &room)| Some((((*o)?), 0, 0, room)))
+            .chain(in_sets.into_iter().map(|(o, k, room)| (o, crate::marks::mark::SET, k, room)));
         let entities = marked
-            .filter_map(|(ordinal, mark, set)| {
+            .filter_map(|(ordinal, mark, set, room)| {
                 let record = system.get(starts[ordinal]..starts[ordinal] + fields.size)?;
                 used[ordinal] = true;
                 let mut p = fields.read(record, ordinal as u32)?;
                 p.marks = mark | fields.extensions.map_or(0, |e| extensions.marks(system, starts[ordinal] + e));
                 p.set = set;
+                p.room = room;
                 Some(p)
             })
             .collect();
@@ -187,6 +212,8 @@ fn interiors(
             high: high.and_then(|o| vec3_at(system, at + o)).unwrap_or_default(),
             entities,
             sets: set_names,
+            rooms,
+            portals,
         });
     }
     (out, used)
@@ -230,7 +257,7 @@ pub fn read(system: &[u8]) -> Option<Found> {
         Some(definition) => {
             let extensions = crate::marks::Extensions::of(&structs);
             let set = find("CMloEntitySet");
-            let (interiors, used) = interiors(system, &blocks, (definition, set), (entity.name, &fields, &starts), &extensions);
+            let (interiors, used) = interiors(system, (&structs, &blocks), (definition, set), (entity.name, &fields, &starts), &extensions);
             out.interiors = interiors;
             used.iter().filter(|&&u| !u).count() as u64
         }
@@ -306,7 +333,7 @@ pub struct Index {
     pub defaults: Vec<Vec<u32>>,
 }
 
-pub(crate) const MAGIC: &[u8; 8] = b"VVINTER6";
+pub(crate) const MAGIC: &[u8; 8] = b"VVINTER7";
 const HEADER: usize = 128;
 const RECORD: usize = world::RECORD;
 const INTERIOR: u8 = 4;
@@ -315,6 +342,30 @@ const INSTANCE_RECORD: u8 = 5;
 /// or the instance before it.
 const NAMES_RECORD: u8 = 6;
 const NAMES_PER_RECORD: usize = 18;
+/// A room of the interior before it, and a portal.
+const ROOM_RECORD: u8 = 7;
+const PORTAL_RECORD: u8 = 8;
+
+/// A record of words at 4, 8, ... and floats after them.
+fn record_of(kind_of: u8, words: &[u32], floats: &[f32]) -> [u8; RECORD] {
+    let mut r = [0u8; RECORD];
+    r[0] = kind_of;
+    let all = words.iter().map(|w| w.to_le_bytes()).chain(floats.iter().map(|f| f.to_le_bytes()));
+    for (i, b) in all.take(RECORD / 4 - 1).enumerate() {
+        r[4 + 4 * i..8 + 4 * i].copy_from_slice(&b);
+    }
+    r
+}
+
+fn room_record(room: &crate::rooms::Room) -> [u8; RECORD] {
+    let words = [room.name, room.flags, room.floor as u32, room.timecycle, room.timecycle2, room.blend.to_bits(), room.portals, room.exterior_depth as u32];
+    record_of(ROOM_RECORD, &words, &[room.low, room.high].concat())
+}
+
+fn portal_record(portal: &crate::rooms::Portal) -> [u8; RECORD] {
+    let words = [portal.from, portal.to, portal.flags, portal.opacity, portal.mirror_priority, portal.audio];
+    record_of(PORTAL_RECORD, &words, portal.corners.as_flattened())
+}
 
 /// The records of `names`, each after a type byte and a count.
 fn name_records(names: &[u32]) -> Vec<[u8; RECORD]> {
@@ -353,7 +404,7 @@ fn save(path: &Path, index: &Index) -> std::io::Result<()> {
     let named = |names: &[u32]| names.len().div_ceil(NAMES_PER_RECORD);
     let count = index.instances.len()
         + index.defaults.iter().map(|d| named(d)).sum::<usize>()
-        + index.interiors.iter().map(|i| 1 + named(&i.sets) + i.entities.len()).sum::<usize>();
+        + index.interiors.iter().map(|i| 1 + named(&i.sets) + i.entities.len() + i.rooms.len() + i.portals.len()).sum::<usize>();
     for word in [index.file_size, index.modified, index.items, count as u64] {
         out.extend_from_slice(&word.to_le_bytes());
     }
@@ -377,6 +428,12 @@ fn save(path: &Path, index: &Index) -> std::io::Result<()> {
         }
         for p in &interior.entities {
             out.extend_from_slice(&world::placement_bytes(p));
+        }
+        for room in &interior.rooms {
+            out.extend_from_slice(&room_record(room));
+        }
+        for portal in &interior.portals {
+            out.extend_from_slice(&portal_record(portal));
         }
     }
     for (n, p) in index.instances.iter().enumerate() {
@@ -451,6 +508,29 @@ fn add_record(index: &mut Index, r: &[u8], last: u8) -> Option<()> {
             high: std::array::from_fn(|i| float(28 + 4 * i)),
             entities: Vec::with_capacity(int(12) as usize),
             sets: Vec::new(),
+            rooms: Vec::new(),
+            portals: Vec::new(),
+        }),
+        ROOM_RECORD => index.interiors.last_mut()?.rooms.push(crate::rooms::Room {
+            name: int(4),
+            flags: int(8),
+            floor: int(12) as i32,
+            timecycle: int(16),
+            timecycle2: int(20),
+            blend: f32::from_bits(int(24)),
+            portals: int(28),
+            exterior_depth: int(32) as i32,
+            low: std::array::from_fn(|i| float(36 + 4 * i)),
+            high: std::array::from_fn(|i| float(48 + 4 * i)),
+        }),
+        PORTAL_RECORD => index.interiors.last_mut()?.portals.push(crate::rooms::Portal {
+            from: int(4),
+            to: int(8),
+            flags: int(12),
+            opacity: int(16),
+            mirror_priority: int(20),
+            audio: int(24),
+            corners: std::array::from_fn(|c| std::array::from_fn(|i| float(28 + 12 * c + 4 * i))),
         }),
         INSTANCE_RECORD => {
             index.instances.push(world::placement_of(r)?);
@@ -587,7 +667,7 @@ impl InstanceSets {
 /// their instances: the instances in the world (`archive` set), the
 /// interiors' entities in the world (`inside` naming their instance),
 /// how far that went, and each instance's sets.
-pub fn placed(indexes: &[Index]) -> (Vec<Placement>, Vec<Placement>, Placed, Vec<InstanceSets>) {
+pub fn placed(indexes: &[Index]) -> (Vec<Placement>, Vec<Placement>, Placed, Vec<InstanceSets>, crate::rooms::Layouts) {
     let mut defined = std::collections::HashMap::new();
     for (archive, index) in indexes.iter().enumerate() {
         for interior in &index.interiors {
@@ -636,7 +716,8 @@ pub fn placed(indexes: &[Index]) -> (Vec<Placement>, Vec<Placement>, Placed, Vec
         }
     }
     counts.used = used.len() as u64;
-    (instances, entities, counts, sets)
+    let layouts = defined.iter().filter(|(_, (_, i))| !i.rooms.is_empty()).map(|(&name, (_, i))| (name, std::sync::Arc::new(crate::rooms::Layout::of(i)))).collect();
+    (instances, entities, counts, sets, layouts)
 }
 
 #[cfg(test)]
@@ -789,6 +870,7 @@ mod tests {
             marks: crate::marks::mark::SET,
             tint: 0,
             set,
+            room: 0,
         };
         let index = world::Index { instance_sets: vec![sets(&[20])], ..world::Index::default() };
         let w = world::World::new(index);
@@ -837,7 +919,7 @@ mod tests {
             instances: found.instances,
             ..Index::default()
         };
-        let (instances, entities, counts, _) = placed(&[defined, maps]);
+        let (instances, entities, counts, _, _) = placed(&[defined, maps]);
         assert_eq!(instances[0].archive, 1);
         assert_eq!(
             counts,
@@ -878,5 +960,48 @@ mod tests {
         assert_eq!((built.counts.directories, built.counts.listed, built.counts.unlisted), (1, 2, 1));
         assert_eq!(load(&cache, &archive, 1).unwrap(), Some(built));
         assert_eq!(load(&cache, &archive, 2).unwrap(), None);
+    }
+
+    #[test]
+    fn rooms_and_portals_are_kept_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("a.rpf");
+        std::fs::write(&archive, b"x").unwrap();
+        let meta = std::fs::metadata(&archive).unwrap();
+        let entity = Placement {
+            position: [1.0, 2.0, 3.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0],
+            model: 5,
+            flags: 0,
+            distance: 0.0,
+            level: 0,
+            item: 0,
+            ordinal: 3,
+            children: 0,
+            child_distance: 0.0,
+            parent: -1,
+            archive: 0,
+            inside: 0,
+            marks: 0,
+            tint: 0,
+            set: 0,
+            room: 2,
+        };
+        let room = crate::rooms::Room { name: 7, low: [0.0, 1.0, 2.0], high: [3.0, 4.0, 5.0], flags: 0x40, floor: -1, timecycle: 9, timecycle2: 0, blend: 0.5, portals: 2, exterior_depth: 1 };
+        let portal = crate::rooms::Portal { from: 0, to: 1, flags: 4, opacity: 3, mirror_priority: 0, audio: 1, corners: [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0], [10.0, 11.0, 12.0]] };
+        let index = Index {
+            file_size: meta.len(),
+            modified: modified(&meta),
+            items: 1,
+            interiors: vec![Interior { name: 1, entities: vec![entity], rooms: vec![crate::rooms::Room::default(), room.clone(), room], portals: vec![portal], ..Interior::default() }],
+            ..Index::default()
+        };
+        let cache = dir.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        save(&index_path(&cache, &archive), &index).unwrap();
+        let back = load(&cache, &archive, 1).unwrap().unwrap();
+        assert_eq!(back.interiors, index.interiors);
+        assert_eq!(back.interiors[0].entities[0].room, 2);
     }
 }

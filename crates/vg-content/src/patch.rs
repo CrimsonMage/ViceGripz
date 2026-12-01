@@ -528,6 +528,7 @@ mod tests {
             marks: 0,
             tint: 0,
             set: 0,
+            room: 0,
         };
         let moved = Edit {
             position: Some([9.0, 2.0, 3.0]),
