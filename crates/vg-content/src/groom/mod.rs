@@ -43,7 +43,7 @@ mod grow;
 mod style;
 
 pub use grow::{Growth, Strand, ribbons, strands};
-pub use style::{Style, Wanted, curly, default_style, length_class, styles};
+pub use style::{Style, Wanted, curly, default_style, is_tail, length_class, styles};
 
 /// The word at +0x1c of a groom's root.
 pub const ROOT_TYPE: u32 = 0x7d8f_3db3;
@@ -99,6 +99,25 @@ pub struct Entry {
     /// Whether it carries curls (looked at only for grooms whose box
     /// could sit on a head: [`could_be_hair`]).
     pub curled: bool,
+    /// The box about its guides' points, where they were read (grooms
+    /// that could sit on a head), else its box. The box the root states
+    /// is smaller: on the grooms looked at it is the scalp's part about
+    /// the roots, the guides hanging 20 to 30 cm lower.
+    pub reach_low: [f32; 3],
+    pub reach_high: [f32; 3],
+}
+
+/// The box about a groom's guides' points.
+fn guides_box(groom: &Groom) -> Option<([f32; 3], [f32; 3])> {
+    let mut low = [f32::MAX; 3];
+    let mut high = [f32::MIN; 3];
+    for p in groom.points.iter().filter(|p| p[..3].iter().all(|v| v.is_finite())) {
+        for a in 0..3 {
+            low[a] = low[a].min(p[a]);
+            high[a] = high[a].max(p[a]);
+        }
+    }
+    (low[0] <= high[0]).then_some((low, high))
 }
 
 /// The root of a groom, if `system` is one: its box and class words.
@@ -127,9 +146,14 @@ pub fn catalogue(bytes: &[u8], items: &[Item], archive: u8) -> Vec<Entry> {
             continue;
         };
         if let Some((low, high, family, kind)) = root(&system) {
-            let mut entry = Entry { archive, item: at as u32, low, high, family, kind, coarser: 0, bytes: items[at + 1].unpacked, curled: false };
-            if could_be_hair(&entry) {
-                entry.curled = crate::image::load(bytes, items, at).is_ok_and(|image| !curls(&image.graphics).is_empty());
+            let mut entry = Entry { archive, item: at as u32, low, high, family, kind, coarser: 0, bytes: items[at + 1].unpacked, curled: false, reach_low: low, reach_high: high };
+            if could_be_hair(&entry)
+                && let Ok(image) = crate::image::load(bytes, items, at)
+            {
+                entry.curled = !curls(&image.graphics).is_empty();
+                if let Some((low, high)) = Groom::read(&image).as_ref().and_then(guides_box) {
+                    (entry.reach_low, entry.reach_high) = (low, high);
+                }
             }
             out.push(entry);
         }
@@ -460,7 +484,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_head_groom_is_told_by_its_box() {
-        let entry = |low: [f32; 3], high: [f32; 3]| Entry { archive: 0, item: 0, low, high, family: 0, kind: 0, coarser: 0, bytes: 0, curled: false };
+        let entry = |low: [f32; 3], high: [f32; 3]| Entry { archive: 0, item: 0, low, high, family: 0, kind: 0, coarser: 0, bytes: 0, curled: false, reach_low: low, reach_high: high };
         // A scalp over a head bone at 0.555, a beard, a dog's fur.
         assert!(fits_head(&entry([-0.08, -0.1, 0.56], [0.08, 0.1, 0.71]), 0.555));
         assert!(!fits_head(&entry([-0.09, -0.16, 0.53], [0.09, -0.03, 0.68]), 0.649));

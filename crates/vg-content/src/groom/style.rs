@@ -55,28 +55,34 @@ impl Style {
         self.grooms.iter().any(|g| g.curled)
     }
 
-    /// How far below the head bone it hangs (long hair hangs lower).
+    /// How far below the head bone its guides hang (long hair hangs
+    /// lower).
     pub fn hang(&self, head: f32) -> f32 {
-        head - self.low[2]
+        let lowest = self.grooms.iter().map(|g| g.reach_low[2]).fold(self.low[2], f32::min);
+        head - lowest
     }
 
-    /// Whether one of its grooms is a tail of hair gathered behind the
-    /// head ([`is_tail`]): a ponytail's.
+    /// Whether it is a ponytail's: one of its grooms is a tail of hair
+    /// gathered behind the head ([`is_tail`]) and the others are held up
+    /// (none hangs more than 15 cm below the head bone: no loose long
+    /// hair about the tail).
     pub fn has_tail(&self, head: f32) -> bool {
-        self.grooms.iter().any(|g| is_tail(g, head))
+        let (tails, rest): (Vec<&Entry>, Vec<&Entry>) = self.grooms.iter().partition(|g| is_tail(g, head));
+        !tails.is_empty() && rest.iter().all(|g| head - g.reach_low[2] <= 0.15)
     }
 }
 
 /// Whether a groom is a tail of hair gathered behind the head (a
-/// ponytail, a plait): narrow across (under 20 cm), behind the head
-/// bone (the front is -y; its middle at least 4 cm back) and hanging
-/// at least 15 cm below it. Read off the grooms' boxes; the title's
-/// own word for which grooms make a ponytail is in variation data that
-/// is not plain.
+/// ponytail, a plait), by its guides' box: narrow across (under 26 cm),
+/// behind the head bone (the front is -y; its middle at least 5 cm
+/// back) and hanging more than 20 cm below it. Of the 514 styles that
+/// fit `fr1`'s head a handful are a held-up top with such a tail. The
+/// title's own word for which grooms make a ponytail is in variation
+/// data that is not plain.
 pub fn is_tail(g: &Entry, head: f32) -> bool {
-    let width = g.high[0] - g.low[0];
-    let middle_back = (g.low[1] + g.high[1]) * 0.5;
-    width < 0.2 && middle_back > 0.04 && head - g.low[2] > 0.15
+    let width = g.reach_high[0] - g.reach_low[0];
+    let middle_back = (g.reach_low[1] + g.reach_high[1]) * 0.5;
+    width < 0.26 && middle_back > 0.05 && head - g.reach_low[2] > 0.2
 }
 
 /// The styles of a catalogue's grooms (in archive order): each word's
@@ -172,7 +178,7 @@ mod tests {
     use super::*;
 
     fn groom(item: u32, family: u32, low: [f32; 3], high: [f32; 3], bytes: u64) -> Entry {
-        Entry { archive: 0, item, low, high, family, kind: 0, coarser: 0, bytes, curled: false }
+        Entry { archive: 0, item, low, high, family, kind: 0, coarser: 0, bytes, curled: false, reach_low: low, reach_high: high }
     }
 
     #[test]

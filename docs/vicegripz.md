@@ -1347,9 +1347,17 @@ What the data gives and does not, for the characters:
   behind the bone, and hangs no lower than 70 cm under it (45 cm before:
   that left out long hair and ponytails reaching down the back). For a
   **ponytail** (`hairponytail...`) the default is a style with a
-  **tail**: a groom under 20 cm across whose middle is at least 4 cm
-  behind the head bone and that hangs 15 cm or more below it
-  (`groom::is_tail`, read off the boxes); then the rules below.
+  **tail**: a groom whose guides span under 26 cm across, whose middle
+  is at least 5 cm behind the head bone and that hangs more than 20 cm
+  below it, the style's other grooms held up (none hangs more than
+  15 cm below the bone; `groom::is_tail`); then the rules below. These
+  are measured on the **guides' points**, not on the box a groom's root
+  states: that box is the scalp's part about the roots (a long style's
+  box ends 10 cm under the head bone, its guides 30 cm lower), so a
+  style's hang, for the length class, is its guides' too. Of the 514
+  styles that fit `fr1`'s head a handful are a held-up top with such a
+  tail (26 to 29 cm long); none is as long as the protagonist's
+  ponytail in the opening shot.
   **Strands** in the Characters panel steps through the styles whose
   grooms together cover the head (`groom::fits_head`), densest first,
   with a switch per layer and one for the curls; none draws the shell
