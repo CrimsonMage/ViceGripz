@@ -69,9 +69,9 @@ a while; later runs read the indexes. They are named by each archive's
 name and a fingerprint of the file (size, time, first bytes), not by its
 folder, so a dump folder that is renamed or moved is not scanned again;
 indexes kept under older names are taken over. On the first run, if that folder is
-empty and `~/.cache/victory-view` exists (the folder of the viewer
-ViceGripz was split from), its indexes and dictionaries are **copied**
-into it, not moved, so the dump is not scanned again. Only files in the
+empty and an older viewer's cache folder exists beside it, its indexes and
+dictionaries are **copied** into it, not moved, so the dump is not scanned
+again. Only files in the
 formats this version reads are copied.
 
 **Exports** go where `--out` (or the window's export folder) says, and are
@@ -128,30 +128,22 @@ are saved as patch files in the folder named in **Patches in**.
   in `VG_BCPACK_TABLES`). Without them BCPack textures (about one chunk in
   ten) show an error and everything else works.
 
-## Notice
-
-ViceGripz was split from the content viewer (`victory-view`) of
-**[Vulkan-Victory](https://github.com/CrimsonMage/Vulkan-Victory)**, a
-compatibility layer that runs an Xbox Series title on a PC through Vulkan,
-which in turn builds on **[VIctory](https://github.com/Marvisak/VIctory)**
-by Marvisak and its contributors. The BCPack decoder, the shader container
-reader and the GFX10 instruction decoder in `crates/vg-gfx10` come from
-those projects. The history before the split is in Vulkan-Victory's
-repository.
-
 ## Credits
 
-WMA Pro's codebook tables (`crates/vg-formats/src/xma/codebooks.rs`) are
-FFmpeg's, from `libavcodec/wmaprodata.h`, licensed LGPL-2.1-or-later and
-used here under its terms.
-
-The RDNA 2 opcode tables (`crates/vg-gfx10/src/gfx10/isa/`) are generated
-from AMD's machine-readable GPU ISA specification (MIT; the notice is in
-`isa/mod.rs`).
+- WMA Pro's codebook tables (`crates/vg-formats/src/xma/codebooks.rs`) are
+  FFmpeg's, from `libavcodec/wmaprodata.h`, licensed LGPL-2.1-or-later and
+  used here under its terms.
+- The RDNA 2 opcode tables (`crates/vg-gfx10/src/gfx10/isa/`) are
+  generated from AMD's machine-readable GPU ISA specification (MIT; the
+  notice is in `isa/mod.rs`).
+- The BCPack decoder follows the format as described in Tim0219800's
+  `bcpack-decoder` specification (MIT) and Microsoft's `silicon-rans`
+  sample decoder (MIT).
 
 Developed with [Claude Code](https://claude.com/claude-code).
 
 ## License
 
-GPL-3.0-or-later, as Vulkan-Victory and VIctory, from which this code is
-derived. See [LICENSE](LICENSE).
+ViceGripz is free software under the GNU General Public License, version 3
+or (at your option) any later version: GPL-3.0-or-later. See
+[LICENSE](LICENSE).

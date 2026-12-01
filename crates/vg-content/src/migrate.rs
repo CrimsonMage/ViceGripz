@@ -1,9 +1,9 @@
-//! The cache folder's first run. ViceGripz was split from Vulkan-Victory's
-//! `victory-view`, whose cache folder (`victory-view` beside this one, under
-//! the user's cache folder) holds the same files in the same formats. When
-//! this folder is empty or missing and that one exists, its indexes, world
-//! indexes and dictionaries of names are **copied** (never moved: the old
-//! viewer keeps its own), so the dump need not be scanned again.
+//! The cache folder's first run. An older viewer kept the same files, in
+//! the same formats, in a cache folder of its own beside this one
+//! ([`OLD_NAME`]). When this folder is empty or missing and that one
+//! exists, its indexes, world indexes and dictionaries of names are
+//! **copied** (never moved: the old viewer keeps its own), so the dump need
+//! not be scanned again.
 //!
 //! A file is copied only if it starts with the magic of the format this
 //! version reads for its ending; anything else is left where it is. The
@@ -38,7 +38,7 @@ pub struct Copied {
     pub skipped: usize,
 }
 
-/// The old cache folder for `cache`: `victory-view` beside it.
+/// The old cache folder for `cache`: [`OLD_NAME`] beside it.
 pub fn old_cache(cache: &Path) -> Option<PathBuf> {
     Some(cache.parent()?.join(OLD_NAME))
 }
