@@ -30,6 +30,7 @@ mod edits;
 mod fly;
 mod choose;
 mod goto;
+mod inside;
 mod lights;
 mod loading;
 mod map;
@@ -116,6 +117,8 @@ pub struct WorldView {
     shown: Option<Shown>,
     view: View3d,
     message: String,
+    /// The interior entered, if any (`inside.rs`).
+    inside: Option<inside::Inside>,
     /// A region to load once the index is there: x, y, radius.
     then_region: Option<[f32; 3]>,
     /// The edits made, by the placement's number in the index, and the
@@ -241,6 +244,7 @@ impl WorldView {
                 view
             },
             message: String::new(),
+            inside: None,
             then_region: None,
             edits: HashMap::new(),
             undo: Vec::new(),
@@ -394,12 +398,12 @@ impl WorldView {
             self.timecycle.feed(&mut self.view, (&self.root, &self.cache), &data.world.water, ui.ctx());
             self.lights.feed(&mut self.view, data, &self.cache, shown.circle, ui.ctx());
         }
+        let Some(response) = self.show_region_layers(ui) else {
+            return;
+        };
         let Some(shown) = &mut self.shown else {
             return;
         };
-        let idle = shown.loading.running.load(Ordering::Acquire) == 0 && self.planning.is_none();
-        crate::gui::frames::REGION_IDLE.store(idle, Ordering::Relaxed);
-        let response = self.view.show_layers(ui, &[&shown.drawn(), &shown.props]);
         if shown.loading.running.load(Ordering::Acquire) == 0 {
             shown.outgoing.clear();
         }

@@ -51,6 +51,42 @@ impl WorldView {
         waiting
     }
 
+    /// `enter`, `goin`, `leave`; `room:hide:<n>`, `room:show:<n>`,
+    /// `room:only:<n>` (and the outside), `portals:on|off` in the
+    /// interior entered. Whether the step is one of them.
+    fn smoke_room_step(&mut self, step: &str) -> bool {
+        match step {
+            "enter" => self.enter_interior(false),
+            "goin" => self.enter_interior(true),
+            "leave" => self.inside = None,
+            _ if step.starts_with("room:") || step.starts_with("portals:") => self.smoke_room_change(step),
+            _ => return false,
+        }
+        true
+    }
+
+    fn smoke_room_change(&mut self, step: &str) {
+        let Some(inside) = &mut self.inside else {
+            return;
+        };
+        let words: Vec<&str> = step.split(':').collect();
+        let room = words.get(2).and_then(|w| w.parse::<u16>().ok());
+        match (words.as_slice(), room) {
+            (["portals", on], _) => inside.portals = *on == "on",
+            (["room", "hide", _], Some(r)) => {
+                inside.hidden.insert(r);
+            }
+            (["room", "show", _], Some(r)) => {
+                inside.hidden.remove(&r);
+            }
+            (["room", "only", _], Some(r)) => {
+                let count = self.data.as_ref().and_then(|d| d.world.layout(inside.instance)).map_or(0, |l| l.rooms.len());
+                inside.hidden = (0..count as u16).filter(|&n| n != r && n != 0).collect();
+            }
+            _ => {}
+        }
+    }
+
     /// Does the self-test's steps once the region is loaded: each is
     /// what a hand would do in the window.
     pub(super) fn smoke_steps(&mut self, ctx: &egui::Context, rect: egui::Rect) {
@@ -148,6 +184,7 @@ impl WorldView {
             }
             "waitnames" => {}
             "tab:map" => self.tab = Tab::Map,
+            other if self.smoke_room_step(other) => {}
             other if other.starts_with("minimap") || other.starts_with("compass") => self.smoke_overlay_step(ctx, rect, other),
             other => self.smoke_fly_step(ctx, other),
         }

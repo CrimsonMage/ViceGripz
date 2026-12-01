@@ -83,6 +83,19 @@ pub struct Placement {
     /// among its interior's `entitySets`; 0 for any other (byte 73 of its
     /// record).
     pub set: u8,
+    /// For an entity of an interior: the number of the room it stands in
+    /// among its interior's rooms (`interior::Room`); 0 for the outside
+    /// (the rooms' first, which takes the entities of no room) and for an
+    /// entity of a map (bytes 74 and 75 of its record).
+    pub room: u16,
+}
+
+impl Placement {
+    /// Whether it stands inside: in a room other than the outside of a
+    /// placed interior.
+    pub fn indoors(&self) -> bool {
+        self.inside != 0 && self.room != 0
+    }
 }
 
 /// The finest level of detail, and the finest of things without a
@@ -256,6 +269,7 @@ impl Fields {
             marks: 0,
             tint: self.tint.and_then(|at| u32_at(record, at)).map_or(0, |t| t.min(255) as u8),
             set: 0,
+            room: 0,
         })
     }
 }
@@ -357,6 +371,9 @@ pub struct Index {
     /// Per instance of `instances`: its optional sets (not kept in the
     /// file either).
     pub instance_sets: Vec<crate::interior::InstanceSets>,
+    /// The rooms and portals of the interiors placed, by the interiors'
+    /// names (not kept in the file either).
+    pub layouts: crate::rooms::Layouts,
 }
 
 impl Index {
@@ -393,6 +410,7 @@ pub(crate) fn placement_bytes(p: &Placement) -> [u8; RECORD] {
     }
     out[72] = p.tint;
     out[73] = p.set;
+    out[74..76].copy_from_slice(&p.room.to_le_bytes());
     out
 }
 
@@ -457,6 +475,7 @@ pub(crate) fn placement_of(r: &[u8]) -> Option<Placement> {
         marks: u16::from_le_bytes([*r.get(2)?, *r.get(3)?]),
         tint: r.get(72).copied().unwrap_or(0),
         set: r.get(73).copied().unwrap_or(0),
+        room: u16::from_le_bytes([r.get(74).copied().unwrap_or(0), r.get(75).copied().unwrap_or(0)]),
     })
 }
 
@@ -822,7 +841,8 @@ pub fn open(
         });
     }
     let mut index = World::merged(indexes).index;
-    let (instances, entities, placed, sets) = crate::interior::placed(&inners);
+    let (instances, entities, placed, sets, layouts) = crate::interior::placed(&inners);
+    index.layouts = layouts;
     index.placements.extend(entities);
     index.instances = instances;
     index.interiors = placed;
@@ -1293,6 +1313,7 @@ mod tests {
             marks: 0,
             tint: 5,
             set: 0,
+            room: 0,
         };
         let back = placement_of(&placement_bytes(&p)).unwrap();
         assert_eq!(back.tint, 5);

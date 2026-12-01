@@ -202,6 +202,7 @@ pub fn build(files: &[PathBuf], cache: &Path, archives: &[Archive], world: &Worl
         references: all.references,
         carried: names::merge_carried(all.carried),
         read: all.read,
+        scenario_files: Vec::new(),
     };
     names.settle();
     Ok(Some(names))
@@ -227,15 +228,23 @@ pub fn open(root: &Path, cache: &Path, archives: &[Archive], world: &World, thre
     // harvested once (a mark beside the dictionary says so).
     let harvested = path.with_extension("harvested");
     let harvest = crate::sealed::workspace().is_some() && !harvested.is_file();
-    if !names.dictionary.has_composed() || !path.is_file() || harvest {
+    let scenarios = path.with_extension("scenarios");
+    let defining = crate::sealed::workspace().filter(|_| !scenarios.is_file());
+    if !names.dictionary.has_composed() || !path.is_file() || harvest || defining.is_some() {
         if harvest {
             harvest_members(&mut names, cache, &files, archives);
+        }
+        if let Some(workspace) = &defining {
+            names.scenario_files = crate::scenario_info::read(workspace, &files, &mut names);
         }
         compose_names(&mut names, world);
         std::fs::create_dir_all(cache)?;
         names::save(&path, &names)?;
         if harvest {
             std::fs::write(&harvested, b"")?;
+        }
+        if defining.is_some() {
+            std::fs::write(&scenarios, b"")?;
         }
     }
     Ok(Some(names))

@@ -122,7 +122,7 @@ impl Snapshot {
                     category: what as u8,
                     hours: category::hours(world, &p),
                     tint: p.tint,
-                    indoors: p.inside != 0,
+                    indoors: p.indoors(),
                     ..Instance::plain(model, matrix, entry.low, entry.high)
                 };
                 (instance, placement)

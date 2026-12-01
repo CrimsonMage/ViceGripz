@@ -188,6 +188,13 @@ impl WorldView {
         egui::ScrollArea::vertical().id_salt("world-inspector").auto_shrink([false, false]).show(ui, |ui| {
             kit::section(ui, "world-fly", "Flight", "", true, |ui| self.fly_section(ui));
             self.picked_section(ui);
+            let rooms = self.inside.as_ref().and_then(|i| self.data.as_ref()?.world.layout(i.instance)).map_or(String::new(), |l| l.rooms.len().to_string());
+            // Opened once as an interior is entered.
+            let force = self.inside.as_mut().filter(|i| !i.opened).map(|i| {
+                i.opened = true;
+                true
+            });
+            kit::section_forced(ui, "world-interior", "Interior", &rooms, false, force, |ui| self.interior_section(ui));
             kit::section(ui, "world-categories", "Categories", "", true, |ui| self.category_section(ui));
             kit::section(ui, "world-hour", "Time and look", "", false, |ui| self.hour_section(ui));
             let edits = self.edits.len();

@@ -347,7 +347,7 @@ music) and streams without a format are listed but not decoded.
 | Hair | the hair drawables are placeholders of one triangle at the crown; no other plain payload names them; five coarse distant shells are the only hair geometry (*Assembled models*) |
 | Scripts (missions, safe codes and other game logic) | see *Scripts* below: their payloads are found, their format is not read |
 | What a material's parameters other than its textures mean; which shader draws it | the hashes of their names are read, nothing more |
-| Most scenario types' and model sets' names; the names of most extension types | not in any plain payload (*Names* below): 12 of 1,638 scenario types are named there; 96 with names composed of their words (`compose.rs`), 24.4% of the points; 102 (28.0%) with the names of the members only the native tables give (below) |
+| Most scenario types' and model sets' names; the names of most extension types | not in any plain payload (*Names* below): 12 of 1,638 scenario types are named there; 96 with names composed of their words (`compose.rs`), 24.4% of the points; 102 (28.0%) with the names of the members only the native tables give (below); grouped by the scenario info file that defines them (`scenario_info.rs`: 1,277 types, 54% of the points), 66% of the points have a group |
 
 ## Memory images
 
@@ -753,6 +753,17 @@ are per character and not among the plain payloads.
   of the drawable dictionaries; few maps and texture databases, whose
   names the dictionary lacks); the names it gives are the dictionary's,
   so they name no more archetypes.
+- **Scenario info files.** The members it so names include the files
+  that define the scenario types, one per kind (`data/scenario/info/`
+  `sit`, `lean`, `stand`, `carry`, `animals_bird`, ... in `data.rpf` and
+  the story pack): PSIN payloads whose definitions (a struct of 384 bytes
+  with a `Name` at +8 and `Models` at +12) name the types by hash.
+  `vg-content/src/scenario_info.rs` reads them once (kept with the names,
+  after the rest of the file) and a type whose own name says nothing is
+  grouped by the name of the file that defines it (`activity.rs`, the same
+  keyword rules; a file whose name tells the activity first). Measured:
+  1,277 of the 1,638 types of the world's points are defined there, 54% of
+  the points; with the names, 66% of the points have a group (from 28%).
 - **One world from all archives.** A pack archive's maps mostly place
   models of the world archive, so `world`, `render-region` and the
   window take the dump's folder: every scanned archive's index is read
@@ -931,6 +942,45 @@ when textures read faster): 962 models instead of 959.
 | Shaders | every record with its name | — |
 | Models | nearly every one, with normals, texture coordinates, materials and their layers, grime and occlusion, its skeleton, its own name and a category | the materials' values (tints, coordinate sets); skinning |
 | The world | placements of all archives joined to models, interiors placed by their instances with their entity sets; doors, ladders, time archetypes and scenario points with their hours and activity groups where named; player interactables with their evidence; the whole map flown, flat or textured, with levels of detail by the files' distances; exported as glTF | entity groups (nothing places them); terrain blending; names of most scenario types |
+
+## Rooms and portals of interiors
+
+An interior's definition (`CMloArchetypeDef`) also has its **rooms**
+(`CMloRoomDef`: a name, a box, a timecycle modifier and a second one
+with a blend, flags, a floor, a portal count, and `attachedObjects`: the
+places in its `entities` array of the entities that stand in the room)
+and its **portals** (`CMloPortalDef`: the two rooms joined, flags, an
+opacity, a mirror priority, an audio occlusion and four `corners`). The
+members are found by the names the title's predecessors give them; an
+optional set says each of its entities' rooms in `locations`. The first
+room is the outside: a portal to it opens onto the world.
+`vg-content/src/rooms.rs` reads them; each entity of an interior keeps
+its room (`Placement::room`, bytes 74 and 75 of its record), and the
+world keeps every placed interior's rooms and portals by its name
+(`World::layout`, `World::room_at`: the instance, room, flags and
+timecycle modifier at a point of the world).
+
+Measured: 1,358 interiors, 5,322 rooms (1,358 of them the outside),
+12,280 portals (8,779 to the outside); 2,122,165 of the 2,132,521
+entities placed through interiors stand in a room other than the
+outside. Of the flags, 0x20 is set on 3,963 of the 3,964 inner rooms and
+on no outside (each outside has 0x100 alone): it reads as the inside
+bit; the bits the predecessors use for lights (0x4, 0x8) are on 5 and 10
+rooms only. Placements count as indoors (`Placement::indoors`, the
+lighting's switch) where they stand in a room other than the outside of
+a placed interior.
+
+**Entering an interior** (the inspector's *Interior* section, or the
+self-test's `enter`, `goin`): the interior picked, the one the eye
+stands in, or the nearest within 80 m. Its rooms are listed with their
+entities, timecycle modifiers and whether they are seen; each can be
+hidden. With *Through portals* on, only the rooms seen from the eye's
+room are drawn: a room is seen through a portal of a room seen whose
+quad, on the screen, falls in the part of the screen that room is seen
+through (a quad partly behind the eye counts as filling it); the world
+about the interior is drawn only where a portal to the outside is
+seen. Self-test steps: `room:hide:<n>`, `room:show:<n>`,
+`room:only:<n>`, `portals:on|off`, `leave`.
 
 ## What marks a placement: extensions, hours, scenario points
 
