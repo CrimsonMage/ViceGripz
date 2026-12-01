@@ -41,6 +41,7 @@ pub mod pso;
 pub mod pose;
 pub mod raster;
 pub mod rigid;
+pub mod rpf9;
 pub mod scan;
 pub mod scene;
 pub mod schema;

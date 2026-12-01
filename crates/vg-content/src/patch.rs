@@ -256,10 +256,16 @@ pub fn apply(world: World, patches: &[Patch]) -> (World, usize, usize) {
 pub fn edited(system: &[u8], patch: &Patch, item: u32) -> Option<(Vec<u8>, usize)> {
     let layout = crate::world::Layout::of(system)?;
     let mut out = system.to_vec();
+    let written = edit_records(&mut out, &layout, patch, item);
+    Some((out, written))
+}
+
+/// Applies placement edits to the specified record layout in a decoded resource.
+pub fn edit_records(system: &mut [u8], layout: &crate::world::Layout, patch: &Patch, item: u32) -> usize {
     let mut written = 0;
     let mut put = |at: usize, values: &[f32]| {
         for (i, v) in values.iter().enumerate() {
-            if let Some(to) = out.get_mut(at + 4 * i..at + 4 * i + 4) {
+            if let Some(to) = system.get_mut(at + 4 * i..at + 4 * i + 4) {
                 to.copy_from_slice(&v.to_le_bytes());
             }
         }
@@ -281,7 +287,7 @@ pub fn edited(system: &[u8], patch: &Patch, item: u32) -> Option<(Vec<u8>, usize
             put(record + z, &v[1..]);
         }
     }
-    Some((out, written))
+    written
 }
 
 /// Bytes to lay over an archive: what a reader sees in place of the

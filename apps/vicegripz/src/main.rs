@@ -12,6 +12,7 @@ mod gltf;
 mod gui;
 mod items;
 mod names;
+mod rpf9;
 mod show;
 mod texture_cache;
 mod types;
@@ -40,6 +41,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Read archive tables on demand and save placement overlays.
+    Rpf9(rpf9::Arguments),
     /// Index the payloads of an archive, or of every archive under a
     /// folder, by what marks them (the table of contents is not read).
     /// Goes on where an earlier scan stopped.
@@ -450,6 +453,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let cache = || items::cache(cli.cache.as_deref());
     match cli.command {
+        Command::Rpf9(args) => args.run(cli.cache.as_deref()),
         Command::Scan { path } => items::run_scan(&path, &cache()?),
         Command::Footprints {
             file,
