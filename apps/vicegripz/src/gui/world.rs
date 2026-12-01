@@ -203,6 +203,25 @@ struct Shown {
     circle: ([f32; 2], f32),
     loaded: usize,
     failed: usize,
+    /// What the plan before drew and this one does not (coarser stand-ins
+    /// left behind as the eye came nearer, finer ones as it went away):
+    /// drawn on while this plan's models load, as the title draws a
+    /// stand-in until the finer models it stands in for are there, so a
+    /// flight leaves no holes where they are still loading.
+    outgoing: Vec<Instance>,
+}
+
+impl Shown {
+    /// The instances to draw now: the plan's, and while its models load
+    /// what the plan before drew in their place.
+    fn drawn(&self) -> std::borrow::Cow<'_, [Instance]> {
+        if self.outgoing.is_empty() || self.loading.running.load(Ordering::Acquire) == 0 {
+            return std::borrow::Cow::Borrowed(&self.instances);
+        }
+        let mut all = self.instances.clone();
+        all.extend_from_slice(&self.outgoing);
+        std::borrow::Cow::Owned(all)
+    }
 }
 
 impl Drop for Shown {
@@ -881,7 +900,10 @@ impl WorldView {
         let Some(shown) = &mut self.shown else {
             return;
         };
-        let response = self.view.show(ui, &shown.instances);
+        let response = self.view.show(ui, &shown.drawn());
+        if shown.loading.running.load(Ordering::Acquire) == 0 {
+            shown.outgoing.clear();
+        }
         self.last_rect = Some(response.rect);
         if shown.loading.running.load(Ordering::Acquire) > 0 {
             ui.ctx().request_repaint();
