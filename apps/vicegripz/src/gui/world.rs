@@ -69,6 +69,10 @@ const LOADERS_MOST: usize = 6;
 /// Threads that load a region's models: the machine's threads less two
 /// (the window and the GPU), at least three, at most six.
 fn loaders() -> usize {
+    // `VG_NO_AHEAD` measures against the loading before streaming ahead.
+    if std::env::var_os("VG_NO_AHEAD").is_some() {
+        return LOADERS_FEWEST;
+    }
     let threads = std::thread::available_parallelism().map_or(LOADERS_FEWEST, std::num::NonZero::get);
     threads.saturating_sub(2).clamp(LOADERS_FEWEST, LOADERS_MOST)
 }
@@ -922,6 +926,8 @@ impl WorldView {
         let Some(shown) = &mut self.shown else {
             return;
         };
+        let idle = shown.loading.running.load(Ordering::Acquire) == 0 && self.planning.is_none();
+        crate::gui::frames::REGION_IDLE.store(idle, Ordering::Relaxed);
         let response = self.view.show(ui, &shown.drawn());
         if shown.loading.running.load(Ordering::Acquire) == 0 {
             shown.outgoing.clear();

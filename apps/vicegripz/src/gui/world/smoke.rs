@@ -10,13 +10,25 @@ use super::{Mode, Tab, WorldView, pick, yawed};
 
 impl WorldView {
     /// The steady flight of `cruise:<m/s>:<seconds>`: level, ahead, by
-    /// the frame's time, what is drawn following the eye as in a flight
-    /// by hand; the frames' times are measured meanwhile (`frames.rs`).
+    /// the frame's time (at most a tenth of a second a frame, so a stalled
+    /// frame loses distance), what is drawn following the eye as in a
+    /// flight by hand; the frames' times are measured meanwhile
+    /// (`frames.rs`).
     pub(super) fn cruise(&mut self, ctx: &egui::Context) {
         let Some((speed, left)) = self.cruise else {
             return;
         };
-        let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 0.1);
+        // Along one path, for comparing frames between runs: a fixed step
+        // a frame (`VG_CRUISE_STEP`, seconds), and with `VG_CRUISE_WAIT`
+        // no step while the region loads (a reference with nothing
+        // missing).
+        let fixed = std::env::var("VG_CRUISE_STEP").ok().and_then(|v| v.parse::<f32>().ok());
+        if std::env::var_os("VG_CRUISE_WAIT").is_some() && !crate::gui::frames::REGION_IDLE.load(Ordering::Relaxed) {
+            ctx.request_repaint();
+            return;
+        }
+        let dt = fixed.unwrap_or_else(|| ctx.input(|i| i.unstable_dt).clamp(0.0, 0.1));
+        crate::gui::frames::CRUISE_STEPS.fetch_add(1, Ordering::Relaxed);
         let forward = self.view.camera().axes()[2];
         let flat = (forward[0].powi(2) + forward[1].powi(2)).sqrt().max(1e-3);
         for i in 0..2 {
