@@ -481,9 +481,22 @@ fn visit(bytes: &[u8], items: &[Item], at: usize, index: &mut Index) -> Result<(
         return Ok(());
     }
     // A directory whose segment does not load is counted as unreadable.
-    let Some(found) = image::load_system(bytes, items, at)?.as_deref().and_then(read) else {
+    let Some(system) = image::load_system(bytes, items, at)? else {
         index.counts.unreadable += 1;
         return Ok(());
+    };
+    if !add_directory(&system, at, index) {
+        index.counts.unreadable += 1;
+    }
+    Ok(())
+}
+
+/// Adds the interiors, instances and groups the system segment of the
+/// directory at item `at` holds to `index`; `false` if it holds none
+/// that read.
+pub(crate) fn add_directory(system: &[u8], at: usize, index: &mut Index) -> bool {
+    let Some(found) = read(system) else {
+        return false;
     };
     let item = at as u32;
     index.instances.extend(found.instances.iter().map(|p| Placement { item, ..*p }));
@@ -504,7 +517,7 @@ fn visit(bytes: &[u8], items: &[Item], at: usize, index: &mut Index) -> Result<(
         }
         i
     }));
-    Ok(())
+    true
 }
 
 /// Builds the interiors of `archive` (its bytes `bytes`, its payloads
