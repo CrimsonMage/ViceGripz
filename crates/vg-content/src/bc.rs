@@ -17,6 +17,7 @@
 //! keep the pixel path.
 
 use std::ops::Range;
+use std::sync::Mutex;
 
 use vg_formats::texture::Layout;
 use vg_game::ttpf::{Entry, Shape};
@@ -154,11 +155,59 @@ impl TextureFile {
         }
         let plan = self.plan(entry)?;
         let part = plan.parts.get(part).ok_or_else(|| Error::Unsupported(format!("no part {part}")))?;
+        // A part packed with BCPack is read from the cache of decoded
+        // parts where one is kept, and kept there once decoded.
+        let cache = self.bcpacked(part.address, part.size).then(|| self.decoded_cache()).flatten();
+        if let Some(kept) = cache.and_then(|c| c.get(part.address)).filter(|k| k.format == entry.format && k.mips.len() == part.mips as usize) {
+            return Ok(kept);
+        }
         let tiled = self.read(part.address, part.size)?;
         let mips = (0..part.mips)
             .map(|local| detile_mip(part.layout(), &tiled, local, part.first_mip + local, (entry.width, entry.height)))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(BcMips { format: entry.format, mips })
+        let decoded = BcMips { format: entry.format, mips };
+        if let Some(cache) = cache {
+            // A cache that cannot be written only costs the decoding the
+            // next time.
+            let _ = cache.put(part.address, &decoded);
+        }
+        Ok(decoded)
+    }
+
+    /// Decodes every part packed with BCPack of the flat 2D textures this
+    /// file gives as plain blocks into the cache of decoded parts
+    /// ([`TextureFile::keep_decoded`]), those not kept yet, on up to
+    /// `threads` threads; `progress` is told each part done. What was
+    /// written: parts and bytes of plain blocks.
+    pub fn fill_decoded(&self, threads: usize, progress: &(dyn Fn(usize) + Sync)) -> Result<(usize, u64), Error> {
+        let cache = self.decoded_cache().ok_or_else(|| Error::Unsupported("no cache of decoded parts".into()))?;
+        let mut jobs = Vec::new();
+        for entry in self.entries().iter().filter(|e| plain_entry(e)) {
+            let Ok(plan) = self.plan(entry) else {
+                continue;
+            };
+            let packed = plan.parts.iter().enumerate().filter(|(_, p)| self.bcpacked(p.address, p.size) && !cache.contains(p.address));
+            jobs.extend(packed.map(|(n, _)| (*entry, n)));
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let written = Mutex::new((0usize, 0u64));
+        std::thread::scope(|scope| {
+            for _ in 0..threads.clamp(1, 64).min(jobs.len().max(1)) {
+                scope.spawn(|| {
+                    while let Some((entry, part)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        if let Ok(decoded) = self.decode_bc(entry, *part)
+                            && let Ok(mut total) = written.lock()
+                        {
+                            total.0 += 1;
+                            total.1 += decoded.bytes() as u64;
+                        }
+                        progress(1);
+                    }
+                });
+            }
+        });
+        cache.save()?;
+        Ok(written.into_inner().unwrap_or_default())
     }
 }
 

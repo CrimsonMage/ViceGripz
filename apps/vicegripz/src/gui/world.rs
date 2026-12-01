@@ -88,6 +88,16 @@ const POINT_BASE: u32 = 1 << 31;
 /// A marker's height in metres.
 const MARKER_SIZE: f32 = 1.6;
 
+/// `library` with its BCPack parts kept decoded in the cache folder
+/// (`vg_content::bccache`), unless `VG_TEXTURE_CACHE=off` says not to
+/// (to measure a cold read).
+fn keep_decoded(library: Library, cache: &Path) -> Library {
+    if std::env::var("VG_TEXTURE_CACHE").is_ok_and(|v| v == "off") {
+        return library;
+    }
+    library.with_decoded_cache(cache)
+}
+
 /// A model's key on the GPU: the same for the same model in any region.
 fn key(entry: &ModelEntry) -> u64 {
     u64::from(entry.archive) << 56 | u64::from(entry.item & 0xff_ffff) << 32 | u64::from(entry.at)
@@ -409,7 +419,7 @@ fn open_data(
         counts,
         archives: opened.archives,
         world: opened.world,
-        library: Library::open(root).ok().map(|(library, _)| library.with_cache(cache)),
+        library: Library::open(root).ok().map(|(library, _)| keep_decoded(library.with_cache(cache), cache)),
     })
 }
 

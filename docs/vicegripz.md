@@ -42,6 +42,7 @@ vicegripz census <file.rpf> [--every N]     # what its memory images are made of
 vicegripz footprints <file.rpf> --out x.png # where its meshes' boxes lie, from above
 vicegripz texture-refs <file.rpf> --textures <dir>   # texture ids found in its images
 vicegripz check  <file | dir> [--every N]   # decode textures and audio, count failures
+vicegripz cache-textures <dump dir> [--threads N]   # decode every BCPack part into the cache folder
 vicegripz types  <file.rpf | dump dir> [--all] [--dump <type hash>]   # the types the directories describe
 vicegripz names  <file.rpf | dump dir>      # gather the dictionary of names; how much of the world it names
 vicegripz gui    [dump dir] [--patches <dir>] [--theme sunset|neon-night|ocean-dusk] [--size WxH]   # the window (the folder is remembered)
@@ -123,7 +124,7 @@ from their parts (*Assembled models*).
 | Shader records | `crates/vg-game/src/sgd5.rs` |
 | A shader record's native GFX10 programs and their instructions as text (the DXBC container, the console's `XDAT`/`XBCH`/`FSSM` payloads and AMD's `FSPX`, and a decoder whose opcode tables are generated from AMD's machine-readable RDNA 2 ISA specification) | `crates/vg-gfx10` |
 | BCPack, tiled layouts, XMA2 | `crates/vg-formats` |
-| Textures as stored for the GPU (`bc.rs`) | `crates/vg-content` |
+| Textures as stored for the GPU (`bc.rs`), the decoded cache (`bccache.rs`) | `crates/vg-content` |
 | Textures to the GPU as stored (`gui/gpu/upload.rs`), streaming's side on the GPU (`gui/gpu/stream.rs`), what the views read (`gui/view_textures.rs`) and the streamer (`gui/streamer.rs`) | `apps/vicegripz` |
 | File access, chunks to pixels, the scan and its index, audio to samples, shader records to text, statistics; the asset-policy guard (`policy.rs`) and the first run's copy of the old cache (`migrate.rs`) | `crates/vg-content` |
 | Memory images (`image.rs`), the types a directory describes (`schema.rs`), vertex blocks and meshlet groups (`mesh.rs`), models with materials (`model.rs`), placements and the world index (`world.rs`), interiors and their instances (`interior.rs`), a region as things to draw (`scene.rs`), the software rasterizer (`raster.rs`) | `crates/vg-content` |
@@ -200,6 +201,30 @@ part's chunks alone; a dictionary texture is one part of every mip.
 The window uploads these as they are (*Textures in the 3D views*
 below); the pixel path stays for thumbnails, export and the formats
 the window does not send as blocks.
+
+**The decoded cache** (`bccache.rs`). A part packed with BCPack is the
+slow one to read (about 2 ms a 150 KB chunk), so a library made
+`with_decoded_cache` keeps each such part, once decoded, as plain
+blocks in the cache folder (`textures/<database>-<fingerprint>.bcdata`
+with a sorted `.bcindex`), and reads it from there (memory-mapped)
+after. The data file only grows; the index is written beside and moved
+into place every few hundred records, every 2 s and at the end. The
+name carries the database's fingerprint (`cachekey.rs`), so a changed
+database gets a cache of its own. One program writes a cache at a time
+(a `.bclock` file with its process id); another meanwhile only reads.
+The window fills it as it goes (`VG_TEXTURE_CACHE=off` reads without
+it); `vicegripz cache-textures <dump>` fills it for every database at
+once, `--threads` side by side (default 4), passing over what is kept.
+Measured on the dump: a full fill decodes 108,472 parts of the 57
+databases into 15.6 GiB in 60 s on 6 threads (the packed parts take
+12.45 GB in the databases). The region about (-988, 342), radius 150,
+reads 56 MiB of such parts: with the cache empty it settled in 29.9 s,
+with it filled in 38.1 and 28.6 s, and without it in 24.4 and 26.4 s,
+so for a region the cache's gain is within the run-to-run spread (the
+parts decode in well under a second on the loaders' threads), and the
+same pictures come out (a mean difference of 0.3 of 255, as between two
+runs). The cache is therefore filled lazily by default; the full fill
+is there for a slow machine, at the price of about 16 GiB of disk.
 
 **How far it reads.** Every texture of the dump surveyed has a place for
 every mip, and `vicegripz check` decodes all of them. Not read:

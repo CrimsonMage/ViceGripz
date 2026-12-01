@@ -290,6 +290,10 @@ pub struct TextureFile {
     file: Mapped,
     container: Container,
     directory: Directory,
+    /// The cache folder BCPack parts are kept decoded under
+    /// (`bccache.rs`), and the cache, opened when first needed (`None`
+    /// where it cannot be).
+    decoded: Option<(std::path::PathBuf, OnceLock<Option<crate::bccache::BcCache>>)>,
 }
 
 impl TextureFile {
@@ -315,7 +319,27 @@ impl TextureFile {
             file,
             container,
             directory,
+            decoded: None,
         })
+    }
+
+    /// Keeps the parts packed with BCPack, once decoded to plain blocks
+    /// ([`TextureFile::decode_bc`]), in a cache under `cache`
+    /// (`bccache.rs`), and reads them from there after.
+    pub fn keep_decoded(&mut self, cache: &Path) {
+        self.decoded = Some((cache.to_path_buf(), OnceLock::new()));
+    }
+
+    /// The cache of decoded parts, if one is asked for and opens.
+    pub fn decoded_cache(&self) -> Option<&crate::bccache::BcCache> {
+        let (folder, cache) = self.decoded.as_ref()?;
+        cache.get_or_init(|| crate::bccache::BcCache::open(folder, self.path()).ok()).as_ref()
+    }
+
+    /// Whether a chunk holding part of `address..address + size` is
+    /// packed with BCPack.
+    pub fn bcpacked(&self, address: u64, size: u64) -> bool {
+        self.container.covering(address, address + size).iter().any(|c| matches!(c.codec, Codec::BcPack(_) | Codec::Both(_)))
     }
 
     pub fn path(&self) -> &Path {
@@ -546,6 +570,15 @@ impl Library {
     /// files): the dump's, whose shader archive names the shaders.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The library with the BCPack parts of its databases kept decoded
+    /// under `cache` (`bccache.rs`), written as they are first decoded.
+    pub fn with_decoded_cache(mut self, cache: &Path) -> Library {
+        for file in &mut self.files {
+            file.keep_decoded(cache);
+        }
+        self
     }
 
     /// A library of database files already open, without dictionaries.
