@@ -33,7 +33,7 @@ const FLORA_NOISE_CELLS: f32 = 64.0;
 const CABLE_FADE_DISTANCE: f32 = 400.0;
 // The emissive layers' glow per unit of their multiplier, in the scene's
 // emissive scale (`emissive_layer`).
-const EMISSIVE_PER_MULTIPLIER: f32 = 0.08;
+const EMISSIVE_PER_MULTIPLIER: f32 = 0.02;
 // The stand-in for a tree's branches bending in the wind: metres of sway
 // per metre of wind speed per square metre of height.
 const BEND_PER_HEIGHT: f32 = 0.0004;
@@ -412,8 +412,8 @@ struct FloraSurface {
 // states one), and tinted by the albedo by its share. The title then
 // multiplies per instance colours that are made at run time (taken as
 // 1). In the scene's emissive scale (by the frame's emissive scale: 0 by
-// the fixed day), calibrated to the scene's lamps: a multiplier of 150 (a
-// neon sign's) glows as a lamp's 12.
+// the fixed day), calibrated so that a multiplier of 150 (a neon
+// sign's) glows at 3, its colour kept through the tone curve.
 fn emissive_layer(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> vec3<f32> {
     let values = flora_row(0u);
     let tint = flora_row(1u).rgb;

@@ -2089,7 +2089,8 @@ for and said so:
   multiplier where one is stated), faded as the surface turns from the eye
   (a power), tinted by the albedo by a share. The title then multiplies
   per-instance colours made at run time (taken as 1). Calibrated to the
-  scene's lamps (a multiplier of 150, a neon sign's, glows as a lamp's 12).
+  scene so a multiplier of 150 (a neon sign's) glows at 3, its colour kept
+  through the tone curve (at 12 a red sign went white).
 - **Values named by another hash**: a material does not always name a
   value by its name's hash. The shader's description pairs two hashes
   per value, and the materials of these shaders use the second: a neon
