@@ -1416,7 +1416,11 @@ legs).
 
 **Paint and tints.** A vehicle's material that names a colour texture
 no database holds is its paint: the most named such id the primary
-colour, the others the secondary (a guess), each a picker; a vehicle's
+colour, the others the secondary (a guess), each a picker. Checked
+since the archives' texture dictionaries are read: on the ambulance,
+the `akane` and the `allander` the paint ids (the checker stand-in and
+two others) are found in no dictionary either, own or shared, so they
+stay paint. A vehicle's
 material with no texture at all is glass (the windows and lamp covers
 looked at have none). A weapon's `weapon` shader takes the finish's
 colour; a character's skin without a colour texture the skin tone,
