@@ -277,7 +277,7 @@ fn garment_variant(shade: &Shade, placed: &Placed, name: Option<&str>) -> Option
 
 /// A garment's look with its variant's normal map (the drawable names a
 /// stand-in). The variant's albedo is left out: a layered garment's is a
-/// mask of its fabrics, not its colour (`vg_content::wardrobe`).
+/// tint palette's coordinates, not its colour (`vg_content::wardrobe`).
 fn dressed(mut look: Look, variant: Option<&Variant>) -> Look {
     if let Some(variant) = variant
         && matches!(look.family, Family::Cloth | Family::Plain)

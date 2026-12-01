@@ -1374,9 +1374,15 @@ What the data gives and does not, for the characters:
   What they hold (looked at on a dump): the `Normal` is the garment's
   normal map (BC5 or BC1, 512 or 1024 a side), drawn; the `Albedo` of a
   layered garment (shader `ped_standard_muv`: jeans, boots, the
-  jumpsuits) is a mask of its fabric layers in pure colours (green,
-  orange, blue), or one black texture 2,698 variants share, so it is
-  not drawn as a colour; other garments' albedo is their colour (a camo
+  jumpsuits) is in pure colours (green, orange, blue), or one black
+  texture 2,698 variants share, so it is not drawn as a colour: the
+  characters' pixel program (`PS_DeferredPedTexturedNC`, traced) reads
+  it as the coordinates of a tint palette (green the column, red and
+  blue the weights of three rows the draw names) whose colour replaces
+  it, then lays up to a draw's count of fabric layers over it (128-byte
+  records: two colours, a tile texture tiled with a random hexagonal
+  scatter, a mask, a tile normal, weights for albedo and material); the
+  palette, the rows and the records come from data not yet found; other garments' albedo is their colour (a camo
   vest's print, wood, a chain). Measured on a dump: 98.6% of the asset
   databases' drawable keys are keys of drawable names the images state;
   the characters' archive gives variants for 6,224 drawables (2,170 from

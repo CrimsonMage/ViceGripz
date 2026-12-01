@@ -21,9 +21,10 @@
 //!
 //! What a variant's textures hold (looked at on a dump): the `Normal` is
 //! the garment's normal map; the `Albedo` of a layered garment (shader
-//! `ped_standard_muv`) is a mask of its fabric layers in pure colours, or
-//! one black texture most variants share, and the colour comes from the
-//! fabric records the pixel program reads by it (not drawn yet); other
+//! `ped_standard_muv`) is in pure colours, or one black texture most
+//! variants share: the pixel program reads it as the coordinates of a
+//! tint palette (green the column, red and blue the weights of three
+//! rows) and lays fabric layers over it (not drawn yet); other
 //! garments' albedo is their colour.
 
 use std::collections::HashMap;
