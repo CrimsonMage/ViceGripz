@@ -2091,15 +2091,6 @@ for and said so:
   per-instance colours made at run time (taken as 1). Calibrated to the
   scene so a multiplier of 150 (a neon sign's) glows at 3, its colour kept
   through the tone curve (at 12 a red sign went white).
-- **Values named by another hash**: a material does not always name a
-  value by its name's hash. The shader's description pairs two hashes
-  per value, and the materials of these shaders use the second: a neon
-  sign's `emissivemultiplier` (150) and a tree's `alphascale`,
-  `roughness` and `bumpiness` are not found by `hash(name)`. The
-  programs here find the two they need by their place (the day multiplier
-  right before the night one, `alphascale` 0x10 before the leaves'
-  threshold); `look::Values` (bumpiness, `emissivemultiplier`) still asks
-  by name and takes its defaults for them.
 - **Water on meshes** (`water_micro_geom`, `water_fountain`, `_bath`,
   `_bucket`, ...): their own programs only place the mesh; the title
   shades them with its water surface (its resolve), so they take the

@@ -217,7 +217,7 @@ fn leaves_values(material: &Material) -> [[f32; 4]; FLORA_ROWS] {
             one(material, leaves::THRESHOLD, 0.0),
             one(material, leaves::FACING_POWER, 0.0),
             one(material, leaves::THRESHOLD_CAP, 1.0),
-            alpha_scale(material),
+            one(material, hash("alphascale"), 1.0),
         ],
         [one(material, leaves::GRAZING, 0.0), 0.0, 0.0, 0.0],
         [speeds[0], speeds[1], noise[0], noise[1]],
@@ -226,18 +226,6 @@ fn leaves_values(material: &Material) -> [[f32; 4]; FLORA_ROWS] {
         [normal[0], normal[1], 0.0, 0.0],
         [0.0; 4],
     ]
-}
-
-/// The leaves' `alphascale`: a material names it by another hash than
-/// its name's (measured on a dump: the shader's description gives both),
-/// so it is found by its place, 0x10 before the alpha test's threshold in
-/// both layouts.
-fn alpha_scale(material: &Material) -> f32 {
-    let Some(threshold) = material.value(leaves::THRESHOLD) else {
-        return 1.0;
-    };
-    let at = threshold.offset.wrapping_sub(0x10);
-    material.values.iter().find(|v| v.offset == at && v.count == 1).map_or(1.0, |v| v.value[0])
 }
 
 /// Grass's values ([`Program::Grass`]).
@@ -290,22 +278,12 @@ fn three(material: &Material, parameter: u32, default: [f32; 3]) -> [f32; 3] {
     material.value(parameter).filter(|v| v.count >= 3).map_or(default, |v| [v.value[0], v.value[1], v.value[2]])
 }
 
-/// The emissive layer's day multiplier (`emissivemultiplier`): a
-/// material names it by another hash than its name's (measured on a dump:
-/// 150 on a neon sign), so it is found by its place, right before the
-/// night multiplier.
-fn day_multiplier(material: &Material) -> f32 {
-    let at = material.value(emissive::NIGHT_MULTIPLIER).map(|v| v.offset.wrapping_sub(4));
-    let placed = at.and_then(|at| material.values.iter().find(|v| v.offset == at && v.count == 1));
-    placed.or_else(|| material.value(hash("emissivemultiplier"))).map_or(1.0, |v| v.value[0])
-}
-
 /// The emissive layer's values ([`Program::Emissive`]). In the animated
 /// variants the hash the set is read by means something else: they read
 /// the map by the first set.
 fn emissive_values(shader: &str, material: &Material) -> [[f32; 4]; FLORA_ROWS] {
     let night = one(material, emissive::NIGHT_MULTIPLIER, -1.0);
-    let day = day_multiplier(material);
+    let day = one(material, hash("emissivemultiplier"), 1.0);
     let tint = three(material, emissive::TINT, [1.0; 3]);
     let exponent = three(material, emissive::EXPONENT, [1.0; 3]);
     let set = if shader.contains("animated") { 0.0 } else { one(material, emissive::UV_SET, 0.0).round() };
@@ -336,7 +314,7 @@ mod tests {
     fn an_emissive_layer_reads_its_multipliers_tint_and_turn() {
         let material = Material {
             values: vec![
-                value(0x1234_5678, 0x18, &[4.0]),
+                value(hash("emissivemultiplier"), 0x18, &[4.0]),
                 value(emissive::NIGHT_MULTIPLIER, 0x1c, &[9.0]),
                 value(emissive::TINT, 0x20, &[1.0, 0.5, 0.25]),
                 value(emissive::TURN, 0x34, &[0.0, 1.0]),
@@ -368,7 +346,7 @@ mod tests {
                     value(leaves::SPEEDS, 0x50 + shift, &[2.0, 12.0]),
                     value(leaves::ALONG_NORMAL, 0x70 + shift, &[3.0, 9.0]),
                     value(leaves::THRESHOLD, 0x9c + shift, &[0.2]),
-                    value(0x1234_5678, 0x8c + shift, &[1.5]),
+                    value(hash("alphascale"), 0x8c + shift, &[1.5]),
                 ],
                 ..Material::default()
             };
