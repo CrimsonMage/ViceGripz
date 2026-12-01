@@ -1539,9 +1539,9 @@ the end (searched when a material first names the hash). Measured over
 three archives' materials: of 63 hashes no program names, these name
 47, on 99.7% of those materials (87,599 of 87,900); the most used `standard_decal_blend` (46,343 materials),
 `standard_decal` (28,686), `standard_pxm_decal` (5,671),
-`standard_alpha`, `standard_decal_hbb`, `standard_decal_blend_ground`;
-`a36cf645` (64) and a hash on 386 garments' materials stay unnamed and
-are shaded as plain. The families:
+`standard_alpha`, `standard_decal_hbb`, `ped_standard_muv_alpha` (386
+garments' materials), `standard_decal_blend_ground`; `a36cf645` (64) and
+a dozen rarer hashes stay unnamed and are shaded as plain. The families:
 
 | Family | Shaders | Drawn as | Read from the title's programs |
 |---|---|---|---|
