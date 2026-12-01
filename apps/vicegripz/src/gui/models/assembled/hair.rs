@@ -10,9 +10,8 @@ use vg_content::assembly::{IDENTITY, Placed, Role};
 use vg_content::groom::{self, Growth, Style};
 use vg_content::look::{Family, Look, tint};
 use vg_content::pose::{Rig, Stance};
-use vg_content::scene::{Loaded, Part};
 
-use super::super::super::gpu::CpuModel;
+use super::super::super::gpu::{CpuModel, Part as GpuPart};
 use super::super::super::kit;
 use super::super::super::theme;
 use super::super::super::world::Data;
@@ -54,18 +53,16 @@ pub struct HairRequest {
     pub curls: bool,
 }
 
-/// The middle of the head of `rig` (a little above and behind its bone)
-/// and the bone's height.
-fn head_of(rig: &Rig) -> Option<([f32; 3], f32)> {
-    let head = rig.named("SKEL_Head").map(|i| rig.bind[i])?;
-    Some(([head[0][3], head[1][3] + 0.01, head[2][3] + 0.06], head[2][3]))
+/// The height of the head bone of `rig`.
+fn head_of(rig: &Rig) -> Option<f32> {
+    rig.named("SKEL_Head").map(|i| rig.bind[i][2][3])
 }
 
 /// Grows the style asked for on the head of `rig` into `built`: the
 /// styles that fit (densest first), and per layer not hidden a piece of
 /// ribbons. `hair_name` is the hair drawable worn (for the default).
 pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, stance: Stance, hair_name: Option<&str>, on_gpu: &HashSet<u64>, built: &mut Built) {
-    let Some((middle, head)) = head_of(rig) else {
+    let Some(head) = head_of(rig) else {
         return;
     };
     let mut fitting: Vec<Style> = groom::styles(&hair.grooms).into_iter().filter(|s| s.fits_head(head)).collect();
@@ -83,7 +80,7 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, stance: Stance, ha
         let mut grown = Grown { style: k, layers: Vec::new() };
         for g in &layers {
             let share = Growth { segments: (growth.segments as u64 * g.bytes / total).max(2_000) as usize, ..growth };
-            if let Some(layer) = grow_layer(data, g, &share, middle, stance, on_gpu, built) {
+            if let Some(layer) = grow_layer(data, g, &share, stance, on_gpu, built) {
                 grown.layers.push(layer);
             }
         }
@@ -94,25 +91,88 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, stance: Stance, ha
 
 /// One groom grown and pushed as a piece of ribbons: its item, its
 /// strands and whether it curled.
-fn grow_layer(data: &Data, entry: &groom::Entry, growth: &Growth, middle: [f32; 3], stance: Stance, on_gpu: &HashSet<u64>, built: &mut Built) -> Option<(u32, usize, bool)> {
+fn grow_layer(data: &Data, entry: &groom::Entry, growth: &Growth, stance: Stance, on_gpu: &HashSet<u64>, built: &mut Built) -> Option<(u32, usize, bool)> {
     let archive = data.archives.get(usize::from(entry.archive))?;
     let image = vg_content::image::load(archive.file.bytes(), &archive.items, entry.item as usize).ok()?;
     let groom = groom::Groom::read(&image)?;
     let strands = groom::strands(&groom, growth);
     let curled = growth.styling && !groom.curls.is_empty();
-    let mesh = groom::ribbons(&strands, middle, growth.width);
     // Curled or not, the same groom is another model.
     let key = posed_key(0xff00_0000 | entry.item, usize::from(curled), 0, Some(stance));
-    let (low, high) = mesh.bounds();
-    let loaded = Loaded { parts: vec![Part { mesh, material: 0 }], ..Loaded::default() };
     let look = Look { family: Family::Hair, tint: tint::HAIR, strands: true, stack: 1, ..Look::default() };
-    let sub = Sub { key, material: 0, shader: 0, family: Family::Hair, triangles: loaded.triangles(), low, high };
+    let model = facing_ribbons(&strands, growth.width, look);
+    let (low, high) = bounds(&strands);
+    let sub = Sub { key, material: 0, shader: 0, family: Family::Hair, triangles: model.triangles(), low, high };
     if !on_gpu.contains(&key) {
-        built.gpu.push((key, CpuModel::new(&loaded, &[look])));
+        built.gpu.push((key, model));
     }
     let placed = Placed { model: u32::MAX, matrix: IDENTITY, role: Role::Part("strands".into()) };
     built.pieces.push(Piece { placed, name: Some(format!("groom (item {})", entry.item)), subs: vec![sub], skeleton: None, unread: 0 });
     Some((entry.item, strands.len(), curled))
+}
+
+/// The box about the strands' points (a ribbon reaches half its width
+/// past them).
+fn bounds(strands: &[groom::Strand]) -> ([f32; 3], [f32; 3]) {
+    let mut low = [f32::MAX; 3];
+    let mut high = [f32::MIN; 3];
+    for p in strands.iter().flat_map(|s| &s.0) {
+        for a in 0..3 {
+            low[a] = low[a].min(p[a]);
+            high[a] = high[a].max(p[a]);
+        }
+    }
+    (low, high)
+}
+
+/// The strands as ribbons the vertex program turns to the camera, as the
+/// title's strand drawing program (`VS_HairStrandGeometry`) does: two
+/// vertices per strand point, both on the strand, in the scene's vertex
+/// layout (12 floats) read so (`gpu/scene.wgsl`, `facing_strand`):
+///
+/// * position: the strand point;
+/// * normal: the strand's direction there (unit, root to tip);
+/// * uv: across the ribbon (one strand's seventh of the card pattern,
+///   which strand by its number) and v from root (0) to tip (1);
+/// * uv2: x the signed half width (metres, - one side, + the other), y v;
+/// * shade: x -1 (the mark of a facing ribbon), y 1 (open).
+///
+/// The vertex program moves each vertex its half width across the strand,
+/// square to the strand and to the line to the eye (to the sun in a
+/// shadow pass), and takes the ribbon's normal toward the eye.
+fn facing_ribbons(strands: &[groom::Strand], width: f32, look: Look) -> CpuModel {
+    const STRIDE: usize = 12;
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for (n, (points, widths)) in strands.iter().enumerate() {
+        let count = points.len();
+        if count < 2 {
+            continue;
+        }
+        let base = (vertices.len() / STRIDE) as u32;
+        let column = (n % 64) as f32;
+        for k in 0..count {
+            let d: [f32; 3] = std::array::from_fn(|a| points[(k + 1).min(count - 1)][a] - points[k.saturating_sub(1)][a]);
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9);
+            let tangent = d.map(|c| c / l);
+            let v = k as f32 / (count - 1) as f32;
+            let half = 0.5 * width * widths[k];
+            for side in [0.0f32, 1.0] {
+                let p = points[k];
+                vertices.extend_from_slice(&[p[0], p[1], p[2], tangent[0], tangent[1], tangent[2], (column + side) / 7.0, v, (side * 2.0 - 1.0) * half, v, -1.0, 1.0]);
+            }
+        }
+        for k in 0..count as u32 - 1 {
+            let (a, b) = (base + 2 * k, base + 2 * k + 1);
+            indices.extend_from_slice(&[a, b, a + 2, a + 2, b, b + 2]);
+        }
+    }
+    let centre = {
+        let (low, high) = bounds(strands);
+        std::array::from_fn(|a| (low[a] + high[a]) * 0.5)
+    };
+    let part = GpuPart { first: 0, count: indices.len() as u32, look, centre };
+    CpuModel { vertices, indices, parts: vec![part], stride: STRIDE }
 }
 
 impl Assembled {

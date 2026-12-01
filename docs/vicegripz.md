@@ -1118,10 +1118,17 @@ What the data gives and does not, for the characters:
   dominant guide's four turns (offset +0x24), so a curly strand winds
   and is shorter than its guides. Not ported: the simulation
   (`CS_PreSkinSimGuides` and the solver), the curl radius's per-strand
-  scaling (a runtime value), and the drawing program's ribbons turned
-  to the camera; the ribbons here face out from the head, v from root
-  to tip, in the hair's family and tint (up to 900,000 segments a style,
-  shared by its layers). Its guides are not skinned: the head does not
+  scaling (a runtime value). The strands are drawn as the strand drawing
+  program (`VS_HairStrandGeometry`) draws them: two vertices per strand
+  point, both on the strand, moved across it by half its width in the
+  vertex program, square to the strand and to the line to the eye (to
+  the sun into a shadow map), the ribbon's normal toward the eye; v
+  from root to tip, in the hair's family and tint (up to 900,000
+  segments a style, shared by its layers). The vertex layout is the
+  scene's own (`assembled/hair.rs`, `facing_ribbons`; `scene.wgsl`,
+  `facing_strand`): the strand's direction in the normal, the signed
+  half width in the second coordinates' first, -1 in the layer share as
+  the mark. Its guides are not skinned: the head does not
   move in either stance. Male body types have hair now.
 - **No texture variations**: a garment's material has no colour texture.
   Its `ped_standard_muv` program (as read from the title's pixel
