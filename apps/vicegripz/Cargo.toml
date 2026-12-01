@@ -27,13 +27,17 @@ zopfli = { version = "0.8.3", default-features = false, features = ["std", "zlib
 # without it.
 eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts"], optional = true }
 
+# Sound output for the window's player (Apache-2.0, pure Rust over the
+# system's audio: ALSA, and PipeWire through it). Behind `gui` too.
+cpal = { version = "0.18.2", optional = true }
+
 [dev-dependencies]
 tempfile.workspace = true
 vg-content = { workspace = true, features = ["synthetic"] }
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe"]
+gui = ["dep:eframe", "dep:cpal"]
 
 [lints]
 workspace = true

@@ -85,13 +85,16 @@ cyan sheet of handwritten notes is such a texture: R near 0, B 255,
 the writing in G. An `.rpf` shows its header and two lists: its
 payloads as a scan found them (a button scans, with progress and a stop),
 filtered by kind, each shown as text, as a hex view or, for an audio bank,
-as its streams with play and stop; and its shader records with the text of
+as its streams with play, pause, stop and a seek bar; and its shader records with the text of
 the one picked. Export buttons write the picture, a payload or a stream
 into a folder the window remembers. The line at the bottom says what is
 not read and why. Files are opened and decoded on background threads,
 files are mapped and never read whole, pictures are kept up to 256 MiB and
-1,024 thumbnails. Sound is played by the system's player program
-(`pw-play`, `paplay` or `aplay`), given a WAV written to the cache folder.
+1,024 thumbnails. Sound plays in the window on the default output device
+(`cpal`: ALSA, PipeWire through it): any stream the reader decodes (Opus,
+XMA, PCM, the interleaved multichannel ones), its channels folded down to
+the device's and its rate converted. Without a device (a headless run) it
+plays silently, keeping time, and nothing fails.
 `vicegripz gui <dir> --open <file> --entry N --screenshot <png>` draws,
 writes a picture of the window and closes: the self-test (it prints
 the seconds from the window's opening to the picture and the status
@@ -573,8 +576,15 @@ from other values, which are not named yet. The window now reads each
 layer by its own set and scale (a second layer at `uvset` 2 was read by
 the first set before).
 
-**The tint palette.** A material's `tintpalettetex` is a single row of
-sRGB texels whose width tells its own shape: its low three bits k, a
+**The tint palette.** A material's `tintpalettetex` is in no texture
+database or dictionary: the model's image holds it itself. The
+drawable's materials' group lists such textures at +0x30 (each of a
+dictionary texture's form, its name record holding the id the materials
+name it by), and a palette's texels lie as they are in the graphics
+segment, not tiled (`dictionary::own_textures`, `scene::Loaded::in_image`;
+the library finds them by id once a model has been read). Over eight
+regions this resolved 30,421 references that were missing. A palette is a
+single row of sRGB texels whose width tells its own shape: its low three bits k, a
 row of 256 >> k entries, and the rows the width over that (37 is 4 rows
 of 8, 2051 64 rows of 32; it held for every one of 3,438 palettes seen
 while the title ran, by Vulkan-Victory's notes). The world's mesh
@@ -826,7 +836,7 @@ when textures read faster): 962 models instead of 959.
 | | Without the table | Needs more |
 |---|---|---|
 | Textures | every one, every mip, by id | names |
-| Audio | every plain stream, by id | names; interleaved music |
+| Audio | every stream, by id, interleaved multichannel music included | names |
 | Shaders | every record with its name | — |
 | Models | nearly every one, with normals, texture coordinates, materials and their layers, grime and occlusion, its skeleton, its own name and a category | the materials' values (tints, coordinate sets); skinning |
 | The world | placements of all archives joined to models, interiors placed by their instances with their entity sets; doors, ladders, time archetypes and scenario points with their hours and activity groups where named; player interactables with their evidence; the whole map flown, flat or textured, with levels of detail by the files' distances; exported as glTF | entity groups (nothing places them); terrain blending; names of most scenario types |

@@ -65,6 +65,8 @@ pub enum Found {
     OwnDictionary,
     /// In a dictionary of a shared archive, by name.
     SharedDictionary,
+    /// In the model's own image, by id.
+    InImage,
 }
 
 /// What a texture is, whether a database or a dictionary holds it.
@@ -182,10 +184,31 @@ pub fn mip_for_side(width: u32, height: u32, mips: std::ops::Range<u32>, side: u
 }
 
 impl Library {
+    /// Keeps the textures a model holds in its own image (`InImage`):
+    /// from now on they are found by the ids its materials name them by,
+    /// those no database holds.
+    pub fn adopt(&self, textures: &[dictionary::InImage]) {
+        if textures.is_empty() {
+            return;
+        }
+        let Ok(mut held) = self.in_image.lock() else { return };
+        for texture in textures.iter().filter(|t| self.find(t.id).is_none()) {
+            held.entry(texture.id).or_insert_with(|| Arc::new(texture.clone()));
+        }
+    }
+
+    /// The texture of `key` a model's image held, if one was adopted.
+    fn held_in_image(&self, key: u64) -> Option<Arc<dictionary::InImage>> {
+        self.in_image.lock().ok()?.get(&key).cloned()
+    }
+
     /// Where the texture of `reference` is found, for a model read from
     /// the archive at `own` ([`Found`]; the order is this module's).
     pub fn found(&self, reference: &TextureRef, own: Option<&Path>) -> Option<Found> {
         let key = self.key(reference, own)?;
+        if self.find(key).is_none() && self.held_in_image(key).is_some() {
+            return Some(Found::InImage);
+        }
         let Some((slot, _)) = split_key(key).filter(|_| self.find(key).is_none()) else {
             return Some(Found::Database);
         };
@@ -198,7 +221,7 @@ impl Library {
     /// a dictionary key ([`DICTIONARY_KEY`]); `None` where it is found
     /// nowhere.
     pub fn key(&self, reference: &TextureRef, own: Option<&Path>) -> Option<u64> {
-        if self.find(reference.id).is_some() {
+        if self.find(reference.id).is_some() || self.held_in_image(reference.id).is_some() {
             return Some(reference.id);
         }
         let name_hash = reference.name_hash?;
@@ -215,6 +238,10 @@ impl Library {
         if let Some((_, entry)) = self.find(key) {
             let (width, height, format, mips) = (entry.width, entry.height, entry.format, entry.mips());
             return Some(TextureInfo { width, height, format, mips });
+        }
+        if let Some(held) = self.held_in_image(key) {
+            let t = &held.texture;
+            return Some(TextureInfo { width: t.width, height: t.height, format: t.format, mips: t.mips });
         }
         let (slot, name_hash) = split_key(key)?;
         let slot = self.shelf().at(slot)?;
@@ -254,6 +281,9 @@ impl Library {
         if part != 0 {
             return Err(Error::Unsupported(format!("a dictionary texture has no part {part}")));
         }
+        if let Some(held) = self.held_in_image(key) {
+            return Ok(held.decode_bc());
+        }
         let missing = || Error::Unsupported(format!("no texture {key:016x}"));
         let (slot, name_hash) = split_key(key).ok_or_else(missing)?;
         let slot = self.shelf().at(slot).ok_or_else(missing)?;
@@ -265,6 +295,9 @@ impl Library {
     /// The dictionary texture of `key` as pixels, its largest mip of at
     /// most `side` texels a side.
     pub(crate) fn decode_dictionary(&self, key: u64, side: u32) -> Result<Image, Error> {
+        if let Some(held) = self.held_in_image(key) {
+            return held.decode();
+        }
         let missing = || Error::Unsupported(format!("no texture {key:016x}"));
         let (slot, name_hash) = split_key(key).ok_or_else(missing)?;
         let slot = self.shelf().at(slot).ok_or_else(missing)?;

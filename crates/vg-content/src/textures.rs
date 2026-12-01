@@ -528,6 +528,9 @@ pub struct Library {
     by_id: std::collections::HashMap<u64, (u32, u32)>,
     /// The archives' texture dictionaries, opened as they are asked for.
     shelf: crate::sources::Shelf,
+    /// Textures models hold in their own images, by id, as the models
+    /// that hold them were drawn (`sources.rs`).
+    pub(crate) in_image: std::sync::Mutex<std::collections::HashMap<u64, std::sync::Arc<crate::dictionary::InImage>>>,
 }
 
 impl Library {
@@ -589,7 +592,7 @@ impl Library {
                 by_id.entry(entry.id).or_insert((f as u32, e as u32));
             }
         }
-        Library { files, root: std::path::PathBuf::new(), by_id, shelf: crate::sources::Shelf::default() }
+        Library { files, root: std::path::PathBuf::new(), by_id, shelf: crate::sources::Shelf::default(), in_image: Default::default() }
     }
 
     /// Textures known (distinct ids).

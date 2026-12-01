@@ -4,6 +4,7 @@
 //! line that says what is not read and why. Files are opened and decoded
 //! on a background thread; pictures are kept up to a fixed amount.
 
+mod audio_out;
 mod capture;
 mod chrome;
 mod frames;

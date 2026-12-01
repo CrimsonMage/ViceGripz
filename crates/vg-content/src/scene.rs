@@ -35,6 +35,9 @@ pub struct Loaded {
     /// The archive it was read from, if known: its texture dictionaries
     /// are searched before the shared ones (`sources.rs`).
     pub archive: Option<PathBuf>,
+    /// The textures its image holds itself (tint palettes): the library
+    /// finds them by id once it has been given them (`part_looks`).
+    pub in_image: Vec<crate::dictionary::InImage>,
 }
 
 impl Loaded {
@@ -90,9 +93,11 @@ pub fn drawable(image: &image::Image, at: usize) -> Option<Loaded> {
 /// level it lacks.
 pub fn drawable_level(image: &image::Image, at: usize, level: Option<usize>) -> Option<Loaded> {
     let drawable = model::drawable(&image.system, at)?;
+    let in_image = own_textures(image, &drawable);
     let mut out = Loaded {
         materials: drawable.materials.clone(),
         name: model::drawable_name(&image.system, at),
+        in_image,
         ..Loaded::default()
     };
     let geometries = match level {
@@ -109,6 +114,20 @@ pub fn drawable_level(image: &image::Image, at: usize, level: Option<usize>) -> 
         }
     }
     Some(out)
+}
+
+/// The textures a drawable's image holds itself that its materials name,
+/// copied out, each under the id the material names it by.
+fn own_textures(image: &image::Image, drawable: &model::Drawable) -> Vec<crate::dictionary::InImage> {
+    let Some(group) = drawable.own_textures else {
+        return Vec::new();
+    };
+    let named: std::collections::HashSet<u64> = drawable.materials.iter().flat_map(|m| &m.textures).map(|r| r.id).collect();
+    crate::dictionary::own_textures(&image.system, group)
+        .into_iter()
+        .filter(|(id, _)| named.contains(id))
+        .filter_map(|(id, texture)| crate::dictionary::in_image(&texture, &image.graphics, id))
+        .collect()
 }
 
 /// The model `entry` names, out of the archive of `archives` it lies in.
@@ -283,6 +302,9 @@ fn white_under(library: &Library, id: u64, mesh: &Mesh) -> bool {
 
 /// How each part of a model is drawn (`look.rs`).
 pub fn part_looks(model: &Loaded, library: Option<&Library>) -> Vec<crate::look::Look> {
+    if let Some(library) = library {
+        library.adopt(&model.in_image);
+    }
     model
         .parts
         .iter()
