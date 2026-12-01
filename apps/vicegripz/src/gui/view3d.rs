@@ -25,6 +25,8 @@ pub struct Instance {
     pub hours: u32,
     /// A scenario point's type (the hash of its name); 0 for a model.
     pub kind: u32,
+    /// The row of its models' tint palettes (a placement's `tintValue`).
+    pub tint: u8,
 }
 
 /// The height of the sea's surface in the world's space, in metres.
@@ -44,6 +46,7 @@ impl Instance {
             category: 0,
             hours: ALWAYS,
             kind: 0,
+            tint: 0,
         }
     }
 }
@@ -582,7 +585,10 @@ impl View3d {
                     frame.instances.extend(instance.matrix.iter().flatten());
                     frame.spheres.push(sphere(instance));
                     let category = usize::from(instance.category);
-                    frame.instances.extend(self.palette.get(category).unwrap_or(&GREY));
+                    // The colour's fourth is the palette row (the flat mode
+                    // takes the colour alone).
+                    let colour = self.palette.get(category).unwrap_or(&GREY);
+                    frame.instances.extend([colour[0], colour[1], colour[2], f32::from(instance.tint)]);
                     if let Some(n) = self.seen_by.get_mut(category) {
                         *n += 1;
                     }

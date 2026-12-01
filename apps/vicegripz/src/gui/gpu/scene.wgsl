@@ -477,16 +477,19 @@ fn strand_highlight(t: vec3<f32>, n: vec3<f32>, h: vec3<f32>, shift: f32, power:
     return smoothstep(-1.0, 0.0, toh) * pow(sinth, power);
 }
 
-// The tint palette's colour for the colour stream's blue `blue`: the
-// palette's width tells its shape (the low three bits k: rows of
-// 256 >> k entries); the column is the blue in 255ths, the row the
-// first (a placement's own row is not read).
-fn palette_tint(blue: f32) -> vec3<f32> {
+// The tint palette's colour for the colour stream's blue `blue` and the
+// placement's row `row`, as the title's mesh program (`MS_VS_Transform`)
+// reads it: the palette's width tells its shape (the low three bits k:
+// rows of 256 >> k entries, the rows the width over that), the row is
+// clamped to the last, the column is the blue in 255ths rounded.
+fn palette_tint(blue: f32, row: f32) -> vec3<f32> {
     let width = textureDimensions(t_palette).x;
     let k = width & 7u;
     let entries = 256u >> k;
-    let column = min(u32(round(blue * 255.0)), entries - 1u);
-    let at = min(column, width - 1u);
+    let rows = max(width >> (8u - k), 1u);
+    let row_index = min(u32(max(row, 0.0) + 0.5), rows - 1u);
+    let column = u32(blue * 255.0 + 0.5);
+    let at = min(row_index * entries + column, width - 1u);
     return textureLoad(t_palette, vec2<u32>(at, 0u), 0).rgb;
 }
 
@@ -605,7 +608,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     // The colour textures are sampled through sRGB views: linear here.
     var albedo = select(to_linear(colour.rgb), colour.rgb, textured);
     if has(9u) {
-        albedo *= palette_tint(in.stream.b);
+        albedo *= palette_tint(in.stream.b, in.colour.w);
     }
 
     let v = normalize(frame.eye.xyz - in.world);
