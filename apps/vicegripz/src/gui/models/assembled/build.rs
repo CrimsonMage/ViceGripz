@@ -481,7 +481,8 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
             let (image, drawable, _) = found.as_ref()?;
             model::drawable_name(&image.system, drawable.at)
         });
-        super::hair::grow_style(data, &request.hair, &p.rig, (p.stance, &p.skins), hair_name.as_deref(), &request.on_gpu, &mut built);
+        let scalp = scalp_of(request, &images, &p.rig);
+        super::hair::grow_style(data, &request.hair, &p.rig, (p.stance, &p.skins), hair_name.as_deref(), &scalp, &request.on_gpu, &mut built);
     }
     let strands_drawn = built.strands.is_some();
     let mut ids = Vec::new();
@@ -511,6 +512,27 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     ids.dedup();
     built.textures = textures(data, cache, ids.into_iter().filter(|id| !request.textures_on_gpu.contains(id)));
     built
+}
+
+/// The worn head's scalp in the bind pose: its finest points more than
+/// 5 cm over the head bone, the face left out (in front of the bone and
+/// under 12 cm over it): where a hairstyle should grow.
+fn scalp_of(request: &Request, images: &[Option<Loaded3>], rig: &Rig) -> Vec<[f32; 3]> {
+    let Some(bone) = rig.named("SKEL_Head").map(|h| rig.bind[h]) else {
+        return Vec::new();
+    };
+    let (head_y, head_z) = (bone[1][3], bone[2][3]);
+    let found = request.placed.iter().zip(images).find(|(placed, _)| placed.role == Role::Part("head".into()));
+    let Some((_, Some((image, drawable, _)))) = found else {
+        return Vec::new();
+    };
+    let level = level_of(&drawable.levels, false);
+    drawable.levels[level]
+        .iter()
+        .filter_map(|g| model::mesh(image, g))
+        .flat_map(|m| m.points)
+        .filter(|p| p[2] > head_z + 0.05 && (p[1] > head_y - 0.05 || p[2] > head_z + 0.12))
+        .collect()
 }
 
 /// An image, its drawable and its root.
