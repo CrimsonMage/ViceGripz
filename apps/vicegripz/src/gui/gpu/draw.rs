@@ -601,6 +601,13 @@ impl Gpu {
             values[7] = [r, g, b, 0];
         }
         let flags = flags | u32::from(glow.is_some()) << 18;
+        // Bit 20: a blending decal's normal and roughness opacities (its
+        // values thirteenth).
+        let targets = part.look.decal_targets.filter(|_| uber.is_none() && part.look.family == Family::Decal);
+        if let Some(targets) = targets {
+            values[12] = targets;
+        }
+        let flags = flags | u32::from(targets.is_some()) << 20;
         // Bit 19: the microdetail (its values ninth to twelfth).
         let detail = part.look.microdetail.filter(|_| uber.is_none() && self.detail.is_some());
         if let Some(rows) = detail {

@@ -765,6 +765,9 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
         let frame_tangent = vec4<f32>(in.tangent.xyz, in.tangent.w * select(-1.0, 1.0, front));
         n = mapped_normal(n, frame_tangent, t.normal, dp1, dp2, duv1, duv2);
     }
+    if has(20u) {
+        n = decal_target_normal(n, geometric, decal_alpha(select(0.0, colour.a, textured), in.stream.a, in.uv, in.uv2));
+    }
 
     var s: Surface;
     s.normal = n;

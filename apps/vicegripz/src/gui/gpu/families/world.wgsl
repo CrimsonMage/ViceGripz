@@ -342,3 +342,17 @@ fn detail_texel(uv: vec2<f32>, layer: i32, against_tiling: bool) -> vec3<f32> {
     return mix(a, b, t);
 }
 
+
+// A blending decal's normal where its normal is written at another
+// opacity than its colour (bit 20, `look::decal_targets`: each target a
+// scale times the alpha `a` to a power, `tint_amount.xy` the normal's):
+// drawn in one pass at the colour's opacity, its normal is drawn back
+// toward the surface's by the normal's share of it. (The roughness's,
+// `tint_amount.zw`, would blend against the surface's roughness, which a
+// pass drawn over it does not know.)
+fn decal_target_normal(n: vec3<f32>, geometric: vec3<f32>, a: f32) -> vec3<f32> {
+    let p = max(a, 1e-4);
+    let colour = part.more.y * pow(p, part.more.z);
+    let normal = uber.tint_amount.x * pow(p, uber.tint_amount.y);
+    return normalize(mix(geometric, n, clamp(normal / max(colour, 1e-4), 0.0, 1.0)));
+}

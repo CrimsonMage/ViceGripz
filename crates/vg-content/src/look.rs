@@ -314,6 +314,16 @@ fn decal_opacity(material: &Material) -> [f32; 2] {
     }
 }
 
+/// A blending decal's opacities for its normal and its roughness (the
+/// same traced tail as `decal_opacity`): each a scale times the alpha to a
+/// power, the normal's scale 0xc after `decalblendmode` and its power
+/// 0x1c, the roughness's 0x10 and 0x20. None where they are not stated.
+fn decal_targets(material: &Material) -> Option<[u32; 4]> {
+    let mode = material.value(hash("decalblendmode"))?;
+    let at = |after: u16| material.values.iter().find(|v| v.offset == mode.offset + after && v.count == 1).map(|v| v.value[0]);
+    Some([at(0xc)?, at(0x1c)?, at(0x10)?, at(0x20)?].map(f32::to_bits))
+}
+
 /// The name of the texture parameter whose name hashes to `parameter`,
 /// if it is one of those asked for.
 pub fn parameter_name(parameter: u32) -> Option<&'static str> {
@@ -392,6 +402,9 @@ pub struct Look {
     /// rotation, the colour's amount, the roughness's amount down; its
     /// amount up, the layer table's three words; the anti-tiling switch.
     pub microdetail: Option<[[u32; 4]; 4]>,
+    /// A blending decal's normal and roughness opacities (`decal_targets`),
+    /// as f32 bits: the normal's scale and power, the roughness's.
+    pub decal_targets: Option<[u32; 4]>,
     /// A dirt shader's values (`with_dirt`), as f32 bits in the layout of
     /// the GPU's material values: the dirt coordinates' bias xy, the
     /// factor, the colour's intensity; the roughness, the overlay switch,
@@ -826,6 +839,7 @@ pub fn look(material: &Material, mesh: &Mesh, library: &Library, own: Option<&Pa
         layer_blend: layer_blend(material).filter(|_| layer.is_some()),
         layer_tints: layer_tints(material).filter(|_| layer.is_some()),
         microdetail: detail_values(material),
+        decal_targets: decal_targets(material),
         emissive_colour: material.value(hash("emissivecolormultiplier")).filter(|v| v.count >= 3).map(|v| [v.value[0], v.value[1], v.value[2]].map(f32::to_bits)),
         dirt: in_role(material, library, own, Role::Dirt).map(|(id, _)| id),
         ..Look::default()
@@ -968,6 +982,11 @@ mod tests {
         // A decal without the blend's values, and any other material.
         assert_eq!(decal_opacity(&Material::default()), [1.0, 1.0]);
         assert_eq!(Values::of(&Material::default()).more(), [1.0, 1.0, 1.0, 0.0]);
+        // The normal's and the roughness's opacities, where all four are stated.
+        assert_eq!(decal_targets(&material), None);
+        let mut full = material.clone();
+        full.values.extend([value(10, 0xc0, 0.5), value(11, 0xcc, 3.0), value(12, 0xd0, 4.0)]);
+        assert_eq!(decal_targets(&full).map(|t| t.map(f32::from_bits)), Some([1.0, 3.0, 0.5, 4.0]));
     }
 
     #[test]

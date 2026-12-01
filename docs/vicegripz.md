@@ -1866,7 +1866,11 @@ in the part's material uniform):
   by the float4 0x10 before that, between `heightblendmin` and
   `heightblendmax`) wins against the vertices' alpha, both sides raised
   to 1 + 19 `blendsoftness`. Not drawn yet: the per-target normal and
-  roughness opacities.
+  roughness opacities as such: drawn in one pass at the colour's opacity,
+  a blending decal's normal is drawn back toward the surface's by the
+  normal's share of that (its scale 0xc after `decalblendmode`, its power
+  0x1c); its roughness's (0x10, 0x20) would blend against the surface's,
+  which the pass does not know.
 - **Dirt** (`standard_dirt*`): the dirt map (`diffusetex2`) on the second
   set (`dirtuvscale`, `dirtuvbias`); how much shows is its alpha times the
   vertices' alpha times `dirtfactor` (past a threshold with
