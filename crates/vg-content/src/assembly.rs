@@ -242,6 +242,16 @@ pub struct VehiclePart {
 }
 
 impl VehiclePart {
+    /// The parts of which one at a time is shown: the liveries, and the
+    /// damaged versions of one panel (`dmg_bonnet_01` to `_05`); `None`
+    /// for a part shown with any other.
+    pub fn exclusive(&self) -> Option<String> {
+        if self.slot == "livery" {
+            return Some("livery".to_owned());
+        }
+        damaged_panel(&self.name).map(|panel| format!("dmg {panel}"))
+    }
+
     /// A piece of the body (a pickup's bed with its lights and doors)
     /// rather than an optional extra: a skeleton of its own of many bones.
     pub fn is_body(&self) -> bool {
@@ -333,7 +343,9 @@ pub fn garage(entries: &[Entry]) -> Garage {
             continue;
         };
         let name = base[at + 1..].to_owned();
-        let slot = name.split('_').next().unwrap_or_default().to_owned();
+        // A livery (`<place>_livery`: a golf cart's club colours) is a
+        // part of its own slot, one at a time.
+        let slot = if name.ends_with("_livery") { "livery".to_owned() } else { name.split('_').next().unwrap_or_default().to_owned() };
         vehicles[v].parts.push(VehiclePart { name, slot, lods: *lods, bones: *bones });
     }
     Garage { vehicles, rims: wheels(&bases, "rim_"), tyres: wheels(&bases, "tyre_") }
@@ -1002,7 +1014,11 @@ pub struct VehicleChoice {
     /// How far the doors, bonnet and boot are open, the front wheels
     /// turned ([`crate::rigid`]).
     pub panels: crate::rigid::Panels,
+    /// The body's optional fittings hidden ([`crate::rigid::EXTRAS`], by
+    /// name).
+    pub hidden_extras: Vec<String>,
 }
+
 
 impl VehicleChoice {
     /// The body's own pieces, high detail, the suggested wheels.
@@ -1014,6 +1030,7 @@ impl VehicleChoice {
             tyre: Garage::suggest(&garage.tyres, vehicle, false),
             radius: None,
             panels: crate::rigid::Panels::default(),
+            hidden_extras: Vec::new(),
         }
     }
 }
@@ -1251,6 +1268,14 @@ pub fn plan_ped(ped: &Ped, choice: &PedChoice) -> Vec<Placed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn liveries_and_one_panels_damage_exclude_each_other() {
+        let part = |name: &str, slot: &str| VehiclePart { name: name.into(), slot: slot.into(), lods: Lods::default(), bones: 1 };
+        assert_eq!(part("oceanbeach_livery", "livery").exclusive().as_deref(), Some("livery"));
+        assert_eq!(part("dmg_bonnet_03", "dmg").exclusive().as_deref(), Some("dmg bonnet"));
+        assert_eq!(part("bumf_offr_04", "bumf").exclusive(), None);
+    }
     use crate::skeleton::Bone;
 
     fn entry(model: u32, name: &str, bones: u16, fragment: bool) -> Entry<'_> {

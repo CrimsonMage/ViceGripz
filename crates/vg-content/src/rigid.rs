@@ -8,6 +8,9 @@
 //! [`without_bones`] leaves out the triangles on the bones the damaged
 //! part rides on.
 //!
+//! The body's optional fittings ([`EXTRAS`]: sirens, wipers ...) are
+//! found by their bones' names and can be left out the same way.
+//!
 //! [`Panels`] says how far the doors, bonnet and boot are open and how
 //! far the front wheels turn; [`moves`] makes of it a move per bone in
 //! the body's space, each bone carried along by its moved parents (a
@@ -241,6 +244,27 @@ pub fn bones_of<'a>(meshes: impl IntoIterator<Item = &'a Mesh>) -> HashSet<usize
     meshes.into_iter().flat_map(|m| m.bones.iter().map(|&b| usize::from(b))).collect()
 }
 
+/// The optional fittings of a vehicle body, each the bones whose names
+/// start with one of its words (and every bone under them): a body's
+/// points on them can be left out like a part. The title has no
+/// `extra_N` bones; these are what its emergency and work vehicles carry
+/// on the body itself.
+pub const EXTRAS: &[(&str, &[&str])] = &[
+    ("Sirens and light bars", &["siren", "lightbar", "emg_"]),
+    ("Interior fittings", &["int_acc"]),
+    ("Roof fittings", &["roof_acc", "roofrack", "aerial"]),
+    ("Wipers", &["wiper_"]),
+];
+
+/// The bones of `skeleton` of an extra of [`EXTRAS`] named `extra`.
+pub fn extra_bones(skeleton: &Skeleton, extra: &str) -> Vec<usize> {
+    let Some((_, words)) = EXTRAS.iter().find(|(name, _)| *name == extra) else {
+        return Vec::new();
+    };
+    let lower = |b: &crate::skeleton::Bone| b.name.as_deref().map(str::to_ascii_lowercase).unwrap_or_default();
+    skeleton.bones.iter().enumerate().filter(|(_, b)| words.iter().any(|w| lower(b).starts_with(w))).map(|(i, _)| i).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +288,13 @@ mod tests {
 
     fn close(a: [f32; 3], b: [f32; 3]) -> bool {
         a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-4)
+    }
+
+    #[test]
+    fn fittings_are_found_by_their_bones_names() {
+        let body = Skeleton { bones: vec![bone("chassis", None, [0.0; 3]), bone("siren1", Some(0), [0.0; 3]), bone("wiper_arm_lf", Some(0), [0.0; 3]), bone("siren_case_ext_1", Some(0), [0.0; 3])], signature: 0 };
+        assert_eq!(extra_bones(&body, "Sirens and light bars"), vec![1, 3]);
+        assert_eq!(extra_bones(&body, "Wipers"), vec![2]);
     }
 
     #[test]
