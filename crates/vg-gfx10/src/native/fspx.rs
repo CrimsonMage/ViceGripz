@@ -28,12 +28,9 @@
 //! whose bytes start inside the directory or end past the payload is
 //! skipped, the last entry of a kind counts, and a payload without kind 0
 //! or kind 6 has no program. The records (kind 7) say where the root
-//! parameters arrive, which the translation needs; without them the
-//! program is refused.
+//! parameters arrive; without them the program is refused.
 
-use super::{
-    ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource, bytes, le32,
-};
+use super::{HwStage, NativeProgram, ResourceType, RootParam, RootType, UsedResource, bytes, le32};
 use crate::ShaderError::{self, Malformed};
 use crate::dxbc::u32_at;
 
@@ -45,11 +42,9 @@ const MAX_ENTRIES: usize = 64;
 const KIND_STATE: u32 = 0;
 const KIND_CODE: u32 = 6;
 const KIND_RECORDS: u32 = 7;
-const STATE_THREADS_XY: usize = 0x0c;
 const STATE_THREADS_Z: usize = 0x10;
 const STATE_WAVE32: u32 = 1 << 20;
 const STATE_RSRC1: usize = 0x14;
-const STATE_RSRC2: usize = 0x18;
 const RECORDS_CODE_DWORDS: usize = 8;
 const RECORDS: usize = 0x18;
 const RECORD: usize = 32;
@@ -145,8 +140,7 @@ pub(super) fn program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
     if u32_at(records, RECORDS_CODE_DWORDS)? as usize * 4 != code.len() {
         return Err(Malformed("FSPX code size disagrees"));
     }
-    let (xy, z) = (u32_at(state, STATE_THREADS_XY)?, u32_at(state, STATE_THREADS_Z)?);
-    let wave64 = z & STATE_WAVE32 == 0;
+    let wave64 = u32_at(state, STATE_THREADS_Z)? & STATE_WAVE32 == 0;
     // VGPRs in granules of 4 (wave64) or 8 (wave32).
     let granules = (u32_at(state, STATE_RSRC1)? & 0x3F) + 1;
     let vgprs = (granules * if wave64 { 4 } else { 8 }).min(256) as u16;
@@ -157,10 +151,6 @@ pub(super) fn program(part: &[u8]) -> Result<NativeProgram, ShaderError> {
         vgprs,
         layout,
         used,
-        io: StageIo::Cs(ComputeIo {
-            rsrc2: u32_at(state, STATE_RSRC2)?,
-            threads: [xy & 0xFFFF, xy >> 16, z & 0xFFFF],
-        }),
         code: code.to_vec(),
     })
 }
@@ -261,23 +251,17 @@ mod tests {
 
     #[test]
     fn reads_the_program_and_its_dispatch_state() {
-        // 8 user SGPRs, group id x and y, 1 KiB of LDS; 3 VGPR granules.
+        // 3 VGPR granules (the dispatch state's other fields are not read).
         let payload = build::program([64, 1, 1], false, 0x402C_0342, 0x1_0190, &CODE, &USED);
         let found = native_programs(&payload).unwrap();
         assert_eq!(found.len(), 1);
         let p = &found[0];
         assert_eq!((p.stage, p.wave64, p.vgprs), (HwStage::Cs, true, 12));
         assert_eq!(p.code, CODE);
-        let StageIo::Cs(cs) = &p.io else { panic!("a compute program") };
-        assert_eq!(cs.threads, [64, 1, 1]);
-        assert_eq!((cs.user_sgprs(), cs.lds_bytes()), (8, 1024));
-        assert_eq!(cs.system_sgprs(), ([Some(8), Some(9), None], None));
         // the same state as 32 lanes: VGPRs in granules of 8
         let payload = build::program([8, 4, 2], true, 0x402C_0342, 0x9C, &CODE, &USED);
         let p = &native_programs(&payload).unwrap()[0];
         assert_eq!((p.wave64, p.vgprs), (false, 24));
-        let StageIo::Cs(cs) = &p.io else { panic!("a compute program") };
-        assert_eq!(cs.threads, [8, 4, 2]);
     }
 
     #[test]
@@ -309,25 +293,22 @@ mod tests {
     /// a kind, entries outside the payload skipped.
     #[test]
     fn the_directory_is_read_as_the_upscaler_reads_it() {
+        // told apart by their VGPR granules: 1 and 2 (8 and 16 VGPRs)
         let state = build::state([32, 1, 1], true, 0, 0x9C);
-        let other = build::state([16, 1, 1], true, 0, 0x9C);
+        let other = build::state([16, 1, 1], true, 1, 0x9C);
         let records = build::records(CODE.len(), &USED);
         let entries: [(u32, &[u8]); 5] = [(KIND_STATE, &other), (KIND_CODE, &CODE), (9, &[7; 12]), (KIND_RECORDS, &records), (KIND_STATE, &state)];
         let mut payload = build::payload(&entries);
-        let threads = |payload: &[u8]| match native_programs(payload).map(|p| p[0].io.clone()) {
-            Ok(StageIo::Cs(cs)) => Ok(cs.threads[0]),
-            Ok(_) => panic!("a compute program"),
-            Err(e) => Err(e),
-        };
-        assert_eq!(threads(&payload), Ok(32));
+        let vgprs = |payload: &[u8]| native_programs(payload).map(|p| p[0].vgprs);
+        assert_eq!(vgprs(&payload), Ok(8));
         // the last state entry reaching past the payload: the one before counts
         let last = HEADER + ENTRY * 4;
         let size = payload.len() as u32;
         set(&mut payload, last + 8, size);
-        assert_eq!(threads(&payload), Ok(16));
+        assert_eq!(vgprs(&payload), Ok(16));
         // and with the first one inside the directory there is none
         set(&mut payload, HEADER + 4, HEADER as u32);
-        assert_eq!(threads(&payload), Err(Malformed("FSPX payload without dispatch state")));
+        assert_eq!(vgprs(&payload), Err(Malformed("FSPX payload without dispatch state")));
     }
 
     #[test]

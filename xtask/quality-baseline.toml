@@ -11,11 +11,3 @@
 
 [functions."crates/vg-formats/src/bcpack/tests/reference.rs"]
 "lanes" = { cognitive = 30, cyclomatic = 19 }
-
-[functions."crates/vg-gfx10/src/gfx10/fields.rs"]
-"Instruction::fields" = { cognitive = 57, cyclomatic = 51 }
-"Instruction::valu" = { cognitive = 62, cyclomatic = 38 }
-
-[functions."crates/vg-gfx10/src/gfx10/sp3.rs"]
-"operands" = { cognitive = 69, cyclomatic = 53 }
-"valu" = { cognitive = 87, cyclomatic = 48 }

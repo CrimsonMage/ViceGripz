@@ -122,7 +122,7 @@ from their parts (*Assembled models*).
 | `.rpf` header and the plainness measure, pure | `crates/vg-game/src/rpf.rs` |
 | Audio bank structure (`ADAT`), pure | `crates/vg-game/src/adat.rs` |
 | Shader records | `crates/vg-game/src/sgd5.rs` |
-| A shader record's native GFX10 programs and their instructions as text (the container reader and decoder of Vulkan-Victory's translator, without the translation) | `crates/vg-gfx10` |
+| A shader record's native GFX10 programs and their instructions as text (the DXBC container, the console's `XDAT`/`XBCH`/`FSSM` payloads and AMD's `FSPX`, and a decoder whose opcode tables are generated from AMD's machine-readable RDNA 2 ISA specification) | `crates/vg-gfx10` |
 | BCPack, tiled layouts, XMA2 | `crates/vg-formats` |
 | File access, chunks to pixels, the scan and its index, audio to samples, shader records to text, statistics; the asset-policy guard (`policy.rs`) and the first run's copy of the old cache (`migrate.rs`) | `crates/vg-content` |
 | Memory images (`image.rs`), the types a directory describes (`schema.rs`), vertex blocks and meshlet groups (`mesh.rs`), models with materials (`model.rs`), placements and the world index (`world.rs`), interiors and their instances (`interior.rs`), a region as things to draw (`scene.rs`), the software rasterizer (`raster.rs`) | `crates/vg-content` |

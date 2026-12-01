@@ -145,6 +145,10 @@ WMA Pro's codebook tables (`crates/vg-formats/src/xma/codebooks.rs`) are
 FFmpeg's, from `libavcodec/wmaprodata.h`, licensed LGPL-2.1-or-later and
 used here under its terms.
 
+The RDNA 2 opcode tables (`crates/vg-gfx10/src/gfx10/isa/`) are generated
+from AMD's machine-readable GPU ISA specification (MIT; the notice is in
+`isa/mod.rs`).
+
 Developed with [Claude Code](https://claude.com/claude-code).
 
 ## License
