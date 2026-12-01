@@ -740,7 +740,9 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             }
             metal = 0.6;
             roughness = 0.38;
-            if has(4u) {
+            // `weapon_standard`'s specular map is metalness and roughness;
+            // the `weapon` shader's (it has no colour) is its region ids.
+            if has(4u) && textured {
                 metal = t.specular.r;
                 roughness = clamp(t.specular.g, 0.02, 1.0);
             }

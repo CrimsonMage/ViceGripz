@@ -202,6 +202,12 @@ fn assembled_look(mut look: Look, material: &model::Material, kind: Kind, role: 
             }
         }
         Kind::Weapon => {
+            // A colour of a few texels is a placeholder (a weapon's main
+            // body names 4 by 4 textures; its look is the finish's).
+            let placeholder = look.colour.is_some_and(|id| data.library.as_ref().and_then(|l| l.find(id)).is_some_and(|(_, e)| e.width <= 8 && e.height <= 8));
+            if placeholder {
+                look = Look { family: look.family, values: look.values, ..Look::default() };
+            }
             if look.family == Family::Gun || (look.family == Family::Plain && look.colour.is_none()) {
                 look.family = Family::Gun;
                 look.tint = tint::FINISH;
