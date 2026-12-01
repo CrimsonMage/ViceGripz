@@ -352,15 +352,44 @@ fn garment_variant(shade: &Shade, placed: &Placed, name: Option<&str>) -> Option
 }
 
 /// A garment's look with its variant's normal map (the drawable names a
-/// stand-in). The variant's albedo is left out: a layered garment's is a
-/// tint palette's coordinates, not its colour (`vg_content::wardrobe`).
-fn dressed(mut look: Look, variant: Option<&Variant>) -> Look {
-    if let Some(variant) = variant
-        && matches!(look.family, Family::Cloth | Family::Plain)
-    {
-        look.normal = Some(variant.normal);
+/// stand-in) and, where it has a tint palette, its colour read through
+/// it: the variant's albedo of a layered garment is the palette's
+/// coordinates, not a colour (`vg_content::wardrobe`).
+fn dressed(mut look: Look, variant: Option<&Variant>, palette: Option<([u8; 3], u64)>) -> Look {
+    let Some(variant) = variant.filter(|_| matches!(look.family, Family::Cloth | Family::Plain)) else {
+        return look;
+    };
+    look.normal = Some(variant.normal);
+    if let Some((rows, palette)) = palette {
+        look.colour = Some(variant.albedo);
+        look.palette = Some(palette);
+        look.palette_rows = Some(rows);
+        look.tint = tint::NONE;
     }
     look
+}
+
+/// The rows and the texture of the tint palette a garment's variant is
+/// read through: the catalogue item's (or its parents') `Palette` and
+/// rows, else the albedo's `tintpalette` with the rows picked; the rows
+/// picked replace the catalogue's. None where no row is given or the
+/// palette is in no dictionary. The catalogue's rows go to the program's
+/// bytes last first (as the title's code reads; with rows of one value,
+/// as the garments looked at have, the order does not show).
+fn garment_palette(shade: &Shade, placed: &Placed, variant: &Variant) -> Option<([u8; 3], u64)> {
+    let data = shade.data;
+    let library = data.library.as_ref()?;
+    library.find(variant.albedo)?;
+    let archive = data.world.index.models.get(placed.model as usize)?.archive;
+    let wardrobe = data.wardrobe(archive);
+    let catalogue = wardrobe.palette_of(variant).map(|(palette, [a, b, c])| (palette, [c, b, a]));
+    let (palette, rows) = catalogue.or_else(|| Some((*wardrobe.palettes.get(&variant.albedo)?, [u8::MAX; 3])))?;
+    let rows = shade.palette_rows.unwrap_or(rows);
+    if rows[0] == u8::MAX {
+        return None;
+    }
+    let key = library.key(&vg_content::model::TextureRef { parameter: 0, id: 0, name_hash: Some(palette) }, None)?;
+    Some((rows, key))
 }
 
 /// What is asked: the models placed, the level, and per placed model the
@@ -370,6 +399,9 @@ pub struct Request {
     pub placed: Vec<Placed>,
     pub low: bool,
     pub slot_tints: Vec<u8>,
+    /// The rows of the tint palette of a character slot's garment, by the
+    /// slot's tint, where picked (in place of the catalogue's).
+    pub palette_rows: HashMap<u8, [u8; 3]>,
     /// The model of the whole skeleton, if any.
     pub skeleton: Option<u32>,
     /// How a character stands.
@@ -421,7 +453,8 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
         }
         let slot_tint = request.slot_tints.get(n).copied().unwrap_or(tint::NONE);
         let rigid = rigid.as_ref().filter(|_| placed.role == Role::Body || is_damage(&placed.role));
-        let shade = Shade { data, request, paint: &paint, slot_tint, posing: posing.as_ref(), rigid };
+        let palette_rows = request.palette_rows.get(&slot_tint).copied();
+        let shade = Shade { data, request, paint: &paint, slot_tint, palette_rows, posing: posing.as_ref(), rigid };
         let piece = read_piece(&shade, placed, found, &mut built.gpu, &mut ids);
         for sub in &piece.subs {
             *built.families.entry(sub.family).or_default() += 1;
@@ -500,6 +533,9 @@ struct Shade<'a> {
     request: &'a Request,
     paint: &'a HashMap<u64, u8>,
     slot_tint: u8,
+    /// The rows of this model's tint palette, where picked (in place of
+    /// the catalogue's).
+    palette_rows: Option<[u8; 3]>,
     posing: Option<&'a Posing>,
     /// A vehicle's body or damaged part posed, its hidden panels gone.
     rigid: Option<&'a Rigid>,
@@ -626,14 +662,18 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
         let loaded = Loaded { parts: vec![Part { mesh, material: geometry.material }], materials: drawable.materials.clone(), archive: own.clone(), ..Loaded::default() };
         let material = drawable.materials.get(geometry.material).cloned().unwrap_or_default();
         let variant = garment_variant(shade, placed, piece.name.as_deref());
+        let palette = variant.as_ref().and_then(|v| garment_palette(shade, placed, v));
+        // A garment read through its palette carries its rows in its look:
+        // its own key (bit 61), sent each time as the rows may change.
+        let key = key | u64::from(palette.is_some()) << 61;
         let looks: Vec<Look> = vg_content::scene::part_looks(&loaded, shade.data.library.as_ref())
             .into_iter()
             .map(|l| assembled_look(l, &material, shade.request.kind, &placed.role, shade.paint, shade.slot_tint, shade.data))
-            .map(|l| dressed(l, variant.as_ref()))
+            .map(|l| dressed(l, variant.as_ref(), palette))
             .collect();
         let family = looks.first().map_or(Family::Plain, |l| l.family);
         piece.subs.push(Sub { key, material: geometry.material, shader: material.shader, family, triangles: loaded.triangles(), low, high });
-        if shade.rigid.is_some() || !shade.request.on_gpu.contains(&key) {
+        if shade.rigid.is_some() || palette.is_some() || !shade.request.on_gpu.contains(&key) {
             ids.extend(looks.iter().flat_map(Look::ids));
             gpu.push((key, CpuModel::new(&loaded, &looks)));
         }

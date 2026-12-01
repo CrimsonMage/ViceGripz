@@ -233,6 +233,35 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
 }
 
+fn to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let k = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(1.055 * pow(k, vec3<f32>(1.0 / 2.4)) - 0.055, k * 12.92, k <= vec3<f32>(0.0031308));
+}
+
+// A garment's colour through its tint palette (read from the title's
+// character program): the colour texture's green is the column, the
+// part's rows (`more.yzw`, -1 none) the rows; the second row's texel is
+// blended in by the texture's red, the third's by its blue. Point
+// samples (whole texels), linear colour.
+fn palette_texel(column: f32, row: f32) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(t_palette));
+    let x = clamp(i32(column * f32(size.x)), 0, size.x - 1);
+    let y = clamp(i32(row), 0, size.y - 1);
+    return textureLoad(t_palette, vec2<i32>(x, y), 0).rgb;
+}
+
+fn garment_palette(coordinates: vec3<f32>) -> vec3<f32> {
+    let rows = part.more.yzw;
+    var c = palette_texel(coordinates.g, rows.x);
+    if rows.y >= 0.0 && rows.y != rows.x {
+        c = mix(c, palette_texel(coordinates.g, rows.y), coordinates.r);
+    }
+    if rows.z >= 0.0 {
+        c = mix(c, palette_texel(coordinates.g, rows.z), coordinates.b);
+    }
+    return c;
+}
+
 // The colour that the composite's tone curve (`composite.wgsl`) turns
 // into `c`: the flat and plain paths come out as they were.
 fn untonemapped(c: vec3<f32>) -> vec3<f32> {
@@ -640,7 +669,9 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     }
     // The colour textures are sampled through sRGB views: linear here.
     var albedo = select(to_linear(colour.rgb), colour.rgb, textured);
-    if has(9u) {
+    if has(10u) {
+        albedo = garment_palette(to_srgb(t.colour.rgb));
+    } else if has(9u) {
         albedo *= palette_tint(in.stream.b, in.colour.w);
     }
 

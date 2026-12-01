@@ -8,6 +8,7 @@
 //! `radius:<m>`, `lights`, `dirt:<0-1>`; weapons:
 //! `fit:<slot>:<name|#n|none>`; characters:
 //! `slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
+//! `prow:<slot>:<row>[:<row>:<row>]|none` (the rows of its tint palette),
 //! `skin:<rrggbb>`, `hair:<rrggbb>`; the view: `alod:high|low`, `abones`,
 //! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
 //! `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the top of the
@@ -93,6 +94,7 @@ impl Assembled {
             "fit" => self.fit_step(first, rest.get(1).copied().unwrap_or("none")),
             "slot" => self.slot_step(first, rest.get(1).copied().unwrap_or("none"), rest.get(2).copied()),
             "tint" => self.tint_step(first, rest.get(1).copied().unwrap_or_default()),
+            "prow" => self.palette_step(first, &rest[1.min(rest.len())..]),
             "skin" | "hair" => {
                 if let Some(c) = colour(first) {
                     self.shading.tints[usize::from(if what == "skin" { tint::SKIN } else { tint::HAIR })] = c;
@@ -261,6 +263,22 @@ impl Assembled {
         self.pchoice[k] = match drawable.strip_prefix('#').and_then(|n| n.parse::<usize>().ok()) {
             Some(d) if d < count => Some((d, variant.and_then(|v| v.trim_start_matches('#').parse().ok()).unwrap_or(0))),
             _ => None,
+        };
+        self.stale = true;
+    }
+
+    /// `prow:<slot>:<row>[:<row>:<row>]`: the rows of the slot's tint
+    /// palette (the second and third 255, none, where not given);
+    /// `prow:<slot>:none` none picked.
+    fn palette_step(&mut self, label: &str, rows: &[&str]) {
+        let Some(k) = self.slot_index(label) else {
+            self.message = format!("no slot {label}");
+            return;
+        };
+        let row = |n: usize| rows.get(n).and_then(|r| r.parse::<u8>().ok());
+        match row(0) {
+            Some(first) => self.palette_rows.insert(k, [first, row(1).unwrap_or(u8::MAX), row(2).unwrap_or(u8::MAX)]),
+            None => self.palette_rows.remove(&k),
         };
         self.stale = true;
     }

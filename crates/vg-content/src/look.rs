@@ -226,6 +226,11 @@ pub struct Look {
     /// Hair cards made here (`hair.rs`): the program cuts strands out of
     /// each card by its texture coordinates.
     pub strands: bool,
+    /// A garment read through its tint palette (`wardrobe.rs`): the colour
+    /// texture's green is a column of the palette, the rows these three
+    /// (the second blended in by the colour's red, the third by its blue;
+    /// 255 none), and the palette's colour is the albedo.
+    pub palette_rows: Option<[u8; 3]>,
 }
 
 impl Look {
