@@ -70,12 +70,16 @@ pub struct Catalog {
     pub peds: Vec<Ped>,
     /// The strand grooms of the archives that hold the characters.
     pub grooms: Vec<vg_content::groom::Entry>,
+    /// Members by the hash of their names, as (archive, item), where the
+    /// archives' tables are read (`vg_content::groom::named`): a hair
+    /// drawable's own grooms.
+    pub named: Arc<HashMap<u64, (u8, u32)>>,
 }
 
 impl Catalog {
     /// Groups the models by the names their images state; characters
     /// among the people's, animals' and unknown models.
-    pub fn new(data: &Data, facts: &[Option<Facts>], categories: &[Category]) -> Catalog {
+    pub fn new(data: &Data, facts: &[Option<Facts>], categories: &[Category], cache: &std::path::Path) -> Catalog {
         let models = &data.world.index.models;
         let entry = |n: usize| -> Option<Entry<'_>> {
             let f = facts.get(n)?.as_ref()?;
@@ -96,7 +100,12 @@ impl Catalog {
             .filter_map(|&n| Some((n, data.archives.get(usize::from(n))?)))
             .flat_map(|(n, a)| vg_content::groom::catalogue(a.file.bytes(), &a.items, n))
             .collect();
-        Catalog { garage: assembly::garage(&all), armoury: assembly::armoury(&all), peds: assembly::peds(&people), grooms }
+        let named = holding
+            .iter()
+            .filter_map(|&n| Some((n, data.archives.get(usize::from(n))?)))
+            .flat_map(|(n, a)| vg_content::groom::named::named_items(cache, &a.path, &a.items).into_iter().map(move |(h, item)| (h, (n, item))))
+            .collect();
+        Catalog { garage: assembly::garage(&all), armoury: assembly::armoury(&all), peds: assembly::peds(&people), grooms, named: Arc::new(named) }
     }
 
     fn names(&self, kind: Kind) -> Vec<String> {
@@ -307,11 +316,11 @@ impl Assembled {
         if self.catalog_reading.is_none()
             && let Some(categories) = cx.categories
         {
-            let (data, facts, categories) = (Arc::clone(cx.data), cx.facts.to_vec(), categories.to_vec());
+            let (data, facts, categories, cache) = (Arc::clone(cx.data), cx.facts.to_vec(), categories.to_vec(), cx.cache.to_path_buf());
             let (send, receive) = std::sync::mpsc::channel();
             let ctx = ctx.clone();
             std::thread::spawn(move || {
-                let _ = send.send(Catalog::new(&data, &facts, &categories));
+                let _ = send.send(Catalog::new(&data, &facts, &categories, &cache));
                 ctx.request_repaint();
             });
             self.catalog_reading = Some(receive);
@@ -536,7 +545,8 @@ impl Assembled {
             _ => None,
         };
         let hair = hair::HairRequest {
-            grooms: if kind == Kind::Ped { self.catalog.as_ref().map(|c| c.grooms.clone()).unwrap_or_default() } else { Vec::new() },
+            grooms: if matches!(kind, Kind::Ped | Kind::Animal) { self.catalog.as_ref().map(|c| c.grooms.clone()).unwrap_or_default() } else { Vec::new() },
+            named: self.catalog.as_ref().map(|c| Arc::clone(&c.named)).unwrap_or_default(),
             choice: self.style,
             hidden: self.hidden_layers.clone(),
             curls: self.curls,

@@ -1506,6 +1506,25 @@ What the data gives and does not, for the characters:
   styles that fit `fr1`'s head two are such ponytails (tails of 23 and
   26 cm below the head bone, high on the head); none is as long, as low
   or as wavy as the protagonist's in the opening shot.
+  **A drawable's own grooms, by name**: where the archives' tables are
+  read (`VG_RPF9_WORKSPACE`, the owner's reader), every member carries a
+  64-bit hash of its name, and a hair drawable's grooms are named for it:
+  the drawable's name without `_full`, then a layer word
+  (`hairponytail_fr1_033_straight_l08_non_sb_m_nape`, `_base`,
+  `_ponytail`, `_fringe`; the words: `base`, `hairline`, `top`, `main`,
+  `front`, `fringe`, `bun`, `sides`, `back`, `ponytail`, `nape`, `crown`,
+  `side`, `full`, `tail`, `strands`). The pairs (name hash, item) are
+  made once per archive into the cache folder (`.named`), and the worn
+  hair drawable's own grooms are its style, first in the list and the
+  default (`groom::named`): the title's own style, no guess. The rules
+  below choose where no names are read. A ponytail drawable so gets its
+  gathered tail (a `_ponytail` layer: none of the grouping's styles had
+  one). An animal's fur drawables (`..._fur_body_short_00`) are
+  placeholders too; their grooms are named the same way, with the
+  words `head`, `body`, `tail`, `neck`, `belly`, `whiskers`, `paws`,
+  `ear(s)`, `legs`, `arms`, `feet`, `mane`, `hands`, `beard`, `wings`,
+  `rear`, and an animal now wears them (grown as stored: animals are not
+  posed).
   **Coverage**: the default style is the first of the preferred ones (the
   rules above, as a ranking: `groom::preferred_styles`) whose grooms'
   guide roots come within 2 cm of 80% of the worn head's scalp points

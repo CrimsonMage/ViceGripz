@@ -39,6 +39,12 @@ impl Style {
         Style { grooms, low, high }
     }
 
+    /// The style of these grooms (a drawable's own, by the archive's
+    /// names: `named.rs`).
+    pub fn from_grooms(grooms: Vec<Entry>) -> Style {
+        Style::of(grooms)
+    }
+
     /// Bytes of its grooms' buffers: the denser styles are the larger.
     pub fn bytes(&self) -> u64 {
         self.grooms.iter().map(|g| g.bytes).sum()
