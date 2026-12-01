@@ -75,6 +75,8 @@ pub(super) enum Loaded {
     /// meshes cover a terrain tile.
     Model(u64, CpuModel, Option<String>, bool),
     Texture(u64, Decoded),
+    /// The title's detail atlas (`view_textures::detail_atlas`).
+    Detail(std::sync::Arc<crate::gui::gpu::DetailAtlas>),
     Failed,
 }
 
@@ -147,6 +149,13 @@ impl Loading {
             return true;
         };
         let first = |id: &u64| self.asked.lock().is_ok_and(|mut asked| asked.insert(*id));
+        // The detail atlas goes first, once (0 is no texture's id).
+        if first(&0)
+            && let Some(atlas) = view_textures::detail_atlas(library)
+            && out.send(Loaded::Detail(atlas)).is_err()
+        {
+            return false;
+        }
         let ids: Vec<u64> = looks.iter().flat_map(vg_content::look::Look::ids).filter(first).collect();
         let taken = self.texture_bytes.load(Ordering::Relaxed);
         if ids.is_empty() || taken >= TEXTURE_BYTES {
@@ -342,6 +351,7 @@ impl WorldView {
                     }
                 }
                 Ok(Loaded::Texture(id, decoded)) => decoded.give(&mut gpu, id),
+                Ok(Loaded::Detail(atlas)) => gpu.set_detail(atlas),
                 Ok(Loaded::Failed) => shown.failed += 1,
                 Err(_) => break,
             }

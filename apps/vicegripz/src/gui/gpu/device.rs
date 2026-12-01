@@ -43,6 +43,8 @@ pub const SRGB_SLOTS: [bool; vg_content::look::TEXTURE_SLOTS] = [
     true, true, true, true, false, false, false, false, false, false, false, false, false, true, // four layers, the overlay
 ];
 /// Bytes of a four-layer material's values (`UberValues` in the shader).
+/// The material group's binding of the detail atlas (a 2D array).
+pub const DETAIL_BINDING: u32 = MATERIAL_TEXTURES + 1;
 pub const UBER_BYTES: u64 = 16 * vg_content::look::MATERIAL_ROWS as u64;
 /// Textures the views sample in one stage at most: the frame's and a
 /// material's, with room.
@@ -118,6 +120,8 @@ pub struct Shared {
     mip_sampler: wgpu::Sampler,
     /// A white texel, bound where a part has no texture (in either view).
     pub blank: wgpu::TextureView,
+    /// A grey texel as an array of one layer, the detail atlas's stand-in.
+    pub blank_array: wgpu::TextureView,
     /// A depth array of one texel at the far plane (for passes that draw
     /// into the shadow map), and a white occlusion.
     pub no_shadow: wgpu::TextureView,
@@ -450,6 +454,7 @@ impl Shared {
             ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(UBER_BYTES) },
             count: None,
         });
+        entries.push(texture_entry(DETAIL_BINDING, wgpu::TextureViewDimension::D2Array, wgpu::TextureSampleType::Float { filterable: true }));
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("material"), entries: &entries });
         let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("composite"), entries: &[plain_texture(0)] });
         let mip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -523,6 +528,8 @@ impl Shared {
             compare,
             mip_sampler,
             blank,
+            blank_array: one_texel(device, queue, wgpu::TextureFormat::Rgba8Unorm, &[128, 128, 128, 255], wgpu::TextureViewDimension::D2Array, &[])
+                .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }),
             no_shadow,
             no_occlusion,
             composite,

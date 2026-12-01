@@ -337,6 +337,45 @@ pub struct Gpu {
     /// and whether the last frame went through it (and its tone curve).
     atmosphere: Option<atmosphere::Atmosphere>,
     graded: bool,
+    /// The title's detail atlas on the GPU (bound in every material's
+    /// group), and one waiting to get there.
+    detail: Option<wgpu::TextureView>,
+    waiting_detail: Option<std::sync::Arc<DetailAtlas>>,
+}
+
+/// The title's microdetail atlas (`view_textures::detail_atlas`): layers
+/// of one size, each level's texels of every layer in turn (RGBA, not
+/// colour: two normal channels and an amount).
+pub struct DetailAtlas {
+    pub width: u32,
+    pub height: u32,
+    pub layers: u32,
+    /// Per level from the largest: the layers' texels one after another.
+    pub levels: Vec<Vec<u8>>,
+}
+
+/// The detail atlas as a 2D array texture with its levels.
+fn upload_atlas(device: &wgpu::Device, queue: &wgpu::Queue, atlas: &DetailAtlas) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("detail atlas"),
+        size: wgpu::Extent3d { width: atlas.width, height: atlas.height, depth_or_array_layers: atlas.layers },
+        mip_level_count: atlas.levels.len().max(1) as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (level, texels) in atlas.levels.iter().enumerate() {
+        let (width, height) = ((atlas.width >> level).max(1), (atlas.height >> level).max(1));
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            texels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * width), rows_per_image: Some(height) },
+            wgpu::Extent3d { width, height, depth_or_array_layers: atlas.layers },
+        );
+    }
+    texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
 }
 
 impl Gpu {
@@ -348,6 +387,14 @@ impl Gpu {
 
     pub fn add_texture(&mut self, id: u64, image: Image) {
         self.waiting_textures.push((id, image));
+    }
+
+    /// Has the detail atlas drawn with from the next frame on (once: a
+    /// second is ignored).
+    pub fn set_detail(&mut self, atlas: std::sync::Arc<DetailAtlas>) {
+        if self.detail.is_none() && self.waiting_detail.is_none() {
+            self.waiting_detail = Some(atlas);
+        }
     }
 
     /// Drops every model and texture (at the next frame).

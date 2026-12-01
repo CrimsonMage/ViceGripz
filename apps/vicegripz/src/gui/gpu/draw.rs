@@ -499,6 +499,10 @@ impl Gpu {
 
     /// Moves waiting models and textures to the GPU, a bounded amount.
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, shared: &Shared) {
+        if let Some(atlas) = self.waiting_detail.take() {
+            self.detail = Some(super::upload_atlas(device, queue, &atlas));
+            self.materials.clear();
+        }
         let mut budget = UPLOAD_PER_FRAME as isize;
         let started = std::time::Instant::now();
         let time_left = || started.elapsed() < UPLOAD_TIME;
@@ -597,6 +601,12 @@ impl Gpu {
             values[7] = [r, g, b, 0];
         }
         let flags = flags | u32::from(glow.is_some()) << 18;
+        // Bit 19: the microdetail (its values ninth to eleventh).
+        let detail = part.look.microdetail.filter(|_| uber.is_none() && self.detail.is_some());
+        if let Some(rows) = detail {
+            values[8..11].copy_from_slice(&rows);
+        }
+        let flags = flags | u32::from(detail.is_some()) << 19;
         // Bit 16: a decal's height blend (its values fifth and sixth).
         if let Some(height) = height {
             (values[4], values[5]) = (height.values[0], height.values[1]);
@@ -625,6 +635,8 @@ impl Gpu {
         let mut entries: Vec<wgpu::BindGroupEntry> =
             views.iter().enumerate().map(|(k, view)| wgpu::BindGroupEntry { binding: k as u32, resource: wgpu::BindingResource::TextureView(view) }).collect();
         entries.push(wgpu::BindGroupEntry { binding: device::MATERIAL_TEXTURES, resource: uber.as_entire_binding() });
+        let detail = self.detail.as_ref().unwrap_or(&shared.blank_array);
+        entries.push(wgpu::BindGroupEntry { binding: device::DETAIL_BINDING, resource: wgpu::BindingResource::TextureView(detail) });
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("material"), layout: &shared.material_layout, entries: &entries });
         self.materials.insert(key, bind);
     }

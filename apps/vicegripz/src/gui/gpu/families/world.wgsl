@@ -282,3 +282,39 @@ fn layer_mix(first: vec3<f32>, second: vec3<f32>, share: f32, stream: vec4<f32>,
 fn emissive_colour() -> vec3<f32> {
     return select(vec3<f32>(1.0), uber.overlay_mode.xyz, has(18u));
 }
+
+// A material's microdetail (bit 19, `look::detail_values`, traced in
+// `standard`'s deferred program): a layer of the detail atlas read by the
+// coordinates turned and scaled, times the object's scale. Its red and
+// green bend the normal map's xy (n (1 - n.e / 2) + e), its blue around
+// one half brightens or darkens the colour and moves the roughness down
+// or up, all by the mask. The values: `overlay_intensity` the intensity,
+// the scale xy, the mask (below 0: the packed map's red);
+// `overlay_amount` the layer (below 0: picked by the packed map's green
+// from 2-bit fields of `tint_mode.yzw`), the rotation in degrees, the
+// colour's amount, the roughness's amount down; `tint_mode.x` its amount
+// up.
+fn with_detail(t: Sampled, uv: vec2<f32>, scale: f32) -> Sampled {
+    let a = uber.overlay_intensity;
+    let b = uber.overlay_amount;
+    let c = uber.tint_mode;
+    let mask = select(a.w, t.packed.r, a.w < 0.0);
+    var layer = b.x;
+    if b.x < 0.0 {
+        let shift = min(u32(t.packed.g * 16.0), 15u) * 2u;
+        let fields = (vec3<u32>(bitcast<u32>(c.y), bitcast<u32>(c.z), bitcast<u32>(c.w)) >> vec3<u32>(shift)) & vec3<u32>(3u);
+        layer = f32(fields.x | (fields.y << 2u) | (fields.z << 4u));
+    }
+    let turn = fract(b.y / 360.0) * 6.2831853;
+    let turned = vec2<f32>(cos(turn) * uv.x - sin(turn) * uv.y, sin(turn) * uv.x + cos(turn) * uv.y);
+    let d = textureSample(t_atlas, linear_repeat, turned * a.yz * scale, i32(round(layer))).rgb;
+    let e = (d.xy * 2.0 - 1.0) * a.x * mask;
+    let z = clamp(0.5 + (d.z - 0.5) * mask, 0.0, 1.0);
+    var out = t;
+    let n = t.normal.xy * 2.0 - 1.0;
+    out.normal = vec4<f32>((n * (1.0 - dot(n, e) * 0.5) + e) * 0.5 + 0.5, t.normal.zw);
+    out.colour = vec4<f32>(t.colour.rgb * (1.0 + b.z * (2.0 * z - 1.0)), t.colour.a);
+    let rough = t.specular.g + b.w * clamp(1.0 - 2.0 * z, 0.0, 1.0) + 0.5 * c.x * clamp(2.0 * z - 1.0, 0.0, 1.0);
+    out.specular = vec4<f32>(t.specular.r, clamp(rough, 0.0, 1.0), t.specular.ba);
+    return out;
+}
