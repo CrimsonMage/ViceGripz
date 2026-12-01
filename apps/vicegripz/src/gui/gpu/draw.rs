@@ -523,6 +523,8 @@ impl Gpu {
             self.model_bytes += model.bytes;
             if let Some(old) = self.models.insert(key, model) {
                 self.model_bytes -= old.bytes;
+                let unused = self.uses.remove(super::uses::looks(&old.parts));
+                self.drop_textures(&unused);
             }
         }
     }
