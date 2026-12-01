@@ -7,7 +7,7 @@ library. It never writes the dump.
 It is the first step toward a world viewer and editor for this engine's
 data. What stands today: the texture databases, the shader archive and
 the audio banks are read; the archives' payloads are found without their
-table of contents, which is encrypted (below); models
+table of contents; models
 are read whole with their materials; and the world's placements are
 joined to their models and drawn, a region at a time, on the GPU.
 
@@ -258,10 +258,19 @@ every mip, and `vicegripz check` decodes all of them. Not read:
   does not. (That holds for the 22 archives of the dump; a nested archive
   whose field at +0x22 is 2 where theirs is 1 has a larger last section.)
   The first 32 bytes of the table are the same in every archive.
-  This reader stops at the header; reading the tables is the job of the
-  owner's decryption in `vg-content`.
+  The scan-based reader stops at the clear header.
 - The **payloads are not encrypted as a whole**, and can be found without
   the table (next section).
+
+The `vicegripz rpf9` commands open native tables in the ViceGripz process.
+`rpf9 list` gives stable entry IDs, `rpf9 read` reads one entry, and
+`rpf9 verify` checks that every member can be decoded. `rpf9 inspect` and
+`rpf9 edit` show and edit decoded placements. To share map entity edits
+with the World view, use the same sidecar patch folder for
+`rpf9 edit --world-patches` and `gui --patches`. This requires the entry to
+match a map in the World view's scan. Pass `rpf9 --workspace` to select
+the input workspace. The reader incorporates code from OpenRAGE v0.7.0
+under GPL-3.0-only.
 
 ## Payloads without the table of contents (`scan`)
 

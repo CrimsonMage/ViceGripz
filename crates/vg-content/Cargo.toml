@@ -4,7 +4,7 @@ description = "Reads a dump's content files for viewing: texture databases, shad
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "GPL-3.0-only"
 publish.workspace = true
 
 [dependencies]
@@ -13,6 +13,9 @@ vg-game.workspace = true
 vg-gfx10.workspace = true
 thiserror.workspace = true
 zlib-rs.workspace = true
+# Native RPF9 payloads and the identity of the runtime input.
+flate2 = "1.1.11"
+sha2 = "0.10.9"
 # Opus decoding for the audio banks (pure Rust).
 opus-pure.workspace = true
 # Read-only file mappings: multi-GB files are never read whole.
