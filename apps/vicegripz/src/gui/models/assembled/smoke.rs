@@ -10,7 +10,8 @@
 //! `slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
 //! `skin:<rrggbb>`, `hair:<rrggbb>`; the view: `alod:high|low`, `abones`,
 //! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
-//! `atilt:<degrees>`, `acloser:<share>`, `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed`,
+//! `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the top of the
+//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed`, `style:<n|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
 //! `aexport:<folder>`.
 
 use std::sync::atomic::Ordering;
@@ -102,12 +103,23 @@ impl Assembled {
             }
             "abones" => self.bones = true,
             "stance" | "dress" => self.person_step(what, first),
-            "aflat" => self.view.flat = true,
-            "aturntable" => self.turntable = true,
-            "abg" => self.view.backdrop = crate::gui::theme::Backdrop::nth(first.parse::<usize>().unwrap_or(0)),
-            "aturn" => self.view.turn += number.to_radians(),
-            "atilt" => self.view.tilt = (self.view.tilt + number.to_radians()).clamp(-1.55, 1.55),
-            "acloser" => self.view.distance *= number.max(0.01),
+            // `style:<n>` the n-th style that fits the head (from 0), `style:none`
+            // none, `style:default` the default; `layer:<k>:off|on` its k-th
+            // layer (from 0); `curls:off|on`.
+            "style" => {
+                self.style = match first {
+                    "none" => super::hair::StyleChoice::None,
+                    "default" => super::hair::StyleChoice::Default,
+                    n => n.parse().map_or(super::hair::StyleChoice::Default, super::hair::StyleChoice::Pick),
+                };
+                self.stale = true;
+            }
+            "layer" => self.layer_step(first, rest.get(1).copied().unwrap_or("off")),
+            "curls" => {
+                self.curls = first != "off";
+                self.stale = true;
+            }
+            "aflat" | "aturntable" | "abg" | "aturn" | "atilt" | "acloser" | "ahead" => self.view_step(what, first),
             "simple" => STUDIO.store(false, Ordering::Relaxed),
             "studio" => STUDIO.store(true, Ordering::Relaxed),
             "aexport" => {
@@ -122,6 +134,44 @@ impl Assembled {
                 }
             }
             _ => self.message = format!("unknown step {what}"),
+        }
+    }
+
+    /// The view's steps: `aflat`, `aturntable`, `abg:<n>`, `aturn:<degrees>`,
+    /// `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]`.
+    fn view_step(&mut self, what: &str, value: &str) {
+        let number = value.parse::<f32>().unwrap_or(0.0);
+        match what {
+            "aflat" => self.view.flat = true,
+            "aturntable" => self.turntable = true,
+            "abg" => self.view.backdrop = crate::gui::theme::Backdrop::nth(value.parse::<usize>().unwrap_or(0)),
+            "aturn" => self.view.turn += number.to_radians(),
+            "atilt" => self.view.tilt = (self.view.tilt + number.to_radians()).clamp(-1.55, 1.55),
+            "acloser" => self.view.distance *= number.max(0.01),
+            _ => self.aim_at_head(if number > 0.0 { number } else { 0.8 }),
+        }
+    }
+
+    /// Turns the orbit about the top of the assembly (a character's head),
+    /// `distance` metres away.
+    /// Turns layer `k` (from 0) of the style shown off or on.
+    fn layer_step(&mut self, k: &str, state: &str) {
+        let item = k.parse::<usize>().ok().and_then(|k| self.strands.as_ref().and_then(|g| self.head_styles.get(g.style)).and_then(|s| s.grooms.get(k)).map(|g| g.item));
+        if let Some(item) = item {
+            if state == "on" {
+                self.hidden_layers.remove(&item);
+            } else {
+                self.hidden_layers.insert(item);
+            }
+            self.stale = true;
+        }
+    }
+
+    fn aim_at_head(&mut self, distance: f32) {
+        if let Some((low, high)) = self.bounds() {
+            let height = high[2] - low[2];
+            self.view.target = [(low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5, high[2] - height * 0.1];
+            self.view.distance = distance;
         }
     }
 

@@ -1,0 +1,712 @@
+// The 3D views' models: instanced, shaded by the families of `look.rs`
+// with the reflectance model of the title's deferred lighting (as read
+// from its programs): GGX distribution, height-correlated Smith
+// visibility, Schlick's Fresnel with a reflectance at grazing angles
+// taken from the one at normal incidence, and a Burley diffuse with
+// retro-reflection. Light: one sun with cascaded shadows, and the sky as
+// image-based light (irradiance and prefiltered reflections made by
+// `ibl.wgsl`), occluded by the screen-space ambient occlusion
+// (`ssao.wgsl`). Colours are linear; the picture is tone-mapped when it
+// is put on the window (`composite.wgsl`). Depth is reversed (1 at the
+// near plane, 0 at the far) in a 32-bit float buffer.
+
+struct FrameUniforms {
+    // The camera to clip space, columns first, depth reversed.
+    clip: mat4x4<f32>,
+    // The world to each shadow cascade's clip space.
+    shadow: array<mat4x4<f32>, 3>,
+    // xyz the eye, w the exposure.
+    eye: vec4<f32>,
+    // xyz toward the sun, w its strength.
+    sun: vec4<f32>,
+    // rgb the sun's colour, a the sky light's strength.
+    sun_colour: vec4<f32>,
+    // The far end of each cascade along the view, w their count.
+    splits: vec4<f32>,
+    // x the families' shading on, y lamps lit, z grime level, w flat.
+    switches: vec4<f32>,
+    // The target's width and height and their inverses.
+    screen: vec4<f32>,
+    // xyz the direction looked in, w the ambient occlusion's strength.
+    forward: vec4<f32>,
+}
+
+// What changes per drawn part.
+struct PartUniforms {
+    // The tint (rgb, as picked: sRGB) and whether it applies (a).
+    tint: vec4<f32>,
+    // The material's values: bumpiness, specular scale, fresnel, hard alpha.
+    values: vec4<f32>,
+    family: u32,
+    // Bit n: texture slot n is bound (colour, layer, grime, normal,
+    // specular, emissive, packed, detail).
+    flags: u32,
+    // 0 the solid pass, 1 the blended; a shadow pass's cascade.
+    pass_: u32,
+    // Bit 0 the wireframe; bits 8 to 15 a garment's layer.
+    wire: u32,
+}
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var linear_repeat: sampler;
+@group(0) @binding(2) var linear_clamp: sampler;
+@group(0) @binding(3) var shadow_compare: sampler_comparison;
+@group(0) @binding(4) var shadow_map: texture_depth_2d_array;
+@group(0) @binding(5) var irradiance: texture_cube<f32>;
+@group(0) @binding(6) var prefiltered: texture_cube<f32>;
+@group(0) @binding(7) var env_lut: texture_2d<f32>;
+@group(0) @binding(8) var ambient_occlusion: texture_2d<f32>;
+@group(1) @binding(0) var t_colour: texture_2d<f32>;
+@group(1) @binding(1) var t_layer: texture_2d<f32>;
+@group(1) @binding(2) var t_dirt: texture_2d<f32>;
+@group(1) @binding(3) var t_normal: texture_2d<f32>;
+@group(1) @binding(4) var t_specular: texture_2d<f32>;
+@group(1) @binding(5) var t_emissive: texture_2d<f32>;
+@group(1) @binding(6) var t_packed: texture_2d<f32>;
+@group(1) @binding(7) var t_detail: texture_2d<f32>;
+var<immediate> part: PartUniforms;
+
+const PLAIN: u32 = 0u;
+const PAINT: u32 = 1u;
+const CHROME: u32 = 2u;
+const GLASS: u32 = 3u;
+const LAMP: u32 = 4u;
+const RUBBER: u32 = 5u;
+const DECAL: u32 = 6u;
+const SKIN: u32 = 7u;
+const HAIR: u32 = 8u;
+const EYE: u32 = 9u;
+const CLOTH: u32 = 10u;
+const JEWEL: u32 = 11u;
+const GUN: u32 = 12u;
+const LENS: u32 = 13u;
+
+const PI: f32 = 3.14159265;
+const AMBIENT: f32 = 0.38;
+// Mips of the prefiltered sky (roughness 0 to 1).
+const PREFILTER_MIPS: f32 = 5.0;
+
+struct Vertex {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) uv2: vec2<f32>,
+    @location(4) shade: vec2<f32>,
+}
+
+struct Instance {
+    @location(5) row0: vec4<f32>,
+    @location(6) row1: vec4<f32>,
+    @location(7) row2: vec4<f32>,
+    @location(8) colour: vec4<f32>,
+}
+
+struct Varyings {
+    @builtin(position) position: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) uv2: vec2<f32>,
+    @location(3) shade: vec2<f32>,
+    @location(4) world: vec3<f32>,
+    @location(5) colour: vec4<f32>,
+}
+
+fn place(i: Instance, p: vec3<f32>) -> vec3<f32> {
+    let q = vec4<f32>(p, 1.0);
+    return vec3<f32>(dot(i.row0, q), dot(i.row1, q), dot(i.row2, q));
+}
+
+fn turn(i: Instance, v: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(i.row0.xyz, v), dot(i.row1.xyz, v), dot(i.row2.xyz, v));
+}
+
+@vertex
+fn vs_main(v: Vertex, i: Instance) -> Varyings {
+    var out: Varyings;
+    let world = place(i, v.position);
+    out.normal = turn(i, v.normal);
+    out.uv = v.uv;
+    out.uv2 = v.uv2;
+    out.shade = v.shade;
+    out.world = world;
+    out.colour = i.colour;
+    out.position = frame.clip * vec4<f32>(world, 1.0);
+    // An outer garment is drawn as if 6 mm nearer per layer (the depth
+    // is reversed: nearer is greater).
+    let layer = f32((part.wire >> 8u) & 0xffu);
+    out.position.z *= 1.0 + layer * 0.006 / max(out.position.w, 1e-3);
+    return out;
+}
+
+// Into a shadow cascade (`part.pass_`).
+@vertex
+fn vs_shadow(v: Vertex, i: Instance) -> Varyings {
+    var out: Varyings;
+    let world = place(i, v.position);
+    out.normal = turn(i, v.normal);
+    out.uv = v.uv;
+    out.uv2 = v.uv2;
+    out.shade = v.shade;
+    out.world = world;
+    out.colour = i.colour;
+    out.position = frame.shadow[min(part.pass_, 2u)] * vec4<f32>(world, 1.0);
+    return out;
+}
+
+// A model of points alone (the flat mode, markers).
+@vertex
+fn vs_points(@location(0) position: vec3<f32>, i: Instance) -> Varyings {
+    var out: Varyings;
+    let world = place(i, position);
+    out.normal = vec3<f32>(0.0, 0.0, 1.0);
+    out.uv = vec2<f32>(0.0);
+    out.uv2 = vec2<f32>(0.0);
+    out.shade = vec2<f32>(1.0);
+    out.world = world;
+    out.colour = i.colour;
+    out.position = frame.clip * vec4<f32>(world, 1.0);
+    return out;
+}
+
+fn has(bit: u32) -> bool {
+    return (part.flags & (1u << bit)) != 0u;
+}
+
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+// The colour that the composite's tone curve (`composite.wgsl`) turns
+// into `c`: the flat and plain paths come out as they were.
+fn untonemapped(c: vec3<f32>) -> vec3<f32> {
+    let y = clamp(c, vec3<f32>(0.0), vec3<f32>(0.98));
+    let qa = 2.43 * y - 2.51;
+    let qb = 0.59 * y - 0.03;
+    let qc = 0.14 * y;
+    return (-qb - sqrt(max(qb * qb - 4.0 * qa * qc, vec3<f32>(0.0)))) / (2.0 * qa);
+}
+
+fn luminance(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// ---- The title's reflectance model ----
+
+fn d_ggx(noh: f32, a: f32) -> f32 {
+    let a2 = a * a;
+    let d = noh * noh * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d);
+}
+
+// Height-correlated Smith visibility (the 1/(4 NoL NoV) folded in).
+fn v_smith(nov: f32, nol: f32, a: f32) -> f32 {
+    let a2 = a * a;
+    let v = nol * sqrt(nov * nov * (1.0 - a2) + a2);
+    let l = nov * sqrt(nol * nol * (1.0 - a2) + a2);
+    return 0.5 / max(v + l, 1e-5);
+}
+
+// The reflectance at grazing angles: 1 for anything but the darkest.
+fn f90_of(f0: vec3<f32>) -> f32 {
+    return clamp(16.5 * (f0.r + f0.g + f0.b), 0.0, 1.0);
+}
+
+fn f_schlick(f0: vec3<f32>, f90: f32, voh: f32) -> vec3<f32> {
+    let p = pow(1.0 - voh, 5.0);
+    return f0 + (vec3<f32>(f90) - f0) * p;
+}
+
+// Burley's diffuse with retro-reflection, renormalised; `a` = roughness².
+fn diffuse_burley(nol: f32, nov: f32, loh: f32, a: f32) -> f32 {
+    let fl = pow(1.0 - nol, 5.0);
+    let fv = pow(1.0 - nov, 5.0);
+    let rr = 2.0 * a * loh * loh;
+    let lambert = (1.0 + (0.5 * a - 1.0) * fl) * (1.0 + (0.5 * a - 1.0) * fv);
+    let retro = rr * (fl + fv + fl * fv * (rr - 1.0));
+    return (1.0 / PI - 0.10750 * a) * (lambert + retro);
+}
+
+// What a surface is for the lighting: the title's G-buffer quantities.
+struct Surface {
+    albedo: vec3<f32>,
+    // Reflectance at normal incidence.
+    f0: vec3<f32>,
+    // Perceptual roughness (1 - gloss).
+    roughness: f32,
+    normal: vec3<f32>,
+    // Occlusion of the sky light (the mesh's and the material's).
+    occlusion: f32,
+    emissive: vec3<f32>,
+    alpha: f32,
+}
+
+// The reflectance of a dielectric: 0.04 scaled by one plus the
+// material's `fresnel`, lowered for the darkest albedos.
+fn dielectric_f0(albedo: vec3<f32>, fresnel: f32, specular: f32) -> vec3<f32> {
+    let base = clamp(0.04 * (1.0 + fresnel), 0.0, 1.0);
+    let dark = clamp((max(albedo.r, max(albedo.g, albedo.b)) - 0.01) / 0.07, 0.0, 1.0);
+    return vec3<f32>(base * dark * specular);
+}
+
+// The sun's light on a surface through one lobe of the model.
+struct Lobes {
+    diffuse: vec3<f32>,
+    specular: vec3<f32>,
+}
+
+fn sun_light(s: Surface, l: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>) -> Lobes {
+    let n = s.normal;
+    let h = normalize(l + v);
+    let nol_raw = dot(n, l);
+    let nol = clamp(nol_raw, 0.0, 1.0);
+    let nov = clamp(abs(dot(n, v)), 1e-4, 1.0);
+    let noh = clamp(dot(n, h), 0.0, 1.0);
+    let voh = clamp(dot(v, h), 0.0, 1.0);
+    let loh = clamp(dot(l, h), 0.0, 1.0);
+    let a = max(0.001, s.roughness * s.roughness);
+    let f = f_schlick(s.f0, f90_of(s.f0), voh);
+    let spec = f * d_ggx(noh, a) * v_smith(nov, nol, a) * nol;
+    // Skin's light reaches round the terminator, red the farthest.
+    let wrapped = clamp((vec3<f32>(nol_raw) + wrap) / (1.0 + wrap), vec3<f32>(0.0), vec3<f32>(1.0));
+    let diff = diffuse_burley(max(nol, 0.05), nov, loh, a) * (vec3<f32>(1.0) - f) * wrapped;
+    var out: Lobes;
+    out.diffuse = diff;
+    out.specular = spec;
+    return out;
+}
+
+// ---- Light from the sky ----
+
+fn sky_specular(r: vec3<f32>, roughness: f32) -> vec3<f32> {
+    return textureSampleLevel(prefiltered, linear_clamp, r, roughness * PREFILTER_MIPS).rgb;
+}
+
+// The title's environment table: x scale and y bias of the reflectance,
+// z the diffuse's integral, w the sheen's.
+fn env_terms(nov: f32, roughness: f32) -> vec4<f32> {
+    return textureSampleLevel(env_lut, linear_clamp, vec2<f32>(nov, roughness), 0.0);
+}
+
+// ---- Shadows ----
+
+fn cascade_of(world: vec3<f32>) -> u32 {
+    let along = dot(world - frame.eye.xyz, frame.forward.xyz);
+    var c = 0u;
+    let count = u32(frame.splits.w);
+    if count > 1u && along > frame.splits.x {
+        c = 1u;
+    }
+    if count > 2u && along > frame.splits.y {
+        c = 2u;
+    }
+    return c;
+}
+
+fn sun_shadow(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    if frame.splits.w < 0.5 {
+        return 1.0;
+    }
+    let c = cascade_of(world);
+    // Pushed out along the normal by a share of the cascade's texel.
+    let texel = 2.0 / (length(frame.shadow[c][0].xyz) * 2048.0);
+    let moved = world + n * texel * 1.5;
+    let p = frame.shadow[c] * vec4<f32>(moved, 1.0);
+    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || p.z > 1.0 || p.z < 0.0 {
+        return 1.0;
+    }
+    // Reversed depth: lit where the stored depth is not nearer the sun.
+    let step = 1.0 / 2048.0;
+    var lit = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            lit += textureSampleCompareLevel(shadow_map, shadow_compare, uv + vec2<f32>(f32(x), f32(y)) * step, i32(c), p.z + 0.0005);
+        }
+    }
+    return lit / 9.0;
+}
+
+// ---- The surfaces of the families ----
+
+struct Sampled {
+    colour: vec4<f32>,
+    layer: vec4<f32>,
+    dirt: vec4<f32>,
+    normal: vec4<f32>,
+    specular: vec4<f32>,
+    emissive: vec4<f32>,
+    packed: vec4<f32>,
+    detail: vec4<f32>,
+}
+
+fn sample_all(uv: vec2<f32>, uv2: vec2<f32>) -> Sampled {
+    var s: Sampled;
+    s.colour = textureSample(t_colour, linear_repeat, uv);
+    s.layer = textureSample(t_layer, linear_repeat, uv2);
+    s.dirt = textureSample(t_dirt, linear_repeat, uv);
+    s.normal = textureSample(t_normal, linear_repeat, uv);
+    s.specular = textureSample(t_specular, linear_repeat, uv);
+    s.emissive = textureSample(t_emissive, linear_repeat, uv);
+    s.packed = textureSample(t_packed, linear_repeat, uv);
+    s.detail = textureSample(t_detail, linear_repeat, uv);
+    return s;
+}
+
+// The normal map in the frame of the surface's slopes (the meshes'
+// tangents are not read): x and y from its first two channels, z made
+// from them before the material's bumpiness scales the slope.
+fn mapped_normal(n: vec3<f32>, texel: vec4<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> vec3<f32> {
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let t = dp2perp * duv1.x + dp1perp * duv2.x;
+    let b = dp2perp * duv1.y + dp1perp * duv2.y;
+    let scale = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-20));
+    var xy = texel.rg * 2.0 - 1.0;
+    let z = sqrt(max(1e-4, 1.0 - dot(xy, xy)));
+    xy *= part.values.x;
+    // v grows downward in the meshes' coordinates.
+    let bent = t * scale * xy.x - b * scale * xy.y + n * z;
+    if dot(bent, bent) < 1e-10 {
+        return n;
+    }
+    return normalize(bent);
+}
+
+// A cheap hash for the paint's flakes.
+fn hash2(p: vec2<f32>) -> vec2<f32> {
+    let q = vec2<f32>(dot(p, vec2<f32>(127.1, 311.7)), dot(p, vec2<f32>(269.5, 183.3)));
+    return fract(sin(q) * 43758.5453);
+}
+
+// The direction of a hair's strands across the surface: along the
+// texture's v (hair cards run root to tip down the texture).
+fn strand_direction(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> vec3<f32> {
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let b = dp2perp * duv1.y + dp1perp * duv2.y;
+    let along = b - n * dot(n, b);
+    if dot(along, along) < 1e-12 {
+        return normalize(cross(n, vec3<f32>(0.0, 0.0, 1.0)) + vec3<f32>(1e-3, 0.0, 0.0));
+    }
+    return normalize(along);
+}
+
+// Kajiya and Kay's strand highlight about tangent `t` shifted along the
+// normal by `shift`.
+fn strand_highlight(t: vec3<f32>, n: vec3<f32>, h: vec3<f32>, shift: f32, power: f32) -> f32 {
+    let shifted = normalize(t + n * shift);
+    let toh = dot(shifted, h);
+    let sinth = sqrt(max(0.0, 1.0 - toh * toh));
+    return smoothstep(-1.0, 0.0, toh) * pow(sinth, power);
+}
+
+// The strands cut out of a hair card (`hair.rs`): across it (its first
+// coordinate, offset per card) thin strands, thinner toward the tip
+// (its second coordinate), each ending at its own length. The coverage
+// and a brightness per strand.
+fn strand_cover(uv: vec2<f32>) -> vec2<f32> {
+    let x = uv.x * 7.0;
+    let id = floor(x);
+    let f = fract(x) - 0.5;
+    let r = hash2(vec2<f32>(id, 3.7));
+    let half_width = mix(0.5, 0.2, uv.y) * mix(0.75, 1.0, r.x);
+    let body = 1.0 - smoothstep(half_width * 0.6, half_width, abs(f));
+    let tip = 1.0 - smoothstep(0.7 + 0.3 * r.y - 0.25, 0.7 + 0.3 * r.y, uv.y);
+    return vec2<f32>(body * tip, mix(0.75, 1.2, r.y));
+}
+
+// The cut a texture's alpha makes: hair and decals keep their soft
+// edges for the blended pass; the rest is cut at 0.19 (or half for a
+// material whose alpha is hard).
+fn cut_level(f: u32) -> f32 {
+    if f == HAIR {
+        return 0.5;
+    }
+    return select(0.19, 0.5, part.values.w > 0.5);
+}
+
+// Depth only (the depth pass and the shadows): holes are cut.
+@fragment
+fn fs_depth(in: Varyings) {
+    let c = textureSample(t_colour, linear_repeat, in.uv);
+    let f = part.family;
+    if has(0u) && f != DECAL && f != GLASS && c.a < cut_level(f) {
+        discard;
+    }
+    if has(8u) && strand_cover(in.uv).x < 0.3 {
+        discard;
+    }
+}
+
+// The face's own normal, turned toward the eye, and a fixed sun.
+@fragment
+fn fs_flat(in: Varyings) -> @location(0) vec4<f32> {
+    var n = normalize(cross(dpdx(in.world), dpdy(in.world)));
+    if dot(n, frame.eye.xyz - in.world) < 0.0 {
+        n = -n;
+    }
+    let lit = dot(n, frame.sun.xyz);
+    let light = AMBIENT + (1.0 - AMBIENT) * max(lit, 0.0) + 0.12 * max(-lit, 0.0);
+    return vec4<f32>(untonemapped(to_linear(in.colour.rgb * light)), 1.0);
+}
+
+// The edges of the triangles, in one colour.
+@fragment
+fn fs_wire(in: Varyings) -> @location(0) vec4<f32> {
+    return vec4<f32>(untonemapped(to_linear(part.tint.rgb)), 1.0);
+}
+
+// The plain path (the families' shading off): the colour lit by a sun
+// and a constant ambient, as before.
+fn plain_path(colour: vec3<f32>, in: Varyings) -> vec4<f32> {
+    let direct = dot(normalize(in.normal), frame.sun.xyz);
+    let light = AMBIENT * in.shade.y + (1.0 - AMBIENT) * max(direct, 0.0) + 0.12 * max(-direct, 0.0);
+    return vec4<f32>(untonemapped(to_linear(colour * light)), 1.0);
+}
+
+@fragment
+fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let studio = frame.switches.x > 0.5;
+    let f = part.family;
+    // Every texture is read up front, where the flow is uniform.
+    let t = sample_all(in.uv, in.uv2);
+    let dp1 = dpdx(in.world);
+    let dp2 = dpdy(in.world);
+    let duv1 = dpdx(in.uv);
+    let duv2 = dpdy(in.uv);
+    let ao_texel = textureLoad(ambient_occlusion, vec2<i32>(in.position.xy), 0).r;
+
+    let tinted = part.tint.a > 0.5;
+    let tint = to_linear(part.tint.rgb);
+    let textured = has(0u);
+    var colour = vec4<f32>(select(vec3<f32>(0.78), part.tint.rgb, tinted), 1.0);
+    // Hair cards: the solid pass covers by the strands' coverage (alpha
+    // to coverage), the blended pass lays the faint fringes over it.
+    let strands = has(8u);
+    let cover = strand_cover(in.uv);
+    if f == HAIR && !strands && !textured && part.pass_ == 1u {
+        discard;
+    }
+    if strands && studio {
+        if (part.pass_ == 0u && cover.x < 0.3) || (part.pass_ == 1u && (cover.x >= 0.3 || cover.x < 0.02)) {
+            discard;
+        }
+    }
+    if textured {
+        colour = t.colour;
+        let soft = studio && (f == HAIR || f == DECAL);
+        if !soft && colour.a < cut_level(f) {
+            discard;
+        }
+        if studio && f == HAIR && ((part.pass_ == 0u) != (colour.a >= 0.5)) {
+            discard;
+        }
+        if has(1u) {
+            colour = vec4<f32>(mix(colour.rgb, t.layer.rgb, in.shade.x), colour.a);
+        }
+        if has(2u) {
+            let level = select(1.0, frame.switches.z, studio && f == PAINT);
+            colour = vec4<f32>(colour.rgb * mix(vec3<f32>(1.0), t.dirt.rgb, level), colour.a);
+        }
+    }
+    if !studio {
+        return plain_path(colour.rgb, in);
+    }
+    // The colour textures are sampled through sRGB views: linear here.
+    var albedo = select(to_linear(colour.rgb), colour.rgb, textured);
+
+    let v = normalize(frame.eye.xyz - in.world);
+    var n = normalize(in.normal);
+    if !front {
+        n = -n;
+    }
+    let geometric = n;
+    if has(3u) {
+        n = mapped_normal(n, t.normal, dp1, dp2, duv1, duv2);
+    }
+
+    var s: Surface;
+    s.normal = n;
+    s.occlusion = in.shade.y;
+    s.emissive = vec3<f32>(0.0);
+    s.alpha = 1.0;
+    var metal = 0.0;
+    var roughness = 0.6;
+    var wrap = vec3<f32>(0.0);
+    var coat = 0.0;
+    var coat_roughness = 0.04;
+    var sheen = 0.0;
+
+    switch f {
+        case 1u: { // paint: the picked colour, flakes, under a clear coat
+            albedo = select(vec3<f32>(0.4, 0.02, 0.02), tint, tinted);
+            if has(2u) {
+                albedo *= mix(vec3<f32>(1.0), to_linear(t.dirt.rgb), frame.switches.z);
+            }
+            roughness = 0.42;
+            metal = 0.15;
+            coat = 1.0;
+            coat_roughness = 0.035;
+            let cell = hash2(floor(in.world.xy * 900.0 + in.world.z * 377.0));
+            s.normal = normalize(n + (vec3<f32>(cell, 0.5) - 0.5) * 0.25);
+        }
+        case 2u: { // chrome
+            albedo = select(vec3<f32>(0.92, 0.91, 0.88), albedo, textured);
+            metal = 1.0;
+            roughness = 0.12;
+        }
+        case 3u, 13u: { // glass, a lens
+            albedo = vec3<f32>(0.02, 0.025, 0.03);
+            roughness = 0.03;
+        }
+        case 4u: { // lamp
+            roughness = 0.2;
+            if frame.switches.y > 0.5 {
+                let glow = select(albedo, to_linear(t.emissive.rgb), has(5u));
+                s.emissive = glow * 12.0;
+            }
+        }
+        case 5u: { // rubber
+            albedo = select(vec3<f32>(0.025), albedo * 0.5, textured);
+            roughness = 0.85;
+        }
+        case 7u: { // skin: the picked tone, light wrapped round
+            // Its colour map is in no database: the picked tone.
+            if !textured {
+                albedo = select(vec3<f32>(0.6, 0.4, 0.3), tint, tinted);
+            }
+            roughness = 0.5;
+            wrap = vec3<f32>(0.42, 0.18, 0.12);
+        }
+        case 8u: { // hair: strands, tinted
+            albedo = select(albedo, tint, tinted && !textured);
+            if textured && tinted {
+                albedo = tint * (0.35 + 0.9 * luminance(albedo));
+            }
+            if strands {
+                albedo *= cover.y * mix(0.7, 1.0, in.uv.y);
+            } else if !textured {
+                // A shell under the cards: the hair's colour in shadow.
+                albedo *= 0.55;
+                s.occlusion *= 0.6;
+            }
+            roughness = 0.45;
+        }
+        case 9u: { // eye: a wet cornea over the iris
+            roughness = 0.35;
+            coat = 1.0;
+            coat_roughness = 0.015;
+        }
+        case 10u: { // cloth: the slot's colour (a garment's first map
+            // is an index into per-character colours that are not read)
+            if !textured || tinted {
+                albedo = select(vec3<f32>(0.3), tint, tinted);
+            }
+            roughness = 0.82;
+            sheen = 0.5;
+            if has(6u) {
+                // The second packed map: red the occlusion of the folds.
+                s.occlusion *= mix(0.4, 1.0, t.packed.r);
+            }
+        }
+        case 11u: { // jewellery
+            albedo = select(vec3<f32>(0.9, 0.75, 0.45), albedo, textured);
+            metal = 1.0;
+            roughness = 0.22;
+        }
+        case 12u: { // a weapon: the finish over the cavities
+            let finish = select(vec3<f32>(0.08), tint, tinted);
+            albedo = select(finish, albedo * finish * 3.0, textured);
+            if has(4u) {
+                s.occlusion *= mix(0.5, 1.0, t.specular.r);
+            }
+            metal = 0.6;
+            roughness = 0.38;
+            if has(5u) {
+                s.emissive = to_linear(t.emissive.rgb) * 4.0;
+            }
+        }
+        default: { // plain, decals: the colour; the specular map's
+            // green is taken as the gloss
+            if has(4u) {
+                roughness = clamp(1.0 - t.specular.g * 0.9, 0.1, 1.0);
+            }
+        }
+    }
+    s.albedo = albedo * (1.0 - metal);
+    s.f0 = mix(dielectric_f0(albedo, part.values.z, part.values.y), albedo, metal);
+    s.roughness = roughness;
+
+    let l = normalize(frame.sun.xyz);
+    let sun = frame.sun_colour.rgb * frame.sun.w;
+    let shadow = sun_shadow(in.world, geometric);
+    let nov = clamp(abs(dot(s.normal, v)), 1e-4, 1.0);
+    let lobes = sun_light(s, l, v, wrap);
+    var direct = (s.albedo * lobes.diffuse + lobes.specular) * sun * shadow;
+    // Skin lets the light through where it is thin, reddened.
+    if f == SKIN {
+        let back = clamp(dot(-s.normal, l) * 0.5 + 0.5, 0.0, 1.0);
+        direct += s.albedo * vec3<f32>(0.5, 0.12, 0.06) * back * back * 0.15 * sun;
+    }
+
+    // The sky: diffuse from the irradiance, reflections from the
+    // prefiltered sky by the table of the title's integrator.
+    let env = env_terms(nov, s.roughness);
+    let f90 = f90_of(s.f0);
+    let r = reflect(-v, s.normal);
+    let ssao = mix(1.0, ao_texel, frame.forward.w);
+    let occlusion = s.occlusion * ssao;
+    let sky = frame.sun_colour.a;
+    let diffuse_sky = textureSampleLevel(irradiance, linear_clamp, s.normal, 0.0).rgb * s.albedo * env.z;
+    let specular_sky = sky_specular(r, s.roughness) * (s.f0 * env.x + vec3<f32>(f90 * env.y));
+    var ambient = (diffuse_sky + specular_sky * mix(0.4, 1.0, occlusion)) * occlusion * sky;
+    if sheen > 0.0 {
+        ambient += textureSampleLevel(irradiance, linear_clamp, s.normal, 0.0).rgb * albedo * env.w * sheen * occlusion * sky;
+    }
+
+    // Hair: two highlights along the strands, the second tinted.
+    if f == HAIR {
+        let strand = strand_direction(s.normal, dp1, dp2, duv1, duv2);
+        let h = normalize(l + v);
+        let primary = strand_highlight(strand, s.normal, h, 0.12, 120.0);
+        let secondary = strand_highlight(strand, s.normal, h, -0.08, 30.0);
+        let nol = clamp(dot(geometric, l) * 0.5 + 0.5, 0.0, 1.0);
+        direct += (vec3<f32>(0.05) * primary + albedo * 0.6 * secondary) * sun * shadow * nol;
+    }
+
+    var lit = direct + ambient + s.emissive;
+
+    // A clear coat (paint) or a wet cornea (eyes): a sharp lobe of
+    // reflectance 0.02 over what is under it.
+    if coat > 0.0 {
+        let h = normalize(l + v);
+        let voh = clamp(dot(v, h), 0.0, 1.0);
+        let fc = 0.02 + 0.98 * pow(1.0 - voh, 5.0);
+        let cn = geometric;
+        let cnol = clamp(dot(cn, l), 0.0, 1.0);
+        let cnov = clamp(abs(dot(cn, v)), 1e-4, 1.0);
+        let a = coat_roughness * coat_roughness;
+        let coat_sun = fc * d_ggx(clamp(dot(cn, h), 0.0, 1.0), a) * v_smith(cnov, cnol, a) * cnol * sun * shadow;
+        let fv = 0.02 + 0.98 * pow(1.0 - cnov, 5.0);
+        let coat_sky = sky_specular(reflect(-v, cn), coat_roughness) * fv * sky * mix(0.5, 1.0, occlusion);
+        lit = lit * (1.0 - fv * coat) + (coat_sun + coat_sky) * coat;
+    }
+
+    var alpha = 1.0;
+    if f == GLASS || f == LENS {
+        let fv = 0.04 + 0.96 * pow(1.0 - nov, 5.0);
+        alpha = clamp(0.18 + fv, 0.0, 0.95);
+        let tinted_glass = select(vec3<f32>(0.55, 0.62, 0.66), tint, tinted);
+        lit = lit + sky_specular(r, 0.03) * fv * sky + tinted_glass * 0.02 * sky;
+    } else if f == DECAL {
+        alpha = select(0.0, colour.a, textured);
+    } else if f == HAIR && strands {
+        alpha = select(cover.x, clamp((cover.x - 0.3) / 0.25 + 0.25, 0.0, 1.0), part.pass_ == 0u);
+    } else if f == HAIR {
+        alpha = select(colour.a, 1.0, part.pass_ == 0u);
+    }
+    if alpha < 0.01 {
+        discard;
+    }
+    return vec4<f32>(lit * frame.eye.w, alpha);
+}

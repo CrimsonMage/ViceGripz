@@ -16,6 +16,8 @@ pub mod catalogue;
 pub mod category;
 pub mod dress;
 pub mod gather;
+pub mod groom;
+pub mod hair;
 pub mod image;
 pub mod interior;
 pub mod look;

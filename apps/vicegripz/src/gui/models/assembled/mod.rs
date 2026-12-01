@@ -6,6 +6,7 @@
 //! here; textures are drawn wherever a database holds them.
 
 mod build;
+mod hair;
 mod smoke;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -50,11 +51,24 @@ const GARMENTS: [[f32; 3]; 8] = [
     [0.1, 0.28, 0.4],
 ];
 
+/// A slot's first colour: denim for what is worn on the legs, dark
+/// leather for shoes (their colours are in data that is not read, and
+/// most of their textures are in no database), the rest by turns.
+fn first_colour(slot: assembly::Slot, k: usize) -> [f32; 3] {
+    match slot {
+        assembly::Slot::Bottoms => [0.16, 0.22, 0.38],
+        assembly::Slot::Shoes => [0.13, 0.08, 0.05],
+        _ => GARMENTS[k % GARMENTS.len()],
+    }
+}
+
 /// Every vehicle, weapon and character the names put together.
 pub struct Catalog {
     pub garage: Garage,
     pub armoury: Armoury,
     pub peds: Vec<Ped>,
+    /// The strand grooms of the archives that hold the characters.
+    pub grooms: Vec<vg_content::groom::Entry>,
 }
 
 impl Catalog {
@@ -72,7 +86,16 @@ impl Catalog {
             .copied()
             .filter(|e| matches!(categories.get(e.model as usize), Some(Category::Human | Category::Animal | Category::Unknown)))
             .collect();
-        Catalog { garage: assembly::garage(&all), armoury: assembly::armoury(&all), peds: assembly::peds(&people) }
+        // Grooms are looked for only in the archives the characters' parts are in.
+        let mut holding: Vec<u8> = people.iter().filter_map(|e| models.get(e.model as usize)).map(|m| m.archive).collect();
+        holding.sort_unstable();
+        holding.dedup();
+        let grooms = holding
+            .iter()
+            .filter_map(|&n| Some((n, data.archives.get(usize::from(n))?)))
+            .flat_map(|(n, a)| vg_content::groom::catalogue(a.file.bytes(), &a.items, n))
+            .collect();
+        Catalog { garage: assembly::garage(&all), armoury: assembly::armoury(&all), peds: assembly::peds(&people), grooms }
     }
 
     fn names(&self, kind: Kind) -> Vec<String> {
@@ -137,6 +160,14 @@ pub struct Assembled {
     pub dress: bool,
     /// How a character stands (`vg_content::pose`).
     pub stance: Stance,
+    /// The style worn as strands (`hair::StyleChoice`), its layers left
+    /// out (by groom item), and whether the groom's curls are applied.
+    pub style: hair::StyleChoice,
+    pub hidden_layers: HashSet<u32>,
+    pub curls: bool,
+    /// The styles that fit the last character read, and its strands.
+    head_styles: Vec<vg_content::groom::Style>,
+    strands: Option<hair::Grown>,
     found: Found,
     pub low: bool,
     pub view: View3d,
@@ -203,6 +234,11 @@ impl Assembled {
             pchoice: Vec::new(),
             dress: true,
             stance: Stance::Relaxed,
+            style: hair::StyleChoice::Default,
+            hidden_layers: HashSet::new(),
+            curls: true,
+            head_styles: Vec::new(),
+            strands: None,
             found: Found::default(),
             low: false,
             view: View3d { palette: PALETTE.to_vec(), ..View3d::new() },
@@ -314,8 +350,8 @@ impl Assembled {
                 if let Some(p) = catalog.peds.get(index) {
                     self.ped = Some(index);
                     self.pchoice = assembly::first_choice(p);
-                    for (k, _) in p.slots.iter().enumerate() {
-                        self.shading.tints[usize::from(tint::SLOTS) + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS))] = GARMENTS[k % GARMENTS.len()];
+                    for (k, slot) in p.slots.iter().enumerate() {
+                        self.shading.tints[usize::from(tint::SLOTS) + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS))] = first_colour(slot.slot, k);
                     }
                 }
             }
@@ -465,6 +501,16 @@ impl Assembled {
             }
         };
         let stance = self.stance;
+        let shells_skeleton = match self.kind {
+            Kind::Ped => self.ped.and_then(|p| self.catalog.as_ref()?.peds.get(p)?.shells_skeleton),
+            _ => None,
+        };
+        let hair = hair::HairRequest {
+            grooms: if kind == Kind::Ped { self.catalog.as_ref().map(|c| c.grooms.clone()).unwrap_or_default() } else { Vec::new() },
+            choice: self.style,
+            hidden: self.hidden_layers.clone(),
+            curls: self.curls,
+        };
         let on_gpu = self.on_gpu.clone();
         let textures_on_gpu: HashSet<u64> = self.view.gpu.lock().map(|g| g.texture_ids().collect()).unwrap_or_default();
         let data = Arc::clone(cx.data);
@@ -473,7 +519,7 @@ impl Assembled {
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
             let (placed, slot_tints, skeleton, found) = plan(&data);
-            let request = build::Request { kind, placed, low, slot_tints, skeleton, stance, on_gpu, textures_on_gpu };
+            let request = build::Request { kind, placed, low, slot_tints, skeleton, stance, shells_skeleton, hair, on_gpu, textures_on_gpu };
             let built = build::read(&data, &cache, &request);
             let _ = send.send((built, found));
             ctx2.request_repaint();
@@ -510,6 +556,8 @@ impl Assembled {
         self.pieces = built.pieces;
         self.skeleton = built.skeleton;
         self.families = built.families;
+        self.head_styles = built.styles;
+        self.strands = built.strands;
         if first {
             self.started = std::time::Instant::now();
             self.frame();
@@ -870,19 +918,7 @@ impl Assembled {
                 kit::colour(ui, &mut self.shading.tints[usize::from(tint::HAIR)], if ped.animal { "Fur" } else { "Hair" }, "The hair's (or fur's) tint");
             });
             if !ped.animal {
-                ui.horizontal(|ui| {
-                    kit::label(ui, "Stance");
-                    let options = [
-                        (Stance::Relaxed, "Relaxed", "Standing at ease: arms down at the sides, elbows and knees a little bent (the parts skinned to the posed skeleton)"),
-                        (Stance::Bind, "Bind pose", "As the parts are stored: the skeleton's bind pose, arms out"),
-                    ];
-                    if kit::segmented(ui, &mut self.stance, &options) {
-                        self.stale = true;
-                    }
-                });
-            }
-            if !ped.animal && kit::toggle(ui, &mut self.dress, "", "Hide skin under clothes", "The upper and lower body take the cut named for the garment over them (a t-shirt's, trousers'), so skin a garment hides is not drawn; long trousers over shoes hide the legs whole") {
-                self.stale = true;
+                self.person_controls(ui);
             }
         });
         let mut changed = false;
@@ -898,6 +934,24 @@ impl Assembled {
 
     /// A character's slot: its name and colour, the drawable and its
     /// variant. Whether the choice changed.
+    /// A person's stance, strands and dress.
+    fn person_controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            kit::label(ui, "Stance");
+            let options = [
+                (Stance::Relaxed, "Relaxed", "Standing at ease: arms down at the sides, elbows and knees a little bent (the parts skinned to the posed skeleton)"),
+                (Stance::Bind, "Bind pose", "As the parts are stored: the skeleton's bind pose, arms out"),
+            ];
+            if kit::segmented(ui, &mut self.stance, &options) {
+                self.stale = true;
+            }
+        });
+        self.strands_row(ui);
+        if kit::toggle(ui, &mut self.dress, "", "Hide skin under clothes", "The upper and lower body take the cut named for the garment over them (a t-shirt's, trousers'), so skin a garment hides is not drawn; long trousers over shoes hide the legs whole") {
+            self.stale = true;
+        }
+    }
+
     fn slot_row(&mut self, ui: &mut egui::Ui, k: usize, slot: &assembly::PedSlot, animal: bool) -> bool {
         let tint_at = usize::from(tint::SLOTS) + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS));
         let mut changed = false;

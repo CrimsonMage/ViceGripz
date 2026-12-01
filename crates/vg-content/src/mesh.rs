@@ -19,13 +19,15 @@
 //! fewer vertices. A block whose position tag says three floats has no
 //! box and no steps: its streams start behind the table's 24 words.
 //!
-//! The **meshlet group** is: u32 meshlet count (bit 31 set; bits 29 and
-//! 30 are set on some and not read), u32 triangle
-//! count, u32 reference count; per meshlet 16 bytes (u32: bits 0-6
-//! vertices - 1, bits 7-13 triangles - 1; u16 first reference; u16 first
-//! triangle; two words not read); per triangle a u32 (three 7-bit indices
-//! local to its meshlet, then the meshlet's number in bits 21-31); then
-//! u16 references into the vertex block.
+//! The **meshlet group** is: u32 meshlet count (bit 31 set; the low 17
+//! bits the count, flags in between not read), u32 triangle count, u32
+//! reference count; per meshlet 16 bytes (u32: bits 0-6 vertices - 1,
+//! bits 7-13 triangles - 1, bits 14 and 15 the 17th bits of the next two;
+//! u16 first reference; u16 first triangle; two words not read); per
+//! triangle a u32 (three 7-bit indices local to its meshlet, then the
+//! meshlet's number in bits 21-31); then u16 references into the vertex
+//! block. The title's mesh programs read it so, a meshlet a workgroup
+//! (`MS_VS_Transform*`).
 //!
 //! A group goes with the vertex block it indexes whole: the one whose
 //! vertex count is the group's largest reference plus one.
@@ -35,6 +37,9 @@ use crate::pixels;
 
 const SLOTS: usize = 24;
 const HEADER: usize = (SLOTS + 8) * 4;
+/// What a short texture coordinate of one is worth where a block does
+/// not say.
+const DEFAULT_UV_SCALE: f32 = 32767.0 / 8192.0;
 /// The format code of a position stream, 8 bytes a vertex.
 pub const POSITION: u8 = 0x42;
 #[cfg(test)]
@@ -65,6 +70,9 @@ pub struct Mesh {
     pub uvs2: Vec<[f32; 2]>,
     /// Whether `normals` are the block's own.
     pub stored_normals: bool,
+    /// The block's own tangent per point (x, y, z and the bitangent's
+    /// sign, `unpack_frame`); empty if it packs none.
+    pub tangents: Vec<[f32; 4]>,
     /// The first colour stream per point (red reads as the natural
     /// ambient occlusion: 255 open, lower in corners and under eaves);
     /// empty if the block has none.
@@ -78,18 +86,20 @@ pub struct Mesh {
     pub skin: Vec<Influences>,
 }
 
-/// A point's bones and weights: the bones' numbers in the first eight
-/// bytes, their weights (out of 255) in the last eight.
-pub type Influences = [u8; 16];
+/// A point's bones and weights: the bones' numbers in the first eight,
+/// their weights (out of 255) in the last eight.
+pub type Influences = [u16; 16];
 
 impl Mesh {
     /// The mesh of a vertex block and the triangles that index it.
     pub fn new(block: &Block, triangles: Vec<[u32; 3]>) -> Mesh {
         let points = block.points();
+        let frames = block.frames();
         let stored = block.normals();
         let stored_normals = stored.is_some();
         let normals = stored.unwrap_or_else(|| face_normals(&points, &triangles));
         Mesh {
+            tangents: frames.map(|f| f.into_iter().map(|t| t.1).collect()).unwrap_or_default(),
             uvs: block.uvs(0).unwrap_or_default(),
             uvs2: block.uvs(1).unwrap_or_default(),
             colours: block.colours().unwrap_or_default(),
@@ -250,6 +260,9 @@ pub mod tag {
     pub const SHORT_UV: u8 = 0x28;
     /// 4 bytes: four small whole numbers (a skin's bones).
     pub const BYTES: u8 = 0x25;
+    /// 16 bytes: four 32-bit whole numbers (a skin's bones, the low 12
+    /// bits of each).
+    pub const WORDS: u8 = 0x8c;
 }
 
 /// A vertex block with its table read: where each stream lies.
@@ -263,6 +276,8 @@ pub struct Block<'a> {
     step: [f32; 3],
     /// Which stored number is x, y and z.
     order: [usize; 3],
+    /// What a short texture coordinate of one is worth.
+    uv_scale: f32,
 }
 
 /// A unit vector from two numbers in -1..1 on an octahedron.
@@ -273,6 +288,47 @@ pub fn octahedral(x: f32, y: f32) -> [f32; 3] {
     let (x, y) = (x - fold.copysign(x), y - fold.copysign(y));
     let length = (x * x + y * y + z * z).sqrt().max(1e-12);
     [x / length, y / length, z / length]
+}
+
+/// A normal and its tangent frame from the 32-bit word the title packs
+/// them in (tag [`tag::NORMAL`]), as its mesh programs unpack it. Two
+/// forms, told apart by bit 31:
+///
+/// * **set**: the normal as two 10-bit numbers on an octahedron (bits
+///   0-9, 10-19) and the tangent as a turn about the normal (bits 20-29,
+///   -pi to pi in 1,023 steps) away from a frame the normal alone gives;
+/// * **clear**: the normal as two 8-bit numbers on an octahedron (bits
+///   0-7, 8-15) and the tangent as two 7-bit numbers on another (bits
+///   16-22, 23-29).
+///
+/// Bit 30 is the sign of the bitangent (set: -1), the tangent's fourth
+/// number. A normal that comes out shorter than about a third is taken
+/// as straight up, as the programs do.
+pub fn unpack_frame(word: u32) -> ([f32; 3], [f32; 4]) {
+    let field = |shift: u32, bits: u32| (word >> shift & ((1 << bits) - 1)) as f32 * 2.0 / ((1 << bits) - 1) as f32 - 1.0;
+    let sign = if word >> 30 & 1 == 1 { -1.0 } else { 1.0 };
+    let (normal, tangent) = if word >> 31 == 1 {
+        let n = octahedral(field(0, 10), field(10, 10));
+        let angle = (word >> 20 & 0x3ff) as f32 * std::f32::consts::TAU / 1023.0 - std::f32::consts::PI;
+        (n, turned_tangent(n, angle))
+    } else {
+        (octahedral(field(0, 8), field(8, 8)), octahedral(field(16, 7), field(23, 7)))
+    };
+    let normal = if normal.iter().map(|c| c * c).sum::<f32>() < 0.1 { [0.0, 0.0, 1.0] } else { normal };
+    (normal, [tangent[0], tangent[1], tangent[2], sign])
+}
+
+/// The tangent `angle` radians about the unit normal `n` from the frame
+/// the normal alone fixes (the branchless frame of Duff and others: the
+/// sign of z picks the half): `b2 sin - b1 cos`.
+fn turned_tangent(n: [f32; 3], angle: f32) -> [f32; 3] {
+    let s = if n[2] >= 0.0 { 1.0 } else { -1.0 };
+    let a = -1.0 / (s + n[2]);
+    let b = n[0] * n[1] * a;
+    let b1 = [1.0 + s * n[0] * n[0] * a, s * b, -s * n[0]];
+    let b2 = [b, s + n[1] * n[1] * a, -n[1]];
+    let (sin, cos) = angle.sin_cos();
+    std::array::from_fn(|i| b2[i] * sin - b1[i] * cos)
 }
 
 impl<'a> Block<'a> {
@@ -335,6 +391,11 @@ impl<'a> Block<'a> {
             (_, 2) => [0, 1, 2],
             _ => return Err(Refusal::Axes),
         };
+        // The header's last word scales short texture coordinates; a block
+        // of float positions has no such word (32,767 / 8,192 then, the
+        // scale most blocks state).
+        let stated = float(SLOTS + 7);
+        let uv_scale = if position == POSITION && stated.is_finite() && stated > 0.0 && stated < 1e4 { stated } else { DEFAULT_UV_SCALE };
         Ok(Block {
             bytes,
             streams: slots,
@@ -342,6 +403,7 @@ impl<'a> Block<'a> {
             corner,
             step,
             order,
+            uv_scale,
         })
     }
 
@@ -408,22 +470,26 @@ impl<'a> Block<'a> {
 
     /// The normals, if the block has them in a form that is read.
     pub fn normals(&self) -> Option<Vec<[f32; 3]>> {
+        // Float normals are often not of unit length (132,115 of 143
+        // meshes' points, as another reader counted): made unit here, as
+        // every normal is before it is lit.
         if let Some(floats) = self.stream::<12>(slot::NORMAL, tag::FLOATS) {
-            return Some(floats.map(|v| floats3(&v)).collect());
+            return Some(floats.map(|v| unit(floats3(&v))).collect());
         }
+        Some(self.frames()?.into_iter().map(|f| f.0).collect())
+    }
+
+    /// The normals with their tangents (the bitangent's sign fourth),
+    /// where the block packs them in one word ([`unpack_frame`]).
+    pub fn frames(&self) -> Option<Vec<([f32; 3], [f32; 4])>> {
         let packed = self.stream::<4>(slot::NORMAL, tag::NORMAL)?;
-        let part = |w: u32, shift: u32| (w >> shift & 0x3ff) as f32 / 1023.0 * 2.0 - 1.0;
-        Some(
-            packed
-                .map(|v| {
-                    let w = u32::from_le_bytes(v);
-                    octahedral(part(w, 0), part(w, 10))
-                })
-                .collect(),
-        )
+        Some(packed.map(|v| unpack_frame(u32::from_le_bytes(v))).collect())
     }
 
     /// Texture coordinates of set `set` (0 or 1), v growing downward.
+    /// Short ones are signed 16-bit numbers of the range -1..1 (-32,768
+    /// is -1) times the block's scale ([`Block::uv_scale`]), as the mesh
+    /// programs read them.
     pub fn uvs(&self, set: usize) -> Option<Vec<[f32; 2]>> {
         let slot = slot::UV + set;
         if let Some(floats) = self.stream::<8>(slot, tag::WIDE) {
@@ -431,8 +497,15 @@ impl<'a> Block<'a> {
             return Some(floats.map(|v| [f(&v, 0), f(&v, 4)]).collect());
         }
         let short = self.stream::<4>(slot, tag::SHORT_UV)?;
-        let part = |a: u8, b: u8| f32::from(i16::from_le_bytes([a, b])) / 8192.0;
+        let scale = self.uv_scale;
+        let part = |a: u8, b: u8| (f32::from(i16::from_le_bytes([a, b])) / 32767.0).max(-1.0) * scale;
         Some(short.map(|v| [part(v[0], v[1]), part(v[2], v[3])]).collect())
+    }
+
+    /// What a short texture coordinate of one (32,767) is worth: the
+    /// header's last word for a block of packed positions, else 4.
+    pub fn uv_scale(&self) -> f32 {
+        self.uv_scale
     }
 
     /// The vertex colours (red, green, blue, alpha).
@@ -442,27 +515,41 @@ impl<'a> Block<'a> {
 
     /// The skin per point: the bones of [`slot::BONES`] and the slot after
     /// (the second four, if there), the weights of [`slot::WEIGHTS`] and
-    /// the slot after. `None` if the block is not skinned.
+    /// the slot after. `None` if the block is not skinned. Bones are four
+    /// bytes ([`tag::BYTES`]) or four 32-bit words ([`tag::WORDS`], the
+    /// low 12 bits the bone), as the mesh and skinning programs read them.
     pub fn skin(&self) -> Option<Vec<Influences>> {
         let weights: Vec<[u8; 4]> = self.stream::<4>(slot::WEIGHTS, tag::COLOUR)?.collect();
-        let bones: Vec<[u8; 4]> = self.stream::<4>(slot::BONES, tag::BYTES)?.collect();
+        let bones = self.bones(slot::BONES)?;
         let more_weights: Option<Vec<[u8; 4]>> = self.stream::<4>(slot::WEIGHTS + 1, tag::COLOUR).map(Iterator::collect);
-        let more_bones: Option<Vec<[u8; 4]>> = self.stream::<4>(slot::BONES + 1, tag::BYTES).map(Iterator::collect);
-        let second = more_weights.zip(more_bones);
+        let second = more_weights.zip(self.bones(slot::BONES + 1));
         Some(
             (0..self.count)
                 .map(|i| {
-                    let mut out = [0u8; 16];
+                    let mut out = [0u16; 16];
                     out[..4].copy_from_slice(&bones[i]);
-                    out[8..12].copy_from_slice(&weights[i]);
+                    for k in 0..4 {
+                        out[8 + k] = u16::from(weights[i][k]);
+                    }
                     if let Some((w, b)) = &second {
                         out[4..8].copy_from_slice(&b[i]);
-                        out[12..].copy_from_slice(&w[i]);
+                        for k in 0..4 {
+                            out[12 + k] = u16::from(w[i][k]);
+                        }
                     }
                     out
                 })
                 .collect(),
         )
+    }
+
+    /// Four bone numbers per point from the stream in `slot`.
+    fn bones(&self, slot: usize) -> Option<Vec<[u16; 4]>> {
+        if let Some(bytes) = self.stream::<4>(slot, tag::BYTES) {
+            return Some(bytes.map(|b| b.map(u16::from)).collect());
+        }
+        let words = self.stream::<16>(slot, tag::WORDS)?;
+        Some(words.map(|w| std::array::from_fn(|k| u16::from_le_bytes([w[4 * k], w[4 * k + 1]]) & 0xfff)).collect())
     }
 
     /// The four bytes per vertex of a colour stream in `slot` (the
@@ -514,17 +601,23 @@ pub fn bounds(bytes: &[u8]) -> Result<([f32; 3], [f32; 3]), Refusal> {
 
 /// The triangles of a meshlet group, as references into its vertex
 /// block, and the largest reference; `None` for bytes that are no group
-/// (a count that does not fit, a triangle that names a meshlet or a
-/// vertex its meshlet does not have). The meshlet count is the low 16
-/// bits of the first word: bits 16 to 28 carry flags on some groups (a
-/// vehicle's parts: `0xe02a_0003` for three meshlets), which read as
-/// millions of meshlets before.
+/// (a count that does not fit, a meshlet whose triangles or references
+/// run past the group's, a corner its meshlet does not have).
+///
+/// Read as the mesh programs read it: meshlet by meshlet, each its own
+/// triangles from its first and its own references from its first. The
+/// meshlet count is the low 17 bits of the first word (bits 17 to 28
+/// carry flags on some groups: a vehicle's parts have `0xe02a_0003` for
+/// three meshlets); a meshlet's first reference and first triangle have
+/// a 17th bit in bits 14 and 15 of its counts. The meshlet number a
+/// triangle carries in bits 21-31 is not needed (the programs do not
+/// read it).
 pub fn group(bytes: &[u8]) -> Option<(Vec<[u32; 3]>, u32)> {
     if bytes.len() < 12 || word(bytes, 0) >> 31 == 0 {
         return None;
     }
     let (meshlets, triangles, references) = (
-        (word(bytes, 0) & 0xffff) as usize,
+        (word(bytes, 0) & 0x1_ffff) as usize,
         word(bytes, 1) as usize,
         word(bytes, 2) as usize,
     );
@@ -534,35 +627,33 @@ pub fn group(bytes: &[u8]) -> Option<(Vec<[u32; 3]>, u32)> {
     if meshlets == 0 || refs.checked_add(references.checked_mul(2)?)? > bytes.len() {
         return None;
     }
-    let reference = |n: usize| {
-        (n < references).then(|| {
-            u32::from(u16::from_le_bytes([
-                bytes[refs + 2 * n],
-                bytes[refs + 2 * n + 1],
-            ]))
-        })
-    };
+    let reference = |n: usize| u32::from(u16::from_le_bytes([bytes[refs + 2 * n], bytes[refs + 2 * n + 1]]));
     let mut out = Vec::with_capacity(triangles);
-    for t in 0..triangles {
-        let packed = u32::from_le_bytes(std::array::from_fn(|i| bytes[faces + 4 * t + i]));
-        let meshlet = (packed >> 21) as usize;
-        if meshlet >= meshlets {
+    for m in 0..meshlets {
+        let at = records + 16 * m;
+        let counts = word(bytes, at / 4);
+        let vertices = (counts & 0x7f) as usize + 1;
+        let own = (counts >> 7 & 0x7f) as usize + 1;
+        let high = |bit: u32| ((counts >> bit & 1) as usize) << 16;
+        let first_ref = usize::from(u16::from_le_bytes([bytes[at + 4], bytes[at + 5]])) | high(14);
+        let first_tri = usize::from(u16::from_le_bytes([bytes[at + 6], bytes[at + 7]])) | high(15);
+        if first_ref + vertices > references || first_tri + own > triangles {
             return None;
         }
-        let at = records + 16 * meshlet;
-        let vertices = (bytes[at] & 0x7f) as u32 + 1;
-        let first = usize::from(u16::from_le_bytes([bytes[at + 4], bytes[at + 5]]));
-        let mut corners = [0u32; 3];
-        for (corner, shift) in corners.iter_mut().zip([0, 7, 14]) {
-            let local = packed >> shift & 0x7f;
-            if local >= vertices {
-                return None;
+        for t in first_tri..first_tri + own {
+            let packed = word(bytes, faces / 4 + t);
+            let mut corners = [0u32; 3];
+            for (corner, shift) in corners.iter_mut().zip([0, 7, 14]) {
+                let local = (packed >> shift & 0x7f) as usize;
+                if local >= vertices {
+                    return None;
+                }
+                *corner = reference(first_ref + local);
             }
-            *corner = reference(first + local as usize)?;
+            out.push(corners);
         }
-        out.push(corners);
     }
-    let largest = (0..references).filter_map(reference).max()?;
+    let largest = (0..references).map(reference).max()?;
     Some((out, largest))
 }
 
@@ -1010,15 +1101,21 @@ pub(crate) mod tests {
         // way round.
         let bytes = group_bytes(&[(&[0, 1, 2], &[[0, 1, 2]]), (&[2, 1, 3], &[[0, 1, 2]])]);
         let (triangles, largest) = group(&bytes).unwrap();
-        assert_eq!((triangles, largest), (vec![[0, 1, 2], [2, 1, 3]], 3));
+        assert_eq!((triangles.clone(), largest), (vec![[0, 1, 2], [2, 1, 3]], 3));
         // A local index its meshlet does not have, a meshlet that is not
         // there, counts past the end, no mark.
         let mut local = bytes.clone();
         local[12 + 32..12 + 36].copy_from_slice(&(3u32 | 1 << 7 | 2 << 14).to_le_bytes());
         assert_eq!(group(&local), None);
+        // The meshlet number a triangle carries is not read: the
+        // meshlet's own first triangle and count say which are its.
         let mut meshlet = bytes.clone();
         meshlet[12 + 32 + 3] = 0xff;
-        assert_eq!(group(&meshlet), None);
+        assert_eq!(group(&meshlet).unwrap().0, triangles);
+        // A meshlet whose triangles run past the group's.
+        let mut past = bytes.clone();
+        past[12 + 16 + 6] = 7;
+        assert_eq!(group(&past), None);
         assert_eq!(group(&bytes[..bytes.len() - 5]), None);
         let mut unmarked = bytes.clone();
         unmarked[3] = 0;
@@ -1124,8 +1221,18 @@ pub(crate) mod tests {
         for (i, v) in [8192i16, -4096].iter().enumerate() {
             short[start + 2 * i..start + 2 * i + 2].copy_from_slice(&v.to_le_bytes());
         }
+        let read = Block::read(&short).unwrap();
+        let uv = read.uvs(0).unwrap()[0];
+        assert!((uv[0] - 1.0).abs() < 1e-6 && (uv[1] + 0.5).abs() < 1e-6, "{uv:?}");
+        // A block that states its scale: 32,767 is the scale, and the
+        // lowest number is -1 of it.
+        short[(SLOTS + 7) * 4..(SLOTS + 8) * 4].copy_from_slice(&2.0f32.to_le_bytes());
+        for (i, v) in [32767i16, -32768].iter().enumerate() {
+            short[start + 2 * i..start + 2 * i + 2].copy_from_slice(&v.to_le_bytes());
+        }
         let short = Block::read(&short).unwrap();
-        assert_eq!(short.uvs(0).unwrap()[0], [1.0, -0.5]);
+        assert_eq!(short.uv_scale(), 2.0);
+        assert_eq!(short.uvs(0).unwrap()[0], [2.0, -2.0]);
         assert_eq!(short.normals(), None);
 
         // Positions as three floats.
@@ -1137,6 +1244,59 @@ pub(crate) mod tests {
         }
         let floats = Block::read(&floats).unwrap();
         assert_eq!(floats.points(), [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]);
+
+        // Float normals are made unit.
+        let mut both = vec![0u8; SLOTS * 4];
+        both[..4].copy_from_slice(&((SLOTS as u32 * 2) << 8 | u32::from(tag::FLOATS)).to_le_bytes());
+        let normals_at = SLOTS * 4 + 36;
+        both[slot::NORMAL * 4..slot::NORMAL * 4 + 4].copy_from_slice(&((normals_at as u32 / 2) << 8 | u32::from(tag::FLOATS)).to_le_bytes());
+        for v in [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 0.0, 0.0, 2.0, 3.0, 0.0, 4.0, 0.0, 0.0, 0.0] {
+            both.extend_from_slice(&v.to_le_bytes());
+        }
+        let normals = Block::read(&both).unwrap().normals().unwrap();
+        assert_eq!(normals, [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8], [0.0, 0.0, 1.0]]);
+    }
+
+    fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    }
+
+    /// Two numbers on the octahedron for the unit vector `n`.
+    fn on_octahedron(n: [f32; 3]) -> (f32, f32) {
+        let sum = n[0].abs() + n[1].abs() + n[2].abs();
+        let (x, y) = (n[0] / sum, n[1] / sum);
+        if n[2] < 0.0 { ((1.0 - y.abs()).copysign(x), (1.0 - x.abs()).copysign(y)) } else { (x, y) }
+    }
+
+    #[test]
+    fn frames_unpack_in_both_forms() {
+        let field = |v: f32, bits: u32| ((v * 0.5 + 0.5) * ((1 << bits) - 1) as f32).round() as u32;
+        let n = [0.36, -0.48, 0.8];
+        // A tangent at right angles to it, and the bitangent turned round.
+        let t = [0.8, 0.6, 0.0];
+        let (nx, ny) = on_octahedron(n);
+        let (tx, ty) = on_octahedron(t);
+        let small = field(nx, 8) | field(ny, 8) << 8 | field(tx, 7) << 16 | field(ty, 7) << 23 | 1 << 30;
+        let (normal, tangent) = unpack_frame(small);
+        assert!(dot3(normal, n) > 0.999, "{normal:?}");
+        assert!(dot3([tangent[0], tangent[1], tangent[2]], t) > 0.99, "{tangent:?}");
+        assert_eq!(tangent[3], -1.0);
+        // The wide form: the tangent a turn about the normal. At no turn
+        // (the middle of the field, -pi + pi) it is -b1 of the normal's
+        // own frame; a quarter turn on, b2. Both lie across the normal.
+        let wide = |angle_field: u32| field(nx, 10) | field(ny, 10) << 10 | angle_field << 20 | 1 << 31;
+        let (normal, start) = unpack_frame(wide(511));
+        assert!(dot3(normal, n) > 0.9999, "{normal:?}");
+        assert_eq!(start[3], 1.0);
+        let (_, quarter) = unpack_frame(wide(767));
+        for t in [start, quarter] {
+            let t3 = [t[0], t[1], t[2]];
+            assert!(dot3(t3, normal).abs() < 0.01 && (dot3(t3, t3) - 1.0).abs() < 0.01, "{t:?}");
+        }
+        assert!(dot3([start[0], start[1], start[2]], [quarter[0], quarter[1], quarter[2]]).abs() < 0.01);
+        // Straight down: the frame of the lower half.
+        let (down, across) = unpack_frame(field(1.0, 10) | field(1.0, 10) << 10 | 511 << 20 | 1 << 31);
+        assert!((down[2] + 1.0).abs() < 1e-3 && across[2].abs() < 1e-3, "{down:?} {across:?}");
     }
 
     #[test]

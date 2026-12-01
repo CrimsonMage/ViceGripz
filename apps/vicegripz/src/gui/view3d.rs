@@ -207,6 +207,21 @@ pub fn in_view(planes: &[[f32; 4]; 6], matrix: &[[f32; 4]; 3], low: [f32; 3], hi
     })
 }
 
+/// The sphere about the box of `instance` in the world: middle, radius.
+fn sphere(instance: &Instance) -> [f32; 4] {
+    let m = &instance.matrix;
+    let middle: [f32; 3] = std::array::from_fn(|i| (instance.low[i] + instance.high[i]) * 0.5);
+    let centre: [f32; 3] = std::array::from_fn(|r| m[r][0] * middle[0] + m[r][1] * middle[1] + m[r][2] * middle[2] + m[r][3]);
+    let radius = (0..3)
+        .map(|axis| {
+            let scale = (m[0][axis] * m[0][axis] + m[1][axis] * m[1][axis] + m[2][axis] * m[2][axis]).sqrt();
+            (scale * (instance.high[axis] - instance.low[axis]) * 0.5).powi(2)
+        })
+        .sum::<f32>()
+        .sqrt();
+    [centre[0], centre[1], centre[2], radius]
+}
+
 /// Where the ray from `origin` along `direction` passes through the box
 /// of `instance`: how far along the ray it enters, if it does.
 fn enters(instance: &Instance, origin: [f32; 3], direction: [f32; 3]) -> Option<f32> {
@@ -420,8 +435,8 @@ impl View3d {
                 let forward = self.forward();
                 // The orbit's planes follow its distance, which means
                 // nothing to a flight: a near plane of a tenth of a metre
-                // and a far past what is streamed (the depth is
-                // logarithmic, `gpu.rs`).
+                // and a far past what is streamed (the depth buffer is
+                // reversed floats, `gpu.rs`).
                 Camera {
                     eye: self.eye,
                     target: std::array::from_fn(|i| self.eye[i] + forward[i]),
@@ -521,13 +536,23 @@ impl View3d {
         let camera = self.camera();
         let clip = camera.clip_matrix(aspect);
         let planes = planes(&clip);
+        let orbit = self.mode == Mode::Orbit;
         let mut frame = Frame {
             clip,
-            log_depth: if camera.angle > 0.0 { 1.0 / (camera.far + 1.0).log2() } else { 0.0 },
             wire: self.wire,
             textured: self.textured,
             flat: self.flat,
-            eye: self.camera().eye,
+            eye: camera.eye,
+            axes: camera.axes(),
+            tan_half: if camera.angle > 0.0 { (camera.angle * 0.5).tan() } else { 0.0 },
+            aspect,
+            near: camera.near,
+            // An orbit's shadows are one cascade over what it turns round
+            // (each cascade draws what it holds again); a flight's three,
+            // out to 1.5 km.
+            shadow_first: if orbit { self.distance * 2.5 } else { 24.0 },
+            shadow_range: if orbit { self.distance * 2.5 } else { 1500.0 },
+            occlusion_radius: if orbit { (self.distance * 0.04).clamp(0.03, 3.0) } else { 1.2 },
             ..Frame::default()
         };
         self.seen_by = vec![0; self.palette.len().max(1)];
@@ -544,6 +569,7 @@ impl View3d {
             for instance in run {
                 if self.shows(instance) && in_view(&planes, &instance.matrix, instance.low, instance.high) {
                     frame.instances.extend(instance.matrix.iter().flatten());
+                    frame.spheres.push(sphere(instance));
                     let category = usize::from(instance.category);
                     frame.instances.extend(self.palette.get(category).unwrap_or(&GREY));
                     if let Some(n) = self.seen_by.get_mut(category) {
@@ -576,16 +602,8 @@ impl View3d {
         let tilt = (-forward[2]).clamp(-1.0, 1.0).asin();
         super::theme::backdrop(&ui.painter().with_clip_rect(rect), rect, self.backdrop, tilt, camera.angle.max(0.1) * 0.5);
         let frame = self.frame(instances, rect.width() / rect.height().max(1.0));
-        let gpu = Arc::clone(&self.gpu);
-        let callback = eframe::egui_glow::CallbackFn::new(move |_info, painter| {
-            if let Ok(mut gpu) = gpu.lock() {
-                gpu.paint(painter.gl(), &frame);
-            }
-        });
-        ui.painter().add(egui::PaintCallback {
-            rect,
-            callback: Arc::new(callback),
-        });
+        let callback = super::gpu::ViewCallback { gpu: Arc::clone(&self.gpu), frame, size: rect.size() };
+        ui.painter().add(eframe::egui_wgpu::Callback::new_paint_callback(rect, callback));
         response
     }
 

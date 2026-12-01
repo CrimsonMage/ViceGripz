@@ -1,0 +1,523 @@
+//! What every 3D view shares on the device: the programs (pipelines),
+//! the layouts of what they bind, the samplers, the stand-in textures and
+//! the sky's light (made once by `ibl.wgsl`). Made when the window opens
+//! and kept in egui-wgpu's callback resources.
+
+use eframe::egui_wgpu::wgpu;
+use wgpu::util::DeviceExt as _;
+
+/// The colour target the views draw into: half floats, so light above 1
+/// is kept until the picture is tone-mapped onto the window.
+pub const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The depth buffer: 32-bit floats, reversed (1 near, 0 far).
+pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Samples a pixel of a view takes.
+pub const SAMPLES: u32 = 4;
+/// Bytes of a drawn part's immediate data (`PartUniforms` in the shader).
+pub const PART_BYTES: u32 = 48;
+/// Bytes of a frame's uniforms (`FrameUniforms`).
+pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 7;
+/// Bytes of the ambient occlusion's uniforms.
+pub const SSAO_BYTES: u64 = 64 * 2 + 16;
+/// The side of a shadow cascade, and the cascades.
+pub const SHADOW_SIZE: u32 = 2048;
+pub const CASCADES: u32 = 3;
+/// Bytes a vertex of a full model and of a model of points take.
+const VERTEX_BYTES: u64 = 12 * 4;
+const POINT_BYTES: u64 = 3 * 4;
+/// Bytes an instance takes: three rows of four, then its colour.
+pub const INSTANCE_BYTES: u64 = 16 * 4;
+/// Textures a part binds: colour, second layer, grime, normal,
+/// specular, emissive, packed, detail; the first three and the emissive
+/// read through sRGB views.
+pub const MATERIAL_TEXTURES: u32 = 8;
+pub const SRGB_SLOTS: [bool; 8] = [true, true, true, false, false, true, false, false];
+/// The sky's cubes and the environment table.
+const IRRADIANCE_SIZE: u32 = 32;
+const PREFILTER_SIZE: u32 = 128;
+const PREFILTER_MIPS: u32 = 6;
+const TABLE_SIZE: u32 = 64;
+
+/// How a run of parts is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pass {
+    /// Depth only, first, holes cut: what the colour pass and the
+    /// ambient occlusion compare against.
+    Depth,
+    /// Solid, against the depth pass's depth.
+    Opaque,
+    /// Blended over what is there, not written to the depth buffer.
+    Blended,
+    /// One colour per placement, lit by the face (writes its depth).
+    Flat,
+    /// The triangles' edges.
+    Wire,
+    /// Into a shadow cascade.
+    Shadow,
+    /// Hair cards' solid pass: alpha to coverage, writing its depth.
+    Hair,
+}
+
+/// The pipelines of one vertex layout (those a layout lacks are `None`).
+pub struct Pipelines {
+    depth: Option<wgpu::RenderPipeline>,
+    opaque: Option<wgpu::RenderPipeline>,
+    blended: Option<wgpu::RenderPipeline>,
+    flat: wgpu::RenderPipeline,
+    wire: wgpu::RenderPipeline,
+    shadow: Option<wgpu::RenderPipeline>,
+    hair: Option<wgpu::RenderPipeline>,
+}
+
+impl Pipelines {
+    pub fn get(&self, pass: Pass) -> &wgpu::RenderPipeline {
+        let found = match pass {
+            Pass::Depth => self.depth.as_ref(),
+            Pass::Opaque => self.opaque.as_ref(),
+            Pass::Blended => self.blended.as_ref(),
+            Pass::Shadow => self.shadow.as_ref(),
+            Pass::Hair => self.hair.as_ref(),
+            Pass::Flat => None,
+            Pass::Wire => Some(&self.wire),
+        };
+        found.unwrap_or(&self.flat)
+    }
+}
+
+/// The sky's light: its irradiance, its prefiltered reflections, the
+/// environment table.
+pub struct Sky {
+    pub irradiance: wgpu::TextureView,
+    pub prefiltered: wgpu::TextureView,
+    pub table: wgpu::TextureView,
+}
+
+pub struct Shared {
+    pub frame_layout: wgpu::BindGroupLayout,
+    pub material_layout: wgpu::BindGroupLayout,
+    pub composite_layout: wgpu::BindGroupLayout,
+    mip_layout: wgpu::BindGroupLayout,
+    pub repeat: wgpu::Sampler,
+    pub clamp: wgpu::Sampler,
+    pub compare: wgpu::Sampler,
+    mip_sampler: wgpu::Sampler,
+    /// A white texel, bound where a part has no texture (in either view).
+    pub blank: wgpu::TextureView,
+    /// A depth array of one texel at the far plane (for passes that draw
+    /// into the shadow map), and a white occlusion.
+    pub no_shadow: wgpu::TextureView,
+    pub no_occlusion: wgpu::TextureView,
+    /// Models with every attribute, and models of points alone.
+    pub full: Pipelines,
+    pub points: Pipelines,
+    pub composite: wgpu::RenderPipeline,
+    mips: wgpu::RenderPipeline,
+    pub occlusion: wgpu::ComputePipeline,
+    pub blur: wgpu::ComputePipeline,
+    pub sky: Sky,
+    /// The GPU's time for the passes, where the device can tell it.
+    pub timer: Option<super::timer::Timer>,
+}
+
+fn texture_entry(binding: u32, dimension: wgpu::TextureViewDimension, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture { sample_type, view_dimension: dimension, multisampled: false },
+        count: None,
+    }
+}
+
+fn plain_texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    texture_entry(binding, wgpu::TextureViewDimension::D2, wgpu::TextureSampleType::Float { filterable: true })
+}
+
+fn sampler_entry(binding: u32, kind: wgpu::SamplerBindingType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(kind), count: None }
+}
+
+/// A program of one triangle over its target (`vs_main` of `module`).
+fn fullscreen(device: &wgpu::Device, label: &str, module: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, target: wgpu::ColorTargetState) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState { module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs_main"), compilation_options: Default::default(), targets: &[Some(target)] }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
+const FULL_ATTRIBUTES: [wgpu::VertexAttribute; 5] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x2];
+const POINT_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
+
+/// Colour and alpha blended over what is there, the alpha kept as the
+/// coverage the picture is put on the window by.
+const OVER: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+    alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+};
+
+struct SceneProgram<'a> {
+    device: &'a wgpu::Device,
+    module: &'a wgpu::ShaderModule,
+    layout: &'a wgpu::PipelineLayout,
+    lines: bool,
+}
+
+impl SceneProgram<'_> {
+    fn pipeline(&self, points: bool, pass: Pass) -> wgpu::RenderPipeline {
+        let (stride, attributes, mut vertex_entry): (u64, &[wgpu::VertexAttribute], &str) =
+            if points { (POINT_BYTES, &POINT_ATTRIBUTES, "vs_points") } else { (VERTEX_BYTES, &FULL_ATTRIBUTES, "vs_main") };
+        if pass == Pass::Shadow {
+            vertex_entry = "vs_shadow";
+        }
+        let fragment_entry = match pass {
+            Pass::Depth | Pass::Shadow => "fs_depth",
+            Pass::Opaque | Pass::Blended | Pass::Hair => "fs_main",
+            Pass::Flat => "fs_flat",
+            Pass::Wire => "fs_wire",
+        };
+        let buffers = [
+            Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes }),
+            Some(wgpu::VertexBufferLayout { array_stride: INSTANCE_BYTES, step_mode: wgpu::VertexStepMode::Instance, attributes: &INSTANCE_ATTRIBUTES }),
+        ];
+        let colour = !matches!(pass, Pass::Depth | Pass::Shadow);
+        let targets = [Some(wgpu::ColorTargetState { format: HDR, blend: (pass == Pass::Blended).then_some(OVER), write_mask: wgpu::ColorWrites::ALL })];
+        let shadow = pass == Pass::Shadow;
+        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("scene"),
+            layout: Some(self.layout),
+            vertex: wgpu::VertexState { module: self.module, entry_point: Some(vertex_entry), compilation_options: Default::default(), buffers: &buffers },
+            primitive: wgpu::PrimitiveState {
+                polygon_mode: if pass == Pass::Wire && self.lines { wgpu::PolygonMode::Line } else { wgpu::PolygonMode::Fill },
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                // The colour passes test against the depth pass's depth.
+                depth_write_enabled: Some(matches!(pass, Pass::Depth | Pass::Flat | Pass::Wire | Pass::Shadow | Pass::Hair)),
+                // Reversed: nearer is greater.
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: wgpu::StencilState::default(),
+                // A shadow caster is pushed away from the sun by its slope.
+                bias: if shadow { wgpu::DepthBiasState { constant: -2, slope_scale: -2.0, clamp: 0.0 } } else { wgpu::DepthBiasState::default() },
+            }),
+            multisample: wgpu::MultisampleState { count: if shadow { 1 } else { SAMPLES }, alpha_to_coverage_enabled: pass == Pass::Hair, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: self.module,
+                entry_point: Some(fragment_entry),
+                compilation_options: Default::default(),
+                targets: if colour { &targets } else { &[] },
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    fn all(&self, points: bool) -> Pipelines {
+        let full = |pass: Pass| (!points).then(|| self.pipeline(points, pass));
+        Pipelines {
+            depth: full(Pass::Depth),
+            opaque: full(Pass::Opaque),
+            blended: full(Pass::Blended),
+            flat: self.pipeline(points, Pass::Flat),
+            wire: self.pipeline(points, Pass::Wire),
+            shadow: full(Pass::Shadow),
+            hair: full(Pass::Hair),
+        }
+    }
+}
+
+/// The sources of the programs.
+pub const SCENE_WGSL: &str = include_str!("scene.wgsl");
+pub const COMPOSITE_WGSL: &str = include_str!("composite.wgsl");
+pub const MIPS_WGSL: &str = include_str!("mips.wgsl");
+pub const IBL_WGSL: &str = include_str!("ibl.wgsl");
+pub const SSAO_WGSL: &str = include_str!("ssao.wgsl");
+
+/// The device features the views ask for when the window opens: immediate
+/// data for each part's few values, lines for the wireframe, timestamps
+/// for the GPU's time.
+pub fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+    adapter.features() & (wgpu::Features::IMMEDIATES | wgpu::Features::POLYGON_MODE_LINE | super::timer::features())
+}
+
+fn module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
+}
+
+fn compute(device: &wgpu::Device, module: &wgpu::ShaderModule, entry: &str) -> wgpu::ComputePipeline {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry),
+        layout: None,
+        module,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+fn one_texel(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, bytes: &[u8], dimension: wgpu::TextureViewDimension, view_formats: &[wgpu::TextureFormat]) -> wgpu::Texture {
+    let _ = dimension;
+    device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("one texel"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats,
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        bytes,
+    )
+}
+
+/// Bakes the sky's light (`ibl.wgsl`) and submits it.
+fn bake_sky(device: &wgpu::Device, queue: &wgpu::Queue) -> Sky {
+    let ibl = module(device, "ibl", IBL_WGSL);
+    let cube = |label: &str, size: u32, mips: u32| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 6 },
+            mip_level_count: mips,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            view_formats: &[],
+        })
+    };
+    let irradiance = cube("irradiance", IRRADIANCE_SIZE, 1);
+    let prefiltered = cube("prefiltered", PREFILTER_SIZE, PREFILTER_MIPS);
+    let table = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("environment table"),
+        size: wgpu::Extent3d { width: TABLE_SIZE, height: TABLE_SIZE, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: HDR,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        view_formats: &[],
+    });
+    let sun = vg_content::raster::SUN;
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sky") });
+    let mut run = |entry: &str, target: &wgpu::TextureView, size: u32, layers: u32, roughness: f32, samples: u32| {
+        let pipeline = compute(device, &ibl, entry);
+        let mut bytes = Vec::new();
+        for v in [sun[0], sun[1], sun[2], 0.0, roughness] {
+            bytes.extend_from_slice(&f32::to_le_bytes(v));
+        }
+        for v in [size, samples, 0] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("sky"), contents: &bytes, usage: wgpu::BufferUsages::UNIFORM });
+        let binding = if entry == "cs_table" { 2 } else { 1 };
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(target) },
+            ],
+        });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(entry), timestamp_writes: None });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), layers);
+    };
+    let storage = |texture: &wgpu::Texture, mip: u32, cube: bool| {
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(if cube { wgpu::TextureViewDimension::D2Array } else { wgpu::TextureViewDimension::D2 }),
+            base_mip_level: mip,
+            mip_level_count: Some(1),
+            ..Default::default()
+        })
+    };
+    run("cs_irradiance", &storage(&irradiance, 0, true), IRRADIANCE_SIZE, 6, 0.0, 512);
+    for mip in 0..PREFILTER_MIPS {
+        let roughness = mip as f32 / (PREFILTER_MIPS - 1) as f32;
+        run("cs_prefilter", &storage(&prefiltered, mip, true), PREFILTER_SIZE >> mip, 6, roughness, 256);
+    }
+    run("cs_table", &storage(&table, 0, false), TABLE_SIZE, 1, 0.0, 1024);
+    queue.submit([encoder.finish()]);
+    let cube_view = |texture: &wgpu::Texture| texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::Cube), ..Default::default() });
+    Sky { irradiance: cube_view(&irradiance), prefiltered: cube_view(&prefiltered), table: table.create_view(&wgpu::TextureViewDescriptor::default()) }
+}
+
+fn frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    use wgpu::TextureViewDimension as D;
+    let float = wgpu::TextureSampleType::Float { filterable: true };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("frame"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(FRAME_BYTES) },
+                count: None,
+            },
+            sampler_entry(1, wgpu::SamplerBindingType::Filtering),
+            sampler_entry(2, wgpu::SamplerBindingType::Filtering),
+            sampler_entry(3, wgpu::SamplerBindingType::Comparison),
+            texture_entry(4, D::D2Array, wgpu::TextureSampleType::Depth),
+            texture_entry(5, D::Cube, float),
+            texture_entry(6, D::Cube, float),
+            texture_entry(7, D::D2, float),
+            texture_entry(8, D::D2, wgpu::TextureSampleType::Float { filterable: false }),
+        ],
+    })
+}
+
+impl Shared {
+    /// `target` is the format of the window egui paints into.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target: wgpu::TextureFormat) -> Shared {
+        let frame_layout = frame_layout(device);
+        let entries: Vec<_> = (0..MATERIAL_TEXTURES).map(plain_texture).collect();
+        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("material"), entries: &entries });
+        let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("composite"), entries: &[plain_texture(0)] });
+        let mip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mips"),
+            entries: &[plain_texture(0), sampler_entry(1, wgpu::SamplerBindingType::Filtering)],
+        });
+        let linear = |mode: wgpu::AddressMode, anisotropy: u16| wgpu::SamplerDescriptor {
+            address_mode_u: mode,
+            address_mode_v: mode,
+            address_mode_w: mode,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: anisotropy,
+            ..Default::default()
+        };
+        let repeat = device.create_sampler(&linear(wgpu::AddressMode::Repeat, 8));
+        let clamp = device.create_sampler(&linear(wgpu::AddressMode::ClampToEdge, 1));
+        let compare = device.create_sampler(&wgpu::SamplerDescriptor {
+            compare: Some(wgpu::CompareFunction::GreaterEqual),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let mip_sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        let blank = one_texel(device, queue, wgpu::TextureFormat::Rgba8Unorm, &[255; 4], wgpu::TextureViewDimension::D2, &[]).create_view(&wgpu::TextureViewDescriptor::default());
+        let no_shadow = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("no shadow"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let no_occlusion = one_texel(device, queue, wgpu::TextureFormat::R32Float, &1.0f32.to_le_bytes(), wgpu::TextureViewDimension::D2, &[]).create_view(&wgpu::TextureViewDescriptor::default());
+        let scene = module(device, "scene", SCENE_WGSL);
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("scene"),
+            bind_group_layouts: &[Some(&frame_layout), Some(&material_layout)],
+            immediate_size: PART_BYTES,
+        });
+        let program = SceneProgram { device, module: &scene, layout: &layout, lines: device.features().contains(wgpu::Features::POLYGON_MODE_LINE) };
+        let composite_module = module(device, "composite", COMPOSITE_WGSL);
+        let composite = fullscreen(device, "composite", &composite_module, &composite_layout, wgpu::ColorTargetState {
+            format: target,
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        });
+        let mips_module = module(device, "mips", MIPS_WGSL);
+        let mips = fullscreen(device, "mips", &mips_module, &mip_layout, wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba8Unorm, blend: None, write_mask: wgpu::ColorWrites::ALL });
+        let ssao = module(device, "ssao", SSAO_WGSL);
+        Shared {
+            full: program.all(false),
+            points: program.all(true),
+            occlusion: compute(device, &ssao, "cs_occlusion"),
+            blur: compute(device, &ssao, "cs_blur"),
+            sky: bake_sky(device, queue),
+            timer: super::timer::Timer::new(device, queue),
+            frame_layout,
+            material_layout,
+            composite_layout,
+            mip_layout,
+            repeat,
+            clamp,
+            compare,
+            mip_sampler,
+            blank,
+            no_shadow,
+            no_occlusion,
+            composite,
+            mips,
+        }
+    }
+
+    /// Fills the mips of `texture` below the first, each from the one
+    /// above it.
+    pub fn make_mips(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture) {
+        for level in 1..texture.mip_level_count() {
+            let view = |level: u32| texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level: level, mip_level_count: Some(1), ..Default::default() });
+            let (above, target) = (view(level - 1), view(level));
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mip"),
+                layout: &self.mip_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&above) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.mip_sampler) },
+                ],
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mip"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.mips);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+}
+
+/// Puts the shared resources where the views' callbacks find them, and
+/// says on the error stream which adapter draws.
+pub fn install(state: &eframe::egui_wgpu::RenderState) {
+    let info = state.adapter.get_info();
+    eprintln!("wgpu: {} ({:?}, {:?}), window format {:?}", info.name, info.backend, info.device_type, state.target_format);
+    let shared = Shared::new(&state.device, &state.queue, state.target_format);
+    state.renderer.write().callback_resources.insert(shared);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::naga;
+
+    fn validate(source: &str) {
+        let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::IMMEDIATES)
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    }
+
+    #[test]
+    fn the_programs_are_valid_wgsl() {
+        for source in [SCENE_WGSL, COMPOSITE_WGSL, MIPS_WGSL, IBL_WGSL, SSAO_WGSL] {
+            validate(source);
+        }
+    }
+}

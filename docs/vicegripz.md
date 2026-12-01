@@ -316,27 +316,54 @@ paired by sizes any more.
     corner, the 16-bit field being the axis the word names (0: stored z,
     y, x; 1: z, x, y; 2: x, y, z), or three floats (such a block has no
     box and its streams start behind the table);
-  - normals: 4 bytes, two 10-bit numbers on an octahedron (the upper 12
-    bits, the tangent's frame, are not read), or three floats;
-  - texture coordinates: two floats, or two signed 16-bit numbers at
-    8192 to one; v grows downward;
+  - normals with their tangents: 4 bytes in one of two forms, told
+    apart by bit 31 (`mesh::unpack_frame`). Set: the normal as two
+    10-bit numbers on an octahedron and the tangent as a turn about the
+    normal (bits 20-29, -pi to pi) away from the frame the normal alone
+    fixes. Clear: the normal as two 8-bit numbers on an octahedron
+    (bits 0-15) and the tangent as two 7-bit numbers on another (bits
+    16-29). Bit 30 is the bitangent's sign. Or three floats;
+  - texture coordinates: two floats, or two signed 16-bit numbers of
+    the range -1..1 times the block's scale, the header's last word (4
+    on the blocks looked at: 8,192 to one); v grows downward;
   - colours: 4 bytes (read, not drawn).
   - the skin: in slots 6 and 7 the weights (four bytes each, out of 255,
-    the eight adding up to 255) and in slots 8 and 9 the bones (four
-    bytes each, tag `0x25`), numbers into the part's palette.
+    the eight adding up to 255) and in slots 8 and 9 the bones, numbers
+    into the part's palette: four bytes each (tag `0x25`) or four 32-bit
+    words each whose low 12 bits are the bone (tag `0x8c`, a `fb1`
+    head's).
   Some blocks have a byte per vertex between two streams that the table
   does not list; a block's vertex count is what every stream has room
-  for. Tangents and a second normal stream's other tag are not read.
+  for. Slots 11, 14 to 19 (more coordinates, a 16-byte stream in 17)
+  are not read.
+
+  This is how the title's own mesh programs read a block (`MS_VS_TransformD`
+  and its kin, read from the shader archive's native programs): a
+  meshlet a workgroup, each vertex decoded as above, then moved by its
+  placement's matrix (three rows of four); skinned programs blend up to
+  four bones' matrices by the weights (`MSNC_VS_TransformSkin*`), and a
+  character's parts are skinned before they are drawn, by compute
+  programs (`CS_PedStandardSkinning_*`: four or eight bones, each
+  weight over the sum of the point's weights, a part's bone numbers
+  looked up in a table to the skeleton's matrices) whose results the
+  `MS_VS_PedTransformPreSkin*` programs read back. Nothing else moves a
+  point: no per-meshlet scale, no wind on these. Before, the 8-bit form
+  of the normals was read as the 10-bit one: two in three of a head's
+  normals were wrong, which is why heads agreed with their faces on a
+  third of their triangles; they agree on 98% now.
 - The **palette** of a part: at +0x14 the number of bones and at +0x28 a
   pointer to as many 32-bit hashes of the bones' names in lower case, in
   ascending order (the public hash `schema.rs` uses): the bones a skinned
   geometry's points name by number. A character's body part names
   bones of the body type's whole skeleton (all 199 of an upper body's
   were found there by name); a garment names bones of its own rig too.
-- The **meshlet group**: counts (the first with flag bits on top), 16
-  bytes per meshlet, a word per triangle (three 7-bit indices local to
-  its meshlet and the meshlet's number), then 16-bit references into the
-  vertex block.
+- The **meshlet group**: counts (the first's low 17 bits the meshlets,
+  flag bits on top), 16 bytes per meshlet (its vertices and triangles,
+  its first reference and first triangle, each with a 17th bit in the
+  counts), a word per triangle (three 7-bit indices local to its
+  meshlet and the meshlet's number), then 16-bit references into the
+  vertex block. Read meshlet by meshlet from each one's first triangle,
+  as the mesh programs do.
 - A **material** has the hash of its shader's name, a table of textures
   and its parameters: the texture parameters first (the hash of the
   parameter's name and the texture's place in the table), then values.
@@ -423,24 +450,22 @@ of its texels or more clear and as many solid) gets its mips made here
 with each mip's alpha scaled so that the cut keeps the share of texels
 it keeps of the picture itself.
 
-**Not read: the material's values.** After the texture parameters a
-material lists value parameters (a hash, then four bytes of which the
-first is 3), and the names `lyr0tint`, `lyr1tint`, `lyr0uvset`,
-`lyr0uvscale`, `lyr1uvset`, `lyr1uvscale`, `lyr0fresnel`,
-`lyr0bumpiness`, `dirtuvscale` answer; but where their values lie was
-not settled (taken as floats at the offsets the records give, a scale
-comes out as (0, -0.3, 0, 1) and a set as (1, 1, 1, 0.6)). Every layer
-is therefore read by the first set of coordinates, untinted. A
-helipad's markings show what is lost: its pad is two layers of one
-white texture, the blend stream painting the ring and the letter where
-the second shows, and the red is that layer's tint; near the eye the
-pad comes out white with grey letters where its stand-in shows the
-red ring and H. Choosing the second set of coordinates where the first
-tiles a texture finer than 2,048 texels a metre was tried and undone
-(over the parts about one city block four in five read their colour at
-64 to 2,048 texels a metre by the first set; the finer ones are meant to
-be fine, and a wire mesh read by the second set showed its holes as
-solid diamonds).
+**The material's values** (`model.rs`). After the texture parameters
+a material lists its value parameters: the hash of the name and a word
+whose low byte is 3, whose next byte is the value's place in the
+material's constants in bytes and whose upper half is sixteen times its
+size in bytes (a float 0x40, a vector of four 0x100). The constants are
+behind the pointer the pointer at +0x08 holds, packed as a shader's
+constant buffer is (a vector does not cross sixteen bytes: a float pair
+at 0x64 is followed by one at 0x70). Read so, `bumpiness` comes out as
+1, `dirtuvscale` as (1, 1), a skin's `fresnel` as -0.3 and a garment's
+as 0 (the program scales a dielectric's reflectance of 0.04 by one plus
+it: 0.028 for skin, as skin is), `hardalphablend` 0. Earlier readings
+took the offset field for a byte offset of the list and found nonsense
+(a scale of (0, -0.3, 0, 1)). The window takes `bumpiness`,
+`specularcolor`, `fresnel` and `hardalphablend` (`look::Values`); the
+layers' tints and coordinate sets are there to be read the same way and
+are not used yet.
 
 ## Placements, and the world
 
@@ -539,8 +564,17 @@ first, with their models. Two things draw them:
   triangles with a depth buffer, lit by the normals, textured, a texel
   that is nearly clear being a hole. It is the check of what the window
   draws, and needs no display.
-- **The window** on the GPU, through the toolkit's OpenGL paint callback
-  (`gui/gpu.rs`): a vertex and an index buffer per model, drawn once per
+- **The window** on the GPU, through wgpu (Vulkan where there is one)
+  and the toolkit's paint callbacks (`gui/gpu.rs`, the programs in WGSL
+  in `gui/gpu/`): each 3D view is drawn into targets of its own, a
+  colour target of half floats with four samples a pixel and a 32-bit
+  float depth buffer whose depth is reversed (1 at the near plane, 0 at
+  the far: the precision of floats near 0 then falls where the distance
+  is, so the road over the ground and a sign on a wall no longer fight
+  without a logarithmic depth), resolved and laid over the backdrop the
+  window painted. The adapter that draws is written to the error stream
+  when the window opens (`wgpu: <name> (Vulkan, DiscreteGpu)`). A vertex
+  and an index buffer per model, drawn once per
   placement in view (instanced), placements culled by their model's box
   against the camera's planes, mipmapped textures. Models are loaded on
   three threads, nearest first, up to a budget of triangles (set in the
@@ -963,10 +997,18 @@ What the data gives and does not, for the characters:
   they are read: each point moves by the weighted sum of its bones'
   moves from the bind pose, a bone found by the hash of its name in the
   body type's skeleton, else through the part's own skeleton to the
-  nearest parent the body's has, and the weight of bones found in
-  neither (a garment's own rig: about two in three of a t-shirt's
-  palette, in no skeleton of the plain payloads) going to the main bone
-  nearest the point. The points and the skeleton share one space (the
+  nearest parent the body's has. A garment's own deforming bones
+  (`GM_L01_L_Thigh01_CF`: a ring of bones about each main bone, front,
+  back, inside, outside) are in no skeleton of the plain payloads whole:
+  87% of a t-shirt's weight and all of a pair of jeans' lie on them. A
+  garment carries some in its own skeleton, without a parent, placed in
+  the frame of the main bone their name says; those ride on that bone
+  (`pose::garment_driver`), and each of the rest rides on the main bone
+  nearest the weighted middle of its points (`pose::settle_by_place`).
+  Before, each point of a garment followed the main bone nearest to it,
+  so a sleeve's points near the armpit followed the chest while the arm
+  under them turned down: skin came through at the shoulders. Weights
+  are shares of their sum, as the title's skinning programs take them. The points and the skeleton share one space (the
   pelvis at the origin; the boxes the drawables state stand a metre
   higher, on the ground; the points do not). **Stance**: *Relaxed* (the
   default) turns each upper arm down beside the body, a little out and
@@ -1011,21 +1053,91 @@ What the data gives and does not, for the characters:
   would be). Skin is drawn in the picked tone with its normal map taken
   nearly whole; heads name no texture at all.
 - **Hair**: every `hair*` and `beard*` drawable (`standard_rdp`) is a
-  placeholder of one triangle at the crown, its texture 16 by 16 texels.
-  Their names' hashes are in no other plain payload of `packs.rpf`,
-  `data.rpf`, the packs or `anim.rpf`, and no memory image near them in
-  the archive's order holds geometry; the real hair (a groom of strands
-  or cards, by the names' style, length and density words) is in a
-  resource that is not among the plain payloads or not recognised. The
-  only hair geometry is five coarse shells of the distant stand-ins
-  (`slod_hair<style>_fr1_<NNN>`, 78 to 100 triangles: bob, ponytail,
-  afro, straight): for a female body type the shell of the hair's style
-  (else the first) is drawn with the hair's tint, its face cut away (the
-  shell covers the whole head). Other body types draw no hair.
-- **No texture variations**: a garment's material has no colour texture
-  (its `ped_standard_muv` shader takes a normal map, a mask and packed
-  maps; the colours are the material's values, not read). Each slot has
-  a colour picker instead, multiplied over the material's detail.
+  placeholder: one triangle at the crown in an image of under 2 KiB (an
+  `fr1` afro's: 3 points, a texture of 16 by 16 texels), so no level of
+  detail or sub-mesh was being missed. The title draws hair from grooms
+  of strands (its shader archive has `hair_resolve` programs that tile,
+  classify and resolve hair into the G-buffer, `hair_bvh_resolve` and
+  `smh_*` simulation programs), and no groom is among the plain payloads
+  or recognised. The only hair geometry is five coarse shells of the
+  distant stand-ins (`slod_hair<style>_fr1_<NNN>`: afro, bob, ponytail,
+  straight; 78 to 100 triangles), all `fr1`'s: `fb1` has no hair
+  drawable and no shell, hence bald, and `fr1`'s bun was its shell drawn
+  plain, a lump. Now (`vg_content::hair`): an adult female body type
+  without shells of its own borrows `fr1`'s, moved by the difference of
+  the two skeletons' heads (`fb1`'s skeleton is `ambient_femalebb`), and
+  worn even where it has no hair slot; the shell is drawn in the hair's
+  colour in shadow as the volume, and hair cards are made over it: some
+  16,000 strips a square metre of shell, rooted on it, flowing down its
+  surface and away from the crown, a few centimetres long (shorter for
+  an afro), each card cut into tapering strands of their own lengths by
+  the program, drawn two-sided with alpha to coverage under the four
+  samples and the faint fringes blended after, lit with two shifted
+  strand highlights (Kajiya and Kay). A look of hair over the right
+  volume, not the title's grooms. Male body types still have no hair.
+  **Strand grooms** (`vg_content::groom`) are among the plain payloads
+  after all: 714 images in `packs.rpf` of two items each (a system page
+  of a few hundred bytes, one graphics page), found by their root's type
+  word, without a page directory or a name. Their buffer is laid out as
+  the hair programs read it (`CS_PreSkinSimGuides`,
+  `CS_InterpolateStrands`, `VS_HairStrandGeometry`): guide curves of 4
+  to 50 points (half floats: the place and a number that falls from
+  root to tip, the width's profile), each skinned to eight bones, and a
+  scalp of triangles whose corners are guides. Most are animals' fur;
+  some fifty sit on a human head (their boxes top out 15 cm over
+  `fr1`'s head bone, 17 over `mr1`'s), three are beards, three brows,
+  fifteen body hair. **Hairstyles** (`groom::styles`): a style is
+  several grooms (a top, a hairline, pieces at the nape, a fringe). The
+  layers of one style lie near one another in the archive and share
+  the word at +0xc8 of their root, one word per style (a run of grooms
+  with one word covers a head between them while the word changes from
+  one style to the next; a word shared by a thousand grooms of every
+  kind, beards and fur among them, is the exception and its grooms are
+  taken alone). So a style here is one word's grooms within 96 items.
+  That grouping is read off the data and checked by eye, not confirmed:
+  the title's own lists of which grooms make a style, and which style a
+  `hair*` drawable stands for, are in variation data that is not plain.
+  **Strands** in the Characters panel steps through the styles whose
+  grooms together cover the head (`groom::fits_head`), densest first,
+  with a switch per layer and one for the curls; none draws the shell
+  and its cards as before. The default for the hair drawable worn: the
+  style whose hang (how far below the head bone it reaches) ranks among
+  the fitting styles as the drawable's length class (`_l02_`: 2 of
+  1-8) does among those that curl as its name says (`curly`, `wavy`,
+  `coily`, an afro; `straight`), the densest in that eighth; without a
+  class, the densest of them (a guess). The strands are grown as the title's programs grow
+  them, in the rest pose: roots at random places on the scalp's
+  triangles (by area and the guides' density byte), each strand the
+  blend of its triangle's three guides by the root's barycentric
+  weights (`CS_InterpolateStrands`); then, for a styled groom, the
+  **styling pass** (`CS_InterpolateStrandStyle`): the groom's curls
+  (offset +0x20: each a box across the strand and samples of the place
+  across it and the share of the strand's length the point lands at)
+  are swept along the strand, one curl per strand (two random bits),
+  mirrored or not (one more), in a frame turned about the strand by the
+  dominant guide's four turns (offset +0x24), so a curly strand winds
+  and is shorter than its guides. Not ported: the simulation
+  (`CS_PreSkinSimGuides` and the solver), the curl radius's per-strand
+  scaling (a runtime value), and the drawing program's ribbons turned
+  to the camera; the ribbons here face out from the head, v from root
+  to tip, in the hair's family and tint (up to 900,000 segments a style,
+  shared by its layers). Its guides are not skinned: the head does not
+  move in either stance. Male body types have hair now.
+- **No texture variations**: a garment's material has no colour texture.
+  Its `ped_standard_muv` program (as read from the title's pixel
+  programs) samples four slots: the first map's red as an index (63
+  steps) into per-character entries of colours and coordinate
+  transforms that are not among the plain payloads, a normal map, a
+  packed map and a fourth; and for many garments (a pair of jeans, the
+  `fb1` thigh boots) none of the four is in any texture database. Each
+  slot has a colour picker instead (denim for legs, dark leather for
+  shoes at first). Garments are layered: where an outer garment's mesh
+  and an inner one's pass through each other the outer is drawn (shoes,
+  then what is worn on the body, then jackets and hats; 6 mm a layer):
+  the blue patches on `fb1`'s jeans were the thigh-high boots' shafts
+  showing through the slim jeans in the shoes' blue, and the "flat blue
+  boots" were boots none of whose textures is in a database, drawn in
+  that tint.
 - **Head blends and overlays**: no parent heads or overlay textures
   were found among the parts; not offered.
 - **Props** (hats, glasses, watches) are ordinary parts here, stored in
@@ -1086,68 +1198,89 @@ Decoded textures are kept between assemblies up to 384 MiB (read at
 `vpart:<name>`, `paint:<rrggbb>[:<rrggbb>]`, `radius:<m>`, `lights`,
 `dirt:<0-1>`; weapons `fit:<slot>:<name|#n|none>`; characters
 `slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
-`skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind`, `dress:on|off`;
+`skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind`, `dress:on|off`, `style:<n|none|default>` (the n-th style that fits the head, from 0), `layer:<k>:off|on`, `curls:off|on`;
 the view `alod:high|low`, `abones`,
 `aflat`, `aturntable`, `abg:<0-3>` (the backdrop), `aturn:<degrees>`,
-`atilt:<degrees>`, `acloser:<share>`, `simple`, `studio`,
+`atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the head, from that far), `simple`, `studio`,
 `aexport:<folder>`. For example `vicegripz gui <dir> --open
 <dir>/levels.rpf --smoke models,assembled,weapon,pick:<weapon>,fit:muzzle:<suppressor>
---screenshot <png>`. Measured: the window with an assembly open stays
+--screenshot <png>`. `VG_PIECES=<file>` appends where each model an
+assembly reads lies (its archive, item and drawable), a line each, for
+looking into its records (outside the repository). Measured: the window with an assembly open stays
 under 0.95 GB of its own memory (anonymous resident), about 1.2 to 3 GB
 resident with the archives' mapped pages.
 
 ## Shading by families
 
-One GPU program draws every view (`gui/gpu.rs`); a material is drawn
-by its **family** (`look.rs`), chosen by its shader's name from the
-shader archive and, in an assembly, by what it names:
+The 3D views are drawn with wgpu and WGSL (`gui/gpu.rs`, the programs
+in `gui/gpu/`). A frame of a view: the sun's shadow cascades (one for
+an orbit, three out to 1.5 km for a flight, each a 2048 by 2048 depth
+map fitted to a slice of the view and moved by whole texels; casters
+smaller than a hundredth of a cascade are left out of it), a depth pass
+of what is solid, ambient occlusion from that depth (8 samples a pixel
+in a hemisphere about the surface, then a blur that keeps to one
+surface), and the colour pass into a target of half floats with four
+samples a pixel, resolved, tone-mapped (an ACES curve) and laid over the
+backdrop. The sky's light is made once by compute programs
+(`ibl.wgsl`): a procedural clear sky, its irradiance, its reflections
+prefiltered for six roughnesses, and the environment table.
 
-| Family | Shaders (by name) | Drawn as |
-|---|---|---|
-| paint | a vehicle's material whose colour is in no database | the picked colour under a clear coat: a sharp highlight and a reflection of a sky gradient rising at grazing angles; the grime map by the dirt slider |
-| chrome | `*vehicle*wheel*`, `*brakedisc*`, `*chrome*`; a rim | mostly the sky's reflection |
-| glass | `*glass*`, `*window*`; a vehicle's material without textures | blended after the solid parts, farthest first, tinted, more opaque at grazing angles |
-| lamp | `*emissive*`, `*reflector*` | lit by the lights switch (the emissive map where there is one) |
-| rubber | `*tyre*`, `*rubber*`; a tyre | dark, a dull highlight |
-| decal | `standard_vehicle*_decal`, `*_signs`, `*licenseplate*`, `*adverts*` | blended by the texture's alpha over what is under |
-| skin | `ped*skin*`, `ped*head*`; a character's head, body, hands, feet | light wrapped round the edge and a little red at the terminator; the skin tone where there is no colour |
-| hair | `*hair*` (not `standard_hair_accessory`) | cut out at half and blended below that in a second pass, two-sided |
-| eye | `*eye*` | a sharp glint |
-| cloth | `ped_standard_muv*`, `ped_standard`, `ped_standard_lod*`, `*secmo*`, `*cloth*` | the slot's colour over the packed map's cavities, a soft sheen |
-| jewel | `*iridescence*`, `*sheen*` | bright metal |
-| gun | `weapon` | the finish over the cavities, a metal highlight; the emissive map for sights |
-| lens | (a scope's lens) | blended |
-| plain | everything else | the colour, layers and grime as before |
+The reflectance model is the title's, as read from its programs (the
+deferred lighting of its studio shots and its `PS_IntegrateEnvBRDF`):
+GGX distribution, height-correlated Smith visibility, Schlick's Fresnel
+with the reflectance at grazing angles taken from the one at normal
+incidence (1 but for the darkest), a Burley diffuse with
+retro-reflection renormalised, and the environment table integrated the
+same way (scale and bias of the reflectance, the diffuse's integral, a
+sheen lobe). A dielectric's reflectance is 0.04 times one plus the
+material's `fresnel`, lowered for the darkest albedos; normal maps are
+read as the title reads them (x and y from the first two channels, z
+made from them before `bumpiness` scales the slope). The title shades
+into a G-buffer and lights it later; the window shades forward with the
+same quantities (albedo, reflectance, roughness, normal, occlusion).
 
-Common to all: a normal map (`bumptex`, else `lyr0normaltex`; its
-frame from the screen-space slopes of the surface and its coordinates,
-at 60% strength, on skin at 90%: its colour maps are not on disk and
-its relief is all the detail it shows), a
-specular term (on cloth and a weapon's body the packed map's red reads
-as cavities, elsewhere its green as the gloss), a key light, a fill and
-a hemisphere of light, a rim, two-sided faces. **Shading** in the row
-of switches above every 3D view turns it off for the plain path as it
-was (`VG_SHADING=simple` starts with it off); the World view takes the
-families from the shader names alone.
+A material is drawn by its **family** (`look.rs`), chosen by its
+shader's name and, in an assembly, by what it names: paint (the picked
+colour, flakes, a clear coat of reflectance 0.02), chrome, glass (blended,
+its reflection by Fresnel), lamps (emissive when lit), rubber, decals,
+skin (the picked tone, light wrapped round the terminator, red the
+farthest, some light through where it is thin), hair (the strands of
+the previous section), eyes (a wet cornea: a sharp lobe of reflectance
+0.02 over the iris), cloth (the slot's colour, a sheen, the second
+packed map's red as the occlusion of its folds: a guess), jewellery and
+a weapon's metal, and the plain path for the world (its colour, layers
+and grime, the specular map's green as gloss: a guess). **Studio** in
+the row above every view turns the families off for the plain path
+(`VG_SHADING=simple` starts with it off); the flat and wire modes draw
+as before.
 
-Counted over every third model of each category, by shader name and
-the assembly's rules: vehicles' 25,484 materials plain 13,991 (layered
-body and trim textures that are in the databases, drawn as before),
-paint 7,591, lamp 2,440, chrome 590, decal 440, glass 323, rubber 109;
-weapons' 1,117: gun 953, plain 163, lamp 1; people's 5,799: cloth
-3,444, skin 1,118, eye 757, plain 444 (`standard_rdp` and unnamed
-shaders), jewel 33, lamp 3; animals' 1,226: plain 709
-(`ped_standard_animal`), cloth 257, eye 97, skin 93, jewel 66, lamp 4.
+What is not the title's: the sun and sky (its time of day, weather,
+light probes, ray-traced shadows and global illumination are not read),
+the subsurface scattering (the title blurs the diffuse light in screen
+space and adds a transmittance; here a wrap), hair (strands from grooms
+there, cards here), the eye's and the paint's layers in detail, and
+every colour that comes from per-character or per-vehicle data that is
+not read.
 
-Measured (headless compositor at 60 Hz, the 40 s textured flight north
-at 60 m/s of *Keeping a flight fluid*): with the families p50 16.7 /
-p95 16.9 / p99 17.1 / max 33.4 ms, 4 frames of 2,397 over 20 ms; the
-plain path p50 16.7 / p95 16.9 / p99 17.1 / max 18.2 ms, none (the run
-before this work: 6 over 20 ms, max 26.6). The window's work drawing
-is the same either way (p99 3.8 ms); the frames over 20 ms come with
-uploads of new textures, 454 MB in the flight against 409 (the normal
-and specular maps are read in both modes). The flat flight returns
-before any of it.
+Measured (headless compositor at 60 Hz, 2560 by 1440, other jobs
+sharing the machine). The textured flight of *Keeping a flight fluid*
+(40 s north at 60 m/s): OpenGL before p50 16.67 / p95 16.94 / p99 17.20
+/ max 27.1 ms, 7 frames over 20 ms; wgpu at parity p50 16.67 / p95 16.86
+/ p99 17.13 / max 25.9 ms, 3 over 20 ms; with the lighting p50 16.67 /
+p95 16.88 / p99 17.15 / max 26.6 ms, 6 over 20 ms. The region view
+(150 m about the middle of the self-test, streaming to its 6 million
+triangles, about 5,800 frames) with `VG_FRAMES`, which now also logs
+the GPU's time for the views' passes (timestamps; `gui/gpu/timer.rs`):
+the plain path GPU p50 3.5 ms, 112 frames over 20 ms; the lighting as
+first written GPU p50 4.7 / max 9.7 ms, the window's encoding up to
+5.6 ms a frame once loaded, 1,038 frames over 20 ms; after one cascade
+for an orbit, leaving out casters under a hundredth of a cascade, 8
+occlusion samples and no state set twice, GPU p50 4.1 / p99 6.0–7.4 /
+max 6.8–7.6 ms, encoding about 3 ms once loaded, 242 and 349 frames
+over 20 ms in two runs (the frames over are those once most of the
+region is loaded, when the window's work and the GPU's together pass a
+display interval). The flight's GPU times come out in two groups (0.1
+to 0.2 ms and about 1.9 ms) that are not explained yet.
 
 ## Scripts
 

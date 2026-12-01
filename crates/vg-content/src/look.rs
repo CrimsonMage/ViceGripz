@@ -89,14 +89,69 @@ fn by_name(material: &Material, library: &Library, names: &[&str]) -> Option<u64
 }
 
 /// The shading a part takes beyond its colour: normal, specular and
-/// emissive maps by their parameters' names, and its shader's family.
+/// emissive maps by their parameters' names, the second packed map
+/// (`speculartex2`) and the detail map behind it (the material's
+/// texture parameter after `speculartex2`, whose name is not known), its
+/// values, and its shader's family.
 fn finish(look: Look, material: &Material, library: &Library) -> Look {
     Look {
         normal: by_name(material, library, &["bumptex", "lyr0normaltex"]),
         specular: by_name(material, library, &["speculartex"]),
         emissive: by_name(material, library, &["emissivetex"]),
+        packed: by_name(material, library, &["speculartex2"]),
+        detail: after(material, library, "speculartex2"),
+        values: Values::of(material),
         family: shader_families(library).get(&material.shader).copied().unwrap_or_default(),
         ..look
+    }
+}
+
+/// The texture of the parameter right after the one named `name`, if a
+/// database holds it.
+fn after(material: &Material, library: &Library, name: &str) -> Option<u64> {
+    let h = hash(name);
+    let at = material.textures.iter().position(|t| t.parameter == h)?;
+    material.textures.get(at + 1).map(|t| t.id).filter(|&id| library.find(id).is_some())
+}
+
+/// A material's values the shading takes, in thousandths (so a look
+/// stays comparable and hashable): `bumpiness` (how much of the normal
+/// map's slope is taken, 1 whole), `specularcolor` (a scale of the
+/// specular reflectance, 1 as stored), `fresnel` (added to the
+/// reflectance at normal incidence: the program scales its 0.04 by one
+/// plus it) and `hardalphablend` (cut-outs: 0 soft, 1 hard).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Values {
+    pub bumpiness: i16,
+    pub specular: i16,
+    pub fresnel: i16,
+    pub hard_alpha: i16,
+}
+
+impl Default for Values {
+    fn default() -> Values {
+        Values { bumpiness: 1000, specular: 1000, fresnel: 0, hard_alpha: 0 }
+    }
+}
+
+impl Values {
+    /// The values `material` states, the defaults for those it does not.
+    pub fn of(material: &Material) -> Values {
+        let get = |name: &str, default: i16| {
+            material.value(hash(name)).map_or(default, |v| (v.value[0] * 1000.0).round().clamp(-30_000.0, 30_000.0) as i16)
+        };
+        let d = Values::default();
+        Values {
+            bumpiness: get("bumpiness", d.bumpiness),
+            specular: get("specularcolor", d.specular),
+            fresnel: get("fresnel", d.fresnel),
+            hard_alpha: get("hardalphablend", d.hard_alpha),
+        }
+    }
+
+    /// As floats: bumpiness, specular, fresnel, hard alpha.
+    pub fn floats(&self) -> [f32; 4] {
+        [self.bumpiness, self.specular, self.fresnel, self.hard_alpha].map(|v| f32::from(v) / 1000.0)
     }
 }
 
@@ -125,14 +180,38 @@ pub struct Look {
     pub normal: Option<u64>,
     pub specular: Option<u64>,
     pub emissive: Option<u64>,
+    /// The second packed map (`speculartex2`) and the detail map.
+    pub packed: Option<u64>,
+    pub detail: Option<u64>,
+    pub values: Values,
     pub family: Family,
     pub tint: u8,
+    /// A garment's layer (0 the body, 1 what is worn on it, 2 what is
+    /// worn over that): where meshes of two layers pass through each
+    /// other the outer one is drawn.
+    pub stack: u8,
+    /// Hair cards made here (`hair.rs`): the program cuts strands out of
+    /// each card by its texture coordinates.
+    pub strands: bool,
 }
 
 impl Look {
+    /// The textures it draws with, in the order of the GPU's slots:
+    /// colour, second layer, grime, normal, specular, emissive, packed,
+    /// detail.
+    pub fn slots(&self) -> [Option<u64>; 8] {
+        [self.colour, self.layer, self.dirt, self.normal, self.specular, self.emissive, self.packed, self.detail]
+    }
+
     /// The textures it draws with.
     pub fn ids(&self) -> impl Iterator<Item = u64> {
-        [self.colour, self.layer, self.dirt, self.normal, self.specular, self.emissive].into_iter().flatten()
+        self.slots().into_iter().flatten()
+    }
+
+    /// The look without its textures (a mesh without coordinates): the
+    /// family, tint and values stay.
+    pub fn untextured(&self) -> Look {
+        Look { family: self.family, tint: self.tint, values: self.values, ..Look::default() }
     }
 }
 

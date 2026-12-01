@@ -37,9 +37,9 @@ or publisher.
 
 Linux and Rust (the version pinned in `rust-toolchain.toml`; `rustup`
 installs it on the first build). A C compiler is needed for one
-dependency (libdeflate). The window needs OpenGL and Wayland or X11 at run
-time, loaded when it opens, so nothing beyond those libraries has to be
-installed to build it.
+dependency (libdeflate). The window needs Vulkan (or, failing that, OpenGL)
+and Wayland or X11 at run time, loaded when it opens, so nothing beyond
+those libraries has to be installed to build it.
 
 ```sh
 cargo build --release -p vicegripz                         # target/release/vicegripz
