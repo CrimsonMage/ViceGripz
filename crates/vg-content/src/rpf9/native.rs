@@ -20,13 +20,18 @@ pub(super) struct Materials {
 }
 
 impl Materials {
-    pub(super) fn load(runtime_input: &Path) -> Result<Arc<Self>, String> {
+    /// Reads the keys and the candidate names from the executable; the
+    /// extra names are added after the executable's own.
+    pub(super) fn load(runtime_input: &Path, extra_names: &[String]) -> Result<Arc<Self>, String> {
         let bytes = std::fs::read(runtime_input)
             .map_err(|error| format!("reading the native RPF9 runtime input: {error}"))?;
         let cipher = Cipher::from_exe(&bytes).ok_or("unsupported native RPF9 runtime input")?;
         let mut dictionary = names::Dictionary::default();
         for candidate in names::candidates(&bytes) {
             dictionary.add(&candidate);
+        }
+        for name in extra_names {
+            dictionary.add(name.trim());
         }
         Ok(Arc::new(Self {
             cipher,

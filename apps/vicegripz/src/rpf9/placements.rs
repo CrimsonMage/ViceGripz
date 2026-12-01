@@ -13,7 +13,7 @@ use vg_content::{
     world::{self, Layout, Placement},
 };
 
-use super::{EntryId, Resource, open_overlay, overlay_path, temporary_for};
+use super::{EntryId, Reader, Resource, open_overlay, overlay_path, temporary_for};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(super) enum Kind {
@@ -218,10 +218,10 @@ impl Resource {
     }
 }
 
-pub(super) fn save(workspace: &Path, id: &EntryId, change: Change) -> Result<()> {
+pub(super) fn save(reader: &Reader, workspace: &Path, id: &EntryId, change: Change) -> Result<()> {
     let path = overlay_path(workspace, id);
     let _guard = lock_overlay(&path)?;
-    let resource = Resource::open(workspace, id)?;
+    let resource = Resource::open(reader, id)?;
     let mut patch = if let Some(patch) = open_overlay(&path)? {
         resource.verify_overlay(&patch, id)?;
         patch

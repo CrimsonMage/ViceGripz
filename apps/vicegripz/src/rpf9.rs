@@ -12,7 +12,9 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
-use vg_content::rpf9::{EntryId, Reader, Root};
+use vg_content::rpf9::{EntryId, Reader};
+
+use catalog::Scope;
 
 const WORKSPACE: &str = "/mnt/data/rpf9-exports";
 const MAX_WORLD_RESOURCE: u64 = 128 << 20;
@@ -25,6 +27,13 @@ pub(crate) struct Arguments {
     /// Use the same patch folder as the World view for an already indexed map.
     #[arg(long, global = true)]
     world_patches: Option<PathBuf>,
+    /// Read the archive keys from this executable instead of the workspace's.
+    #[arg(long, global = true)]
+    executable: Option<PathBuf>,
+    /// A text file of candidate paths, one per line, to name entries with.
+    /// A line only names an entry whose hashes it matches. May be repeated.
+    #[arg(long, global = true)]
+    names: Vec<PathBuf>,
     #[command(subcommand)]
     command: Operation,
 }
@@ -33,26 +42,29 @@ pub(crate) struct Arguments {
 enum Operation {
     /// List entries in decrypted tables of contents, recursively, as JSON Lines.
     List {
-        /// Restrict the catalog to this root archive.
-        #[arg(long)]
-        archive: Option<Root>,
+        #[command(flatten)]
+        scope: Scope,
     },
     /// Decode every member in the source archives and check its declared size.
     Verify {
-        /// Restrict verification to this root archive.
-        #[arg(long)]
-        archive: Option<Root>,
+        #[command(flatten)]
+        scope: Scope,
+    },
+    /// List the entries, at any depth, whose name hashes match these paths.
+    Find {
+        /// Paths relative to their archive, with or without the extension.
+        #[arg(required = true)]
+        paths: Vec<String>,
+        #[command(flatten)]
+        scope: Scope,
+    },
+    /// Print the native 32-bit and 64-bit name hashes of these paths.
+    Hash {
+        #[arg(required = true)]
+        paths: Vec<String>,
     },
     /// Read one entry, including any saved placement edits.
-    Read {
-        id: EntryId,
-        /// Save the bytes to a new file. Otherwise write to standard output.
-        #[arg(long)]
-        out: Option<PathBuf>,
-        /// Read the source entry with its original placement values.
-        #[arg(long)]
-        original: bool,
-    },
+    Read(ReadArgs),
     /// Print world placements, interior instances, and definitions in one entry.
     Inspect {
         id: EntryId,
@@ -68,6 +80,26 @@ enum Operation {
     },
 }
 
+/// The entry `read` reads, and where its bytes go.
+#[derive(clap::Args)]
+struct ReadArgs {
+    /// The entry ID from `list`: `levels/3/42`, or only the slots
+    /// (`3/42`) with `--file`. Leave it out to name the entry by `--name`.
+    #[arg(required_unless_present = "name")]
+    id: Option<String>,
+    /// Read the entry whose name hashes match this path (see `find`).
+    #[arg(long, conflicts_with = "id")]
+    name: Option<String>,
+    #[command(flatten)]
+    scope: Scope,
+    /// Save the bytes to a new file. Otherwise write to standard output.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Read the source entry with its original placement values.
+    #[arg(long)]
+    original: bool,
+}
+
 fn overlay_path(workspace: &Path, id: &EntryId) -> PathBuf {
     workspace
         .join("overlays")
@@ -75,39 +107,98 @@ fn overlay_path(workspace: &Path, id: &EntryId) -> PathBuf {
         .with_extension("patch")
 }
 
+/// Opens the reader with the chosen executable and the extra candidate names.
+fn open_reader(
+    workspace: &Path,
+    executable: Option<&Path>,
+    name_files: &[PathBuf],
+) -> Result<Reader> {
+    let mut names = Vec::new();
+    for path in name_files {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("reading names from {}", path.display()))?;
+        names.extend(
+            text.lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(String::from),
+        );
+    }
+    Ok(Reader::open_with(workspace, executable, &names)?)
+}
+
 impl Arguments {
+    // A flat dispatch over the subcommands; each `?` counts toward its score.
     pub(crate) fn run(self, cache: Option<&Path>) -> Result<()> {
-        let workspace = &self.workspace;
-        let world_patches = self.world_patches.as_deref();
-        match self.command {
-            Operation::List { archive } => catalog::list(workspace, archive),
-            Operation::Verify { archive } => catalog::verify(workspace, archive),
-            Operation::Read { id, out, original } => read(
-                workspace,
-                &id,
-                out.as_deref(),
-                original,
-                world_patches,
-                cache,
-            ),
+        let Self {
+            workspace,
+            world_patches,
+            executable,
+            names,
+            command,
+        } = self;
+        let workspace = &workspace;
+        let world_patches = world_patches.as_deref();
+        let reader = || open_reader(workspace, executable.as_deref(), &names);
+        match command {
+            Operation::List { scope } => catalog::list(&reader()?, &scope, &[]),
+            Operation::Verify { scope } => catalog::verify(&reader()?, &scope),
+            Operation::Find { paths, scope } => catalog::list(&reader()?, &scope, &paths),
+            Operation::Hash { paths } => {
+                catalog::print_hashes(&paths);
+                Ok(())
+            }
+            Operation::Read(args) => {
+                read_command(&reader()?, workspace, args, world_patches, cache)
+            }
             Operation::Inspect { id, original } => {
-                let mut resource = Resource::open(workspace, &id)?;
+                let mut resource = Resource::open(&reader()?, &id)?;
                 if !original {
                     apply(&mut resource, workspace, &id, world_patches, cache)?;
                 }
                 placements::inspect(resource.system())
             }
-            Operation::Edit { id, edit } => match world_patches {
-                Some(dir) => {
-                    world_patches::save(workspace, &id, edit, dir, &crate::items::cache(cache)?)
+            Operation::Edit { id, edit } => {
+                let reader = reader()?;
+                match world_patches {
+                    Some(dir) => world_patches::save(
+                        &reader,
+                        workspace,
+                        &id,
+                        edit,
+                        dir,
+                        &crate::items::cache(cache)?,
+                    ),
+                    None => placements::save(&reader, workspace, &id, edit),
                 }
-                None => placements::save(workspace, &id, edit),
-            },
+            }
         }
     }
 }
 
+/// Reads the entry `args` names: a root entry with its overlays, or a raw
+/// entry of a file given by `--file`.
+fn read_command(
+    reader: &Reader,
+    workspace: &Path,
+    args: ReadArgs,
+    patches: Option<&Path>,
+    cache: Option<&Path>,
+) -> Result<()> {
+    let ReadArgs { id, name, scope, out, original } = args;
+    match catalog::target(reader, &scope, id.as_deref(), name.as_deref())? {
+        catalog::Target::Root(id) => {
+            read(reader, workspace, &id, out.as_deref(), original, patches, cache)
+        }
+        // Overlays are kept per root entry ID; a file read is raw.
+        catalog::Target::File(archive, slot) => write_output(out.as_deref(), |writer| {
+            archive.copy_to(slot, writer)?;
+            Ok(())
+        }),
+    }
+}
+
 fn read(
+    reader: &Reader,
     workspace: &Path,
     id: &EntryId,
     out: Option<&Path>,
@@ -120,13 +211,13 @@ fn read(
     }
     let overlay = overlay_path(workspace, id);
     if original || patches.is_none() && !overlay.try_exists()? {
-        let (archive, slot) = Reader::open(workspace)?.resolve(id)?;
+        let (archive, slot) = reader.resolve(id)?;
         return write_output(out, |writer| {
             archive.copy_to(slot, writer)?;
             Ok(())
         });
     }
-    let mut resource = Resource::open(workspace, id)?;
+    let mut resource = Resource::open(reader, id)?;
     apply(&mut resource, workspace, id, patches, cache)?;
     write_output(out, |writer| Ok(writer.write_all(&resource.bytes)?))
 }
@@ -180,8 +271,8 @@ struct Resource {
 }
 
 impl Resource {
-    fn open(workspace: &Path, id: &EntryId) -> Result<Self> {
-        let (archive, slot) = Reader::open(workspace)?.resolve(id)?;
+    fn open(reader: &Reader, id: &EntryId) -> Result<Self> {
+        let (archive, slot) = reader.resolve(id)?;
         let entry = archive.entry(slot)?;
         let (system, graphics) = entry
             .resource_parts()

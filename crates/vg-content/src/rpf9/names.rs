@@ -249,6 +249,20 @@ pub fn with_type(name: &str, type_id: u8) -> String {
     }
 }
 
+/// The texts whose hashes an entry of this type named `name` may be keyed
+/// by: the name, and the name without its extension when the extension is
+/// one of the type's (the index leaves those out). A mount prefix is dropped.
+pub fn candidate_keys(name: &str, type_id: u8) -> impl Iterator<Item = &str> {
+    let name = name.find(":/").map_or(name, |at| &name[at + 2..]);
+    let stem = name
+        .rsplit_once('.')
+        .filter(|(_, ext)| {
+            !ext.contains('/') && extension_type(&ext.to_ascii_lowercase()) == Some(type_id)
+        })
+        .map(|(stem, _)| stem);
+    std::iter::once(name).chain(stem)
+}
+
 fn is_relative(path: &str) -> bool {
     path.len() >= 2
         && !path.contains([':', '%'])
@@ -467,6 +481,22 @@ mod tests {
         );
         assert!(find("../secret/file.xml", 255).is_none());
         assert!(names.find(hash64(b"barrel"), Some(1), 0).is_none());
+    }
+
+    #[test]
+    fn candidate_keys_drop_mounts_and_only_the_type_s_own_extension() {
+        let keys = |name, ty| candidate_keys(name, ty).collect::<Vec<_>>();
+        assert_eq!(
+            keys("props/barrel.zdr", 2),
+            ["props/barrel.zdr", "props/barrel"]
+        );
+        assert_eq!(
+            keys("platform:/props/barrel.#dr", 2),
+            ["props/barrel.#dr", "props/barrel"]
+        );
+        assert_eq!(keys("props/barrel.zdr", 5), ["props/barrel.zdr"]);
+        assert_eq!(keys("data/file.xml", 255), ["data/file.xml"]);
+        assert_eq!(keys("v1.5/barrel", 2), ["v1.5/barrel"]);
     }
 
     #[test]
