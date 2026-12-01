@@ -4,28 +4,3 @@
 # values and drops entries as code gets split. Do not add entries.
 
 [files]
-
-[functions."crates/vg-formats/src/bcpack.rs"]
-"bc6" = { cognitive = 41, cyclomatic = 17 }
-"bc7" = { cognitive = 38, cyclomatic = 13 }
-
-[functions."crates/vg-formats/src/bcpack/tests/reference.rs"]
-"lanes" = { cognitive = 30, cyclomatic = 19 }
-
-[functions."crates/vg-formats/src/texture.rs"]
-"Layout::tiled" = { cognitive = 73, cyclomatic = 34 }
-"Layout::walk" = { cognitive = 28, cyclomatic = 21 }
-
-[functions."crates/vg-formats/src/xma.rs"]
-"Decoder::coefficients" = { cognitive = 77, cyclomatic = 24 }
-"Decoder::scale_factors" = { cognitive = 37, cyclomatic = 13 }
-"Decoder::subframe" = { cognitive = 83, cyclomatic = 43 }
-"Decoder::tile_header" = { cognitive = 28, cyclomatic = 18 }
-
-[functions."crates/vg-gfx10/src/gfx10/fields.rs"]
-"Instruction::fields" = { cognitive = 57, cyclomatic = 51 }
-"Instruction::valu" = { cognitive = 62, cyclomatic = 38 }
-
-[functions."crates/vg-gfx10/src/gfx10/sp3.rs"]
-"operands" = { cognitive = 69, cyclomatic = 53 }
-"valu" = { cognitive = 87, cyclomatic = 48 }

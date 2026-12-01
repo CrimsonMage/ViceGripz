@@ -1,10 +1,10 @@
 [package]
 name = "vg-formats"
-description = "Platform-level data formats: texture layouts, compressed textures, audio codecs."
+description = "Formats of the console platform shared by its titles: tiled texture layouts, BCPack, XMA2 audio."
+license.workspace = true
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
 publish.workspace = true
 
 [lints]

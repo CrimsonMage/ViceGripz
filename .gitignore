@@ -1,15 +1,12 @@
-# ---------------------------------------------------------------------------
-# RULE #1: nothing from the game (or any other proprietary source) is ever
-# committed. Everything is read from a dump the user supplies at run time.
-# This file is the first line of defence; `cargo xtask policy` (also run by
-# the pre-commit hook in .githooks/) is the second and is authoritative.
-# See the asset policy in CONTRIBUTING.md.
-# ---------------------------------------------------------------------------
+# What git should never pick up. The first rule of this repository is that
+# nothing from the game is committed (CONTRIBUTING.md); this list keeps the
+# usual suspects out of `git status`, and `cargo xtask policy` (also run by
+# the commit hook in .githooks/) has the final word.
 
-# Build output
+# Build output.
 /target/
 
-# Caches and indexes (they live in ~/.cache/vicegripz; never here)
+# The tools' caches and indexes belong in ~/.cache/vicegripz.
 /cache/
 /.cache/
 *.index
@@ -18,10 +15,10 @@
 *.dict
 window-state
 
-# Exports and pictures made from a dump
-/exports/
-/export/
+# Exports and pictures made from a dump.
 /out/
+/export/
+/exports/
 /shots/
 /screenshots/
 *.png
@@ -35,22 +32,32 @@ window-state
 *.patch
 *.overlay
 
-# Places people tend to drop data into. Keep data outside the repo instead.
-/game/
-/games/
-/assets/
+# Folders where a dump or extracted files tend to land.
 /data/
 /dump/
 /dumps/
+/game/
+/games/
+/assets/
 /extracted/
 
-# Game data (non-exhaustive on purpose; the policy check is an allowlist)
+# The title's files and other binary data.
 *.bin
-# The one exception (CONTRIBUTING.md): the BCPack format's constant tables.
-*.rpf
-*.ttpf
 *.dat
 *.pak
+*.rpf
+*.ttpf
+*.xvd
+*.xvc
+*.msixvc
+*.exe
+*.dll
+*.pdb
+*.zip
+*.7z
+*.rar
+
+# Textures, shaders, sound and video in any form.
 *.dds
 *.ktx
 *.ktx2
@@ -59,27 +66,20 @@ window-state
 *.cso
 *.spv
 *.xma
+*.awc
 *.ogg
 *.opus
 *.mp3
 *.mp4
 *.bik
 *.bk2
-*.awc
-*.zip
-*.7z
-*.rar
-*.exe
-*.dll
-*.pdb
-*.xvd
-*.xvc
-*.msixvc
 
-# Editor / OS noise
-.vs/
+# The BCPack tables are read from the user's machine, never committed.
+crates/vg-formats/src/bcpack-tables.bin
+
+# Editors and systems.
 .idea/
+.vs/
 .vscode/
 *.swp
 .DS_Store
-crates/vg-formats/src/bcpack-tables.bin

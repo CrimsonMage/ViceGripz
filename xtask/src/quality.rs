@@ -10,7 +10,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -150,20 +149,11 @@ fn update_baseline(root: &Path, old: Option<Baseline>, files: &[FileStats]) -> R
     Ok(())
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<Option<Vec<u8>>> {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(root)
-        .output()
-        .context("running git")?;
-    Ok(out.status.success().then_some(out.stdout))
-}
-
 fn list_paths(root: &Path, source: &Source) -> Result<Vec<String>> {
     let Source::Rev(rev) = source else {
         return crate::policy::list_files(root, matches!(source, Source::Index));
     };
-    Ok(git(root, &["ls-tree", "-r", "-z", "--name-only", rev])?
+    Ok(crate::policy::git(root, &["ls-tree", "-r", "-z", "--name-only", rev])?
         .with_context(|| format!("no revision {rev}"))?
         .split(|&b| b == 0)
         .filter(|s| !s.is_empty())
@@ -174,8 +164,8 @@ fn list_paths(root: &Path, source: &Source) -> Result<Vec<String>> {
 fn read(root: &Path, source: &Source, path: &str) -> Result<Option<Vec<u8>>> {
     match source {
         Source::WorkTree => Ok(std::fs::read(root.join(path)).ok()),
-        Source::Index => git(root, &["show", &format!(":{path}")]),
-        Source::Rev(rev) => git(root, &["show", &format!("{rev}:{path}")]),
+        Source::Index => crate::policy::git(root, &["show", &format!(":{path}")]),
+        Source::Rev(rev) => crate::policy::git(root, &["show", &format!("{rev}:{path}")]),
     }
 }
 
@@ -204,7 +194,7 @@ fn measure(root: &Path, source: &Source) -> Result<Vec<FileStats>> {
 /// The baseline from the index when checking staged changes, else from disk.
 fn load_baseline(root: &Path, source: &Source) -> Result<Option<Baseline>> {
     let text = match source {
-        Source::Index => match git(root, &["show", &format!(":{BASELINE}")])? {
+        Source::Index => match crate::policy::git(root, &["show", &format!(":{BASELINE}")])? {
             Some(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
             None => std::fs::read_to_string(root.join(BASELINE)).ok(),
         },

@@ -1,6 +1,6 @@
 [package]
 name = "vg-gfx10"
-description = "Xbox Series shader containers: their native RDNA2 (GFX10) programs, decoded to text."
+description = "Reads the console's shader containers: the RDNA 2 (GFX10) programs inside, their stages and resources, and their machine code as text."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The error type's Display.
 thiserror.workspace = true
+# The native programs travel deflated inside the container.
 zlib-rs.workspace = true
 
 [lints]

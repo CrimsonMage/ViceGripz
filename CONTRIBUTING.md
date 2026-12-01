@@ -80,7 +80,5 @@ The window is checked with its self-test (`vicegripz gui <dump> …
 --smoke <steps> --screenshot x.png`, `docs/vicegripz.md`), best run in a
 headless nested compositor; never commit its pictures.
 
-Changes ported from Vulkan-Victory's `victory-view` follow `PORTING.md`.
-
 By contributing you agree that your contribution is licensed under
 GPL-3.0-or-later.

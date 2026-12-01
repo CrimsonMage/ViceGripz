@@ -2,10 +2,7 @@
 
 ViceGripz is a native Linux program that looks into the content files of
 a dump without the title running: a command line and a window over one
-library. It never writes the dump. It was split from Vulkan-Victory's
-content viewer (`victory-view`), and the compatibility layer it was part
-of there (`victory`, which runs the title) is mentioned below where its
-findings were used; that layer is not part of this repository.
+library. It never writes the dump.
 
 It is the first step toward a world viewer and editor for this engine's
 data. What stands today: the texture databases, the shader archive and
@@ -57,9 +54,8 @@ dump. The indexes a scan writes go to `--cache <dir>`, by default
 `~/.cache`), never the repository; a scan that is stopped goes on from
 where it was. `cargo build -p vicegripz --no-default-features` builds
 the command line without the window. On the first run, when that folder
-is empty and the folder of the viewer ViceGripz was split from
-(`victory-view` beside it) exists, its indexes and dictionaries are
-copied (never moved), so the dump is not scanned again
+is empty and an older viewer's cache folder beside it exists, its
+indexes and dictionaries are copied (never moved), so the dump is not scanned again
 (`vg_content::migrate`; only files in the formats this version reads).
 What is kept for an archive is named by the archive's file name and a
 fingerprint of the file itself (its size, time of last change and first
@@ -122,7 +118,7 @@ from their parts (*Assembled models*).
 | `.rpf` header and the plainness measure, pure | `crates/vg-game/src/rpf.rs` |
 | Audio bank structure (`ADAT`), pure | `crates/vg-game/src/adat.rs` |
 | Shader records | `crates/vg-game/src/sgd5.rs` |
-| A shader record's native GFX10 programs and their instructions as text (the container reader and decoder of Vulkan-Victory's translator, without the translation) | `crates/vg-gfx10` |
+| A shader record's native GFX10 programs and their instructions as text (the DXBC container, the console's `XDAT`/`XBCH`/`FSSM` payloads and AMD's `FSPX`, and a decoder whose opcode tables are generated from AMD's machine-readable RDNA 2 ISA specification) | `crates/vg-gfx10` |
 | BCPack, tiled layouts, XMA2 | `crates/vg-formats` |
 | File access, chunks to pixels, the scan and its index, audio to samples, shader records to text, statistics; the asset-policy guard (`policy.rs`) and the first run's copy of the old cache (`migrate.rs`) | `crates/vg-content` |
 | Memory images (`image.rs`), the types a directory describes (`schema.rs`), vertex blocks and meshlet groups (`mesh.rs`), models with materials (`model.rs`), placements and the world index (`world.rs`), interiors and their instances (`interior.rs`), a region as things to draw (`scene.rs`), the software rasterizer (`raster.rs`) | `crates/vg-content` |
@@ -150,8 +146,8 @@ The bit layout is in the module comment of `ttpf.rs`. In words:
   entry only marks the end.
 - A chunk is **stored, a zlib stream, or a BCPack stream** of one BC
   format, never both in one chunk here (the format has room for both, and
-  the console's DirectStorage takes both in one request, as
-  Vulkan-Victory's layer found). In the dump surveyed nine chunks
+  the console's DirectStorage takes both in one request). In the dump
+  surveyed nine chunks
   in ten are zlib and one is BCPack (mostly BC1, then BC7), in bases and
   streamed mips alike; a handful are stored.
 - **Chunk 0 is the directory** (`ETPF`, stored): 16 bytes per texture
@@ -183,8 +179,7 @@ The bit layout is in the module comment of `ttpf.rs`. In words:
   a mismatched picture.)
 
 **How far it reads.** Every texture of the dump surveyed has a place for
-every mip, and `vicegripz check` decodes all of them (numbers in the
-decisions log of Vulkan-Victory's `docs/kiss.md`). Not read:
+every mip, and `vicegripz check` decodes all of them. Not read:
 
 - The directory's bits 56-63 of the first word (bits 56-57 choose the
   tiling; the rest is unknown), bits 21-63 of the second (they start with
@@ -379,8 +374,7 @@ paired by sizes any more.
   hold in an sRGB format** (normals and masks are stored plain). The
   databases under `pack/` are part of the set.
 
-Checked on every model read (`vicegripz models`; numbers in
-Vulkan-Victory's `docs/kiss.md`): nearly every geometry of the finest level reads, the
+Checked on every model read (`vicegripz models`): nearly every geometry of the finest level reads, the
 stored normals agree with the faces, and most materials have a colour
 texture. The axis order was settled by the box a drawable states for
 itself and by the normals; texture coordinates by drawing.
@@ -632,8 +626,8 @@ none of it. Where the colour map is near white over the part of the
 tile a mesh covers (a road painted into the tile) it tints nothing,
 and such a part is drawn with its first colour layer as before. The
 pixel program the running title uses for most terrain in a measured
-scene (named in Vulkan-Victory's layer's card-time report with the terrain vertex
-program) samples three textures at one set of coordinates, the
+scene (named in a GPU-time report of the running title, with the terrain
+vertex program) samples three textures at one set of coordinates, the
 coordinates first moved by a lookup that reads as a virtual texture's
 indirection: the layers are blended somewhere else, ahead of drawing,
 and that program does not tell how.
@@ -1354,9 +1348,9 @@ which itself is opened for reading only. What it rests on:
   unpack to exactly the old pages with the edits. `apply-patches`
   prints that for every map.
 
-**How the layer could read through an overlay (a design note for
-Vulkan-Victory's layer; nothing of it is built, and the title has never
-read an edited page).** The layer's storage code serves the title's reads of an archive by offset
+**How a layer that runs the title could read through an overlay (a
+design note; nothing of it is built, and the title has never read an
+edited page).** Such a layer's storage code serves the title's reads of an archive by offset
 and length. Behind a switch that names an overlay file, a read would
 be answered from the file as now and then have every overlay piece
 that overlaps it copied over the answer; the pieces are few, sorted by
