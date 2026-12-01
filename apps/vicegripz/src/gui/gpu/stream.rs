@@ -226,7 +226,7 @@ impl Gpu {
         if let Some(old) = self.textures.insert(id, GpuTexture { view, srgb, bytes, stream: Some(stream) }) {
             self.texture_bytes -= old.bytes;
         }
-        self.materials.retain(|ids, _| !ids.contains(&id));
+        self.materials.retain(|key, _| !key.binds(id));
         self.streaming.changed = true;
     }
 
@@ -263,7 +263,7 @@ impl Gpu {
         stream.top = top;
         stream.streams &= top > stream.skip;
         (texture.view, texture.srgb) = upload::views(&stream.texture, stream.format, top - stream.skip);
-        self.materials.retain(|ids, _| !ids.contains(&id));
+        self.materials.retain(|key, _| !key.binds(id));
         self.streaming.changed = true;
     }
 

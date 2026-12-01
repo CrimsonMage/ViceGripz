@@ -101,6 +101,10 @@ pub struct Material {
     pub textures: Vec<TextureRef>,
     /// Its value parameters, in parameter order.
     pub values: Vec<Value>,
+    /// The first bytes of its second block of constants, where it has
+    /// one (the layered shaders keep their layers' values there; the
+    /// material lists no names for them).
+    pub second: Vec<u8>,
 }
 
 impl Material {
@@ -221,10 +225,15 @@ fn geometries(bytes: &[u8], part: usize, number: u16, out: &mut Vec<Geometry>) -
     Some(())
 }
 
+/// Bytes of a material's second block of constants kept: as far as the
+/// layered shaders' values read (`look::Uber`).
+const SECOND_BYTES: usize = 0x120;
+
 fn material(bytes: &[u8], at: usize) -> Option<Material> {
     let shader = u32_at(bytes, at)?;
     let mut textures = Vec::new();
     let mut values = Vec::new();
+    let mut second = Vec::new();
     if let (Some(table), Some(parameters)) = (pointer(bytes, at + 0x10), pointer(bytes, at + 0x20))
     {
         let count = usize::from(*bytes.get(parameters + 1)?);
@@ -242,8 +251,12 @@ fn material(bytes: &[u8], at: usize) -> Option<Material> {
         if let Some(constants) = pointer(bytes, at + 8).and_then(|p| pointer(bytes, p)) {
             values = value_parameters(bytes, parameters + 8 + 8 * count, constants);
         }
+        second = pointer(bytes, at + 8)
+            .and_then(|p| pointer(bytes, p + 8))
+            .map(|block| bytes[block..(block + SECOND_BYTES).min(bytes.len())].to_vec())
+            .unwrap_or_default();
     }
-    Some(Material { shader, textures, values })
+    Some(Material { shader, textures, values, second })
 }
 
 /// The texture the name record at `named` names, for `parameter`; `None`

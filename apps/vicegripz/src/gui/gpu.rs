@@ -306,7 +306,7 @@ pub struct Gpu {
     view: Option<draw::ViewTargets>,
     /// The textures' bind groups by the ids of the textures bound (0 for
     /// none).
-    materials: HashMap<[u64; 9], wgpu::BindGroup>,
+    materials: HashMap<draw::MaterialKey, wgpu::BindGroup>,
     /// Everything is to be dropped at the next frame.
     clear: bool,
     /// Models to drop at the next frame (with the textures no other

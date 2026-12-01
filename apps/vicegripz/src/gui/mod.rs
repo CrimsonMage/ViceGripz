@@ -587,6 +587,9 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
             required_limits: wgpu::Limits {
                 max_texture_dimension_2d: 8192,
                 max_immediate_size: if features.contains(wgpu::Features::IMMEDIATES) { 128 } else { 0 },
+                // A part binds the frame's textures and its material's
+                // (up to a four-layer material's thirteen more).
+                max_sampled_textures_per_shader_stage: gpu::device::STAGE_TEXTURES.min(adapter.limits().max_sampled_textures_per_shader_stage).max(base.max_sampled_textures_per_shader_stage),
                 ..base
             },
             ..Default::default()

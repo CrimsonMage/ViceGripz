@@ -33,10 +33,20 @@ const POINT_BYTES: u64 = 3 * 4;
 /// Bytes an instance takes: three rows of four, then its colour.
 pub const INSTANCE_BYTES: u64 = 16 * 4;
 /// Textures a part binds: colour, second layer, grime, normal,
-/// specular, emissive, packed, detail, tint palette; the first three,
-/// the emissive and the palette read through sRGB views.
-pub const MATERIAL_TEXTURES: u32 = 9;
-pub const SRGB_SLOTS: [bool; 9] = [true, true, true, false, false, true, false, false, true];
+/// specular, emissive, packed, detail, tint palette, then a four-layer
+/// material's colours, normal maps, surface maps and mask
+/// (`look::Uber`); the colours, the grime, the emissive and the palette
+/// read through sRGB views. The layers' values are a uniform after them.
+pub const MATERIAL_TEXTURES: u32 = vg_content::look::TEXTURE_SLOTS as u32;
+pub const SRGB_SLOTS: [bool; vg_content::look::TEXTURE_SLOTS] = [
+    true, true, true, false, false, true, false, false, true, // the nine of every material
+    true, true, true, true, false, false, false, false, false, false, false, false, false, // four layers
+];
+/// Bytes of a four-layer material's values (`UberValues` in the shader).
+pub const UBER_BYTES: u64 = 16 * 7;
+/// Textures the views sample in one stage at most: the frame's and a
+/// material's, with room.
+pub const STAGE_TEXTURES: u32 = 40;
 /// The sky's cubes and the environment table.
 const IRRADIANCE_SIZE: u32 = 32;
 const PREFILTER_SIZE: u32 = 128;
@@ -431,7 +441,13 @@ impl Shared {
     /// `target` is the format of the window egui paints into.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target: wgpu::TextureFormat) -> Shared {
         let frame_layout = frame_layout(device);
-        let entries: Vec<_> = (0..MATERIAL_TEXTURES).map(plain_texture).collect();
+        let mut entries: Vec<_> = (0..MATERIAL_TEXTURES).map(plain_texture).collect();
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: MATERIAL_TEXTURES,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(UBER_BYTES) },
+            count: None,
+        });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("material"), entries: &entries });
         let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("composite"), entries: &[plain_texture(0)] });
         let mip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

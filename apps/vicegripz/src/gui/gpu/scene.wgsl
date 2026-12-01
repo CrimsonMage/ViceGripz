@@ -80,6 +80,36 @@ struct PartUniforms {
 @group(1) @binding(6) var t_packed: texture_2d<f32>;
 @group(1) @binding(7) var t_detail: texture_2d<f32>;
 @group(1) @binding(8) var t_palette: texture_2d<f32>;
+// A four-layer material's (`look::Uber`): colours, normal maps, surface
+// maps (green the roughness, blue the height) of layers 0 to 3, the mask.
+@group(1) @binding(9) var t_colour0: texture_2d<f32>;
+@group(1) @binding(10) var t_colour1: texture_2d<f32>;
+@group(1) @binding(11) var t_colour2: texture_2d<f32>;
+@group(1) @binding(12) var t_colour3: texture_2d<f32>;
+@group(1) @binding(13) var t_normal0: texture_2d<f32>;
+@group(1) @binding(14) var t_normal1: texture_2d<f32>;
+@group(1) @binding(15) var t_normal2: texture_2d<f32>;
+@group(1) @binding(16) var t_normal3: texture_2d<f32>;
+@group(1) @binding(17) var t_surface0: texture_2d<f32>;
+@group(1) @binding(18) var t_surface1: texture_2d<f32>;
+@group(1) @binding(19) var t_surface2: texture_2d<f32>;
+@group(1) @binding(20) var t_surface3: texture_2d<f32>;
+@group(1) @binding(21) var t_mask: texture_2d<f32>;
+
+// A four-layer material's values (one component per layer where not
+// said): two coordinate transforms (scale xy, offset zw), which a layer
+// takes (1 the first), the bumpiness, and the height blend's contrast,
+// threshold and softness.
+struct UberValues {
+    transform_a: vec4<f32>,
+    transform_b: vec4<f32>,
+    uv_set: vec4<f32>,
+    bumpiness: vec4<f32>,
+    contrast: vec4<f32>,
+    threshold: vec4<f32>,
+    softness: vec4<f32>,
+}
+@group(1) @binding(22) var<uniform> uber: UberValues;
 var<immediate> part: PartUniforms;
 
 const PLAIN: u32 = 0u;
@@ -459,6 +489,72 @@ fn sample_all(uv: vec2<f32>, uv2: vec2<f32>) -> Sampled {
     return s;
 }
 
+// A four-layer material's layers blended as its programs blend them
+// (`look::Uber`): the mask's red, green and blue weigh layers 0 to 2,
+// what is left layer 3; each weight is sharpened by its layer's height
+// (above a threshold, times a contrast, raised to a power its softness
+// gives), then all are made to sum to one. The colour, the normal and
+// the roughness blend by these weights and go on as the plain path's
+// colour, normal map and specular map (no metal).
+fn uber_layer_uv(k: u32, uv: vec2<f32>, uv2: vec2<f32>) -> vec2<f32> {
+    if uber.uv_set[k] == 1.0 {
+        return uv * uber.transform_a.xy + uber.transform_a.zw;
+    }
+    return uv2 * uber.transform_b.xy + uber.transform_b.zw;
+}
+
+fn uber_sample(t: Sampled, uv: vec2<f32>, uv2: vec2<f32>) -> Sampled {
+    let uv0 = uber_layer_uv(0u, uv, uv2);
+    let uv1 = uber_layer_uv(1u, uv, uv2);
+    let uv2_ = uber_layer_uv(2u, uv, uv2);
+    let uv3 = uber_layer_uv(3u, uv, uv2);
+    let surface = array<vec4<f32>, 4>(
+        textureSample(t_surface0, linear_repeat, uv0),
+        textureSample(t_surface1, linear_repeat, uv1),
+        textureSample(t_surface2, linear_repeat, uv2_),
+        textureSample(t_surface3, linear_repeat, uv3),
+    );
+    let colour = array<vec4<f32>, 4>(
+        textureSample(t_colour0, linear_repeat, uv0),
+        textureSample(t_colour1, linear_repeat, uv1),
+        textureSample(t_colour2, linear_repeat, uv2_),
+        textureSample(t_colour3, linear_repeat, uv3),
+    );
+    let normal = array<vec4<f32>, 4>(
+        textureSample(t_normal0, linear_repeat, uv0),
+        textureSample(t_normal1, linear_repeat, uv1),
+        textureSample(t_normal2, linear_repeat, uv2_),
+        textureSample(t_normal3, linear_repeat, uv3),
+    );
+    let m = textureSample(t_mask, linear_repeat, uv).rgb;
+    let mask = vec4<f32>(m, clamp(1.0 - m.r - m.g - m.b, 0.0, 1.0));
+    var sharpened = vec4<f32>(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        sharpened[k] = clamp(max(0.01, (surface[k].b - uber.threshold[k]) * uber.contrast[k]) * mask[k], 0.0, 1.0);
+    }
+    let most = max(max(max(sharpened.x, sharpened.y), max(sharpened.z, sharpened.w)), 1e-4);
+    var weights = vec4<f32>(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        let power = 20.0 - 19.0 * clamp((uber.softness[k] - 0.2) * 1.7544, 0.0, 1.0);
+        weights[k] = max(pow(sharpened[k] / most, power) - 0.001, 0.0);
+    }
+    weights = weights / max(dot(weights, vec4<f32>(1.0)), 1e-4);
+    var out = t;
+    var albedo = vec3<f32>(0.0);
+    var slope = vec2<f32>(0.0);
+    var roughness = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        albedo += colour[k].rgb * weights[k];
+        // Each layer's slope scaled by its own bumpiness.
+        slope += (normal[k].rg * 2.0 - 1.0) * select(1.0, uber.bumpiness[k], uber.bumpiness[k] > 0.0) * weights[k];
+        roughness += surface[k].g * weights[k];
+    }
+    out.colour = vec4<f32>(albedo, 1.0);
+    out.normal = vec4<f32>(clamp(slope * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0, 1.0);
+    out.specular = vec4<f32>(0.0, roughness, 0.0, 1.0);
+    return out;
+}
+
 // The normal map: x and y from its first two channels, z made from
 // them before the material's bumpiness scales the slope (as the title's
 // programs decode it), in the frame of the mesh's tangent `t` (its
@@ -660,8 +756,12 @@ fn plain_path(colour: vec3<f32>, in: Varyings) -> vec4<f32> {
 fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let studio = frame.switches.x > 0.5;
     let f = part.family;
-    // Every texture is read up front, where the flow is uniform.
-    let t = sample_all(in.uv, in.uv2);
+    // Every texture is read up front, where the flow is uniform (the
+    // part's flags are the same over a draw).
+    var t = sample_all(in.uv, in.uv2);
+    if has(11u) {
+        t = uber_sample(t, in.uv, in.uv2);
+    }
     let dp1 = dpdx(in.world);
     let dp2 = dpdy(in.world);
     let duv1 = dpdx(in.uv);
