@@ -871,6 +871,7 @@ pub fn open(
     index.instance_sets = sets;
     out.world = World::new(index);
     out.world.props = stores;
+    out.world.water = crate::water::find(cache, out.archives.iter().map(|a| (a.path.as_path(), a.file.bytes(), a.items.as_slice())));
     Ok(out)
 }
 
@@ -896,6 +897,8 @@ pub struct World {
     archetypes: std::collections::HashMap<u32, u32>,
     /// The props the archives' instance lists scatter (`instanced.rs`).
     pub props: Vec<crate::instanced::Store>,
+    /// The level's water quads (`water.rs`).
+    pub water: crate::water::Water,
     /// The optional sets chosen per interior instance (its `inside`
     /// number; bits by set number), where one was chosen: the others show
     /// their defaults ([`World::sets_shown`]).
@@ -950,6 +953,7 @@ impl World {
             by_level,
             archetypes,
             props: Vec::new(),
+            water: crate::water::Water::default(),
             chosen_sets: Default::default(),
         }
     }

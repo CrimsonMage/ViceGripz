@@ -682,6 +682,18 @@ are per character and not among the plain payloads.
   white cards (a 4x4 placeholder colour) over the coral of the coast. The window draws them as a layer
   of their own, one instanced draw per model and part, in the category
   *Scattered props*, not picked or edited.
+- **Water** (`water.rs`, `pso.rs`). The level's water is one plain
+  `PSIN` payload of the world archive: serialised structures in sections
+  (`PSIN` the blocks, `LSCH` the struct types and their members by the
+  hashes of their names, then `LENM`, `LSNS`, `LGID`, `LRSC`, `CHKS`).
+  Its root is a `WaterData` with an array `WaterQuads` of `WaterQuad`
+  (44 bytes: `minX`, `minY`, `maxX`, `maxY` in whole metres, `a1` to `a4`
+  per corner, `z` the surface's height, `Type`, `IsInvisible`,
+  `HasLimitedDepth`, `NoStencil`). 2,629 quads: the sea at 0.3 m (1,771
+  of them at 0 to 0.5 m, about 1,000 km² of type 0), lakes, rivers and
+  pools up to 185 m, types 0 to 4. `World::water` holds them
+  (`near`, `height_at`); finding the payload reads the archive's 6,982
+  `PSIN` payloads once, and which one it was is kept in the cache folder.
 - **Grass lists** (`rage__fwGrassInstanceListDef`, 202,144 in 55,809 maps)
   are not drawn: each states an archetype (359 of them, placed nowhere
   else), a box (most over a hundred metres across) and a draw distance,
