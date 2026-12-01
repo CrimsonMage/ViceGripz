@@ -904,7 +904,7 @@ impl Assembled {
         let Some(body) = self.pieces.iter().find(|p| p.placed.role == assembly::Role::Body).and_then(|p| p.skeleton.as_ref()) else {
             return false;
         };
-        let present: Vec<&str> = assembly::EXTRAS.iter().map(|(name, _)| *name).filter(|name| !assembly::extra_bones(body, name).is_empty()).collect();
+        let present: Vec<&str> = vg_content::rigid::EXTRAS.iter().map(|(name, _)| *name).filter(|name| !vg_content::rigid::extra_bones(body, name).is_empty()).collect();
         if present.is_empty() {
             return false;
         }
@@ -946,14 +946,7 @@ impl Assembled {
                         let mut on = self.vchoice.parts.contains(&k);
                         ui.horizontal(|ui| {
                             if kit::eye(ui, &mut on, "Show or hide this part") {
-                                if on {
-                                    if let Some(group) = vehicle.parts[k].exclusive() {
-                                        self.vchoice.parts.retain(|&p| vehicle.parts[p].exclusive().as_ref() != Some(&group));
-                                    }
-                                    self.vchoice.parts.push(k);
-                                } else {
-                                    self.vchoice.parts.retain(|&p| p != k);
-                                }
+                                self.show_part(vehicle, k, on);
                                 changed = true;
                             }
                             ui.label(&vehicle.parts[k].name);
@@ -963,6 +956,18 @@ impl Assembled {
             }
         });
         changed
+    }
+
+    /// Part `k` of `vehicle` shown or hidden; shown, the others it
+    /// excludes ([`assembly::VehiclePart::exclusive`]) go.
+    fn show_part(&mut self, vehicle: &assembly::Vehicle, k: usize, on: bool) {
+        self.vchoice.parts.retain(|&p| p != k);
+        if on {
+            if let Some(group) = vehicle.parts[k].exclusive() {
+                self.vchoice.parts.retain(|&p| vehicle.parts[p].exclusive().as_ref() != Some(&group));
+            }
+            self.vchoice.parts.push(k);
+        }
     }
 
     fn weapon_controls(&mut self, ui: &mut egui::Ui) {

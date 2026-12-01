@@ -987,30 +987,11 @@ pub struct VehicleChoice {
     /// How far the doors, bonnet and boot are open, the front wheels
     /// turned ([`crate::rigid`]).
     pub panels: crate::rigid::Panels,
-    /// The body's optional fittings hidden ([`EXTRAS`], by name).
+    /// The body's optional fittings hidden ([`crate::rigid::EXTRAS`], by
+    /// name).
     pub hidden_extras: Vec<String>,
 }
 
-/// The optional fittings of a vehicle body, each the bones whose names
-/// start with one of its words (and every bone under them): a body's
-/// points on them can be left out like a part. The title has no
-/// `extra_N` bones; these are what its emergency and work vehicles carry
-/// on the body itself.
-pub const EXTRAS: &[(&str, &[&str])] = &[
-    ("Sirens and light bars", &["siren", "lightbar", "emg_"]),
-    ("Interior fittings", &["int_acc"]),
-    ("Roof fittings", &["roof_acc", "roofrack", "aerial"]),
-    ("Wipers", &["wiper_"]),
-];
-
-/// The bones of `skeleton` of an extra of [`EXTRAS`] named `extra`.
-pub fn extra_bones(skeleton: &Skeleton, extra: &str) -> Vec<usize> {
-    let Some((_, words)) = EXTRAS.iter().find(|(name, _)| *name == extra) else {
-        return Vec::new();
-    };
-    let lower = |b: &crate::skeleton::Bone| b.name.as_deref().map(str::to_ascii_lowercase).unwrap_or_default();
-    skeleton.bones.iter().enumerate().filter(|(_, b)| words.iter().any(|w| lower(b).starts_with(w))).map(|(i, _)| i).collect()
-}
 
 impl VehicleChoice {
     /// The body's own pieces, high detail, the suggested wheels.
@@ -1261,10 +1242,6 @@ mod tests {
         assert_eq!(part("oceanbeach_livery", "livery").exclusive().as_deref(), Some("livery"));
         assert_eq!(part("dmg_bonnet_03", "dmg").exclusive().as_deref(), Some("dmg bonnet"));
         assert_eq!(part("bumf_offr_04", "bumf").exclusive(), None);
-        let bone = |name: &str| crate::skeleton::Bone { name: Some(name.into()), parent: None, at: [0.0; 3], turn: [0.0, 0.0, 0.0, 1.0] };
-        let body = Skeleton { bones: vec![bone("chassis"), bone("siren1"), bone("wiper_arm_lf"), bone("siren_case_ext_1")], signature: 0 };
-        assert_eq!(extra_bones(&body, "Sirens and light bars"), vec![1, 3]);
-        assert_eq!(extra_bones(&body, "Wipers"), vec![2]);
     }
     use crate::skeleton::Bone;
 

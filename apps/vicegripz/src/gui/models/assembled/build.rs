@@ -146,7 +146,7 @@ fn rigid(request: &Request, images: &[Option<Loaded3>]) -> Option<Rigid> {
         }
     }
     for extra in &request.hidden_extras {
-        for bone in vg_content::assembly::extra_bones(&skeleton, extra) {
+        for bone in rigid::extra_bones(&skeleton, extra) {
             hidden.extend(rigid::under(&skeleton, bone));
         }
     }
@@ -430,7 +430,7 @@ pub struct Request {
     pub hair: super::hair::HairRequest,
     /// How far a vehicle's panels are open.
     pub panels: Panels,
-    /// A vehicle's optional fittings hidden (`assembly::EXTRAS`).
+    /// A vehicle's optional fittings hidden (`rigid::EXTRAS`).
     pub hidden_extras: Vec<String>,
     /// Keys and textures already on the GPU (not sent again).
     pub on_gpu: HashSet<u64>,
