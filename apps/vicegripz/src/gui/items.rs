@@ -15,7 +15,8 @@ use vg_content::scan::{self, Index, Item, Kind};
 
 use super::kit;
 use super::theme;
-use super::state::{Player, State};
+use super::audio_out::Player;
+use super::state::State;
 use super::tree::size_text;
 use super::view3d::{Instance, View3d};
 use super::worker::{Job, PREVIEW, Preview, SharedLibrary, Worker};
@@ -54,7 +55,8 @@ fn start_scan(cache: &Path, path: &Path, file: &Arc<Mapped>, ctx: &egui::Context
 
 /// What a sound asked of the worker is for.
 enum Wanted {
-    Play,
+    /// Playing; the bank's offset and the stream, to know it again.
+    Play((u64, usize)),
     Export(PathBuf),
 }
 
@@ -75,6 +77,8 @@ pub struct ItemsView {
     stream: Option<usize>,
     sound: Option<(u64, Wanted)>,
     player: Player,
+    /// The bank's offset and the stream the player holds.
+    played: Option<(u64, usize)>,
     /// The last thing that happened: an export, an error.
     message: String,
     /// The dump's folder and its texture databases, for a model's
@@ -104,6 +108,13 @@ fn cells(index: usize, item: &Item) -> [String; 4] {
         _ => String::new(),
     };
     [index.to_string(), item.kind.name().to_owned(), size_text(item.unpacked), what]
+}
+
+
+/// Seconds as minutes and seconds.
+fn clock(seconds: f64) -> String {
+    let whole = seconds.max(0.0) as u64;
+    format!("{}:{:02}", whole / 60, whole % 60)
 }
 
 #[cfg(test)]
@@ -155,6 +166,7 @@ impl ItemsView {
             stream: None,
             sound: None,
             player: Player::default(),
+            played: None,
             message: String::new(),
             root: root.to_path_buf(),
             library,
@@ -255,13 +267,11 @@ impl ItemsView {
             return;
         };
         let done = result.and_then(|sound| match wanted {
-            Wanted::Play => {
-                let path = self.cache.join("playing.wav");
-                std::fs::create_dir_all(&self.cache)
-                    .and_then(|()| std::fs::write(&path, sound.wav()))
-                    .map_err(|e| e.to_string())?;
-                self.player.play(&path)?;
-                Ok(format!("Playing {:.1} s", sound.seconds()))
+            Wanted::Play(key) => {
+                let seconds = sound.seconds();
+                let output = self.player.load(sound);
+                self.played = Some(key);
+                Ok(format!("{seconds:.1} s, {output}"))
             }
             Wanted::Export(out) => {
                 std::fs::write(&out, sound.wav()).map_err(|e| e.to_string())?;
@@ -382,22 +392,50 @@ impl ItemsView {
         );
     }
 
+    /// Play or pause, stop, and where the sound is (dragged to seek).
+    fn transport(&mut self, ui: &mut egui::Ui, worker: &mut Worker, item: Item) {
+        let picked = self.stream.map(|stream| (item.offset, stream));
+        let held = picked.is_some() && picked == self.played && self.player.loaded();
+        if self.player.playing() {
+            if kit::button(ui, kit::glyph::PAUSE, "Pause", "Pause the stream").clicked() {
+                self.player.pause();
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        } else if kit::button_enabled(ui, picked.is_some(), kit::glyph::PLAY, "Play", "Play the stream picked").clicked() {
+            if held {
+                self.player.resume();
+            } else if let Some(key) = picked {
+                let file = Arc::clone(&self.file);
+                let job = Job::Sound { file, item, stream: key.1 };
+                self.sound = Some((worker.send(job), Wanted::Play(key)));
+            }
+        }
+        if kit::button_enabled(ui, self.player.loaded(), kit::glyph::STOP, "Stop", "Stop, back to the start").clicked() {
+            self.player.stop();
+        }
+        if self.player.loaded() {
+            self.seek_bar(ui);
+        }
+    }
+
+    /// Where the sound is, and its length; dragged to seek.
+    fn seek_bar(&mut self, ui: &mut egui::Ui) {
+        let (mut at, length) = (self.player.position(), self.player.duration());
+        let slider = egui::Slider::new(&mut at, 0.0..=length.max(0.001)).show_value(false);
+        if ui.add(slider).on_hover_text("Drag to seek").changed() {
+            self.player.seek(at);
+        }
+        ui.label(format!("{} / {}", clock(at), clock(length)));
+    }
+
     fn bank(&mut self, ui: &mut egui::Ui, worker: &mut Worker, item: Item) {
+        if !matches!(self.preview, Some(Preview::Bank(_))) {
+            return;
+        }
+        ui.horizontal(|ui| self.transport(ui, worker, item));
         let Some(Preview::Bank(streams)) = &self.preview else {
             return;
         };
-        ui.horizontal(|ui| {
-            let ready = self.stream.is_some();
-            if kit::button_enabled(ui, ready, kit::glyph::PLAY, "Play", "Play the stream picked through the system's player").clicked() {
-                self.sound = self.stream.map(|stream| {
-                    let file = Arc::clone(&self.file);
-                    (worker.send(Job::Sound { file, item, stream }), Wanted::Play)
-                });
-            }
-            if kit::button_enabled(ui, self.player.playing(), kit::glyph::STOP, "Stop", "Stop playing").clicked() {
-                self.player.stop();
-            }
-        });
         let height = ui.text_style_height(&egui::TextStyle::Monospace);
         let mut picked = None;
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(

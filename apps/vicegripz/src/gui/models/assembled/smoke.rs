@@ -4,7 +4,7 @@
 //!
 //! `vehicle`, `weapon`, `ped` (the kind), `pick:<name>` or `pick:#<n>`,
 //! `random[:<seed>]`; vehicles: `rim:<name|#n|none>`, `tyre:...`,
-//! `vpart:<name>` (shown or hidden), `paint:<rrggbb>[:<rrggbb>]`,
+//! `vpart:<name>` (shown or hidden), `vopen:<doors|bonnet|boot|steer>:<degrees>`, `paint:<rrggbb>[:<rrggbb>]`,
 //! `radius:<m>`, `lights`, `dirt:<0-1>`; weapons:
 //! `fit:<slot>:<name|#n|none>`; characters:
 //! `slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
@@ -76,6 +76,7 @@ impl Assembled {
             "random" => self.random(first.parse().ok()),
             "rim" | "tyre" => self.wheel_step(what, first),
             "vpart" => self.part_step(first),
+            "vopen" => self.open_step(first, rest.get(1).and_then(|d| d.parse().ok()).unwrap_or(60.0)),
             "paint" => {
                 for (slot, text) in [(tint::PRIMARY, first), (tint::SECONDARY, rest.get(1).copied().unwrap_or_default())] {
                     if let Some(c) = colour(text) {
@@ -199,6 +200,19 @@ impl Assembled {
             }
             self.stale = true;
         }
+    }
+
+    /// `vopen:<doors|bonnet|boot|steer>:<degrees>`.
+    fn open_step(&mut self, what: &str, degrees: f32) {
+        let panels = &mut self.vchoice.panels;
+        match what {
+            "doors" => panels.doors = degrees,
+            "bonnet" => panels.bonnet = degrees,
+            "boot" => panels.boot = degrees,
+            "steer" => panels.steer = degrees,
+            _ => return,
+        }
+        self.stale = true;
     }
 
     fn part_step(&mut self, name: &str) {

@@ -11,7 +11,8 @@
 //!   an array of as many pointers to drawables.
 //!
 //! A drawable: +0x10 a pointer to its materials' group (there at +0x10 an
-//! array of pointers to materials); +0x20 the middle and radius of a
+//! array of pointers to materials, and at +0x30 a pointer to a list of
+//! the textures the image holds itself, `dictionary.rs`); +0x20 the middle and radius of a
 //! sphere about it, +0x30 and +0x40 the corners of its box; +0x50 four
 //! pointers, one per level of detail from the finest (0 for a level it
 //! lacks), each to an array of pointers to parts; +0xa8 a pointer to its
@@ -121,6 +122,10 @@ pub struct Drawable {
     /// The geometries of each level of detail, the finest first.
     pub levels: [Vec<Geometry>; LEVELS],
     pub materials: Vec<Material>,
+    /// Where its materials' group lies: there at +0x30 the list of the
+    /// textures the image holds itself, such as tint palettes
+    /// (`dictionary::own_textures`).
+    pub own_textures: Option<usize>,
 }
 
 impl Drawable {
@@ -324,6 +329,7 @@ pub fn drawable(bytes: &[u8], at: usize) -> Option<Drawable> {
         high,
         levels,
         materials,
+        own_textures: Some(group),
     })
 }
 
@@ -333,14 +339,43 @@ pub fn drawable(bytes: &[u8], at: usize) -> Option<Drawable> {
 /// in ascending order. A part keeps at +0x14 the number of them and at
 /// +0x28 a pointer to them. Empty for a part that is not skinned.
 pub fn palette(bytes: &[u8], at: usize, level: usize, part: u16) -> Vec<u32> {
-    let read = || -> Option<Vec<u32>> {
-        let (parts, count) = array(bytes, pointer(bytes, at + 0x50 + 8 * level)?)?;
-        let part = pointer(bytes, parts + 8 * usize::from(part).min(count.checked_sub(1)?))?;
-        let n = usize::from(u16_at(bytes, part + 0x14)?);
-        let list = pointer(bytes, part + 0x28)?;
-        (n <= 1024).then(|| (0..n).filter_map(|i| u32_at(bytes, list + 4 * i)).collect())
-    };
-    read().unwrap_or_default()
+    match part_bones(bytes, at, level, part) {
+        Some(PartBones::Hashes(hashes)) => hashes,
+        _ => Vec::new(),
+    }
+}
+
+/// What a part's list at +0x28 holds: the hashes of the bones its skin
+/// names (a character's parts: as many as +0x14 says, ascending), or a
+/// mask of the skeleton's bones its rigid meshlets ride on (a vehicle's:
+/// +0x14 the skeleton's bone count, the list one bit a bone, 32 a word).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartBones {
+    Hashes(Vec<u32>),
+    /// The bones' numbers in the skeleton.
+    Mask(Vec<usize>),
+}
+
+/// The bones part `part` of level `level` of the drawable at `at` names
+/// ([`PartBones`]). A list of hashes is strictly ascending; a mask is
+/// not (its words are mostly 0), so the first `count` words tell them
+/// apart, read only as far as the mask's words when they are not hashes.
+pub fn part_bones(bytes: &[u8], at: usize, level: usize, part: u16) -> Option<PartBones> {
+    let (parts, count) = array(bytes, pointer(bytes, at + 0x50 + 8 * level)?)?;
+    let part = pointer(bytes, parts + 8 * usize::from(part).min(count.checked_sub(1)?))?;
+    let n = usize::from(u16_at(bytes, part + 0x14)?);
+    let list = pointer(bytes, part + 0x28)?;
+    if n == 0 || n > 1024 {
+        return None;
+    }
+    let mask_words = n.div_ceil(32);
+    let words: Vec<u32> = (0..mask_words).filter_map(|i| u32_at(bytes, list + 4 * i)).collect();
+    let ascending = words.windows(2).all(|w| w[0] < w[1]);
+    if !ascending || n > 32 && words.contains(&0) {
+        let bones = (0..n).filter(|&b| words.get(b / 32).is_some_and(|w| w >> (b % 32) & 1 == 1)).collect();
+        return Some(PartBones::Mask(bones));
+    }
+    Some(PartBones::Hashes((0..n).filter_map(|i| u32_at(bytes, list + 4 * i)).collect()))
 }
 
 /// The text the pointer at `at` leads to, if it is a name: printable
@@ -412,8 +447,11 @@ pub fn mesh(image: &Image, geometry: &Geometry) -> Option<Mesh> {
             .get(w.offset..w.offset.checked_add(w.count.checked_mul(4)?)?)
     };
     let block = Block::read(bytes(geometry.vertices)?).ok()?;
-    let (triangles, largest) = mesh::group(bytes(geometry.triangles)?)?;
-    ((largest as usize) < block.count()).then(|| Mesh::new(&block, triangles))
+    let group = bytes(geometry.triangles)?;
+    let (triangles, largest) = mesh::group(group)?;
+    let head = u32::from_le_bytes(group.get(..4)?.try_into().ok()?);
+    let bones = block.rigid_bones(head).unwrap_or_default();
+    ((largest as usize) < block.count()).then(|| Mesh { bones, ..Mesh::new(&block, triangles) })
 }
 
 /// The triangles of `geometry` as its meshlet group's head counts them

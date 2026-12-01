@@ -31,6 +31,7 @@ pub mod glyph {
     pub const EYE: &str = "\u{1f441}";
     pub const PLAY: &str = "\u{25b6}";
     pub const STOP: &str = "\u{23f9}";
+    pub const PAUSE: &str = "\u{23f8}";
     pub const UNDO: &str = "\u{21b6}";
     pub const REDO: &str = "\u{21b7}";
     pub const SAVE: &str = "\u{1f5ab}";
