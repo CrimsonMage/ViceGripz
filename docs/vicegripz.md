@@ -1819,7 +1819,7 @@ how it blends is known, what is drawn of it as said here); the rest by
 their names (10.5%); the minimap and other special shaders (1.3%) not
 the world's.
 
-Ported from the traced programs since (each in `scene.wgsl`, its values
+Ported from the traced programs since (each in `gpu/families/world.wgsl`, its values
 in the part's material uniform):
 
 - **Decals**: the alpha is the colour's alpha times the vertices' alpha;
@@ -1846,8 +1846,12 @@ in the part's material uniform):
   and offset by `blendoffset`. Not drawn yet: the blend mask, the
   per-layer tint palettes.
 - **Four layers**: the mask's weights move toward the second colour
-  stream's by its alpha (the vertex carries the whole second stream now).
-  Not drawn yet: tints, the overlay, the parallax.
+  stream's by its alpha (the vertex carries the whole second stream now);
+  each layer is tinted by the first colour stream (a scale and an amount
+  per layer, multiplied in or by luminance, masked by the surface map's
+  alpha where asked) and the overlay (the sixteenth texture) is laid over
+  it by an intensity and an amount per layer, the first stream's alpha
+  taking it away. Not drawn yet: the parallax, the detail array.
 - **Parallax** (`*_pxm*`): the coordinates marched over `speculartex2`'s
   blue in up to fifteen steps by `heightscale` (and `heightbias`, as
   depth), faded out from 3 to 18 m.

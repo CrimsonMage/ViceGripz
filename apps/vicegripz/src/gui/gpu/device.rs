@@ -40,10 +40,10 @@ pub const INSTANCE_BYTES: u64 = 16 * 4;
 pub const MATERIAL_TEXTURES: u32 = vg_content::look::TEXTURE_SLOTS as u32;
 pub const SRGB_SLOTS: [bool; vg_content::look::TEXTURE_SLOTS] = [
     true, true, true, false, false, true, false, false, true, // the nine of every material
-    true, true, true, true, false, false, false, false, false, false, false, false, false, // four layers
+    true, true, true, true, false, false, false, false, false, false, false, false, false, true, // four layers, the overlay
 ];
 /// Bytes of a four-layer material's values (`UberValues` in the shader).
-pub const UBER_BYTES: u64 = 16 * 7;
+pub const UBER_BYTES: u64 = 16 * vg_content::look::MATERIAL_ROWS as u64;
 /// Textures the views sample in one stage at most: the frame's and a
 /// material's, with room.
 pub const STAGE_TEXTURES: u32 = 40;
@@ -255,7 +255,7 @@ impl SceneProgram<'_> {
 }
 
 /// The sources of the programs.
-pub const SCENE_WGSL: &str = include_str!("scene.wgsl");
+pub const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), include_str!("families/world.wgsl"));
 pub const COMPOSITE_WGSL: &str = include_str!("composite.wgsl");
 pub const MIPS_WGSL: &str = include_str!("mips.wgsl");
 pub const IBL_WGSL: &str = include_str!("ibl.wgsl");
