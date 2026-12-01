@@ -270,6 +270,29 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 
 /// The plain path's extras (a part without four layers): each family's
 /// values in the material uniform's rows and its bit of the flags.
+/// Whether the cut-outs' test makes holes by the colour's alpha
+/// (cut-out shaders, leaves and hair; others are drawn whole, as the
+/// title draws them). Leaves, grass and cables make their own
+/// (`look::flora`).
+fn cut_by_alpha(look: &vg_content::look::Look) -> bool {
+    (look.cutout || matches!(look.family, Family::Foliage | Family::Hair)) && !look.flora.is_some_and(|f| f.cuts())
+}
+
+/// The flags and values of a material without four layers: a plant,
+/// cable or emissive-layer program (`look::flora`; bits 24 to 27 the
+/// program, bit 28 its wind) with its values where the layers' are (it
+/// has none of theirs, nor a dirt shader's, nor the extras'), else the
+/// extras.
+fn program_or_extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::TEXTURE_SLOTS], detail_ready: bool, dirt: bool, values: &mut vg_content::look::MaterialValues) -> u32 {
+    match look.flora.filter(|_| !dirt) {
+        Some(flora) => {
+            *values = flora.values;
+            u32::from(flora.program as u8) << 24 | u32::from(flora.wind) << 28
+        }
+        None => extras(look, ids, detail_ready, values),
+    }
+}
+
 fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::TEXTURE_SLOTS], detail_ready: bool, values: &mut vg_content::look::MaterialValues) -> u32 {
     let mut flags = 0;
     let mut put = |bit: u32, rows: &[(usize, [u32; 4])]| {
@@ -669,22 +692,10 @@ impl Gpu {
         // Bit 12: a dirt shader's dirt (its values where the layers' are).
         let dirt = part.look.dirt_values.filter(|_| uber.is_none() && ids[2].is_some());
         let flags = flags | u32::from(dirt.is_some()) << 12;
-        // Bit 13: holes cut by the colour's alpha (cut-out shaders,
-        // leaves and hair; others are drawn whole, as the title draws them).
-        // (Leaves, grass and cables make their own: `look::flora`.)
-        let own_cut = part.look.flora.is_some_and(|f| f.cuts());
-        let cut = (part.look.cutout || matches!(part.look.family, Family::Foliage | Family::Hair)) && !own_cut;
-        let flags = flags | u32::from(cut) << 13;
+        // Bit 13: holes cut by the colour's alpha.
+        let flags = flags | u32::from(cut_by_alpha(&part.look)) << 13;
         let mut values = uber.map(|u| u.values).or(dirt).unwrap_or_default();
-        // Bits 24 to 27: a plant, cable or emissive-layer program
-        // (`look::flora`), bit 28 its wind; its values where the layers'
-        // are (it has none of theirs, nor the extras').
-        let flora = part.look.flora.filter(|_| uber.is_none() && dirt.is_none());
-        let flags = flags | if uber.is_none() && flora.is_none() { extras(&part.look, &ids, self.detail.is_some(), &mut values) } else { 0 };
-        if let Some(f) = flora {
-            values = f.values;
-        }
-        let flags = flags | flora.map_or(0, |f| (f.program as u32) << 24 | u32::from(f.wind) << 28);
+        let flags = flags | if uber.is_none() { program_or_extras(&part.look, &ids, self.detail.is_some(), dirt.is_some(), &mut values) } else { 0 };
         let key = MaterialKey { ids: ids.map(|id| id.unwrap_or(0)), uber: values };
         (key, flags)
     }
