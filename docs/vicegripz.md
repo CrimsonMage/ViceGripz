@@ -1317,8 +1317,15 @@ What the data gives and does not, for the characters:
   transition. Body, clothes and props move together; a posed part is
   another model on the GPU than the part as stored (the key carries the
   stance, a clip's by the clip). The strands are grown in the rest pose
-  and moved with the head bone as one (the title skins each guide to
-  eight bones and simulates it: not done here).
+  and skinned as the title skins its guides (`CS_PreSkinSimGuides`):
+  a groom's buffer has per guide eight bones (the table at +0x10) and
+  eight weights adding up to 255 (+0x14), the bones numbers into the
+  root's palette (+0x98 the count, +0xa0 the names' hashes), which are
+  bones of the body skeleton (a ponytail's: `BM_Neck1`, `BM_Neck2`,
+  `BM_Head`, `BM_Occipitalis`, the neck's back and the ears' rig); each
+  strand takes the blend of its three guides' skins by its root's place
+  and moves with those bones, so a tail hangs with the neck in an idle.
+  The simulation that follows in the title is not done.
 - **Skin under clothes.** The body comes in sections, the upper body and
   arms (`hand_...`) and the lower body and legs (`feet_...`), each in
   variants cut to fit what is worn over them, named for it:
@@ -1445,8 +1452,8 @@ What the data gives and does not, for the characters:
   scene's own (`assembled/hair.rs`, `facing_ribbons`; `scene.wgsl`,
   `facing_strand`): the strand's direction in the normal, the signed
   half width in the second coordinates' first, -1 in the layer share as
-  the mark. Its guides are not skinned: the head does not
-  move in either stance. Male body types have hair now.
+  the mark. The strands follow the pose by their guides' skin (above).
+  Male body types have hair now.
 - **No texture variations**: a garment's material has no colour texture.
   Its `ped_standard_muv` program (as read from the title's pixel
   programs) samples four slots: the first map's red as an index (63
@@ -1712,7 +1719,7 @@ a dozen rarer hashes stay unnamed and are shaded as plain. The families:
 | glass | `*glass*`, `*window*` (`standard_vehicle_glass`) | blended by Fresnel, tinted | no glass program to read (forward-only) |
 | lamp | `*emissive*`, `*reflector*`, `signs_emissive` | the emissive map times `emissivemultiplier`, lit with the lights switch or at night | `standard_emissive_layer`: emissive colour times a material value times a day/night fade (traced) |
 | decal | `*decal*`, `*licenseplate*`, `*advert*`, `*_alpha` | blended by its alpha | guessed |
-| skin, eye, hair, cloth | the characters' shaders | as before; a garment's second packed map's blue a brightness offset weighted by its green | `ped_standard_muv`, `ped_standard_skin`, `ped_standard_head` slots partly traced (the garment's red is a per-character tint mask, not occlusion) |
+| skin, eye, hair, cloth | the characters' shaders | skin: the picked tone mottled a few per cent over the texture coordinates, pores from a fine noise where there is no normal map (a head's; faded where finer than a pixel), a broad lobe (roughness 0.55) and a sharper one (0.32, a fifth of the weight), light wrapped round redder; teeth plain (their colour or off-white); a garment's second packed map's blue a brightness offset weighted by its green | `ped_standard_muv`, `ped_standard_skin`, `ped_standard_head` slots partly traced (the garment's red is a per-character tint mask, not occlusion) |
 | jewel | `*iridescence*`, `*sheen*`, `*diffraction*` | bright metal | guessed |
 | gun | `weapon*` | `weapon_standard` as `standard`; `weapon` (its first map an index into per-weapon colours) in the picked finish | both traced in part |
 | foliage | `trees*`, `*grass*`, `*leaves*`, `*foliage*` | cut out, two-sided, the sun through from behind | guessed |
@@ -1741,6 +1748,22 @@ The intensity's unit is not known: the light at a metre is taken as its
 colour times the intensity times 0.02, a guess to the eye. Not read yet:
 the maps' `LODLightsSOA` (directions, falloffs, cones), the archetypes'
 and drawables' own light attributes, the light effect extensions.
+
+**Which program draws a character's material.** A material names its
+shader by the hash of its name (`ped_standard_head` 379efcef,
+`ped_standard_skin` 210fbc6a, `ped_standard_eye` 89a1cf72,
+`ped_standard_muv` d5ed50f4, `ped_standard` 7574b09b). In the shader
+archive a shader's own name is on its compute programs only
+(`ped_standard_head:CS_RaytracingResolve_*`, three each: the material
+evaluated at ray hits); the drawing programs are stored once and shared,
+21 runs of character pixel programs (`PS_PedTextured*`,
+`PS_DeferredPedTexturedNC_*`) for some fifty character shaders, so the
+archive does not say which pixel program a material takes. The head's and
+the skin's ray-hit programs are the same code but for their registers and
+constants' places: one evaluation, seven texture samples, its textures by
+index from the draw's table (eight entries, as the G-buffer programs take
+them); a head's drawable names none of them, so they are chosen while
+the title runs.
 
 What is not the title's: the sun and sky (its time of day, weather,
 light probes, ray-traced shadows and global illumination are not read),

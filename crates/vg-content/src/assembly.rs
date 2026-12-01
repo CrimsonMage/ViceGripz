@@ -709,6 +709,29 @@ pub struct Ped {
     /// The skeleton of the body type borrowed shells were made for (to
     /// move them by the difference of the heads); `None` for its own.
     pub shells_skeleton: Option<u32>,
+    /// Eyes for a head that has none of its own (a named character's
+    /// head without an `eyes` variant): the body type's eyes of a head of
+    /// the same people (`lat`, `afr`, ...), else of its first head. The
+    /// eyes sit in the shared skeleton's sockets, so they fit any head.
+    pub spare_eyes: Option<u32>,
+}
+
+/// The eyes a head drawable carries: its variant whose words name the
+/// eyes (`m_eyes_full`), not the wet layer over them (`eyecap`).
+pub fn eyes_variant(head: &Drawable) -> Option<u32> {
+    head.variants.iter().find(|(words, _)| words.split('_').any(|w| w == "eyes")).map(|(_, m)| *m)
+}
+
+/// [`Ped::spare_eyes`] for a character whose heads are `own` from the
+/// body type's heads `generic`.
+fn spare_eyes(own: &[Drawable], generic: &[Drawable]) -> Option<u32> {
+    if own.iter().any(|d| eyes_variant(d).is_some()) {
+        return None;
+    }
+    // The head's people: the word after its number (`head 000 lat`).
+    let people = own.first().and_then(|d| d.label.split(' ').nth(2));
+    let alike = generic.iter().filter(|d| people.is_some_and(|p| d.label.split(' ').nth(2) == Some(p)));
+    alike.chain(generic).find_map(eyes_variant)
 }
 
 /// An adult female body type (`fr1`, `fb1`, `fo1`, `fsk1`; not a girl's
@@ -904,11 +927,15 @@ pub fn peds(entries: &[Entry]) -> Vec<Ped> {
             (None, Some((from, shells))) => (shells.clone(), gathered.holders.get(skeleton_name(from)).copied()),
             (None, None) => (Vec::new(), None),
         };
-        out.push(Ped { name, animal: false, slots: ped_slots(slots), skeleton: gathered.holders.get(skeleton_name(body)).copied(), hair_shells, shells_skeleton });
+        let slots = ped_slots(slots);
+        let heads = |slots: &[PedSlot]| slots.iter().find(|s| s.slot == Slot::Head).map(|s| s.drawables.clone()).unwrap_or_default();
+        let generic_heads = generic.get(body).map(|s| heads(&ped_slots((*s).clone()))).unwrap_or_default();
+        let spare_eyes = spare_eyes(&heads(&slots), &generic_heads);
+        out.push(Ped { name, animal: false, slots, skeleton: gathered.holders.get(skeleton_name(body)).copied(), hair_shells, shells_skeleton, spare_eyes });
     }
     for (base, parts) in gathered.animals {
         let skeleton = parts.get("base").and_then(|v| v.first()).map(|(_, m)| *m);
-        out.push(Ped { name: base, animal: true, slots: animal_slots(parts), skeleton, hair_shells: Vec::new(), shells_skeleton: None });
+        out.push(Ped { name: base, animal: true, slots: animal_slots(parts), skeleton, hair_shells: Vec::new(), shells_skeleton: None, spare_eyes: None });
     }
     out
 }
@@ -1201,6 +1228,12 @@ pub fn plan_ped(ped: &Ped, choice: &PedChoice) -> Vec<Placed> {
             Some(Placed { model, matrix: IDENTITY, role: Role::Part(slot.label.clone()) })
         })
         .collect();
+    // A head worn wears its eyes (a variant of the head's drawable, so
+    // never chosen beside it), else the character's spare eyes.
+    let head = ped.slots.iter().zip(choice).find_map(|(s, c)| (s.slot == Slot::Head).then_some((s, (*c)?)).map(|(s, (d, _))| &s.drawables[d]));
+    if let Some(model) = head.and_then(|h| eyes_variant(h).or(ped.spare_eyes)) {
+        out.push(Placed { model, matrix: IDENTITY, role: Role::Part("eyes".into()) });
+    }
     // A hair worn: the shell of its style, else the first; a body type
     // with no hair to choose (its shells borrowed) wears the first.
     let worn = ped.slots.iter().zip(choice).find_map(|(s, c)| (s.slot == Slot::Hair).then_some((s, (*c)?)).map(|(s, (d, _))| s.drawables[d].label.as_str()));
@@ -1398,6 +1431,17 @@ mod tests {
         assert_eq!(anchor(&skeleton).as_deref(), Some("barrel"));
         assert_eq!(attach_points(&skeleton)[0].0, "muzzle");
         assert_eq!(attach_points(&skeleton)[0].1[0][3], 0.4);
+    }
+
+    #[test]
+    fn a_head_without_eyes_borrows_the_body_types_of_its_people() {
+        let head = |label: &str, variants: &[(&str, u32)]| Drawable { label: label.into(), variants: variants.iter().map(|(w, m)| ((*w).to_owned(), *m)).collect() };
+        let generic = [head("head 000 afr", &[("m_full", 1), ("m_eyes_full", 2)]), head("head 000 lat", &[("m_full", 3), ("m_eyecap_full", 9), ("m_eyes_full", 4)])];
+        assert_eq!(eyes_variant(&generic[1]), Some(4));
+        assert_eq!(spare_eyes(&[head("head 000 lat", &[("y_full", 7)])], &generic), Some(4));
+        assert_eq!(spare_eyes(&[head("head 000 xyz", &[("y_full", 7)])], &generic), Some(2));
+        // A head with eyes of its own needs none.
+        assert_eq!(spare_eyes(&[head("head 000 lat", &[("y_full", 7), ("y_eyes_full", 8)])], &generic), None);
     }
 
     #[test]
