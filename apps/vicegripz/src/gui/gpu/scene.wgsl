@@ -940,10 +940,14 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     let lobes = sun_light(s, l, v, wrap);
     var direct = (s.albedo * lobes.diffuse + lobes.specular) * sun * shadow;
     direct += point_lights(s, in.world, v, wrap);
-    // Leaves let the sun through from behind.
-    if f == FOLIAGE {
+    // Leaves let the sun through from behind, and so does any material
+    // that states a translucency (`part.more.w`; a garment's `more.w` is a
+    // palette row, so cloth is left out): thin fabric, lampshades.
+    let translucency = select(clamp(part.more.w, 0.0, 1.0), 0.0, f == CLOTH);
+    let lets_through = select(translucency, max(translucency, 0.35), f == FOLIAGE);
+    if lets_through > 0.0 {
         let through = clamp(-dot(geometric, l), 0.0, 1.0);
-        direct += s.albedo * through * 0.35 * sun * shadow;
+        direct += s.albedo * through * lets_through * sun * shadow;
     }
     // Skin lets the light through where it is thin, reddened.
     if f == SKIN {
