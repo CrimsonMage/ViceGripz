@@ -261,16 +261,18 @@ fn block_pattern(family: Family, thick: bool, block_log2: u32, bytes_log2: u32) 
 /// Bytes per element and texels per element side, by DXGI format. Left
 /// out: formats with a stencil plane or a view of one (which the console
 /// keeps apart from depth), packed 4:2:2 and video formats, and 1-bit
-/// texels. 116 and 117 are the console's 7e3 and 6e4 float formats.
+/// texels. 116 and 117 are the console's 7e3 and 6e4 float formats; 189
+/// (10:10:10 signed, 2-bit unsigned alpha), 190 (two 4-bit channels) and
+/// 191 (24-bit unorm plus 8 bits) are the console's other extra formats.
 fn element_format(dxgi: u32) -> Option<(u32, u32)> {
     let texel = |bytes| Some((bytes, 1));
     match dxgi {
         1..=4 => texel(16),
         5..=8 => texel(12),
         9..=18 => texel(8),
-        23..=43 | 67 | 87..=93 | 116 | 117 => texel(4),
+        23..=43 | 67 | 87..=93 | 116 | 117 | 189 | 191 => texel(4),
         48..=59 | 85 | 86 | 115 => texel(2),
-        60..=65 => texel(1),
+        60..=65 | 190 => texel(1),
         70..=72 | 79..=81 => Some((8, 4)),
         73..=78 | 82..=84 | 94..=99 => Some((16, 4)),
         _ => None,
