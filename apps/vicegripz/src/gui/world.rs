@@ -53,7 +53,7 @@ pub(super) struct Data {
 
 impl Data {
     /// The garments' variants of archive `archive` (read once, about
-    /// half a second for the characters' archive).
+    /// 0.8 s for the characters' archive).
     pub(super) fn wardrobe(&self, archive: u8) -> Arc<vg_content::wardrobe::Wardrobe> {
         if let Some(kept) = self.wardrobes.lock().ok().and_then(|w| w.get(&archive).cloned()) {
             return kept;

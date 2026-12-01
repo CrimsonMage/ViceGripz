@@ -1374,9 +1374,10 @@ What the data gives and does not, for the characters:
   colour (BC1, 512 by 512) and the normal map (BC5 or BC1) are drawn
   from the database directly. Measured on a dump: 98.6% of the asset
   databases' drawable keys are keys of drawable names the images state;
-  the characters' archive gives 5,988 drawables variants (2,170 from the
-  payload catalogue, the rest from page directories) and reads in about
-  half a second, when a character is first dressed. `fb1`'s jeans and
+  the characters' archive gives variants for 6,224 drawables (2,170 from
+  the payload catalogue, the rest from page directories, some of which
+  are read whole as their page maps do not read) and reads in about 0.8
+  s, when a character is first dressed. `fb1`'s jeans and
   boots, and the jumpsuits, have their variants there. A garment with
   none can take the variant of the catalogue garment whose tags are
   most like its own: a guess (another drawable's texture may not fit),

@@ -119,10 +119,15 @@ impl Wardrobe {
                 if let Ok(payload) = crate::scan::read(bytes, item, usize::MAX) {
                     out.add(&payload);
                 }
-            } else if item.kind == crate::scan::Kind::Directory
-                && let Ok(Some(system)) = crate::image::load_system(bytes, items, n)
-            {
-                out.add_directory(&system);
+            } else if item.kind == crate::scan::Kind::Directory {
+                // Some directories' page maps do not read: the whole image.
+                let system = match crate::image::load_system(bytes, items, n) {
+                    Ok(Some(system)) => Some(system),
+                    _ => crate::image::load(bytes, items, n).ok().map(|image| image.system),
+                };
+                if let Some(system) = system {
+                    out.add_directory(&system);
+                }
             }
         }
         out
@@ -158,8 +163,7 @@ impl Wardrobe {
                 let asset_at = start + at;
                 let drawable = word(asset_at + d);
                 if drawable != 0 {
-                    let variant = Variant { albedo: word(asset_at + a), normal: word(asset_at + n), material: word(asset_at + m) };
-                    self.variants.entry(drawable).or_default().push(variant);
+                    self.keep(drawable, Variant { albedo: word(asset_at + a), normal: word(asset_at + n), material: word(asset_at + m) });
                 }
             }
         }
@@ -189,7 +193,7 @@ impl Wardrobe {
             for start in pso.instances(variant) {
                 let [d, a, n, m] = fields.map(|f| pso.u64_at(start + at + f).unwrap_or(0));
                 if d != 0 {
-                    self.variants.entry(d).or_default().push(Variant { albedo: a, normal: n, material: m });
+                    self.keep(d, Variant { albedo: a, normal: n, material: m });
                 }
             }
         }
@@ -211,6 +215,14 @@ impl Wardrobe {
             for (key, item) in entries(pso, root, at, "materials") {
                 self.materials.insert(key, texture_ids(pso, item.0, item.1));
             }
+        }
+    }
+
+    /// Keeps a variant of a drawable once (catalogues repeat them).
+    fn keep(&mut self, drawable: u64, variant: Variant) {
+        let list = self.variants.entry(drawable).or_default();
+        if !list.contains(&variant) {
+            list.push(variant);
         }
     }
 
