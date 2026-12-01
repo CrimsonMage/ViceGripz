@@ -1,0 +1,47 @@
+//! A region on screen: its instances and what is still loading.
+
+use super::*;
+
+/// A region on screen.
+pub(super) struct Shown {
+    pub(super) loading: Arc<Loading>,
+    pub(super) incoming: Receiver<Loaded>,
+    pub(super) instances: Vec<Instance>,
+    /// The number in the index of each instance's placement.
+    pub(super) placements: Vec<u32>,
+    /// The instances picked, the first the one the fields show.
+    pub(super) selected: Vec<usize>,
+    /// Where the eye was when what is drawn was chosen, and the circle
+    /// it was chosen from (its middle and radius, seen from above).
+    pub(super) chosen_at: [f32; 3],
+    pub(super) circle: ([f32; 2], f32),
+    pub(super) loaded: usize,
+    pub(super) failed: usize,
+    /// What the plan before drew and this one does not (coarser stand-ins
+    /// left behind as the eye came nearer, finer ones as it went away):
+    /// drawn on while this plan's models load, as the title draws a
+    /// stand-in until the finer models it stands in for are there, so a
+    /// flight leaves no holes where they are still loading.
+    pub(super) outgoing: Vec<Instance>,
+    /// The props of instance lists, a layer of their own (`props.rs`).
+    pub(super) props: Vec<Instance>,
+}
+
+impl Shown {
+    /// The instances to draw now: the plan's, and while its models load
+    /// what the plan before drew in their place.
+    pub(super) fn drawn(&self) -> std::borrow::Cow<'_, [Instance]> {
+        if self.outgoing.is_empty() || self.loading.running.load(Ordering::Acquire) == 0 {
+            return std::borrow::Cow::Borrowed(&self.instances);
+        }
+        let mut all = self.instances.clone();
+        all.extend_from_slice(&self.outgoing);
+        std::borrow::Cow::Owned(all)
+    }
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        self.loading.stop.store(true, Ordering::Relaxed);
+    }
+}
