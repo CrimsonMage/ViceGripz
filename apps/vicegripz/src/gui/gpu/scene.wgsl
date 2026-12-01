@@ -997,7 +997,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
         // vertices' alpha, raised to a power and scaled (`more.yz`: a
         // blending decal's colour opacity; a scale of 0 is a decal of the
         // normal alone, not drawn here).
-        let a = select(0.0, colour.a, textured) * in.stream.a;
+        let a = decal_alpha(select(0.0, colour.a, textured), in.stream.a, in.uv, in.uv2);
         alpha = part.more.y * pow(max(a, 1e-4), part.more.z);
     } else if f == HAIR && strands {
         alpha = select(cover.x, clamp((cover.x - 0.3) / 0.25 + 0.25, 0.0, 1.0), part.pass_ == 0u);

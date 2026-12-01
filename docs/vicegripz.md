@@ -1826,8 +1826,12 @@ in the part's material uniform):
   a blending decal raises it to a power and scales it per target (the
   values follow `decalblendmode`: the colour's scale 8 bytes after it,
   its power 0x18). A decal whose colour scale is 0 writes the normal
-  alone and is not drawn. Not drawn yet: the per-target normal and
-  roughness opacities, the `_hbb` height blend.
+  alone and is not drawn. A height-blended decal (`_hbb`) shows where
+  its height (`heighttexture` on `heightuvset`'s set, its channels weighed
+  by the float4 0x10 before that, between `heightblendmin` and
+  `heightblendmax`) wins against the vertices' alpha, both sides raised
+  to 1 + 19 `blendsoftness`. Not drawn yet: the per-target normal and
+  roughness opacities.
 - **Dirt** (`standard_dirt*`): the dirt map (`diffusetex2`) on the second
   set (`dirtuvscale`, `dirtuvbias`); how much shows is its alpha times the
   vertices' alpha times `dirtfactor` (past a threshold with

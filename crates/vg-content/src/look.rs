@@ -383,6 +383,9 @@ pub struct Look {
     /// factor, the colour's intensity; the roughness, the overlay switch,
     /// the threshold switch.
     pub dirt_values: Option<MaterialValues>,
+    /// A height-blended decal's (`standard_decal_hbb*`) height texture and
+    /// values (`with_height_blend`).
+    pub height_blend: Option<HeightBlend>,
     /// A garment read through its tint palette (`wardrobe.rs`): the colour
     /// texture's green is a column of the palette, the rows these three
     /// (the second blended in by the colour's red, the third by its blue;
@@ -394,12 +397,33 @@ pub struct Look {
 /// four-layer material's thirteen.
 pub const TEXTURE_SLOTS: usize = 9 + UBER_TEXTURES;
 
+/// The four-layer slot a height-blended decal's height texture takes (the
+/// mask's: a decal has no layers).
+pub const HEIGHT_SLOT: usize = 9 + 12;
+
+/// A height-blended decal (`standard_decal_hbb*`, traced in its pixel
+/// program): where its height (`heighttexture` on the set `heightuvset`
+/// says, its channels weighed by a mask whose name is not known, the
+/// float4 0x10 before `heightuvset`) stands between `heightblendmin` and
+/// `heightblendmax`, against the vertices' alpha, hardened by
+/// `blendsoftness`, says how much of it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HeightBlend {
+    pub texture: u64,
+    /// As f32 bits: the least and most height, the softness, the set (1
+    /// the first); the channel mask.
+    pub values: [[u32; 4]; 2],
+}
+
 impl Look {
     /// The textures it draws with, in the order of the GPU's slots:
     /// colour, second layer, grime, normal, specular, emissive, packed,
     /// detail, tint palette, then a four-layer material's ([`Uber`]).
     pub fn slots(&self) -> [Option<u64>; TEXTURE_SLOTS] {
-        let uber = self.uber.map_or([None; UBER_TEXTURES], |u| u.textures);
+        let mut uber = self.uber.map_or([None; UBER_TEXTURES], |u| u.textures);
+        if let (None, Some(height)) = (self.uber, self.height_blend) {
+            uber[HEIGHT_SLOT - 9] = Some(height.texture);
+        }
         let plain = [self.colour, self.layer, self.dirt, self.normal, self.specular, self.emissive, self.packed, self.detail, self.palette];
         std::array::from_fn(|k| if k < plain.len() { plain[k] } else { uber[k - plain.len()] })
     }
@@ -789,7 +813,20 @@ pub fn look(material: &Material, mesh: &Mesh, library: &Library, own: Option<&Pa
         dirt: in_role(material, library, own, Role::Dirt).map(|(id, _)| id),
         ..Look::default()
     };
-    with_dirt(finish(plain, material, library, own), material, mesh, library, own)
+    let look = with_dirt(finish(plain, material, library, own), material, mesh, library, own);
+    Look { height_blend: height_blend(material, library, own), ..look }
+}
+
+/// A height-blended decal's height texture and values ([`HeightBlend`]),
+/// known by its `heightblendmax` and `heighttexture`.
+fn height_blend(material: &Material, library: &Library, own: Option<&Path>) -> Option<HeightBlend> {
+    let one = |name: &str| material.value(hash(name)).map(|v| v.value[0]);
+    let most = one("heightblendmax")?;
+    let texture = by_name(material, library, own, &["heighttexture"])?;
+    let set = material.value(hash("heightuvset"))?;
+    let mask = material.values.iter().find(|v| v.offset + 0x10 == set.offset && v.count == 4).map_or([1.0, 0.0, 0.0, 0.0], |v| v.value);
+    let row = [one("heightblendmin").unwrap_or(0.0), most, one("blendsoftness").unwrap_or(0.0), set.value[0]];
+    Some(HeightBlend { texture, values: [row.map(f32::to_bits), mask.map(f32::to_bits)] })
 }
 
 /// A two-layer material's blend values (`Look::layer_blend`), as f32

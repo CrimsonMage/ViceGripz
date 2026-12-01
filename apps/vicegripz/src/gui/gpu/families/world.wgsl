@@ -238,3 +238,23 @@ fn garment_palette(coordinates: vec3<f32>) -> vec3<f32> {
     }
     return c;
 }
+
+// A decal's alpha before its opacity: the colour's alpha times the
+// vertices', or for a height-blended decal (bit 16, `look::HeightBlend`)
+// the colour's alpha times the share its height wins against the
+// vertices' alpha (traced in `standard_decal_hbb`'s pixel program): the
+// height (the mask's slot, its channels weighed by `threshold`) between
+// the least and the most height (`contrast.xy`), and the two sides raised
+// to a power the softness gives (`contrast.z`).
+fn decal_alpha(colour_alpha: f32, vertex_alpha: f32, uv: vec2<f32>, uv2: vec2<f32>) -> f32 {
+    if !has(16u) {
+        return colour_alpha * vertex_alpha;
+    }
+    let r = uber.contrast;
+    let raw = dot(textureSample(t_mask, linear_repeat, select(uv2, uv, r.w == 1.0)), uber.threshold);
+    let h = clamp((raw - r.x) / max(r.y - r.x, 1e-4), 0.0, 0.9999);
+    let k = 1.0 + 19.0 * r.z;
+    let sides = vec2<f32>(h * vertex_alpha, (1.0 - h) * (1.0 - vertex_alpha));
+    let w = pow(sides / max(max(sides.x, sides.y), 1e-4), vec2<f32>(k));
+    return colour_alpha * w.x / max(w.x + w.y, 1e-6);
+}
