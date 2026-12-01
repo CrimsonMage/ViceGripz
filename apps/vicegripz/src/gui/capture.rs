@@ -9,10 +9,16 @@
 //! steps instead of frames (every `VG_CAPTURE_EVERY` steps, named by the
 //! step's number, and with `VG_CRUISE_WAIT` only once the region is
 //! loaded), so that two runs along one path compare frame by frame.
+//!
+//! The pictures are shrunk and written on a thread of their own: written
+//! on the window's thread, a PNG every thirtieth frame cost 130 to 150 ms
+//! a time and was most of a flight's slowest hundredth of frames.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::thread::JoinHandle;
 
 use eframe::egui;
 
@@ -22,13 +28,49 @@ const SHRINK: usize = 8;
 const PICTURE_EVERY: u64 = 10;
 
 pub struct Capture {
-    dir: PathBuf,
     every: u64,
     frame: u64,
     kept: Arc<AtomicU64>,
     /// Keyed by the flight's steps; the last step taken a picture at.
     by_step: bool,
     last_step: Option<u64>,
+    /// The pictures to write (their number, width, height, pixels), and
+    /// the thread writing them.
+    send: Option<Sender<Picture>>,
+    writer: Option<JoinHandle<()>>,
+}
+
+/// A picture taken: its number, width and height, and RGBA pixels.
+type Picture = (u64, usize, usize, Vec<u8>);
+
+impl Drop for Capture {
+    /// Every picture taken is written before the window goes.
+    fn drop(&mut self) {
+        self.send = None;
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
+}
+
+/// Writes the pictures that come into `dir` (the grey copy, and for every
+/// [`PICTURE_EVERY`]th a PNG) until the sender goes.
+fn write_pictures(dir: PathBuf, pictures: std::sync::mpsc::Receiver<Picture>) {
+    let mut first = true;
+    for (n, width, height, rgba) in pictures {
+        let grey = shrunk_grey(&rgba, width, height);
+        let _ = std::fs::write(dir.join(format!("frame-{n:05}.grey")), &grey);
+        if first {
+            let _ = std::fs::write(dir.join("size.txt"), format!("{} {}\n", width / SHRINK, height / SHRINK));
+            first = false;
+        }
+        if n.is_multiple_of(PICTURE_EVERY) {
+            let picture = vg_content::pixels::Image { width: width as u32, height: height as u32, rgba };
+            if let Err(e) = crate::export::write_png(&dir.join(format!("frame-{n:05}.png")), &picture) {
+                eprintln!("{e:#}");
+            }
+        }
+    }
 }
 
 impl Capture {
@@ -41,7 +83,9 @@ impl Capture {
         }
         let every = std::env::var("VG_CAPTURE_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(4u64).max(1);
         let by_step = std::env::var_os("VG_CAPTURE_BY_STEP").is_some();
-        Some(Capture { dir, every, frame: 0, kept: Arc::default(), by_step, last_step: None })
+        let (send, pictures) = channel();
+        let writer = std::thread::Builder::new().name("capture".into()).spawn(move || write_pictures(dir, pictures)).ok()?;
+        Some(Capture { every, frame: 0, kept: Arc::default(), by_step, last_step: None, send: Some(send), writer: Some(writer) })
     }
 
     /// Called once a frame: asks for the picture every `every` frames.
@@ -61,23 +105,12 @@ impl Capture {
             }
             None
         };
-        let (dir, kept) = (self.dir.clone(), Arc::clone(&self.kept));
+        let (Some(send), kept) = (self.send.clone(), Arc::clone(&self.kept)) else {
+            return;
+        };
         ctx.request_screenshot(move |image| {
             let taken = kept.fetch_add(1, Ordering::Relaxed);
-            let n = number.unwrap_or(taken);
-            let (width, height) = (image.size[0], image.size[1]);
-            let rgba = image.as_raw();
-            let grey = shrunk_grey(rgba, width, height);
-            let _ = std::fs::write(dir.join(format!("frame-{n:05}.grey")), &grey);
-            if taken == 0 {
-                let _ = std::fs::write(dir.join("size.txt"), format!("{} {}\n", width / SHRINK, height / SHRINK));
-            }
-            if n.is_multiple_of(PICTURE_EVERY) {
-                let picture = vg_content::pixels::Image { width: width as u32, height: height as u32, rgba: rgba.to_vec() };
-                if let Err(e) = crate::export::write_png(&dir.join(format!("frame-{n:05}.png")), &picture) {
-                    eprintln!("{e:#}");
-                }
-            }
+            let _ = send.send((number.unwrap_or(taken), image.size[0], image.size[1], image.as_raw().to_vec()));
         });
     }
 }

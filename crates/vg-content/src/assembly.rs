@@ -242,6 +242,16 @@ pub struct VehiclePart {
 }
 
 impl VehiclePart {
+    /// The parts of which one at a time is shown: the liveries, and the
+    /// damaged versions of one panel (`dmg_bonnet_01` to `_05`); `None`
+    /// for a part shown with any other.
+    pub fn exclusive(&self) -> Option<String> {
+        if self.slot == "livery" {
+            return Some("livery".to_owned());
+        }
+        damaged_panel(&self.name).map(|panel| format!("dmg {panel}"))
+    }
+
     /// A piece of the body (a pickup's bed with its lights and doors)
     /// rather than an optional extra: a skeleton of its own of many bones.
     pub fn is_body(&self) -> bool {
@@ -333,7 +343,9 @@ pub fn garage(entries: &[Entry]) -> Garage {
             continue;
         };
         let name = base[at + 1..].to_owned();
-        let slot = name.split('_').next().unwrap_or_default().to_owned();
+        // A livery (`<place>_livery`: a golf cart's club colours) is a
+        // part of its own slot, one at a time.
+        let slot = if name.ends_with("_livery") { "livery".to_owned() } else { name.split('_').next().unwrap_or_default().to_owned() };
         vehicles[v].parts.push(VehiclePart { name, slot, lods: *lods, bones: *bones });
     }
     Garage { vehicles, rims: wheels(&bases, "rim_"), tyres: wheels(&bases, "tyre_") }
@@ -975,6 +987,29 @@ pub struct VehicleChoice {
     /// How far the doors, bonnet and boot are open, the front wheels
     /// turned ([`crate::rigid`]).
     pub panels: crate::rigid::Panels,
+    /// The body's optional fittings hidden ([`EXTRAS`], by name).
+    pub hidden_extras: Vec<String>,
+}
+
+/// The optional fittings of a vehicle body, each the bones whose names
+/// start with one of its words (and every bone under them): a body's
+/// points on them can be left out like a part. The title has no
+/// `extra_N` bones; these are what its emergency and work vehicles carry
+/// on the body itself.
+pub const EXTRAS: &[(&str, &[&str])] = &[
+    ("Sirens and light bars", &["siren", "lightbar", "emg_"]),
+    ("Interior fittings", &["int_acc"]),
+    ("Roof fittings", &["roof_acc", "roofrack", "aerial"]),
+    ("Wipers", &["wiper_"]),
+];
+
+/// The bones of `skeleton` of an extra of [`EXTRAS`] named `extra`.
+pub fn extra_bones(skeleton: &Skeleton, extra: &str) -> Vec<usize> {
+    let Some((_, words)) = EXTRAS.iter().find(|(name, _)| *name == extra) else {
+        return Vec::new();
+    };
+    let lower = |b: &crate::skeleton::Bone| b.name.as_deref().map(str::to_ascii_lowercase).unwrap_or_default();
+    skeleton.bones.iter().enumerate().filter(|(_, b)| words.iter().any(|w| lower(b).starts_with(w))).map(|(i, _)| i).collect()
 }
 
 impl VehicleChoice {
@@ -987,6 +1022,7 @@ impl VehicleChoice {
             tyre: Garage::suggest(&garage.tyres, vehicle, false),
             radius: None,
             panels: crate::rigid::Panels::default(),
+            hidden_extras: Vec::new(),
         }
     }
 }
@@ -1218,6 +1254,18 @@ pub fn plan_ped(ped: &Ped, choice: &PedChoice) -> Vec<Placed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn liveries_and_one_panels_damage_exclude_each_other() {
+        let part = |name: &str, slot: &str| VehiclePart { name: name.into(), slot: slot.into(), lods: Lods::default(), bones: 1 };
+        assert_eq!(part("oceanbeach_livery", "livery").exclusive().as_deref(), Some("livery"));
+        assert_eq!(part("dmg_bonnet_03", "dmg").exclusive().as_deref(), Some("dmg bonnet"));
+        assert_eq!(part("bumf_offr_04", "bumf").exclusive(), None);
+        let bone = |name: &str| crate::skeleton::Bone { name: Some(name.into()), parent: None, at: [0.0; 3], turn: [0.0, 0.0, 0.0, 1.0] };
+        let body = Skeleton { bones: vec![bone("chassis"), bone("siren1"), bone("wiper_arm_lf"), bone("siren_case_ext_1")], signature: 0 };
+        assert_eq!(extra_bones(&body, "Sirens and light bars"), vec![1, 3]);
+        assert_eq!(extra_bones(&body, "Wipers"), vec![2]);
+    }
     use crate::skeleton::Bone;
 
     fn entry(model: u32, name: &str, bones: u16, fragment: bool) -> Entry<'_> {

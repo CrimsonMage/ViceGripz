@@ -129,8 +129,9 @@ fn is_damage(role: &Role) -> bool {
 }
 
 /// The rigid parts of a vehicle from `request`: the moves by the body's
-/// skeleton, and the bones of the panels the damaged parts shown replace
-/// with every bone under them ([`damaged_panel`]).
+/// skeleton, and the bones hidden with every bone under them: the panels
+/// the damaged parts shown replace ([`damaged_panel`]) and the fittings
+/// left out.
 fn rigid(request: &Request, images: &[Option<Loaded3>]) -> Option<Rigid> {
     let body = request.placed.iter().zip(images).find(|(p, _)| p.role == Role::Body)?.1.as_ref()?;
     let skeleton = vg_content::skeleton::read(&body.0.system, body.1.at)?;
@@ -142,6 +143,11 @@ fn rigid(request: &Request, images: &[Option<Loaded3>]) -> Option<Rigid> {
     for placed in &request.placed {
         if let Some(panel) = damaged_panel(&placed.role, &skeleton) {
             hidden.extend(rigid::under(&skeleton, panel));
+        }
+    }
+    for extra in &request.hidden_extras {
+        for bone in vg_content::assembly::extra_bones(&skeleton, extra) {
+            hidden.extend(rigid::under(&skeleton, bone));
         }
     }
     // The body's root and shell carry everything else.
@@ -424,6 +430,8 @@ pub struct Request {
     pub hair: super::hair::HairRequest,
     /// How far a vehicle's panels are open.
     pub panels: Panels,
+    /// A vehicle's optional fittings hidden (`assembly::EXTRAS`).
+    pub hidden_extras: Vec<String>,
     /// Keys and textures already on the GPU (not sent again).
     pub on_gpu: HashSet<u64>,
     pub textures_on_gpu: HashSet<u64>,
