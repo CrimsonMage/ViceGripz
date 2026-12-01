@@ -72,6 +72,9 @@ fn placement_rows(data: &Data, p: &Placement, terrain: bool, name: Option<&Strin
     if let Some(t) = named::interactable_text(data, gathered, p, what) {
         rows.push(("Interactable", Value::Text(t.trim_start_matches("Player interactable: ").to_owned())));
     }
+    if let Some(t) = gathered.and_then(|g| named::extensions_text(g, p.model)) {
+        rows.push(("Extensions", Value::Text(t)));
+    }
     rows
 }
 

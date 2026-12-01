@@ -69,6 +69,7 @@ pub fn run(path: &Path, cache: &Path) -> Result<()> {
     if let Some(top) = std::env::var("VG_NAMES_TOP").ok().and_then(|v| v.parse::<usize>().ok()) {
         print_top(&names, &uses, &archetypes, top);
     }
+    print_extensions(&names, &archetypes);
     let with_points = names.carried.iter().filter(|c| !c.scenarios.is_empty()).count();
     println!("Archetypes whose records carry extensions: {} ({} with scenario points)", names.carried.len(), with_points);
     Ok(())
@@ -151,6 +152,26 @@ fn print_uses(world: &World, names: &Names, uses: &Uses) {
     println!("The marks behind them (placements):");
     for ((c, m), n) in &marks {
         println!("  {:<42} {m:<60} {n:>8}", c.name());
+    }
+}
+
+/// Each extension type the archetypes carry: by name where the dictionary
+/// has one, the archetypes that carry it and their placements.
+fn print_extensions(names: &Names, archetypes: &HashMap<u32, usize>) {
+    let mut by: HashMap<u32, (usize, usize)> = HashMap::new();
+    for c in &names.carried {
+        for e in &c.extensions {
+            let n = by.entry(*e).or_default();
+            n.0 += 1;
+            n.1 += archetypes.get(&c.archetype).copied().unwrap_or(0);
+        }
+    }
+    let mut rows: Vec<(u32, (usize, usize))> = by.into_iter().collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.1.1));
+    println!("Extension types carried (archetypes, placements):");
+    for (e, (n, placed)) in rows {
+        let name = names.dictionary.exact(e).map_or_else(|| format!("{e:08x}"), str::to_owned);
+        println!("  {name:<44} {n:>7} {placed:>9}");
     }
 }
 

@@ -244,6 +244,20 @@ pub(super) fn interactable_text(data: &Data, gathered: Option<&Gathered>, p: &Pl
     (category::of_use(u) == what).then(|| format!("Player interactable: {} ({}): {}.", what.name(), u.firmness().text(), u.why_text()))
 }
 
+/// The extension types an archetype's records carry, by name where the
+/// dictionary has one (read or composed) and else by hash, and how many
+/// scenario points they hold.
+pub(super) fn extensions_text(g: &Gathered, archetype: u32) -> Option<String> {
+    let c = g.names.carried_by(archetype)?;
+    let mut types: Vec<String> = c.extensions.iter().map(|e| g.names.dictionary.exact(*e).map_or_else(|| format!("{e:08x}"), |n| n.trim_start_matches("CExtensionDef").to_owned())).collect();
+    types.sort();
+    let points: u32 = c.scenarios.iter().map(|s| s.1).sum();
+    if points > 0 {
+        types.push(format!("{points} scenario points"));
+    }
+    (!types.is_empty()).then(|| types.join(", "))
+}
+
 /// The name of a placement's model by the gathered names.
 pub(super) fn model_name(gathered: Option<&Gathered>, model: u32) -> Option<String> {
     gathered.and_then(|g| g.names.dictionary.lower(model)).map(str::to_owned)
