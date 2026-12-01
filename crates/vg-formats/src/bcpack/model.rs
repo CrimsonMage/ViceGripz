@@ -61,7 +61,8 @@ pub struct Model {
     bucket_reciprocal: [u64; MAX_WIDTH as usize + 1],
 }
 
-/// What decoding one slot gives.
+/// What decoding one slot gives (for the tests' reference schedule).
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decoded {
     /// The symbol value.
@@ -154,6 +155,7 @@ impl Model {
 
     /// The symbol owning `slot` (a value below `2^16`); `None` for slot 0,
     /// the end-of-record slot.
+    #[cfg(test)]
     pub fn decode(&self, slot: u32) -> Option<Decoded> {
         if slot == 0 {
             return None;

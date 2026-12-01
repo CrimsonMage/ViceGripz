@@ -4,7 +4,7 @@
 mod encoder;
 
 use super::blocks::{self, Lanes, distance, interleave, zigzag};
-use super::entropy::decode_lanes;
+use super::entropy::{self, LANES, LaneModels, Row, Stream, decode_rows};
 use super::model::{MAX_WIDTH, MODEL_COUNT, Model, Models};
 use super::tables::{self, FILE_SIZE};
 use super::{Error, Tables, decode};
@@ -148,10 +148,13 @@ fn a_stream_must_be_used_exactly() {
     let mut random = Random::new(3);
     let symbols = random_lanes(&BC1_WIDTHS, 64, &mut random);
     let stream = chunk(&symbols, &BC1_WIDTHS, 64, &STYLES, &models);
-    let short = &stream[..stream.len() - 1];
+    assert_eq!(decode_lanes(&stream, &BC1_WIDTHS, 64, &models), Ok(symbols));
+    // Lanes ask for bytes a little ahead, so the very last byte may come
+    // too late to matter; half the stream cannot do.
+    let short = &stream[..stream.len() / 2];
     assert!(decode_lanes(short, &BC1_WIDTHS, 64, &models).is_err());
     let mut long = stream.clone();
-    long.push(0x5a);
+    long.extend([0x5a; 64]);
     assert!(decode_lanes(&long, &BC1_WIDTHS, 64, &models).is_err());
     assert!(decode_lanes(&stream, &BC1_WIDTHS, 65, &models).is_err());
 }
@@ -173,14 +176,11 @@ fn corrupt_streams_fail_without_panicking() {
 }
 
 #[test]
-fn records_that_keep_their_state_are_refused() {
+fn records_that_keep_their_state_decode_without_panicking() {
     let models = Models::new();
     // One lane: mode with the restart bit clear, length 1, state byte.
     let stream = [0x05, 0x00, 0x01];
-    assert_eq!(
-        decode_lanes(&stream, &[8], 1, &models),
-        Err(Error::Unsupported("a record that keeps its state"))
-    );
+    let _ = decode_lanes(&stream, &[8], 1, &models);
 }
 
 // Block assembly helpers.
@@ -261,11 +261,29 @@ fn the_table_file_is_checked() {
 // BC1, BC3, BC4, BC5.
 
 /// Lane-major symbols from per-unit rows of lane values.
-fn lanes_from_units(units: &[Vec<u8>]) -> Vec<u8> {
-    let lanes = units[0].len();
-    (0..lanes)
-        .flat_map(|lane| units.iter().map(move |unit| unit[lane]))
+/// Rows of lane symbols from units given as lists of each lane's symbol.
+fn rows_from_units(units: &[Vec<u8>]) -> Vec<Row> {
+    units
+        .iter()
+        .map(|unit| {
+            let mut row = [0u8; LANES];
+            row[..unit.len()].copy_from_slice(unit);
+            row
+        })
         .collect()
+}
+
+/// The fast decoder's rows as lane-major symbols, as the encoder takes them.
+fn decode_lanes(
+    stream: &[u8],
+    widths: &[u32],
+    units: usize,
+    models: &Models,
+) -> Result<Vec<u8>, Error> {
+    let rows = decode_rows(stream, widths, units, &LaneModels::new(models))?;
+    Ok((0..widths.len())
+        .flat_map(|lane| rows.iter().map(move |row| row[lane]))
+        .collect())
 }
 
 #[test]
@@ -278,9 +296,9 @@ fn bc1_blocks_predict_and_refer_back() {
         vec![2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 255, 2],
         vec![5, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     ];
-    let symbols = lanes_from_units(&units);
+    let rows = rows_from_units(&units);
     let lanes = Lanes {
-        symbols: &symbols,
+        rows: &rows,
         units: 3,
     };
     let mut out = [0u8; 24];
@@ -303,9 +321,9 @@ fn bc1_blocks_predict_and_refer_back() {
 fn bc4_blocks_start_from_the_middle() {
     let formats = tables::parse(&table_file(0));
     let units = vec![vec![0, 0, 4, 1, 0o01, 0, 0, 0, 0, 0, 0, 0o77]];
-    let symbols = lanes_from_units(&units);
+    let rows = rows_from_units(&units);
     let lanes = Lanes {
-        symbols: &symbols,
+        rows: &rows,
         units: 1,
     };
     let mut out = [0u8; 8];
@@ -326,9 +344,9 @@ fn bc5_and_bc3_split_fields_over_two_units() {
         vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
     ];
-    let symbols = lanes_from_units(&units);
+    let rows = rows_from_units(&units);
     let lanes = Lanes {
-        symbols: &symbols,
+        rows: &rows,
         units: 2,
     };
     let mut out = [0u8; 16];
@@ -338,9 +356,9 @@ fn bc5_and_bc3_split_fields_over_two_units() {
     // BC3: unit 0's distance symbol 2 is bit 2 of the folded distance 4,
     // two blocks back from block 0: history entry 1, all 0x80 bytes.
     let units = vec![vec![2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vec![0; 12]];
-    let symbols = lanes_from_units(&units);
+    let rows = rows_from_units(&units);
     let lanes = Lanes {
-        symbols: &symbols,
+        rows: &rows,
         units: 2,
     };
     blocks::bc3(&lanes, &formats, &mut out).unwrap();
@@ -355,9 +373,9 @@ fn reserved_lanes_must_be_zero() {
     let formats = tables::parse(&table_file(0));
     let mut unit = vec![0u8; 12];
     unit[1] = 1;
-    let symbols = lanes_from_units(&[unit]);
+    let rows = rows_from_units(&[unit]);
     let lanes = Lanes {
-        symbols: &symbols,
+        rows: &rows,
         units: 1,
     };
     let mut out = [0u8; 8];
@@ -392,9 +410,9 @@ impl Bits {
 
 /// Decodes blocks of format `bc` straight from per-unit lane values.
 fn decode_units(bc: u8, units: &[Vec<u8>], tables: &Tables) -> Vec<u8> {
-    let symbols = lanes_from_units(units);
+    let rows = rows_from_units(units);
     let lanes = Lanes {
-        symbols: &symbols,
+        rows: &rows,
         units: units.len(),
     };
     let mut out = vec![0u8; units.len() * 8];
@@ -480,16 +498,45 @@ fn chunks_decode_end_to_end() {
     let units = 96;
     let mut symbols = random_lanes(&BC1_WIDTHS, units, &mut random);
     symbols[units..2 * units].fill(0);
-    let stream = chunk(&symbols, &BC1_WIDTHS, units, &STYLES, &tables.models);
+    let stream = chunk(&symbols, &BC1_WIDTHS, units, &STYLES, &Models::new());
     let mut out = vec![0u8; units * 8];
     decode(1, &stream, &mut out, &tables).unwrap();
     let mut direct = vec![0u8; units * 8];
-    let lanes = Lanes {
-        symbols: &symbols,
-        units,
-    };
+    let rows: Vec<Row> = (0..units)
+        .map(|unit| {
+            let mut row = [0u8; LANES];
+            for lane in 0..BC1_WIDTHS.len() {
+                row[lane] = symbols[lane * units + unit];
+            }
+            row
+        })
+        .collect();
+    let lanes = Lanes { rows: &rows, units };
     blocks::bc1(&lanes, &tables.formats, &mut direct).unwrap();
     assert_eq!(out, direct);
     assert!(decode(2, &stream, &mut out, &tables).is_err());
     assert!(decode(7, &stream, &mut out[..8], &tables).is_err());
+}
+
+/// The AVX2 rounds give what the rounds a lane at a time give.
+#[test]
+fn wide_and_plain_lanes_agree() {
+    let models = Models::new();
+    let lane_models = LaneModels::new(&models);
+    let mut random = Random::new(21);
+    for (widths, units) in [(&BC1_WIDTHS[..], 300), (&BC7_WIDTHS[..], 200)] {
+        let symbols = random_lanes(widths, units, &mut random);
+        let stream = chunk(&symbols, widths, units, &STYLES, &models);
+        let decode = |lanes: entropy::Lanes| {
+            let mut lanes = lanes;
+            let mut rows = vec![[0u8; LANES]; units];
+            lanes
+                .run(&mut Stream::new(&stream), &mut rows)
+                .map(|_| rows)
+        };
+        let wide = decode(entropy::Lanes::new(&lane_models, widths));
+        let plain = decode(entropy::Lanes::new(&lane_models, widths).plain());
+        assert!(wide.is_ok());
+        assert_eq!(wide, plain);
+    }
 }

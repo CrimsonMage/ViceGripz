@@ -40,6 +40,7 @@ mod tests;
 use std::path::PathBuf;
 
 use blocks::Lanes;
+use entropy::LaneModels;
 use model::Models;
 use tables::FormatTables;
 
@@ -81,7 +82,7 @@ impl std::error::Error for Error {}
 /// models and the tables read from the user's file.
 #[derive(Debug, Clone)]
 pub struct Tables {
-    models: Models,
+    lanes: LaneModels,
     formats: FormatTables,
     bc6_history: Vec<bc6::State>,
     bc7: bc7::Bc7Tables,
@@ -101,10 +102,10 @@ impl Tables {
         let models = Models::new();
         tables::check(file, &models)?;
         Ok(Tables {
+            lanes: LaneModels::new(&models),
             formats: tables::parse(file),
             bc6_history: bc6::parse_history(file)?,
             bc7: bc7::parse_tables(file)?,
-            models,
         })
     }
 }
@@ -154,11 +155,8 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
         ));
     }
     let units = dst.len() / UNIT_BYTES;
-    let symbols = entropy::decode_lanes(src, format.widths, units, &tables.models)?;
-    let lanes = Lanes {
-        symbols: &symbols,
-        units,
-    };
+    let rows = entropy::decode_rows(src, format.widths, units, &tables.lanes)?;
+    let lanes = Lanes { rows: &rows, units };
     match bc {
         1 => blocks::bc1(&lanes, &tables.formats, dst),
         3 => blocks::bc3(&lanes, &tables.formats, dst),
