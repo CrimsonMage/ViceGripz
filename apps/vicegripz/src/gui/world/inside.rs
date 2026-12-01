@@ -133,15 +133,7 @@ impl WorldView {
             return;
         };
         let Some(inside) = &mut self.inside else {
-            kit::note(ui, "Enter the interior picked, or the one about the eye: its rooms are listed here and what is drawn is cut to the rooms seen through its portals.");
-            ui.horizontal(|ui| {
-                if kit::button(ui, "\u{1f6aa}", "Enter", "Enter the interior picked or nearest, where the eye is").clicked() {
-                    self.enter_interior(false);
-                }
-                if kit::button(ui, "\u{2192}", "Go in", "Enter it and stand in its largest room").clicked() {
-                    self.enter_interior(true);
-                }
-            });
+            self.enter_buttons(ui);
             return;
         };
         let Some(layout) = data.world.layout(inside.instance) else {
@@ -149,7 +141,8 @@ impl WorldView {
             return;
         };
         let instance = &data.world.index.instances[inside.instance];
-        let name = self.gathered.as_ref().and_then(|g| g.names.dictionary.lower(instance.model)).map_or_else(|| format!("{:08x}", instance.model), str::to_owned);
+        let dictionary = self.gathered.as_ref().map(|g| &g.names.dictionary);
+        let name = dictionary.and_then(|d| d.lower(instance.model)).map_or_else(|| format!("{:08x}", instance.model), str::to_owned);
         let eye = inside.eye_room.map_or("outside the rooms".to_owned(), |r| format!("room {r}"));
         kit::note(ui, &format!("{name}: {} rooms, {} portals; the eye is {eye}.", layout.rooms.len(), layout.portals.len()));
         let mut leave = false;
@@ -164,28 +157,45 @@ impl WorldView {
                 *c += 1;
             }
         }
-        let dictionary = self.gathered.as_ref().map(|g| &g.names.dictionary);
         for (n, room) in layout.rooms.iter().enumerate() {
-            let n = n as u16;
-            let mut shown = !inside.hidden.contains(&n);
-            let seen = inside.seen.get(usize::from(n)).copied().unwrap_or(true);
-            ui.horizontal(|ui| {
-                if kit::eye(ui, &mut shown, "Show or hide this room") {
-                    if shown {
-                        inside.hidden.remove(&n);
-                    } else {
-                        inside.hidden.insert(n);
-                    }
-                }
-                let label = dictionary.and_then(|d| d.lower(room.name)).map_or_else(|| if n == 0 { "outside".to_owned() } else { format!("room {n}") }, str::to_owned);
-                let tc = dictionary.and_then(|d| d.lower(room.timecycle)).unwrap_or("");
-                let text = format!("{n}. {label}: {} entities{}{}", counts[usize::from(n)], if seen { "" } else { ", not seen" }, if tc.is_empty() { String::new() } else { format!(", {tc}") });
-                ui.label(egui::RichText::new(text).color(if seen { theme::palette().text } else { theme::palette().dim }))
-                    .on_hover_text(format!("Flags {:#x}, floor {}, {} portals; timecycle modifiers {:08x} / {:08x}", room.flags, room.floor, room.portals, room.timecycle, room.timecycle2));
-            });
+            room_row(ui, inside, (n as u16, room, counts[n]), dictionary);
         }
         if leave {
             self.inside = None;
         }
     }
+
+    /// Enter and Go in, with a line on what they do.
+    fn enter_buttons(&mut self, ui: &mut egui::Ui) {
+        kit::note(ui, "Enter the interior picked, or the one about the eye: its rooms are listed here and what is drawn is cut to the rooms seen through its portals.");
+        ui.horizontal(|ui| {
+            if kit::button(ui, "\u{1f6aa}", "Enter", "Enter the interior picked or nearest, where the eye is").clicked() {
+                self.enter_interior(false);
+            }
+            if kit::button(ui, "\u{2192}", "Go in", "Enter it and stand in its largest room").clicked() {
+                self.enter_interior(true);
+            }
+        });
+    }
+}
+
+/// A room's line: shown or hidden, its number and name, its entities,
+/// whether it is seen and its timecycle modifier.
+fn room_row(ui: &mut egui::Ui, inside: &mut Inside, (n, room, entities): (u16, &rooms::Room, usize), dictionary: Option<&vg_content::names::Dictionary>) {
+    let mut shown = !inside.hidden.contains(&n);
+    let seen = inside.seen.get(usize::from(n)).copied().unwrap_or(true);
+    ui.horizontal(|ui| {
+        if kit::eye(ui, &mut shown, "Show or hide this room") {
+            if shown {
+                inside.hidden.remove(&n);
+            } else {
+                inside.hidden.insert(n);
+            }
+        }
+        let label = dictionary.and_then(|d| d.lower(room.name)).map_or_else(|| if n == 0 { "outside".to_owned() } else { format!("room {n}") }, str::to_owned);
+        let tc = dictionary.and_then(|d| d.lower(room.timecycle)).map_or(String::new(), |t| format!(", {t}"));
+        let text = format!("{n}. {label}: {entities} entities{}{tc}", if seen { "" } else { ", not seen" });
+        ui.label(egui::RichText::new(text).color(if seen { theme::palette().text } else { theme::palette().dim }))
+            .on_hover_text(format!("Flags {:#x}, floor {}, {} portals; timecycle modifiers {:08x} / {:08x}", room.flags, room.floor, room.portals, room.timecycle, room.timecycle2));
+    });
 }
