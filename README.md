@@ -134,10 +134,16 @@ ViceGripz was split from the content viewer (`victory-view`) of
 **[Vulkan-Victory](https://github.com/CrimsonMage/Vulkan-Victory)**, a
 compatibility layer that runs an Xbox Series title on a PC through Vulkan,
 which in turn builds on **[VIctory](https://github.com/Marvisak/VIctory)**
-by Marvisak and its contributors. The format readers in `crates/` (texture
-layouts, BCPack, XMA2, the archives, the shader container reader and the
-GFX10 instruction decoder in `crates/vg-gfx10`) come from those projects.
-The history before the split is in Vulkan-Victory's repository.
+by Marvisak and its contributors. The BCPack decoder, the shader container
+reader and the GFX10 instruction decoder in `crates/vg-gfx10` come from
+those projects. The history before the split is in Vulkan-Victory's
+repository.
+
+## Credits
+
+WMA Pro's codebook tables (`crates/vg-formats/src/xma/codebooks.rs`) are
+FFmpeg's, from `libavcodec/wmaprodata.h`, licensed LGPL-2.1-or-later and
+used here under its terms.
 
 Developed with [Claude Code](https://claude.com/claude-code).
 
