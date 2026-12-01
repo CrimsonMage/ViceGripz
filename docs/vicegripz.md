@@ -2046,7 +2046,8 @@ scale that makes the files' defaults Earth's measured ones (Rayleigh
 The World view reads the weathers once on a thread (under a second;
 `VG_TIMECYCLE=off` keeps the fixed day and night); its toolbar then has
 an hour slider (default 16:00) and a weather list, and the self-test
-the steps `time:<hour>` and `weather:<name>`. The Models view keeps the
+the steps `time:<hour>`, `weather:<name>` and `timecycle:off` or `on`
+(the fixed light in the same run, to compare). The Models view keeps the
 fixed light.
 
 **The frame under the timecycle** (`gui/gpu/atmosphere.rs`, `air.rs`,

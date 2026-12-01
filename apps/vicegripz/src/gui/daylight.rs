@@ -1,8 +1,9 @@
 //! The time of day and the weather a 3D view is lit by: the title's
 //! timecycle (`vg_content::timecycle`), once read from the dump, at the
 //! hour and in the weather chosen in the view's toolbar (a slider and a
-//! list) or by the self-test (`time:<hour>`, `weather:<name>`). Without
-//! the timecycle a view keeps the fixed day and night.
+//! list) or by the self-test (`time:<hour>`, `weather:<name>`,
+//! `timecycle:off` and `timecycle:on` to compare with the fixed light in
+//! one run). Without the timecycle a view keeps the fixed day and night.
 
 use std::sync::Arc;
 
@@ -22,13 +23,15 @@ pub struct Daylight {
     cycles: Arc<Vec<Cycle>>,
     pub hour: f32,
     pub weather: String,
+    /// Off: the fixed day and night though the timecycle is read.
+    off: bool,
     /// The conditions last made, and for what (weather, hour's bits).
     made: Option<(String, u32, Conditions)>,
 }
 
 impl Default for Daylight {
     fn default() -> Daylight {
-        Daylight { cycles: Arc::default(), hour: FIRST_HOUR, weather: FIRST_WEATHER.to_string(), made: None }
+        Daylight { cycles: Arc::default(), hour: FIRST_HOUR, weather: FIRST_WEATHER.to_string(), off: false, made: None }
     }
 }
 
@@ -41,7 +44,7 @@ impl Daylight {
 
     /// Whether the timecycle is there to light the view.
     pub fn ready(&self) -> bool {
-        !self.cycles.is_empty()
+        !self.cycles.is_empty() && !self.off
     }
 
     fn cycle(&self) -> Option<&Cycle> {
@@ -51,6 +54,9 @@ impl Daylight {
 
     /// The weather at the hour, if the timecycle is there.
     pub fn conditions(&mut self) -> Option<Conditions> {
+        if self.off {
+            return None;
+        }
         let key = self.hour.to_bits();
         if let Some((weather, hour, conditions)) = &self.made
             && *weather == self.weather
@@ -84,7 +90,12 @@ impl Daylight {
             self.weather = name.to_string();
             return true;
         }
-        false
+        match step {
+            "timecycle:off" => self.off = true,
+            "timecycle:on" => self.off = false,
+            _ => return false,
+        }
+        true
     }
 
     /// The hour as a clock's.
@@ -142,5 +153,7 @@ mod tests {
         daylight.weather = "nothing".into();
         assert_eq!(daylight.cycle().unwrap().name, "Sunny");
         assert!(daylight.conditions().is_some_and(|c| c.sun[2] > 0.9));
+        assert!(daylight.step("timecycle:off") && !daylight.ready() && daylight.conditions().is_none());
+        assert!(daylight.step("timecycle:on") && daylight.ready());
     }
 }
