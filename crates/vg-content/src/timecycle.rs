@@ -1,0 +1,247 @@
+//! The title's time of day and weather (its "timecycle"): plain XML
+//! payloads (`timecycle_keyframe_data`), one per weather (`w_sunny.xml`,
+//! `w_fog.xml`, ...), found by the archives' scan without their table of
+//! contents. A file holds one `cycle` named for its weather, with regions
+//! (`GLOBAL`, `URBAN`) of variables, each with [`KEYFRAMES`] values
+//! through the day:
+//!
+//! ```text
+//! <timecycle_keyframe_data version="2.000000">
+//!   <cycle name="Sunny" description="" regions="2">
+//!     <region name="GLOBAL">
+//!       <light_dir_col_r> 0.4258 0.4700 ... </light_dir_col_r>
+//! ```
+//!
+//! The hours the keyframes stand for are not in the files (the title's
+//! code holds them); [`KEYFRAME_HOURS`] is read from the values
+//! themselves: which keyframes have a moon for a light, which a low sun
+//! (`sun.rs` for where the sun is; `conditions.rs` for what the renderer
+//! takes from a cycle at an hour).
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::Error;
+use crate::scan::{self, Kind};
+
+mod conditions;
+mod sun;
+
+pub use conditions::{Atmosphere, Conditions, Exposure, Fog, Tonemap};
+pub use sun::{LATITUDE, SUMMER_DAY, moon_direction, sun_direction};
+
+/// Values a variable has through the day.
+pub const KEYFRAMES: usize = 13;
+
+/// The hour of each keyframe (assumed: the files do not say). Read from
+/// the values: keyframes 0 to 2 and 11 and 12 light the world by the
+/// moon (a blue light colour, the moon's multiplier up); 2 and 10 are the
+/// twilights (the sky's fill light up tenfold, the sun at half); 3 has a
+/// dawn's blue sky colour and morning mist; 8 to 10 warm the sun step by
+/// step to the orange of 9. With the sun of `sun.rs` (rising at 06:20,
+/// setting at 19:40 in summer) these hours put each keyframe's look under
+/// a sun at the height it was made for.
+pub const KEYFRAME_HOURS: [f32; KEYFRAMES] = [0.0, 3.0, 5.0, 6.0, 7.0, 10.0, 13.0, 16.0, 18.0, 19.0, 20.0, 21.0, 23.0];
+
+/// One region of a cycle: its variables by name.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Region {
+    pub name: String,
+    pub values: HashMap<String, [f32; KEYFRAMES]>,
+}
+
+/// A weather's cycle: its name and regions.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Cycle {
+    pub name: String,
+    pub regions: Vec<Region>,
+}
+
+/// Where `hour` falls among the keyframes: the keyframe before it, the
+/// one after (the first again after the last, round midnight) and how far
+/// between them it is.
+pub fn keyframe_span(hour: f32) -> (usize, usize, f32) {
+    let hour = hour.rem_euclid(24.0);
+    let after = KEYFRAME_HOURS.iter().position(|&h| h > hour).unwrap_or(0);
+    let before = (after + KEYFRAMES - 1) % KEYFRAMES;
+    let (from, to) = (KEYFRAME_HOURS[before], KEYFRAME_HOURS[after]);
+    let length = (to - from).rem_euclid(24.0).max(1e-3);
+    let into = (hour - from).rem_euclid(24.0);
+    (before, after, (into / length).clamp(0.0, 1.0))
+}
+
+impl Region {
+    /// The variable `name` at `hour` (0 to 24), linear between keyframes.
+    pub fn at(&self, name: &str, hour: f32) -> Option<f32> {
+        let values = self.values.get(name)?;
+        let (before, after, t) = keyframe_span(hour);
+        Some(values[before] + (values[after] - values[before]) * t)
+    }
+}
+
+impl Cycle {
+    /// The region named `name` (any case), else the first.
+    pub fn region(&self, name: &str) -> Option<&Region> {
+        self.regions.iter().find(|r| r.name.eq_ignore_ascii_case(name)).or(self.regions.first())
+    }
+}
+
+/// The text between `open` and the next `close` in `text` after `from`:
+/// (start of the text inside, the index after `close`).
+fn between(text: &str, from: usize, open: &str, close: &str) -> Option<(usize, usize)> {
+    let start = text[from..].find(open)? + from + open.len();
+    let end = text[start..].find(close)? + start;
+    Some((start, end + close.len()))
+}
+
+/// The value of attribute `name` in the tag `tag` (its text from `<` to `>`).
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!("{name}=\"");
+    let (start, end) = between(tag, 0, &key, "\"")?;
+    Some(&tag[start..end - 1])
+}
+
+/// A region's variables: each `<name> v0 v1 ... </name>` with exactly
+/// [`KEYFRAMES`] numbers (other elements are left out).
+fn variables(body: &str) -> HashMap<String, [f32; KEYFRAMES]> {
+    let mut out = HashMap::new();
+    let mut at = 0;
+    while let Some(open) = body[at..].find('<').map(|i| i + at) {
+        let Some(close) = body[open..].find('>').map(|i| i + open) else {
+            break;
+        };
+        let name = &body[open + 1..close];
+        at = close + 1;
+        if name.starts_with('/') || name.contains(' ') || name.is_empty() {
+            continue;
+        }
+        let end_tag = format!("</{name}>");
+        let Some(end) = body[at..].find(&end_tag).map(|i| i + at) else {
+            continue;
+        };
+        let numbers: Vec<f32> = body[at..end].split_whitespace().filter_map(|w| w.parse().ok()).collect();
+        if let Ok(values) = <[f32; KEYFRAMES]>::try_from(numbers.as_slice()) {
+            out.insert(name.to_string(), values);
+        }
+        at = end + end_tag.len();
+    }
+    out
+}
+
+/// Reads a `timecycle_keyframe_data` file; `None` for any other text.
+pub fn parse(bytes: &[u8]) -> Option<Cycle> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    text.find("<timecycle_keyframe_data")?;
+    let (cycle_tag, _) = between(text, 0, "<cycle ", ">")?;
+    let tag_end = text[cycle_tag..].find('>')? + cycle_tag;
+    let name = attribute(&text[cycle_tag..tag_end], "name")?.to_string();
+    let mut regions = Vec::new();
+    let mut at = tag_end;
+    while let Some((start, after)) = between(text, at, "<region ", "</region>") {
+        let head_end = text[start..].find('>')? + start;
+        let region_name = attribute(&text[start..head_end], "name").unwrap_or("").to_string();
+        let body = &text[head_end + 1..after - "</region>".len()];
+        regions.push(Region { name: region_name, values: variables(body) });
+        at = after;
+    }
+    Some(Cycle { name, regions })
+}
+
+/// The bytes of an XML payload read before deciding whether it is a cycle.
+const HEAD: usize = 512;
+/// Bytes of a cycle read at most.
+const LIMIT: usize = 8 << 20;
+
+/// Every weather's cycle in the scanned archives of `dump` (indexes
+/// under `cache`), by name; archives not scanned are passed over.
+pub fn load(cache: &Path, dump: &Path) -> Result<Vec<Cycle>, Error> {
+    let mut cycles = Vec::new();
+    for entry in std::fs::read_dir(dump)? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("rpf")) {
+            continue;
+        }
+        let Some(index) = scan::load(cache, &path)? else {
+            continue;
+        };
+        let file = crate::map::Mapped::open(&path)?;
+        for item in index.items.iter().filter(|i| i.kind == Kind::Xml) {
+            let head = scan::start(file.bytes(), item, HEAD)?;
+            if !head.windows(24).any(|w| w == b"<timecycle_keyframe_data") {
+                continue;
+            }
+            if let Some(cycle) = parse(&scan::read(file.bytes(), item, LIMIT)?) {
+                cycles.push(cycle);
+            }
+        }
+    }
+    cycles.sort_by_key(|c| c.name.to_lowercase());
+    cycles.dedup_by(|a, b| a.name == b.name);
+    Ok(cycles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A made-up cycle in the files' form.
+    pub(super) fn sample(name: &str) -> String {
+        let row = |values: &str| values.to_string();
+        format!(
+            "<?xml version=\"1.0\"?>\n<timecycle_keyframe_data version=\"2.000000\">\n  <High_Level_Vars>\n    <mist> 0.5</mist>\n  </High_Level_Vars>\n  \
+             <cycle name=\"{name}\" description=\"\" regions=\"2\">\n    <region name=\"GLOBAL\">\n      \
+             <ramp> {}</ramp>\n      <short> 1 2 3</short>\n    </region>\n    <region name=\"URBAN\">\n      <ramp> {}</ramp>\n    </region>\n  </cycle>\n</timecycle_keyframe_data>\n",
+            row("0 1 2 3 4 5 6 7 8 9 10 11 12"),
+            row("1 1 1 1 1 1 1 1 1 1 1 1 1"),
+        )
+    }
+
+    #[test]
+    fn a_cycle_is_read_with_its_regions_and_full_rows() {
+        let cycle = parse(sample("Sunny").as_bytes()).unwrap();
+        assert_eq!(cycle.name, "Sunny");
+        assert_eq!(cycle.regions.len(), 2);
+        let global = cycle.region("global").unwrap();
+        assert_eq!(global.values["ramp"][12], 12.0);
+        // A row without a value per keyframe, and the high-level values
+        // outside the regions, are left out.
+        assert!(!global.values.contains_key("short") && !global.values.contains_key("mist"));
+        assert_eq!(cycle.region("URBAN").unwrap().values["ramp"], [1.0; KEYFRAMES]);
+        assert_eq!(cycle.region("nowhere").unwrap().name, "GLOBAL");
+        assert!(parse(b"<other_data><cycle name=\"x\"></cycle></other_data>").is_none());
+    }
+
+    #[test]
+    fn values_are_linear_between_keyframes_and_wrap_round_midnight() {
+        let cycle = parse(sample("Sunny").as_bytes()).unwrap();
+        let global = cycle.region("GLOBAL").unwrap();
+        // On a keyframe's hour, its value.
+        for (k, &hour) in KEYFRAME_HOURS.iter().enumerate() {
+            assert!((global.at("ramp", hour).unwrap() - k as f32).abs() < 1e-4, "{k}");
+        }
+        // Half-way between 10:00 (5) and 13:00 (6).
+        assert!((global.at("ramp", 11.5).unwrap() - 5.5).abs() < 1e-4);
+        // After the last keyframe (23:00, 12) toward the first (00:00, 0).
+        assert!((global.at("ramp", 23.5).unwrap() - 6.0).abs() < 1e-4);
+        assert!((global.at("ramp", 24.0).unwrap()).abs() < 1e-4);
+        assert!(global.at("missing", 3.0).is_none());
+        assert_eq!(keyframe_span(-1.0).0, 12);
+    }
+
+    /// On a real dump (`VG_DUMP`, scanned into the default cache): the
+    /// weathers are found, each with a sun colour per keyframe.
+    #[test]
+    #[ignore]
+    fn a_dump_has_its_weathers() {
+        let dump = std::path::PathBuf::from(std::env::var("VG_DUMP").expect("VG_DUMP"));
+        let cycles = load(&scan::default_cache().unwrap(), &dump).unwrap();
+        assert!(cycles.len() > 5);
+        assert!(cycles.iter().all(|c| c.region("GLOBAL").is_some_and(|r| r.values.contains_key("light_dir_col_r"))));
+    }
+
+    #[test]
+    fn keyframe_hours_rise_through_the_day() {
+        assert!(KEYFRAME_HOURS.windows(2).all(|w| w[0] < w[1]));
+        const { assert!(KEYFRAME_HOURS[0] >= 0.0 && KEYFRAME_HOURS[KEYFRAMES - 1] < 24.0) };
+    }
+}
