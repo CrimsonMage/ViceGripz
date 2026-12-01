@@ -670,9 +670,16 @@ are per character and not among the plain payloads.
   keeps them beside the scan's index (`.props`, 26 bytes an instance: the
   position in steps across its list's box, the turn and scale as half
   floats, the tint; 672 MB for the world archive), read from the mapped
-  file as a region asks; a region takes each list within its `lodDist` of
-  the middle and its instances within the radius, nearest list first, up
-  to 250,000 (`scene::Region::props`). The window draws them as a layer
+  file as a region asks. Lists have levels of detail as entities do
+  (`lodLevel`: 116,313 lists of level 0, 423,355 of level 1, the
+  imposters, 63,654 of 2, 89,014 of 5): a finer list names its coarser one
+  by `parentIndex` (its number among the directory's lists), and the
+  coarser is drawn from where its finer lists end (their `lodDist`) out to
+  its own. A region about a middle takes the finest levels within their
+  `lodDist`; one by distance takes each list in its range from the eye;
+  its instances within the radius, nearest list first, up to 250,000
+  (`scene::Region::props`). Drawing the imposters with their models put
+  white cards (a 4x4 placeholder colour) over the coral of the coast. The window draws them as a layer
   of their own, one instanced draw per model and part, in the category
   *Scattered props*, not picked or edited.
 - **Grass lists** (`rage__fwGrassInstanceListDef`, 202,144 in 55,809 maps)
