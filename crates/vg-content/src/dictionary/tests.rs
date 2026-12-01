@@ -140,6 +140,21 @@ fn a_dictionary_texture_decodes_every_mip() {
 }
 
 #[test]
+fn a_dictionary_texture_gives_every_mip_as_rows_of_texels() {
+    let image = dictionary_image(&two_textures());
+    let textures = read(&image.system).unwrap();
+    let plain = decode_bc(&textures[1], &image.graphics).unwrap();
+    assert_eq!((plain.format, plain.mips.len()), (RGBA8, 5));
+    for (mip, got) in plain.mips.iter().enumerate() {
+        let mip = mip as u32;
+        let side = 64u32 >> mip;
+        assert_eq!((got.level, got.width, got.height, got.row_bytes, got.rows), (mip, side, side, side * 4, side));
+        // The same texels the pixel path gives.
+        assert_eq!(got.bytes, decode(&textures[1], &image.graphics, mip).unwrap().rgba, "mip {mip}");
+    }
+}
+
+#[test]
 fn a_dictionary_of_drawables_is_not_one_of_textures() {
     let mut builder = Builder::default();
     let root = builder.reserve(0x40);

@@ -231,8 +231,8 @@ impl ItemsView {
         self.facts = model.facts;
         if let Ok(mut gpu) = self.view.gpu.lock() {
             gpu.clear();
-            for (id, image) in model.textures {
-                gpu.add_texture(id, image);
+            for (id, decoded) in model.textures {
+                decoded.give(&mut gpu, id);
             }
             gpu.add_model(0, model.model);
         }

@@ -7,10 +7,6 @@
 //! with only its smallest mips and get the larger ones later
 //! ([`write_mip`]), which is what streaming does.
 
-// Wired into the views by the streaming change that follows; until then
-// only the tests use it.
-#![allow(dead_code)]
-
 use eframe::egui_wgpu::wgpu;
 
 /// How a texture's data is laid out.
@@ -22,11 +18,14 @@ pub enum PlainFormat {
     Bc2,
     /// 16-byte blocks: colour with interpolated alpha.
     Bc3,
-    /// 8-byte blocks: one channel, unsigned or signed.
+    /// 8-byte blocks: one channel, unsigned or signed. (This viewer reads
+    /// BC4 and BC6H as pixels, `view_textures.rs`; the module is shared.)
+    #[allow(dead_code)]
     Bc4 { signed: bool },
     /// 16-byte blocks: two channels, unsigned or signed.
     Bc5 { signed: bool },
     /// 16-byte blocks: half-float colour, unsigned or signed.
+    #[allow(dead_code)]
     Bc6h { signed: bool },
     /// 16-byte blocks: colour and alpha in modes.
     Bc7,
@@ -163,13 +162,23 @@ pub fn create(device: &wgpu::Device, queue: &wgpu::Queue, plain: &PlainTexture) 
     for mip in &plain.mips {
         write_mip(queue, &texture, plain.format, mip);
     }
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let srgb = match srgb_format {
-        Some(srgb) => texture.create_view(&wgpu::TextureViewDescriptor { format: Some(srgb), ..Default::default() }),
-        None => view.clone(),
-    };
+    let (view, srgb) = views(&texture, plain.format, 0);
     let bytes = chain_bytes(plain.format, plain.width, plain.height, plain.levels.max(1));
     Uploaded { texture, view, srgb, bytes }
+}
+
+/// Views of a texture made by [`create`] that start at `first_level`:
+/// read as it is, and as sRGB colour (the same view for formats without
+/// an sRGB form). A texture whose larger mips are not written yet is
+/// viewed from the largest that is, so they are never sampled.
+pub fn views(texture: &wgpu::Texture, format: PlainFormat, first_level: u32) -> (wgpu::TextureView, wgpu::TextureView) {
+    let base_mip_level = first_level.min(texture.mip_level_count() - 1);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level, ..Default::default() });
+    let srgb = match format.wgpu().1 {
+        Some(srgb) => texture.create_view(&wgpu::TextureViewDescriptor { format: Some(srgb), base_mip_level, ..Default::default() }),
+        None => view.clone(),
+    };
+    (view, srgb)
 }
 
 /// Writes one mip into a texture made by [`create`]. A mip smaller than a

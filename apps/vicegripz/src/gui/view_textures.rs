@@ -1,0 +1,233 @@
+//! Textures read for the 3D views. Where the device takes block-
+//! compressed textures and a texture's format is one the GPU samples as
+//! the pixel path shows it, the texture is read as plain mips
+//! (`vg_content::bc`) and uploaded as it is (`gpu/upload.rs`): the GPU
+//! decodes the blocks when it samples, and the title's own mips are
+//! drawn. Otherwise it is read as pixels (`pixels::to_rgba`) as before,
+//! its smaller mips made on the GPU.
+//!
+//! A view with a streamer (`streamer.rs`) reads only a texture's base
+//! (its smallest mips, one part of the database) at first; its larger
+//! mips are read as the GPU asks for them (`gpu/stream.rs`). A view
+//! without one reads every mip up to its side at once. Several textures
+//! are read side by side ([`decode_all`]).
+//!
+//! The formats sent as they are: BC1, BC2, BC3, BC7 (plain and sRGB),
+//! unsigned BC5 and RGBA8. The pixel path shows BC4 as grey, signed BC4
+//! and BC5 moved into 0..1 and BC6H clamped to 0..1, where the GPU gives
+//! red alone, -1..1 and unclamped floats: those stay pixels, so nothing
+//! drawn changes colour.
+
+use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use vg_content::bc::BcMip;
+use vg_content::pixels::Image;
+use vg_content::textures::Library;
+
+use super::gpu::Gpu;
+use super::gpu::upload::{PlainFormat, PlainMip, PlainTexture};
+use super::streamer::Streamer;
+use super::world::Data;
+
+/// Whether the device takes block-compressed textures: set once the
+/// window's device is made ([`set_native`]); without a device (the
+/// tests) textures are read as pixels.
+static NATIVE: AtomicBool = AtomicBool::new(false);
+
+/// Says whether the window's device takes block-compressed textures.
+/// `VG_TEXTURES=rgba` reads every texture as pixels, as before plain
+/// mips were uploaded (to compare).
+pub fn set_native(device_takes_blocks: bool) {
+    let forced_pixels = std::env::var("VG_TEXTURES").is_ok_and(|v| v == "rgba");
+    NATIVE.store(device_takes_blocks && !forced_pixels, Ordering::Relaxed);
+}
+
+/// Threads one read of several textures takes at most.
+pub const DECODE_THREADS: usize = 4;
+
+/// A texture read for a view.
+#[derive(Clone)]
+pub enum Decoded {
+    /// Pixels, its smaller mips to be made on the GPU.
+    Rgba(Image),
+    /// Plain mips (some of them); with `streams` the larger ones can be
+    /// asked for.
+    Plain { texture: PlainTexture, streams: bool },
+}
+
+impl Decoded {
+    /// Bytes read.
+    pub fn bytes(&self) -> usize {
+        match self {
+            Decoded::Rgba(image) => image.rgba.len(),
+            Decoded::Plain { texture, .. } => texture.mips.iter().map(|m| m.bytes.len()).sum(),
+        }
+    }
+
+    /// Bytes it takes on the GPU (all its mips): for plain mips the
+    /// chain from the largest given, as the GPU's budget may leave out
+    /// what is larger.
+    pub fn gpu_bytes(&self) -> usize {
+        match self {
+            Decoded::Rgba(image) => image.rgba.len() * 4 / 3,
+            Decoded::Plain { texture, .. } => {
+                let top = texture.mips.iter().map(|m| m.level).min().unwrap_or(0);
+                super::gpu::upload::chain_bytes(texture.format, texture.width >> top, texture.height >> top, texture.levels - top) as usize
+            }
+        }
+    }
+
+    /// Hands it to `gpu` as texture `id`.
+    pub fn give(self, gpu: &mut Gpu, id: u64) {
+        match self {
+            Decoded::Rgba(image) => gpu.add_texture(id, image),
+            Decoded::Plain { texture, streams } => gpu.add_plain(id, texture, streams),
+        }
+    }
+}
+
+/// The upload format of a DXGI format sent as it is (this module's
+/// list), its sRGB form being a view of the plain one.
+pub fn plain_format(dxgi: u32) -> Option<PlainFormat> {
+    match dxgi {
+        71 | 72 => Some(PlainFormat::Bc1),
+        74 | 75 => Some(PlainFormat::Bc2),
+        77 | 78 => Some(PlainFormat::Bc3),
+        83 => Some(PlainFormat::Bc5 { signed: false }),
+        98 | 99 => Some(PlainFormat::Bc7),
+        28 | 29 => Some(PlainFormat::Rgba8),
+        _ => None,
+    }
+}
+
+fn plain_mip(mip: BcMip) -> PlainMip {
+    PlainMip { level: mip.level, width: mip.width, height: mip.height, row_bytes: mip.row_bytes, rows: mip.rows, bytes: mip.bytes }
+}
+
+/// How much of a texture is read now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// The base alone; the larger mips are streamed.
+    Base,
+    /// Every mip of at most `side` texels a side.
+    Side(u32),
+}
+
+/// Texture `id` (an id or a dictionary key) read for a view: as plain
+/// mips where they can be uploaded as they are (as far as `reach` says),
+/// else as pixels of at most `side` texels a side.
+pub fn decode(library: &Library, id: u64, side: u32, reach: Reach) -> Option<Decoded> {
+    if NATIVE.load(Ordering::Relaxed)
+        && let Some(plain) = decode_plain(library, id, reach)
+    {
+        return Some(plain);
+    }
+    library.decode(id, side).ok().map(Decoded::Rgba)
+}
+
+fn decode_plain(library: &Library, id: u64, reach: Reach) -> Option<Decoded> {
+    let layout = library.bc_layout(id)?;
+    let format = plain_format(layout.format)?;
+    let side = format.unit_side();
+    if !layout.width.is_multiple_of(side) || !layout.height.is_multiple_of(side) {
+        return None;
+    }
+    // The parts run from the base (the smallest mips) to mip 0's.
+    let (parts, top, streams) = match reach {
+        Reach::Base => (0..1, 0, layout.parts.len() > 1),
+        Reach::Side(most) => {
+            let readable = layout.first_level()..layout.levels;
+            let top = vg_content::sources::mip_for_side(layout.width, layout.height, readable, most);
+            (0..layout.part_holding(top)? + 1, top, false)
+        }
+    };
+    let mut mips = Vec::new();
+    for part in parts {
+        mips.extend(library.decode_bc(id, part).ok()?.mips.into_iter().filter(|m| m.level >= top).map(plain_mip));
+    }
+    let texture = PlainTexture { format, width: layout.width, height: layout.height, levels: layout.levels, mips };
+    Some(Decoded::Plain { texture, streams })
+}
+
+/// The mips of `levels` of texture `id` as plain mips, for a streamer:
+/// the parts that hold them, each unpacked alone.
+pub fn fetch(library: &Library, id: u64, levels: Range<u32>) -> Result<Vec<PlainMip>, String> {
+    let layout = library.bc_layout(id).ok_or("no plain mips")?;
+    let mut parts: Vec<usize> = levels.clone().filter_map(|level| layout.part_holding(level)).collect();
+    parts.dedup();
+    let mut out = Vec::new();
+    for part in parts {
+        let mips = library.decode_bc(id, part).map_err(|e| e.to_string())?.mips;
+        out.extend(mips.into_iter().filter(|m| levels.contains(&m.level)).map(plain_mip));
+    }
+    Ok(out)
+}
+
+/// A streamer (`streamer.rs`) reading the larger mips of the textures
+/// of `data`'s library.
+pub fn streamer(data: Arc<Data>, ctx: &eframe::egui::Context) -> Streamer {
+    let fetch = move |id: u64, levels: Range<u32>| match data.library.as_ref() {
+        Some(library) => fetch(library, id, levels),
+        None => Err("no texture library".to_owned()),
+    };
+    Streamer::new(Arc::new(fetch), ctx)
+}
+
+/// `read` of each of `ids` on up to [`DECODE_THREADS`] threads: those that
+/// read, in the order of `ids`.
+pub fn decode_all(ids: &[u64], read: impl Fn(u64) -> Option<Decoded> + Sync) -> Vec<(u64, Decoded)> {
+    let threads = DECODE_THREADS.min(ids.len());
+    if threads <= 1 {
+        return ids.iter().filter_map(|&id| Some((id, read(id)?))).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut found: Vec<(usize, u64, Decoded)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&id) = ids.get(at) else {
+                            break mine;
+                        };
+                        if let Some(decoded) = read(id) {
+                            mine.push((at, id, decoded));
+                        }
+                    }
+                })
+            })
+            .collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+    });
+    found.sort_by_key(|(at, ..)| *at);
+    found.into_iter().map(|(_, id, decoded)| (id, decoded)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colour_and_normal_formats_are_sent_as_they_are_and_the_rest_as_pixels() {
+        assert_eq!(plain_format(72), Some(PlainFormat::Bc1));
+        assert_eq!(plain_format(99), Some(PlainFormat::Bc7));
+        assert_eq!(plain_format(83), Some(PlainFormat::Bc5 { signed: false }));
+        // Grey BC4, signed BC5, BC6H and BGRA stay pixels.
+        for dxgi in [80, 81, 84, 95, 96, 87] {
+            assert_eq!(plain_format(dxgi), None, "{dxgi}");
+        }
+    }
+
+    #[test]
+    fn several_reads_come_back_in_order() {
+        let ids: Vec<u64> = (0..20).collect();
+        let read = |id: u64| (!id.is_multiple_of(3)).then(|| Decoded::Rgba(Image { width: 1, height: 1, rgba: vec![id as u8; 4] }));
+        let found = decode_all(&ids, read);
+        let order: Vec<u64> = found.iter().map(|(id, _)| *id).collect();
+        assert_eq!(order, ids.iter().copied().filter(|id| !id.is_multiple_of(3)).collect::<Vec<_>>());
+        assert!(found.iter().all(|(id, d)| d.bytes() == 4 && matches!(d, Decoded::Rgba(i) if i.rgba[0] == *id as u8)));
+    }
+}

@@ -92,8 +92,11 @@ files are mapped and never read whole, pictures are kept up to 256 MiB and
 1,024 thumbnails. Sound is played by the system's player program
 (`pw-play`, `paplay` or `aplay`), given a WAV written to the cache folder.
 `vicegripz gui <dir> --open <file> --entry N --screenshot <png>` draws,
-writes a picture of the window and closes: the self-test
-(`--world x,y,radius` shows a region of the world instead, and `--smoke
+writes a picture of the window and closes: the self-test (it prints
+the seconds from the window's opening to the picture and the status
+line then, which says what textures are on the GPU: `picture after N
+s: ...`;
+`--world x,y,radius` shows a region of the world instead, and `--smoke
 pick,select2,move,gizmo,scale,revert,save,load,lod,fly,stream,lists,wire`
 does those steps, one a frame, once the region is loaded; the steps of a
 flight and of the categories are under *Flying the whole map*, those
@@ -120,6 +123,8 @@ from their parts (*Assembled models*).
 | Shader records | `crates/vg-game/src/sgd5.rs` |
 | A shader record's native GFX10 programs and their instructions as text (the DXBC container, the console's `XDAT`/`XBCH`/`FSSM` payloads and AMD's `FSPX`, and a decoder whose opcode tables are generated from AMD's machine-readable RDNA 2 ISA specification) | `crates/vg-gfx10` |
 | BCPack, tiled layouts, XMA2 | `crates/vg-formats` |
+| Textures as stored for the GPU (`bc.rs`) | `crates/vg-content` |
+| Textures to the GPU as stored (`gui/gpu/upload.rs`), streaming's side on the GPU (`gui/gpu/stream.rs`), what the views read (`gui/view_textures.rs`) and the streamer (`gui/streamer.rs`) | `apps/vicegripz` |
 | File access, chunks to pixels, the scan and its index, audio to samples, shader records to text, statistics; the asset-policy guard (`policy.rs`) and the first run's copy of the old cache (`migrate.rs`) | `crates/vg-content` |
 | Memory images (`image.rs`), the types a directory describes (`schema.rs`), vertex blocks and meshlet groups (`mesh.rs`), models with materials (`model.rs`), placements and the world index (`world.rs`), interiors and their instances (`interior.rs`), a region as things to draw (`scene.rs`), the software rasterizer (`raster.rs`) | `crates/vg-content` |
 | Extensions, time archetypes, scenario points (`marks.rs`); one category per placement (`category.rs`) | `crates/vg-content` |
@@ -183,6 +188,18 @@ The bit layout is in the module comment of `ttpf.rs`. In words:
   (`data/ttdb` and each `pack/<name>/data/ttdb`) are placed whole and
   read, and all 567 cubes read from mip 0 (the ignored tests of
   `crates/vg-content/tests/dump.rs`).
+
+**As stored, for the GPU** (`bc.rs`). A flat 2D texture of a block
+format (BC1 to BC7) or of RGBA8 is also given as plain mips: each
+mip's 4x4 blocks (or texels) detiled into rows, not decoded
+(`BcMips`: the DXGI format and per mip its level, size, row bytes,
+rows and bytes). `TextureFile::bc_layout` and `Library::bc_layout`
+say which mips each part holds (the base first, mip 0's part last),
+and `decode_bc(key, part)` gives one part's mips, unpacking that
+part's chunks alone; a dictionary texture is one part of every mip.
+The window uploads these as they are (*Textures in the 3D views*
+below); the pixel path stays for thumbnails, export and the formats
+the window does not send as blocks.
 
 **How far it reads.** Every texture of the dump surveyed has a place for
 every mip, and `vicegripz check` decodes all of them. Not read:
@@ -467,7 +484,9 @@ triangles that use them repeat the picture many times. Which stream
 those vertices should be read from is not known; they are drawn as
 read.
 
-**Cut-out textures keep their holes in their mips.** A wire mesh's
+**Cut-out textures keep their holes in their mips** (textures read as
+pixels; those uploaded as stored draw the title's own mips,
+*Textures in the 3D views*). A wire mesh's
 texture is alpha 0 in its holes; averaged into smaller mips the wires
 and holes become a grey alpha that the cut (alpha under 0.19) keeps or
 drops whole, so a fence or a helipad's netting read as solid panels
@@ -602,10 +621,13 @@ first, with their models. Two things draw them:
   when the window opens (`wgpu: <name> (Vulkan, DiscreteGpu)`). A vertex
   and an index buffer per model, drawn once per
   placement in view (instanced), placements culled by their model's box
-  against the camera's planes, mipmapped textures. Models are loaded on
+  against the camera's planes, mipmapped textures (*Textures in the 3D
+  views* below). Models are loaded on
   three threads, nearest first, up to a budget of triangles (set in the
-  window) and of bytes (1 GiB of meshes, 512 MiB of textures, read at
-  256 texels a side at most and at half that once half is spent); what
+  window) and of bytes (1 GiB of meshes, 512 MiB of textures; read as
+  pixels at 256 texels a side at most and at half that once half is
+  spent, as stored with room for 1,024 texels a side, a quarter of that
+  once half is spent and the base alone past the budget); what
   is loaded goes to the GPU a bounded amount per frame and the copies
   are dropped. The camera orbits a point or flies; wireframe and
   textures are switches.
@@ -665,6 +687,56 @@ finest level of detail is drawn (the coarser are a switch), so beyond
 the radius there is nothing. `render-region --cut z` draws nothing
 above a height: a cut through buildings that shows their rooms. Vertex colours,
 decals' blending, glass, water, lights and the sky are not drawn.
+
+## Textures in the 3D views
+
+Where the device takes block-compressed textures (wgpu's
+`TEXTURE_COMPRESSION_BC`, asked for when the window opens), a texture
+of BC1, BC2, BC3 or BC7 (plain or sRGB), unsigned BC5 or RGBA8 whose
+mip 0 is whole blocks goes to the GPU as stored (`gui/view_textures.rs`,
+`gui/gpu/upload.rs`): the GPU decodes the blocks when it samples, and
+the title's own mips are drawn. The rest (BC4, which the pixel path
+shows as grey and the GPU as red; signed BC4 and BC5 and BC6H, which
+the pixel path moves into 0..1; cubes, arrays, volumes) are read as
+pixels as before, their smaller mips made on the GPU.
+`VG_TEXTURES=rgba` reads every texture as pixels (to compare).
+
+**Streaming.** A view reads a texture's base (its smallest mips: one
+part of the database) at first, and makes the texture with room for
+its whole chain from the largest mip it allows: 1,024 texels a side in
+the region view, 2,048 in the Models views; a quarter of that once the
+view's textures take half its budget (512 MiB in the region, 1 GiB in
+the Models views), the base alone past the budget. The texture is
+viewed from its largest mip written, so a mip not there yet is never
+sampled. Every 8 frames (and at once when a texture arrives or grows)
+the instances drawn say how many pixels across each model is
+(its sphere's size at its distance); a texture whose models want a
+larger mip (two texels a pixel) than it has is asked for the mips
+between, the most wanted first, at most 48 requests on the way
+(`gui/gpu/stream.rs`). The view's streamer reads them on three threads
+of its own, each streamed mip one part of the database, and hands them
+back (`gui/streamer.rs`); they are written into the texture and its
+views moved up. What is decided on the GPU's side depends only on
+sizes on the screen and the budget. The loaders read a model's
+textures four side by side. The payload view's preview has no
+streamer and reads every mip up to 512 texels at once.
+
+Measured with the window's self-test at 2560x1440 (the picture taken
+once everything settled, larger mips included), against the pixel path
+before: the region about (-988, 342), radius 150, settles in 24 to 26 s
+instead of 101 to 104 s, with 5,557 textures taking 402 MiB on the GPU
+instead of 4,730 taking 512 MiB (the budget, spent before all were
+read: the rest were drawn untextured, white). Character fr1 takes 8.8
+MiB of textures on the GPU instead of 29.7, the first vehicle 12.7
+instead of 45.4; there the time to settle is mostly reading the
+assemblies and did not change beyond its spread. The pictures: the
+assembled models' match the pixel path's (a mean difference under 0.1
+of 255); in the region the ground and roads are sharper (mips of up to
+1,024 texels near the eye instead of 256), and wire fences and
+railings draw the title's own mips instead of the coverage mips made
+here, with no change seen in these pictures. The region also loads a
+few other models first (the triangle budget is spent in another order
+when textures read faster): 962 models instead of 959.
 
 ## What a world viewer can show without the table of contents
 
@@ -1215,8 +1287,9 @@ list (none, its own, the shared that fit) with previous and next.
 Characters: the skin tone and the hair tint, per slot a drawable and a
 variant with previous and next and a colour; an animal's fur. The side
 lists the pieces with their shaders and the family each is shaded as.
-Decoded textures are kept between assemblies up to 384 MiB (read at
-1,024 texels a side), the least recently used dropped first.
+Decoded textures are kept between assemblies up to 384 MiB (their
+bases where they are uploaded as stored, else pixels at 1,024 texels a
+side), the least recently used dropped first.
 
 **The self-test**: `--smoke models,assembled,<steps>`: `vehicle`,
 `weapon`, `ped` (the kind); `pick:<name>` or `pick:#<n>`;

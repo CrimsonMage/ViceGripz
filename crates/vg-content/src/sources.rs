@@ -41,6 +41,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::Error;
+use crate::bc::{self, BcLayout, BcMips};
 use crate::dictionary::{self, Dictionaries};
 use crate::map::Mapped;
 use crate::model::TextureRef;
@@ -228,6 +229,37 @@ impl Library {
             .key(reference, own)
             .ok_or_else(|| Error::Unsupported(format!("no texture {:016x}", reference.id)))?;
         self.decode(key, side)
+    }
+
+    /// What the texture of `key` (an id or a dictionary key) is as plain
+    /// mips (`bc.rs`), and which mips each of its parts holds; `None`
+    /// where it is not found or is not a flat 2D texture of a block or
+    /// RGBA8 format.
+    pub fn bc_layout(&self, key: u64) -> Option<BcLayout> {
+        if let Some((file, entry)) = self.find(key) {
+            return file.bc_layout(entry).ok();
+        }
+        let info = self.info(key)?;
+        bc::unit(info.format)?;
+        Some(BcLayout { format: info.format, width: info.width, height: info.height, levels: info.mips, parts: std::iter::once(0..info.mips).collect() })
+    }
+
+    /// The mips of part `part` of the texture of `key` as plain blocks
+    /// (numbered as in [`BcLayout::parts`]): for a database texture only
+    /// that part's chunks are unpacked; a dictionary texture is one part.
+    pub fn decode_bc(&self, key: u64, part: usize) -> Result<BcMips, Error> {
+        if let Some((file, entry)) = self.find(key) {
+            return file.decode_bc(entry, part);
+        }
+        if part != 0 {
+            return Err(Error::Unsupported(format!("a dictionary texture has no part {part}")));
+        }
+        let missing = || Error::Unsupported(format!("no texture {key:016x}"));
+        let (slot, name_hash) = split_key(key).ok_or_else(missing)?;
+        let slot = self.shelf().at(slot).ok_or_else(missing)?;
+        let archive = slot.get().ok_or_else(missing)?;
+        let (file, items) = archive.opened.as_ref().ok_or_else(missing)?;
+        archive.dictionaries.decode_bc(file.bytes(), items, name_hash)
     }
 
     /// The dictionary texture of `key` as pixels, its largest mip of at

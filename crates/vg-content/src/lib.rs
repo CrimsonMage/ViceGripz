@@ -11,6 +11,7 @@ pub mod activity;
 pub mod assembly;
 pub mod archive;
 pub mod audio;
+pub mod bc;
 pub mod cachekey;
 pub mod catalogue;
 pub mod category;

@@ -47,6 +47,11 @@ pub struct Part {
 }
 
 impl Part {
+    /// Where its mips lie in its tiled memory.
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
     /// Whether it holds the texture's mip `mip`.
     fn holds(&self, mip: u32) -> bool {
         (self.first_mip..self.first_mip + self.mips).contains(&mip)
@@ -128,7 +133,7 @@ fn part_size(entry: &Entry, layout: &Layout) -> u64 {
 
 /// The parts of `entry` with blocks of `swizzle`, placed one after the
 /// other from the entry's address.
-fn parts(entry: &Entry, swizzle: Swizzle) -> Result<Vec<Part>, Error> {
+pub(crate) fn parts(entry: &Entry, swizzle: Swizzle) -> Result<Vec<Part>, Error> {
     let mut out = Vec::new();
     if entry.base_mips > 0 {
         out.push(part(entry, entry.streamed_mips, entry.base_mips, swizzle)?);
@@ -280,6 +285,7 @@ enum Target<'a> {
     Beside(Vec<u8>),
 }
 
+/// A texture database file, mapped, with its chunk table and directory.
 pub struct TextureFile {
     file: Mapped,
     container: Container,

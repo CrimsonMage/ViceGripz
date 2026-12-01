@@ -514,6 +514,9 @@ impl Assembled {
         let on_gpu = self.on_gpu.clone();
         let textures_on_gpu: HashSet<u64> = self.view.gpu.lock().map(|g| g.texture_ids().collect()).unwrap_or_default();
         let data = Arc::clone(cx.data);
+        if self.view.streamer.is_none() {
+            self.view.streamer = Some(crate::gui::view_textures::streamer(Arc::clone(&data), ctx));
+        }
         let cache = Arc::clone(&self.cache);
         let (send, result) = std::sync::mpsc::channel();
         let ctx2 = ctx.clone();
@@ -544,8 +547,8 @@ impl Assembled {
             for k in gone {
                 self.on_gpu.remove(&k);
             }
-            for (id, image) in built.textures {
-                gpu.add_texture(id, image);
+            for (id, decoded) in built.textures {
+                decoded.give(&mut gpu, id);
             }
             for (key, model) in built.gpu {
                 self.on_gpu.insert(key);
@@ -1064,7 +1067,8 @@ impl Assembled {
         families.sort();
         let families = families.iter().map(|(f, n)| format!("{} {n}", f.name())).collect::<Vec<_>>().join(", ");
         let cache = self.cache.lock().map_or(0, |c| c.bytes()) >> 20;
-        format!("Assembled: {} pieces, {triangles} triangles; meshes by family: {families}; textures cached {cache} MiB.", self.pieces.len())
+        let gpu = super::gpu_textures(&self.view.gpu);
+        format!("Assembled: {} pieces, {triangles} triangles; meshes by family: {families}; textures cached {cache} MiB. {gpu}", self.pieces.len())
     }
 }
 

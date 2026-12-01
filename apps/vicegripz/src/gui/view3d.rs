@@ -87,6 +87,9 @@ pub struct View3d {
     pub speed: f32,
     /// What is painted behind the models.
     pub backdrop: Backdrop,
+    /// Reads the larger mips of the textures as the GPU asks for them
+    /// (`streamer.rs`); without one textures come whole.
+    pub streamer: Option<super::streamer::Streamer>,
 }
 
 /// How the models are drawn: textured, in their materials' plain
@@ -374,6 +377,7 @@ impl View3d {
             seen_by: Vec::new(),
             speed: 0.0,
             backdrop: Backdrop::Dusk,
+            streamer: None,
         }
     }
 
@@ -601,6 +605,9 @@ impl View3d {
         let [_, _, forward] = camera.axes();
         let tilt = (-forward[2]).clamp(-1.0, 1.0).asin();
         super::theme::backdrop(&ui.painter().with_clip_rect(rect), rect, self.backdrop, tilt, camera.angle.max(0.1) * 0.5);
+        if let (Some(streamer), Ok(mut gpu)) = (&self.streamer, self.gpu.lock()) {
+            streamer.pump(&mut gpu);
+        }
         let frame = self.frame(instances, rect.width() / rect.height().max(1.0));
         let callback = super::gpu::ViewCallback { gpu: Arc::clone(&self.gpu), frame, size: rect.size() };
         ui.painter().add(eframe::egui_wgpu::Callback::new_paint_callback(rect, callback));

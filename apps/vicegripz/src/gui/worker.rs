@@ -18,6 +18,7 @@ use vg_content::textures::{Library, TextureFile};
 use vg_content::{Error, Kind};
 
 use super::gpu::CpuModel;
+use super::view_textures;
 
 pub struct ArchiveContent {
     pub info: ArchiveInfo,
@@ -47,7 +48,7 @@ pub enum Preview {
 pub struct ModelPreview {
     pub model: CpuModel,
     /// Its colour textures, decoded.
-    pub textures: Vec<(u64, Image)>,
+    pub textures: Vec<(u64, view_textures::Decoded)>,
     /// The box about it.
     pub low: [f32; 3],
     pub high: [f32; 3],
@@ -199,15 +200,12 @@ fn model(file: &Mapped, items: &[Item], library: Option<&Library>) -> Option<Mod
     let loaded = scene::Loaded { archive: Some(file.path().to_path_buf()), ..loaded };
     let (low, high) = loaded.bounds()?;
     let looks = scene::part_looks(&loaded, library);
-    let mut textures: Vec<(u64, Image)> = Vec::new();
-    for id in looks.iter().flat_map(vg_content::look::Look::ids) {
-        if textures.iter().any(|(have, _)| *have == id) {
-            continue;
-        }
-        if let Some(image) = library.and_then(|l| l.decode(id, MODEL_TEXTURE_SIDE).ok()) {
-            textures.push((id, image));
-        }
-    }
+    let mut ids: Vec<u64> = looks.iter().flat_map(vg_content::look::Look::ids).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    // The preview has no streamer: every mip up to the side at once.
+    let reach = view_textures::Reach::Side(MODEL_TEXTURE_SIDE);
+    let textures = library.map(|l| view_textures::decode_all(&ids, |id| view_textures::decode(l, id, MODEL_TEXTURE_SIDE, reach))).unwrap_or_default();
     let stored = loaded.parts.iter().filter(|p| p.mesh.stored_normals).count();
     let with_uvs = loaded.parts.iter().filter(|p| !p.mesh.uvs.is_empty()).count();
     let facts = format!(

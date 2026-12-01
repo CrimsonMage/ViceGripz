@@ -189,6 +189,23 @@ pub fn decode(texture: &DictionaryTexture, graphics: &[u8], mip: u32) -> Result<
     pixels::to_rgba(texture.format, &linear, (texture.width >> mip).max(1), (texture.height >> mip).max(1))
 }
 
+/// Every mip of `texture` out of the graphics segment `graphics`, as
+/// plain blocks (`bc.rs`), the largest first.
+pub fn decode_bc(texture: &DictionaryTexture, graphics: &[u8]) -> Result<crate::bc::BcMips, Error> {
+    if texture.depth != 1 {
+        return Err(Error::Unsupported(format!("a dictionary texture of {} layers", texture.depth)));
+    }
+    let layout = texture.layout()?;
+    let end = texture.data.checked_add(layout.size as usize);
+    let tiled = end
+        .and_then(|end| graphics.get(texture.data..end))
+        .ok_or(Error::Corrupt("a texture's pixels lie outside the image"))?;
+    let mips = (0..texture.mips)
+        .map(|mip| crate::bc::detile_mip(&layout, tiled, mip, mip, (texture.width, texture.height)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(crate::bc::BcMips { format: texture.format, mips })
+}
+
 /// What a texture of [`Dictionaries`] is, before its pixels are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placed {
@@ -303,6 +320,19 @@ impl Dictionaries {
     /// Mip `mip` of the texture of this name hash, as pixels, out of the
     /// archive scanned (its bytes and payloads).
     pub fn decode(&self, bytes: &[u8], items: &[Item], name_hash: u32, mip: u32) -> Result<Image, Error> {
+        let (texture, image) = self.texture(bytes, items, name_hash)?;
+        decode(&texture, &image.graphics, mip)
+    }
+
+    /// Every mip of the texture of this name hash as plain blocks, out of
+    /// the archive scanned (its bytes and payloads).
+    pub fn decode_bc(&self, bytes: &[u8], items: &[Item], name_hash: u32) -> Result<crate::bc::BcMips, Error> {
+        let (texture, image) = self.texture(bytes, items, name_hash)?;
+        decode_bc(&texture, &image.graphics)
+    }
+
+    /// The texture of this name hash and the image it is read from.
+    fn texture(&self, bytes: &[u8], items: &[Item], name_hash: u32) -> Result<(DictionaryTexture, image::Image), Error> {
         let placed = self
             .get(name_hash)
             .ok_or_else(|| Error::Unsupported(format!("no texture named {name_hash:08x}")))?;
@@ -310,8 +340,9 @@ impl Dictionaries {
         let textures = read(&image.system).ok_or(Error::Corrupt("a texture dictionary no longer reads"))?;
         let texture = textures
             .get(placed.index as usize)
+            .cloned()
             .ok_or(Error::Corrupt("a texture dictionary lost a texture"))?;
-        decode(texture, &image.graphics, mip)
+        Ok((texture, image))
     }
 }
 
