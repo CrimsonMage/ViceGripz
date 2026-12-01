@@ -595,8 +595,11 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             metal = 0.15;
             coat = 1.0;
             coat_roughness = 0.035;
-            let cell = hash2(floor(in.world.xy * 900.0 + in.world.z * 377.0));
-            s.normal = normalize(n + (vec3<f32>(cell, 0.5) - 0.5) * 0.25);
+            // Flakes: the title tiles a three-channel flake texture at a
+            // per-vehicle density (not read); here a faint tilt of the
+            // normal by a fine hash, only under the coat's sharp lobe.
+            let cell = hash2(floor(in.world.xy * 2400.0 + in.world.z * 977.0));
+            s.normal = normalize(n + (vec3<f32>(cell, 0.5) - 0.5) * 0.04);
         }
         case 2u: { // chrome
             albedo = select(vec3<f32>(0.92, 0.91, 0.88), albedo, textured);
@@ -777,7 +780,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
         alpha = clamp(0.75 + fv, 0.0, 1.0);
     } else if f == GLASS || f == LENS {
         let fv = 0.04 + 0.96 * pow(1.0 - nov, 5.0);
-        alpha = clamp(0.18 + fv, 0.0, 0.95);
+        alpha = clamp(0.32 + fv, 0.0, 0.95);
         let tinted_glass = select(vec3<f32>(0.55, 0.62, 0.66), tint, tinted);
         lit = lit + sky_specular(r, 0.03) * fv * sky + tinted_glass * 0.02 * sky;
     } else if f == DECAL {
