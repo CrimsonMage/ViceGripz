@@ -92,6 +92,10 @@ struct Vertex {
     @location(2) uv: vec2<f32>,
     @location(3) uv2: vec2<f32>,
     @location(4) shade: vec2<f32>,
+    // The tangent, the bitangent's sign fourth (zero where the mesh has
+    // none); the first colour stream.
+    @location(9) tangent: vec4<f32>,
+    @location(10) colour: vec4<f32>,
 }
 
 struct Instance {
@@ -109,6 +113,8 @@ struct Varyings {
     @location(3) shade: vec2<f32>,
     @location(4) world: vec3<f32>,
     @location(5) colour: vec4<f32>,
+    @location(6) tangent: vec4<f32>,
+    @location(7) stream: vec4<f32>,
 }
 
 fn place(i: Instance, p: vec3<f32>) -> vec3<f32> {
@@ -125,6 +131,8 @@ fn vs_main(v: Vertex, i: Instance) -> Varyings {
     var out: Varyings;
     let world = place(i, v.position);
     out.normal = turn(i, v.normal);
+    out.tangent = vec4<f32>(turn(i, v.tangent.xyz), v.tangent.w);
+    out.stream = v.colour;
     out.uv = v.uv;
     out.uv2 = v.uv2;
     out.shade = v.shade;
@@ -144,6 +152,8 @@ fn vs_shadow(v: Vertex, i: Instance) -> Varyings {
     var out: Varyings;
     let world = place(i, v.position);
     out.normal = turn(i, v.normal);
+    out.tangent = vec4<f32>(0.0);
+    out.stream = v.colour;
     out.uv = v.uv;
     out.uv2 = v.uv2;
     out.shade = v.shade;
@@ -159,6 +169,8 @@ fn vs_points(@location(0) position: vec3<f32>, i: Instance) -> Varyings {
     var out: Varyings;
     let world = place(i, position);
     out.normal = vec3<f32>(0.0, 0.0, 1.0);
+    out.tangent = vec4<f32>(0.0);
+    out.stream = vec4<f32>(1.0);
     out.uv = vec2<f32>(0.0);
     out.uv2 = vec2<f32>(0.0);
     out.shade = vec2<f32>(1.0);
@@ -352,20 +364,31 @@ fn sample_all(uv: vec2<f32>, uv2: vec2<f32>) -> Sampled {
     return s;
 }
 
-// The normal map in the frame of the surface's slopes (the meshes'
-// tangents are not read): x and y from its first two channels, z made
-// from them before the material's bumpiness scales the slope.
-fn mapped_normal(n: vec3<f32>, texel: vec4<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> vec3<f32> {
-    let dp2perp = cross(dp2, n);
-    let dp1perp = cross(n, dp1);
-    let t = dp2perp * duv1.x + dp1perp * duv2.x;
-    let b = dp2perp * duv1.y + dp1perp * duv2.y;
-    let scale = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-20));
+// The normal map: x and y from its first two channels, z made from
+// them before the material's bumpiness scales the slope (as the title's
+// programs decode it), in the frame of the mesh's tangent `t` (its
+// bitangent the sign times the normal crossed with it: up the texture,
+// v growing downward), else in the frame of the surface's slopes and of
+// its coordinates across the screen.
+fn mapped_normal(n: vec3<f32>, t: vec4<f32>, texel: vec4<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> vec3<f32> {
     var xy = texel.rg * 2.0 - 1.0;
     let z = sqrt(max(1e-4, 1.0 - dot(xy, xy)));
     xy *= part.values.x;
-    // v grows downward in the meshes' coordinates.
-    let bent = t * scale * xy.x - b * scale * xy.y + n * z;
+    var tangent: vec3<f32>;
+    var bitangent: vec3<f32>;
+    if dot(t.xyz, t.xyz) > 0.25 {
+        tangent = normalize(t.xyz - n * dot(n, t.xyz));
+        bitangent = cross(n, tangent) * select(1.0, -1.0, t.w < 0.0);
+    } else {
+        let dp2perp = cross(dp2, n);
+        let dp1perp = cross(n, dp1);
+        let along_u = dp2perp * duv1.x + dp1perp * duv2.x;
+        let along_v = dp2perp * duv1.y + dp1perp * duv2.y;
+        let scale = inverseSqrt(max(max(dot(along_u, along_u), dot(along_v, along_v)), 1e-20));
+        tangent = along_u * scale;
+        bitangent = -along_v * scale;
+    }
+    let bent = tangent * xy.x + bitangent * xy.y + n * z;
     if dot(bent, bent) < 1e-10 {
         return n;
     }
@@ -522,7 +545,9 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     }
     let geometric = n;
     if has(3u) {
-        n = mapped_normal(n, t.normal, dp1, dp2, duv1, duv2);
+        // Seen from behind the normal is turned; the bitangent stays.
+        let frame_tangent = vec4<f32>(in.tangent.xyz, in.tangent.w * select(-1.0, 1.0, front));
+        n = mapped_normal(n, frame_tangent, t.normal, dp1, dp2, duv1, duv2);
     }
 
     var s: Surface;
