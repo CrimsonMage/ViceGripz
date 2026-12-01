@@ -378,6 +378,11 @@ pub struct Look {
     /// second colour stream's red is hardened, scaled and offset into the
     /// second layer's share (traced in `standard_2lyr`'s programs).
     pub layer_blend: Option<[u32; 3]>,
+    /// A two-layer material's tints (`layer_tints`), as f32 bits: how much
+    /// each layer takes of its palette colour (`lyr0tint`, `lyr1tint`), and
+    /// which colour each takes (1 the palette's row by the first colour
+    /// stream's blue, 2 the next row by the second stream's alpha).
+    pub layer_tints: Option<[u32; 4]>,
     /// A dirt shader's values (`with_dirt`), as f32 bits in the layout of
     /// the GPU's material values: the dirt coordinates' bias xy, the
     /// factor, the colour's intensity; the roughness, the overlay switch,
@@ -810,6 +815,7 @@ pub fn look(material: &Material, mesh: &Mesh, library: &Library, own: Option<&Pa
         layer_set,
         layer_scale,
         layer_blend: layer_blend(material).filter(|_| layer.is_some()),
+        layer_tints: layer_tints(material).filter(|_| layer.is_some()),
         dirt: in_role(material, library, own, Role::Dirt).map(|(id, _)| id),
         ..Look::default()
     };
@@ -827,6 +833,24 @@ fn height_blend(material: &Material, library: &Library, own: Option<&Path>) -> O
     let mask = material.values.iter().find(|v| v.offset + 0x10 == set.offset && v.count == 4).map_or([1.0, 0.0, 0.0, 0.0], |v| v.value);
     let row = [one("heightblendmin").unwrap_or(0.0), most, one("blendsoftness").unwrap_or(0.0), set.value[0]];
     Some(HeightBlend { texture, values: [row.map(f32::to_bits), mask.map(f32::to_bits)] })
+}
+
+/// A two-layer material's tints (`Look::layer_tints`; traced in
+/// `standard_2lyr`'s programs): each layer's colour times one and its
+/// palette colour mixed by its tint. Which palette colour a layer takes
+/// is a value whose name is not known, 0x24 after `lyr0tint` and 0x28
+/// after `lyr1tint` (1 or 2; others are taken as 1). None without either
+/// tint.
+fn layer_tints(material: &Material) -> Option<[u32; 4]> {
+    let tint = |name: &str| material.value(hash(name));
+    let (first, second) = (tint("lyr0tint"), tint("lyr1tint"));
+    if first.is_none() && second.is_none() {
+        return None;
+    }
+    let at = |offset: u16| material.values.iter().find(|v| v.offset == offset && v.count == 1).map(|v| v.value[0]);
+    let which = |v: Option<&crate::model::Value>, after: u16| v.and_then(|v| at(v.offset + after)).filter(|&s| s == 1.0 || s == 2.0).unwrap_or(1.0);
+    let amount = |v: Option<&crate::model::Value>| v.map_or(0.0, |v| v.value[0]);
+    Some([amount(first), amount(second), which(first, 0x24), which(second, 0x28)].map(f32::to_bits))
 }
 
 /// A two-layer material's blend values (`Look::layer_blend`), as f32
@@ -902,6 +926,18 @@ mod tests {
         // A decal without the blend's values, and any other material.
         assert_eq!(decal_opacity(&Material::default()), [1.0, 1.0]);
         assert_eq!(Values::of(&Material::default()).more(), [1.0, 1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_two_layer_material_reads_its_tints_and_which_colour_each_takes() {
+        use crate::model::Value;
+        let value = |parameter: u32, offset: u16, v: f32| Value { parameter, offset, count: 1, value: [v, 0.0, 0.0, 0.0] };
+        let material = Material {
+            values: vec![value(hash("lyr0tint"), 0x10, 0.0), value(7, 0x34, 1.0), value(hash("lyr1tint"), 0x44, 1.0), value(8, 0x6c, 2.0)],
+            ..Material::default()
+        };
+        assert_eq!(layer_tints(&material).map(|t| t.map(f32::from_bits)), Some([0.0, 1.0, 1.0, 2.0]));
+        assert_eq!(layer_tints(&Material::default()), None);
     }
 
     #[test]

@@ -258,3 +258,21 @@ fn decal_alpha(colour_alpha: f32, vertex_alpha: f32, uv: vec2<f32>, uv2: vec2<f3
     let w = pow(sides / max(max(sides.x, sides.y), 1e-4), vec2<f32>(k));
     return colour_alpha * w.x / max(w.x + w.y, 1e-6);
 }
+
+// A two-layer material's layers mixed by the second layer's share, each
+// tinted first where the material tints them (bit 17, `look::layer_tints`,
+// traced in `standard_2lyr`'s programs): times one and its palette colour
+// mixed by its tint (`softness.xy`), the colour the palette's row gives
+// by the first colour stream's blue, or (`softness.zw` 2) the next row's
+// by the second stream's alpha.
+fn layer_mix(first: vec3<f32>, second: vec3<f32>, share: f32, stream: vec4<f32>, second_stream: vec4<f32>, row: f32) -> vec3<f32> {
+    if !has(17u) {
+        return mix(first, second, share);
+    }
+    let tints = uber.softness;
+    let by_first = palette_tint(stream.b, row);
+    let by_second = palette_tint(second_stream.a, row + 1.0);
+    let t0 = select(by_first, by_second, tints.z >= 1.1);
+    let t1 = select(by_first, by_second, tints.w >= 1.1);
+    return mix(first * mix(vec3<f32>(1.0), t0, tints.x), second * mix(vec3<f32>(1.0), t1, tints.y), share);
+}

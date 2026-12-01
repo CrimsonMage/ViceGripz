@@ -1847,8 +1847,12 @@ in the part's material uniform):
   here it stays).
 - **Two layers**: the second layer's share is the second colour stream's
   red hardened by `blendsoftness`, scaled by `blendintensity` (at most 3)
-  and offset by `blendoffset`. Not drawn yet: the blend mask, the
-  per-layer tint palettes.
+  and offset by `blendoffset`. Each layer is tinted before the mix: times
+  one and its palette colour mixed by `lyr0tint` / `lyr1tint`, the colour
+  the palette's row gives by the first stream's blue, or the next row's
+  by the second stream's alpha (a value whose name is not known, 0x24
+  after `lyr0tint`, 0x28 after `lyr1tint`, says which). Not drawn yet:
+  the blend mask, the material maps' alpha masking the tint.
 - **Four layers**: the mask's weights move toward the second colour
   stream's by its alpha (the vertex carries the whole second stream now);
   each layer is tinted by the first colour stream (a scale and an amount
