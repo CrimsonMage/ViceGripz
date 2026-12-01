@@ -32,7 +32,9 @@ use vg_content::scene::Loaded;
 pub mod device;
 mod draw;
 mod shadow;
+mod stream;
 mod timer;
+pub mod upload;
 
 pub use draw::ViewCallback;
 
@@ -232,11 +234,12 @@ struct GpuModel {
 }
 
 /// A texture on the GPU, read plain and through sRGB, and the bytes it
-/// takes.
+/// takes; for one made of plain mips, what streaming needs (`stream.rs`).
 struct GpuTexture {
     view: wgpu::TextureView,
     srgb: wgpu::TextureView,
     bytes: usize,
+    stream: Option<stream::Streamed>,
 }
 
 /// What one frame draws: per model the placements in view.
@@ -290,6 +293,9 @@ pub struct Gpu {
     textures: HashMap<u64, GpuTexture>,
     waiting_models: Vec<(u64, CpuModel)>,
     waiting_textures: Vec<(u64, Image)>,
+    /// Textures of plain mips: those waiting, their larger mips asked
+    /// for and come back (`stream.rs`).
+    streaming: stream::Streaming,
     /// The view's own targets and buffers, made at its first frame.
     view: Option<draw::ViewTargets>,
     /// The textures' bind groups by the ids of the textures bound (0 for
@@ -323,11 +329,19 @@ impl Gpu {
     pub fn clear(&mut self) {
         self.waiting_models.clear();
         self.waiting_textures.clear();
+        self.streaming.clear();
         self.clear = true;
     }
 
-    /// Whether everything given is on the GPU.
+    /// Whether everything given is on the GPU, and no larger mips are
+    /// wanted or on the way.
     pub fn settled(&self) -> bool {
+        self.has_room() && self.streaming.idle()
+    }
+
+    /// Whether no model or picture waits to be uploaded (more can be
+    /// given without piling up).
+    pub fn has_room(&self) -> bool {
         self.waiting_models.is_empty() && self.waiting_textures.is_empty()
     }
 
@@ -350,7 +364,7 @@ impl Gpu {
     /// The textures on the GPU or on the way there.
     pub fn texture_ids(&self) -> impl Iterator<Item = u64> + '_ {
         let kept = self.textures.keys().filter(|_| !self.clear);
-        kept.chain(self.waiting_textures.iter().map(|(id, _)| id)).copied()
+        kept.chain(self.waiting_textures.iter().map(|(id, _)| id)).copied().chain(self.streaming.waiting_ids())
     }
 
     /// Drops the models `keys` at the next frame, and with them the

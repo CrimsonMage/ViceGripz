@@ -21,8 +21,8 @@ use super::tables::FormatTables;
 /// One chunk's decoded lanes.
 #[derive(Debug, Clone, Copy)]
 pub struct Lanes<'a> {
-    /// Lane-major symbols.
-    pub symbols: &'a [u8],
+    /// One row per unit: that unit's symbol of every lane.
+    pub rows: &'a [super::entropy::Row],
     /// Symbols per lane.
     pub units: usize,
 }
@@ -30,17 +30,13 @@ pub struct Lanes<'a> {
 impl Lanes<'_> {
     /// Symbol `unit` of `lane`.
     pub fn get(&self, lane: usize, unit: usize) -> u8 {
-        self.symbols[lane * self.units + unit]
+        self.rows[unit][lane]
     }
 
     /// Lane 1 of the formats without modes has always been 0; its
     /// meaning is unknown, so anything else is refused.
     fn check_reserved(&self, lane: usize) -> Result<(), Error> {
-        let start = lane * self.units;
-        if self.symbols[start..start + self.units]
-            .iter()
-            .any(|&s| s != 0)
-        {
+        if self.rows.iter().any(|row| row[lane] != 0) {
             return Err(Error::Unsupported("a nonzero symbol in the reserved lane"));
         }
         Ok(())

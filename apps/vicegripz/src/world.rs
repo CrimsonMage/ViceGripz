@@ -8,6 +8,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use vg_content::map::Mapped;
 use vg_content::raster::Camera;
 use vg_content::scan::Kind;
+use vg_content::sources::Found;
 use vg_content::textures::Library;
 use vg_content::world::{self, FINEST, Opened, World};
 use vg_content::{image, mesh, model, scene};
@@ -335,7 +336,7 @@ pub fn render_region(path: &Path, cache: &Path, options: &RegionOptions) -> Resu
         scene::region(&world, target, options.radius, scene::Rule::Levels(&levels))
     };
     let library = match options.textures {
-        Some(dir) => Some(Library::open(dir).with_context(|| dir.display().to_string())?.0),
+        Some(dir) => Some(Library::open(dir).with_context(|| dir.display().to_string())?.0.with_cache(cache)),
         None => None,
     };
     let started = std::time::Instant::now();
@@ -495,7 +496,7 @@ fn colour_textures(
     let mut images = std::collections::BTreeMap::new();
     let mut ids = Vec::new();
     for model in models {
-        let colour = |m| scene::colour_texture(m, library?);
+        let colour = |m| scene::colour_texture(m, library?, model.own());
         let of_model: Vec<Option<u64>> = model.materials.iter().map(colour).collect();
         for id in of_model.iter().flatten() {
             if !images.contains_key(id)
@@ -554,7 +555,7 @@ pub fn export_region(path: &Path, cache: &Path, options: &RegionOptions) -> Resu
         models.push(loaded);
     }
     let library = match options.textures {
-        Some(dir) => Some(Library::open(dir)?.0),
+        Some(dir) => Some(Library::open(dir)?.0.with_cache(cache)),
         None => None,
     };
     let (ids, images) = colour_textures(&models, library.as_ref());
@@ -676,7 +677,7 @@ pub fn materials(
     let image = image::load(mapped.bytes(), &scanned.items, entry)?;
     let found = model::read(&image.system).ok_or_else(|| anyhow!("no model in this image"))?;
     let (_, drawable) = &found.drawables[0];
-    let library = Library::open(textures)?.0;
+    let library = Library::open(textures)?.0.with_cache(cache);
     for (n, material) in drawable.materials.iter().enumerate() {
         let uses = drawable.finest().iter().filter(|g| g.material == n).count();
         println!(
@@ -698,16 +699,18 @@ pub fn materials(
         rgba: [30u8, 30, 30, 255].repeat((columns * rows * CELL * CELL) as usize),
     };
     for (slot, texture) in material.textures.iter().enumerate() {
-        let held = library.find(texture.id).map(|(_, e)| *e);
+        let key = library.key(texture, Some(file));
+        let held = key.and_then(|key| library.info(key));
         let what = held.map_or_else(
-            || "not in the databases".to_owned(),
+            || "found nowhere".to_owned(),
             |e| {
                 let name = vg_content::pixels::format_name(e.format);
-                format!("{name} {}x{}", e.width, e.height)
+                let place = if library.find(texture.id).is_some() { "database" } else { "dictionary" };
+                format!("{name} {}x{} ({place})", e.width, e.height)
             },
         );
         println!("  slot {slot:>2}: parameter {:08x}  {what}", texture.parameter);
-        let Ok(picture) = library.decode(texture.id, CELL) else {
+        let Some(Ok(picture)) = key.map(|key| library.decode(key, CELL)) else {
             continue;
         };
         let (x0, y0) = (slot as u32 % columns * CELL, slot as u32 / columns * CELL);
@@ -747,9 +750,13 @@ struct ModelCounts {
     materials: u64,
     with_textures: u64,
     with_colour: u64,
-    /// Texture references, and those the databases hold.
+    /// Texture references, those found (`vg_content::sources`), and of
+    /// them those found in a dictionary of the model's own archive or
+    /// of a shared one.
     references: u64,
     resolved: u64,
+    in_own: u64,
+    in_shared: u64,
     /// Geometries by the tags of their normal and texture coordinate
     /// streams.
     normal_tags: std::collections::BTreeMap<u8, u64>,
@@ -759,7 +766,7 @@ struct ModelCounts {
 }
 
 impl ModelCounts {
-    fn materials(&mut self, drawable: &model::Drawable, library: Option<&Library>) {
+    fn materials(&mut self, drawable: &model::Drawable, library: Option<&Library>, own: &Path) {
         for material in &drawable.materials {
             self.materials += 1;
             self.with_textures += u64::from(!material.textures.is_empty());
@@ -767,9 +774,12 @@ impl ModelCounts {
             let Some(library) = library else {
                 continue;
             };
-            let held = |t: &&model::TextureRef| library.find(t.id).is_some();
-            self.resolved += material.textures.iter().filter(held).count() as u64;
-            self.with_colour += u64::from(scene::colour_texture(material, library).is_some());
+            for found in material.textures.iter().filter_map(|t| library.found(t, Some(own))) {
+                self.resolved += 1;
+                self.in_own += u64::from(found == Found::OwnDictionary);
+                self.in_shared += u64::from(found == Found::SharedDictionary);
+            }
+            self.with_colour += u64::from(scene::colour_texture(material, library, Some(own)).is_some());
         }
     }
 
@@ -801,7 +811,7 @@ impl ModelCounts {
         }
     }
 
-    fn image(&mut self, image: &image::Image, library: Option<&Library>) {
+    fn image(&mut self, image: &image::Image, library: Option<&Library>, own: &Path) {
         self.images += 1;
         let Some(found) = model::read(&image.system) else {
             self.none += 1;
@@ -814,7 +824,7 @@ impl ModelCounts {
         }] += 1;
         for (_, drawable) in &found.drawables {
             self.drawables += 1;
-            self.materials(drawable, library);
+            self.materials(drawable, library, own);
             for geometry in drawable.finest() {
                 self.geometry(image, geometry);
             }
@@ -866,9 +876,12 @@ impl ModelCounts {
         );
         if with_library {
             println!(
-                "  references the databases hold: {} ({}); materials with a colour texture (the first stored in sRGB): {} ({})",
+                "  references found: {} ({}; in the databases {}, in the archive's own dictionaries {}, in the shared ones {}); materials with a colour texture (the first stored in sRGB): {} ({})",
                 c.resolved,
                 percent(c.resolved, c.references),
+                c.resolved - c.in_own - c.in_shared,
+                c.in_own,
+                c.in_shared,
                 c.with_colour,
                 percent(c.with_colour, c.materials)
             );
@@ -881,7 +894,7 @@ pub fn models(file: &Path, cache: &Path, every: usize, textures: Option<&Path>) 
     let scanned = crate::items::index_of(cache, file)?;
     let mapped = Mapped::open(file)?;
     let library = match textures {
-        Some(dir) => Some(Library::open(dir)?.0),
+        Some(dir) => Some(Library::open(dir)?.0.with_cache(cache)),
         None => None,
     };
     let starts: Vec<usize> = (0..scanned.items.len())
@@ -894,7 +907,7 @@ pub fn models(file: &Path, cache: &Path, every: usize, textures: Option<&Path>) 
             eprintln!("  {} of {} images", n + 1, starts.len());
         }
         match image::load(mapped.bytes(), &scanned.items, at) {
-            Ok(image) => c.image(&image, library.as_ref()),
+            Ok(image) => c.image(&image, library.as_ref(), file),
             Err(_) => c.unreadable += 1,
         }
     }

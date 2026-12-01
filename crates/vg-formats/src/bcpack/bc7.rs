@@ -178,8 +178,8 @@ pub fn parse_tables(file: &[u8]) -> Result<Bc7Tables, Error> {
 }
 
 /// A history entry: u8 mode, u8 0, 24 u16 fields (subset, channel,
-/// endpoint), u16 bits of each index set, 16 i16 indices of the first set
-/// (the second set's values, zero in the file, are not read).
+/// endpoint), u16 bits of the first index set, then its 16 i16 indices
+/// (the 32 bytes after them are not read: a second set predicts from 0).
 fn history_entry(entry: &[u8]) -> Result<State, Error> {
     let mode = MODES
         .get(usize::from(entry[0]))
@@ -188,13 +188,14 @@ fn history_entry(entry: &[u8]) -> Result<State, Error> {
     for (k, field) in endpoints.iter_mut().flatten().flatten().enumerate() {
         *field = tables::u16_at(entry, 2 + 2 * k);
     }
-    let [first_bits, second_bits] = [50, 52].map(|offset| tables::u16_at(entry, offset));
-    if first_bits > MAX_INDEX_BITS || second_bits > MAX_INDEX_BITS {
+    let first_bits = tables::u16_at(entry, 50);
+    if first_bits > MAX_INDEX_BITS {
         return Err(Error::Tables("BC7 history index precision"));
     }
-    let [first_bits, second_bits] = [first_bits as u8, second_bits as u8];
+    let first_bits = first_bits as u8;
+    let second_bits = 0;
     let values = std::array::from_fn(|p| {
-        let signed = tables::u16_at(entry, 54 + 2 * p) as i16;
+        let signed = tables::u16_at(entry, 52 + 2 * p) as i16;
         (i32::from(signed) & ((1 << first_bits) - 1)) as u8
     });
     Ok(State {

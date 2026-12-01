@@ -14,10 +14,12 @@ mod models;
 mod places;
 mod shaders;
 mod state;
+mod streamer;
 mod textures;
 mod theme;
 mod tree;
 mod view3d;
+mod view_textures;
 mod worker;
 mod world;
 
@@ -466,6 +468,8 @@ impl Window {
             return;
         }
         shot.asked = true;
+        // The time to settle and what is on the GPU, for measuring.
+        println!("picture after {:.2} s: {}", shot.started.elapsed().as_secs_f64(), self.app.status);
         let (out, done) = (shot.out.clone(), Arc::clone(&shot.done));
         ctx.request_screenshot(move |image| {
             let picture = vg_content::pixels::Image {
@@ -567,6 +571,7 @@ pub fn run(options: Options) -> Result<()> {
         Box::new(move |cc| {
             if let Some(state) = &cc.wgpu_render_state {
                 gpu::device::install(state);
+                view_textures::set_native(state.device.features().contains(eframe::egui_wgpu::wgpu::Features::TEXTURE_COMPRESSION_BC));
             }
             let ctx = cc.egui_ctx.clone();
             let mut app = App::new(&dir, &options.cache, move || ctx.request_repaint());

@@ -400,11 +400,12 @@ impl Gpu {
             crate::gui::frames::uploaded(bytes);
             let (view, srgb) = Self::upload_texture(device, queue, encoder, shared, &image);
             self.texture_bytes += bytes;
-            if let Some(old) = self.textures.insert(id, GpuTexture { view, srgb, bytes }) {
+            if let Some(old) = self.textures.insert(id, GpuTexture { view, srgb, bytes, stream: None }) {
                 self.texture_bytes -= old.bytes;
                 self.materials.clear();
             }
         }
+        self.upload_plain(device, queue, &mut budget, started);
         while budget > 0 && time_left() && !self.waiting_models.is_empty() {
             let (key, model) = self.waiting_models.remove(0);
             budget -= model.bytes() as isize;
@@ -745,6 +746,7 @@ impl Gpu {
             self.view = Some(view);
         }
         self.drawn = self.encode(device, queue, encoder, shared, frame);
+        self.want(frame, size);
         crate::gui::frames::note(crate::gui::frames::Part::Draw, started);
     }
 }

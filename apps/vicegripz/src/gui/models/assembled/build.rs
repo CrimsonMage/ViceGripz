@@ -22,12 +22,12 @@ use std::sync::{Arc, Mutex};
 use vg_content::assembly::{Placed, Role};
 use vg_content::look::{Family, Look, tint};
 use vg_content::model::{self, LEVELS};
-use vg_content::pixels::Image;
 use vg_content::scene::{Loaded, Part};
 use vg_content::pose::{self, Rig, Stance};
 use vg_content::skeleton::Skeleton;
 
 use super::super::super::gpu::CpuModel;
+use super::super::super::view_textures::{self, Decoded, Reach};
 use super::super::super::world::Data;
 
 /// What an assembly is, for the looks: a vehicle, a weapon, a character.
@@ -69,7 +69,7 @@ pub struct Piece {
 pub struct Built {
     pub pieces: Vec<Piece>,
     pub gpu: Vec<(u64, CpuModel)>,
-    pub textures: Vec<(u64, Image)>,
+    pub textures: Vec<(u64, Decoded)>,
     pub families: HashMap<Family, usize>,
     /// The whole skeleton (a character's), in the stance asked for.
     pub skeleton: Option<Skeleton>,
@@ -93,13 +93,15 @@ struct Posing {
 /// Decoded textures kept between assemblies, the least recently used
 /// dropped past a budget of bytes.
 pub struct TextureCache {
-    images: HashMap<u64, Arc<Image>>,
+    images: HashMap<u64, Arc<Decoded>>,
     order: VecDeque<u64>,
     bytes: usize,
     budget: usize,
 }
 
-/// Texels a side textures are read at, and bytes of them kept.
+/// Texels a side textures read as pixels are read at (those uploaded as
+/// they are start with their base and stream the rest), and bytes of
+/// them kept.
 const SIDE: u32 = 1024;
 const CACHE_BYTES: usize = 384 << 20;
 
@@ -116,23 +118,23 @@ impl TextureCache {
         self.bytes
     }
 
-    fn get(&mut self, id: u64) -> Option<Arc<Image>> {
+    fn get(&mut self, id: u64) -> Option<Arc<Decoded>> {
         let found = self.images.get(&id).cloned()?;
         self.order.retain(|&k| k != id);
         self.order.push_back(id);
         Some(found)
     }
 
-    fn put(&mut self, id: u64, image: Image) -> Arc<Image> {
+    fn put(&mut self, id: u64, image: Decoded) -> Arc<Decoded> {
         let image = Arc::new(image);
-        self.bytes += image.rgba.len();
+        self.bytes += image.bytes();
         self.images.insert(id, Arc::clone(&image));
         self.order.push_back(id);
         while self.bytes > self.budget && self.order.len() > 1 {
             if let Some(old) = self.order.pop_front()
                 && let Some(gone) = self.images.remove(&old)
             {
-                self.bytes -= gone.rgba.len();
+                self.bytes -= gone.bytes();
             }
         }
         image
@@ -475,6 +477,9 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
         unread: 0,
     };
     let level = level_of(&drawable.levels, shade.request.low);
+    let data = shade.data;
+    let archive = data.world.index.models.get(placed.model as usize).and_then(|e| data.archives.get(usize::from(e.archive)));
+    let own = archive.map(|a| a.path.clone());
     for (k, geometry) in drawable.levels[level].iter().enumerate() {
         let Some(mut mesh) = model::mesh(image, geometry).map(tidied) else {
             piece.unread += 1;
@@ -503,7 +508,7 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
         }
         let key = posed_key(placed.model, level, k, shade.posing.map(|p| p.stance));
         let (low, high) = mesh.bounds();
-        let loaded = Loaded { parts: vec![Part { mesh, material: geometry.material }], materials: drawable.materials.clone(), ..Loaded::default() };
+        let loaded = Loaded { parts: vec![Part { mesh, material: geometry.material }], materials: drawable.materials.clone(), archive: own.clone(), ..Loaded::default() };
         let material = drawable.materials.get(geometry.material).cloned().unwrap_or_default();
         let looks: Vec<Look> = vg_content::scene::part_looks(&loaded, shade.data.library.as_ref())
             .into_iter()
@@ -519,18 +524,27 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
     piece
 }
 
-/// The textures `ids` decoded, through the cache.
-fn textures(data: &Data, cache: &Mutex<TextureCache>, ids: impl Iterator<Item = u64>) -> Vec<(u64, Image)> {
-    let library = data.library.as_ref();
-    ids.filter_map(|id| {
-        let cached = cache.lock().ok().and_then(|mut c| c.get(id));
-        let image = match cached {
-            Some(image) => Some(image),
-            None => library.and_then(|l| l.decode(id, SIDE).ok()).and_then(|image| cache.lock().ok().map(|mut c| c.put(id, image))),
-        };
-        image.map(|i| (id, (*i).clone()))
-    })
-    .collect()
+/// The textures `ids` decoded, through the cache; those not kept are
+/// read side by side.
+fn textures(data: &Data, cache: &Mutex<TextureCache>, ids: impl Iterator<Item = u64>) -> Vec<(u64, Decoded)> {
+    let mut out = Vec::new();
+    let mut missing = Vec::new();
+    for id in ids {
+        match cache.lock().ok().and_then(|mut c| c.get(id)) {
+            Some(kept) => out.push((id, (*kept).clone())),
+            None => missing.push(id),
+        }
+    }
+    let Some(library) = data.library.as_ref() else {
+        return out;
+    };
+    for (id, decoded) in view_textures::decode_all(&missing, |id| view_textures::decode(library, id, SIDE, Reach::Base)) {
+        if let Ok(mut kept) = cache.lock() {
+            kept.put(id, decoded.clone());
+        }
+        out.push((id, decoded));
+    }
+    out
 }
 
 /// The pieces as one model each moved where it stands, merged (for an
@@ -553,7 +567,7 @@ pub fn merged(data: &Data, placed: &[Placed], low: bool) -> Result<Loaded, Strin
         };
         let level = level_of(&drawable.levels, low);
         if let Some(loaded) = vg_content::scene::drawable_level(&image, entry.at as usize, Some(level)) {
-            pieces.push((loaded, p.matrix));
+            pieces.push((Loaded { archive: Some(archive.path.clone()), ..loaded }, p.matrix));
         }
     }
     let out = vg_content::assembly::merge(pieces);
@@ -577,7 +591,7 @@ mod tests {
     #[test]
     fn the_cache_drops_the_least_recently_used_past_its_budget() {
         let mut cache = TextureCache::with_budget(10 * 4096);
-        let image = || Image { width: 32, height: 32, rgba: vec![0; 4096] };
+        let image = || Decoded::Rgba(vg_content::pixels::Image { width: 32, height: 32, rgba: vec![0; 4096] });
         for id in 0..30 {
             cache.put(id, image());
             if id == 1 {

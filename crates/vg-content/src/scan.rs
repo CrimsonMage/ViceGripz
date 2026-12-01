@@ -478,6 +478,34 @@ pub fn read(bytes: &[u8], item: &Item, limit: usize) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
+/// The first `n` bytes of `item` unpacked (fewer where it is shorter):
+/// only as much of its first stream is inflated as they need, where
+/// [`read`] inflates whole streams.
+pub fn start(bytes: &[u8], item: &Item, n: usize) -> Result<Vec<u8>, Error> {
+    let end = item.offset.checked_add(item.size).filter(|&e| e <= bytes.len() as u64);
+    let end = end.ok_or(Error::Corrupt("an item outside its file"))? as usize;
+    let source = &bytes[item.offset as usize..end];
+    if !item.packed {
+        return Ok(source[..source.len().min(n)].to_vec());
+    }
+    let mut out = vec![0u8; n];
+    let mut inflate = zlib_rs::Inflate::new(true, 15);
+    let (mut read, mut written) = (0usize, 0usize);
+    while written < n {
+        let status = inflate
+            .decompress(&source[read..], &mut out[written..], zlib_rs::InflateFlush::NoFlush)
+            .map_err(|_| Error::Corrupt("zlib stream"))?;
+        let (next_read, next_written) = (inflate.total_in() as usize, inflate.total_out() as usize);
+        let stuck = next_read == read && next_written == written;
+        (read, written) = (next_read, next_written);
+        if status == zlib_rs::Status::StreamEnd || stuck {
+            break;
+        }
+    }
+    out.truncate(written);
+    Ok(out)
+}
+
 /// The zlib streams of a packed `item`, each unpacked on its own. A
 /// memory image's page is one stream, and a page of exactly 64 KiB comes
 /// out of the scan as one item with the page behind it, so pages are
@@ -873,6 +901,18 @@ mod tests {
             ..items[8]
         };
         assert!(read(&bytes, &outside, 10).is_err());
+    }
+
+    #[test]
+    fn the_start_of_an_item_is_read_without_its_whole_stream() {
+        let (bytes, _) = archive();
+        let items = scan_all(&bytes, usize::MAX);
+        let text = &items[1];
+        let start = super::start(&bytes, text, 20).unwrap();
+        assert_eq!(start, read(&bytes, text, 20).unwrap());
+        assert_eq!(&start[..12], b"line of text");
+        // Asked for more than a stored item holds: what there is.
+        assert_eq!(super::start(&bytes, &items[6], 1 << 20).unwrap().len(), 100);
     }
 
     #[test]

@@ -244,9 +244,14 @@ pub const SSAO_WGSL: &str = include_str!("ssao.wgsl");
 
 /// The device features the views ask for when the window opens: immediate
 /// data for each part's few values, lines for the wireframe, timestamps
-/// for the GPU's time.
+/// for the GPU's time, and block-compressed textures (BC1 to BC7) to
+/// upload the title's textures as they are.
 pub fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    adapter.features() & (wgpu::Features::IMMEDIATES | wgpu::Features::POLYGON_MODE_LINE | super::timer::features())
+    adapter.features()
+        & (wgpu::Features::IMMEDIATES
+            | wgpu::Features::POLYGON_MODE_LINE
+            | wgpu::Features::TEXTURE_COMPRESSION_BC
+            | super::timer::features())
 }
 
 fn module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {

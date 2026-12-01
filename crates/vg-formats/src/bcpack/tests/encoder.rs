@@ -4,12 +4,16 @@
 //! Each lane is cut into records and every record is rANS-coded on its
 //! own (symbols in reverse, state starting at the end-of-record value);
 //! the lanes' bytes are then interleaved in the order the decoder's own
-//! scheduler asks for them.
+//! schedule asks for them.
+//!
+//! Every lane is coded with a few symbols more than the chunk has, which
+//! the stream leaves out: a lane that finished its last record before the
+//! last row would go on asking for bytes, and a real encoder's lanes all
+//! still read when the last row is out.
 
 use std::collections::VecDeque;
 
-use super::super::Error;
-use super::super::entropy::{STATE_LOW, schedule};
+use super::super::entropy::{LANES, LaneModels, Lanes, STATE_LOW, Source};
 use super::super::model::{Model, Models};
 
 /// How to cut and code one lane.
@@ -62,20 +66,24 @@ pub fn record(
     let model: &Model = models.get(model_index, width - reduction);
     let mut state = STATE_LOW;
     let mut emitted = Vec::new();
-    for &symbol in symbols.iter().rev() {
+    // The bytes the first symbol coded (the last decoded) pushes out of the
+    // starting state: what takes the decoder back to 2^24 after the
+    // record's last symbol, the only bytes an encoder may leave out.
+    let mut closing = 0;
+    for (k, &symbol) in symbols.iter().rev().enumerate() {
         let (start, frequency) = model.locate(u32::from(symbol));
         while state >= frequency << 16 {
             emitted.push(state as u8);
             state >>= 8;
+            closing += usize::from(k == 0);
         }
         state = ((state / frequency) << 16) + state % frequency + start;
     }
     let mut body = state.to_be_bytes().to_vec();
     body.extend(emitted.iter().rev());
     if trim {
-        while body.last() == Some(&0) {
-            body.pop();
-        }
+        let keep = body.len() - closing.min(body.len() - 1);
+        body.truncate(keep);
     }
     let mode = model_index as u8 | 0x10 | (reduction as u8) << 6;
     let mut bytes = match body.len() {
@@ -97,6 +105,51 @@ pub fn lane(symbols: &[u8], width: u32, style: Style, models: &Models) -> Vec<u8
         .collect()
 }
 
+/// Each lane's bytes, handed out as the schedule asks for them; what is
+/// handed out is the stream, in order.
+struct Queues {
+    queues: Vec<VecDeque<u8>>,
+    stream: Vec<u8>,
+    /// The longest stream the replay may write: the lanes' bytes and some
+    /// padding. A schedule that has not completed by then never will.
+    limit: usize,
+}
+
+impl Source for Queues {
+    /// Eight bytes a round while any lane has bytes left; none after, so a
+    /// schedule that never completes ends instead of handing out padding
+    /// for ever.
+    fn available(&self) -> usize {
+        let more = self.queues.iter().any(|queue| !queue.is_empty());
+        if more && self.stream.len() < self.limit {
+            8
+        } else {
+            0
+        }
+    }
+
+    fn round(&mut self, fetch: u32) -> [u8; 8] {
+        let mut round = [0u8; 8];
+        let lanes = (0..self.queues.len()).filter(|&lane| fetch >> lane & 1 != 0);
+        for (slot, lane) in round.iter_mut().zip(lanes) {
+            *slot = self.queues[lane].front().copied().unwrap_or(0);
+        }
+        round
+    }
+
+    fn advance(&mut self, fetch: u32) {
+        for lane in (0..self.queues.len()).filter(|&lane| fetch >> lane & 1 != 0) {
+            let byte = self.queues[lane]
+                .pop_front()
+                .expect("a lane asks only for bytes it has");
+            self.stream.push(byte);
+        }
+    }
+}
+
+/// Symbols each lane is coded with past the chunk's (left out of the stream).
+const EXTRA_SYMBOLS: usize = 4;
+
 /// A whole chunk from lane-major symbols (`units` per lane).
 pub fn chunk(
     symbols: &[u8],
@@ -105,25 +158,35 @@ pub fn chunk(
     styles: &[Style],
     models: &Models,
 ) -> Vec<u8> {
-    let mut queues: Vec<VecDeque<u8>> = widths
+    let queues: Vec<VecDeque<u8>> = widths
         .iter()
         .enumerate()
         .map(|(index, &width)| {
-            let lane_symbols = &symbols[index * units..(index + 1) * units];
-            lane(lane_symbols, width, styles[index % styles.len()], models).into()
+            let mut lane_symbols = symbols[index * units..(index + 1) * units].to_vec();
+            lane_symbols.extend([0; EXTRA_SYMBOLS]);
+            lane(&lane_symbols, width, styles[index % styles.len()], models).into()
         })
         .collect();
-    let mut stream = Vec::new();
-    let decoded = schedule(widths, units, models, |index| {
-        let byte = queues[index].pop_front().ok_or(Error::Truncated)?;
-        stream.push(byte);
-        Ok(byte)
-    })
-    .expect("the encoder's own lanes decode");
-    assert_eq!(decoded, symbols, "the scheduler replays the lanes");
-    assert!(
-        queues.iter().all(VecDeque::is_empty),
-        "every lane byte is used"
-    );
-    stream
+    let lane_models = LaneModels::new(models);
+    let total: usize = queues.iter().map(VecDeque::len).sum();
+    let mut source = Queues {
+        queues,
+        stream: Vec::new(),
+        limit: total + 64 * widths.len() + 1024,
+    };
+    let mut rows = vec![[0u8; LANES]; units];
+    Lanes::new(&lane_models, widths)
+        .run_plain(&mut source, &mut rows)
+        .unwrap_or_else(|e| {
+            panic!(
+                "the encoder's own lanes decode: {e:?}; stream {} of limit {}",
+                source.stream.len(),
+                source.limit
+            )
+        });
+    let decoded: Vec<u8> = (0..widths.len())
+        .flat_map(|lane| rows.iter().map(move |row| row[lane]))
+        .collect();
+    assert_eq!(decoded, symbols, "the schedule replays the lanes");
+    source.stream
 }
