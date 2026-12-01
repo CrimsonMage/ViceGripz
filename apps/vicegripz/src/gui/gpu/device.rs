@@ -115,6 +115,8 @@ pub struct Shared {
     pub occlusion: wgpu::ComputePipeline,
     pub blur: wgpu::ComputePipeline,
     pub sky: Sky,
+    /// The GPU's time for the passes, where the device can tell it.
+    pub timer: Option<super::timer::Timer>,
 }
 
 fn texture_entry(binding: u32, dimension: wgpu::TextureViewDimension, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
@@ -241,9 +243,10 @@ pub const IBL_WGSL: &str = include_str!("ibl.wgsl");
 pub const SSAO_WGSL: &str = include_str!("ssao.wgsl");
 
 /// The device features the views ask for when the window opens: immediate
-/// data for each part's few values, lines for the wireframe.
+/// data for each part's few values, lines for the wireframe, timestamps
+/// for the GPU's time.
 pub fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    adapter.features() & (wgpu::Features::IMMEDIATES | wgpu::Features::POLYGON_MODE_LINE)
+    adapter.features() & (wgpu::Features::IMMEDIATES | wgpu::Features::POLYGON_MODE_LINE | super::timer::features())
 }
 
 fn module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
@@ -442,6 +445,7 @@ impl Shared {
             occlusion: compute(device, &ssao, "cs_occlusion"),
             blur: compute(device, &ssao, "cs_blur"),
             sky: bake_sky(device, queue),
+            timer: super::timer::Timer::new(device, queue),
             frame_layout,
             material_layout,
             composite_layout,

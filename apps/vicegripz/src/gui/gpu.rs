@@ -32,6 +32,7 @@ use vg_content::scene::Loaded;
 pub mod device;
 mod draw;
 mod shadow;
+mod timer;
 
 pub use draw::ViewCallback;
 

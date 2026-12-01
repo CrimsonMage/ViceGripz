@@ -278,7 +278,10 @@ fn cascade_draws(frame: &Frame, cascades: &[Cascade], models: &std::collections:
             let start = (base + extra.len() / INSTANCE) as u32;
             for i in first..first + count {
                 let s = frame.spheres.get(i as usize).copied().unwrap_or([0.0, 0.0, 0.0, f32::MAX]);
-                if shadow::reaches(cascade, [s[0], s[1], s[2]], s[3]) {
+                // A caster smaller than a few of the cascade's texels
+                // leaves no shadow worth drawing it again for.
+                let visible = s[3] >= cascade.half * 0.01;
+                if visible && shadow::reaches(cascade, [s[0], s[1], s[2]], s[3]) {
                     extra.extend_from_slice(&frame.instances[i as usize * INSTANCE..(i as usize + 1) * INSTANCE]);
                 }
             }
@@ -639,6 +642,7 @@ impl Gpu {
             return (0, 0);
         };
         let depth_pass = !frame.flat && !frame.wire;
+        let timed = shared.timer.as_ref().is_some_and(|t| t.begin(encoder));
         if lit {
             self.shadow_passes(encoder, shared, frame, view, &shadow_draws);
         }
@@ -646,6 +650,9 @@ impl Gpu {
             self.depth_and_occlusion(encoder, shared, frame, view, &solid, occlusion);
         }
         let triangles = self.colour_pass(encoder, shared, frame, view, (&solid, &blended), depth_pass);
+        if let Some(timer) = &shared.timer {
+            timer.end(encoder, timed);
+        }
         let instances = frame.draws.iter().filter(|(key, ..)| self.models.contains_key(key)).map(|&(_, _, count)| u64::from(count)).sum();
         (triangles, instances)
     }
@@ -662,6 +669,9 @@ impl Gpu {
         });
         if self.clear {
             self.drop_all();
+        }
+        if let Some(timer) = &shared.timer {
+            timer.collect(device);
         }
         let started = std::time::Instant::now();
         self.drop_evicted();

@@ -547,10 +547,11 @@ impl View3d {
             tan_half: if camera.angle > 0.0 { (camera.angle * 0.5).tan() } else { 0.0 },
             aspect,
             near: camera.near,
-            // An orbit's shadows reach a few times its distance, the first
-            // cascade about what it turns round; a flight's out to 1.5 km.
-            shadow_first: if orbit { self.distance * 1.6 } else { 24.0 },
-            shadow_range: if orbit { (self.distance * 8.0).min(camera.far) } else { 1500.0 },
+            // An orbit's shadows are one cascade over what it turns round
+            // (each cascade draws what it holds again); a flight's three,
+            // out to 1.5 km.
+            shadow_first: if orbit { self.distance * 2.5 } else { 24.0 },
+            shadow_range: if orbit { self.distance * 2.5 } else { 1500.0 },
             occlusion_radius: if orbit { (self.distance * 0.04).clamp(0.03, 3.0) } else { 1.2 },
             ..Frame::default()
         };
