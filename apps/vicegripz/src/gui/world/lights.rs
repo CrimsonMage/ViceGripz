@@ -1,10 +1,12 @@
 //! The world's lights for the World view: read once, on a thread of
 //! their own, when the view first turns to night (every archive's
-//! distant lights, `vg_content::lights`: about half a minute for the
-//! levels' archive the first time, kept in the cache folder after), and
-//! those about the region handed to the view (`lamps.rs` chooses the
+//! distant lights and light effects, `vg_content::lights`: about half a
+//! minute for the levels' archive the first time, kept in the cache
+//! folder after), and those about the region handed to the view, the
+//! archetypes' light effects at their placements (`lamps.rs` chooses the
 //! nearest each frame).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -21,10 +23,35 @@ const BEYOND: f32 = 500.0;
 
 #[derive(Default)]
 pub(super) struct WorldLights {
-    all: Option<Arc<Vec<Light>>>,
-    reading: Option<Receiver<Vec<Light>>>,
+    all: Option<Arc<Read>>,
+    reading: Option<Receiver<Read>>,
     /// The circle the view's lights were chosen for.
     chosen_for: Option<([f32; 2], f32)>,
+}
+
+/// What is read of every archive's lights: those in the world (the
+/// distant lists, the map entities' light effects) and the archetypes'
+/// light effects in their own space, by the archetype's name.
+#[derive(Default)]
+struct Read {
+    placed: Vec<Light>,
+    archetypes: HashMap<u32, Vec<Light>>,
+}
+
+/// The lights about the circle (middle `[x, y]`, `reach`): those in the
+/// world, and the archetypes' lights where their placements stand.
+fn about(all: &Read, data: &Data, [x, y]: [f32; 2], reach: f32) -> Vec<Light> {
+    let near = |p: [f32; 3]| (p[0] - x).hypot(p[1] - y) < reach;
+    let mut out: Vec<Light> = all.placed.iter().filter(|l| near(l.position)).copied().collect();
+    if all.archetypes.is_empty() {
+        return out;
+    }
+    for placement in data.world.index.placements.iter().filter(|p| near(p.position)) {
+        if let Some(lights) = all.archetypes.get(&placement.model) {
+            out.extend(lights.iter().map(|l| Light { position: placement.place(l.position), ..*l }));
+        }
+    }
+    out
 }
 
 impl WorldLights {
@@ -53,9 +80,8 @@ impl WorldLights {
         if self.chosen_for == Some(circle) {
             return;
         }
-        let ([x, y], radius) = circle;
-        let reach = radius + BEYOND;
-        view.lights = all.iter().filter(|l| (l.position[0] - x).hypot(l.position[1] - y) < reach).copied().collect();
+        let (middle, radius) = circle;
+        view.lights = about(all, data, middle, radius + BEYOND);
         self.chosen_for = Some(circle);
     }
 
@@ -65,14 +91,20 @@ impl WorldLights {
     }
 }
 
-/// Reads every archive's distant lights on a thread of its own.
-fn read(data: Arc<Data>, cache: PathBuf, ctx: egui::Context) -> Receiver<Vec<Light>> {
+/// Reads every archive's lights on a thread of its own.
+fn read(data: Arc<Data>, cache: PathBuf, ctx: egui::Context) -> Receiver<Read> {
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut all = Vec::new();
+        let mut all = Read::default();
         for archive in &data.archives {
             match vg_content::lights::kept(&cache, &archive.path, archive.file.bytes(), &archive.items) {
-                Ok(lights) => all.extend(lights),
+                Ok(found) => {
+                    all.placed.extend(found.distant);
+                    all.placed.extend(found.effects.placed);
+                    for (archetype, light) in found.effects.archetypes {
+                        all.archetypes.entry(archetype).or_default().push(light);
+                    }
+                }
                 Err(e) => eprintln!("lights of {}: {e}", archive.path.display()),
             }
         }

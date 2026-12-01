@@ -680,7 +680,8 @@ impl View3d {
         }
         // A light just out of view still lights what is in it.
         let near_view = |p: [f32; 3]| planes.iter().all(|q| q[0] * p[0] + q[1] * p[1] + q[2] * p[2] + q[3] >= -40.0 * (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt());
-        frame.lights = super::lamps::near(&self.lights, frame.eye, near_view);
+        let hour = self.daylight.hour as u32;
+        frame.lights = super::lamps::near(&self.lights, (frame.eye, hour), near_view);
         frame.lit_by = super::lamps::LIT_BY;
     }
 

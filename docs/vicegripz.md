@@ -1957,7 +1957,7 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
   the view's own irradiance and prefiltered cubes (as `ibl.wgsl` makes
   the procedural ones) whenever the hour, the weather or the eye's height
   (by 50 m) changes. Indoors (a placement put through an interior's
-  instance) a sixth of that sky light is taken, plus 2% of the direct
+  instance) a sixth of that sky light is taken, plus 0.6% of the direct
   light bounced (the title's probes do this for real).
 - *The direct light*: the sun through the air (its transmittance at the
   eye's height, so a low sun comes out orange) times the timecycle's tint
@@ -1981,7 +1981,7 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
   pixel each way), the mean between the timecycle's shares left out, taken
   to its key, corrected by its compensation curve (its input's scale is
   not known: the scene's log2 luminance less 13 is used, and the
-  correction never darkens beyond one stop over the key alone, else a
+  correction never darkens below the key alone, else a
   moonlit street falls into the curve's toe), within its limits read as
   EV at ISO 100; the exposure moves 8% of the way a frame, and the next
   frame is drawn with it (copied into the scene's uniforms on the GPU).
@@ -1991,7 +1991,7 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
 
 Lamps and signs are emissive at 25 cd/m² per unit of their emissive
 colour times multiplier, always on (the sun outshines them by day); the
-world's lights light the surfaces at 150 cd per unit of their colour.
+world's lights light the surfaces at 50 cd per unit of their colour.
 
 **The world's lights at night** (a first pass: `vg_content::lights`,
 `gui/lamps.rs`, `gui/world/lights.rs`). The maps list their lights for
@@ -2008,9 +2008,26 @@ added to the colour, at least four pixels high) and the nearest 64
 light the surfaces (inverse square, eased to nothing at a reach of 3 to
 40 m by the fourth root of the intensity), spots and capsules as points.
 The intensity's unit is not known: the light at a metre is taken as its
-colour times the intensity times 0.02, a guess to the eye. Not read yet:
-the maps' `LODLightsSOA` (directions, falloffs, cones), the archetypes'
-and drawables' own light attributes, the light effect extensions.
+colour times the intensity times 0.02, a guess to the eye.
+
+**The light effects** (`vg_content::lights::effects`). Every
+`CLightAttrDef` of the levels' archive (672 bytes, 1,182,018 records) is
+in the array `instances` of a `CExtensionDefLightEffect` (141,315, each
+with an `offsetPosition`), on an entity or an archetype. The files name
+`posn`, `timeFlags` (the hours it is lit), `falloffExponent`, `tangent`
+and the cone's `coneInnerAngle` and `coneOuterAngle` (10 and 25 degrees
+in the samples); the colour (three bytes at +642, white in most), the
+intensity (+312, 1 in most), the falloff (+328, its reach: 1 to 2 m in
+most) and the type (+600: 2 a spot) are found by their members' hashes,
+their meaning read from the values. The same pass as the distant lights
+reads them (kept in the same cache file): a map entity's lights placed
+by its record, an archetype's kept in its space and placed at its
+placements about the region. They are drawn as the distant lights are,
+their own reach, their intensity times 40 (a guess: an effect's 1 as a
+middle street lamp), and only at the hours their `timeFlags` give. Not
+read yet: the maps' `LODLightsSOA` (directions and cones of the distant
+lights), the models' own lights (if their drawables hold any), the interiors' entities'
+effects; spots and capsules are lit as points.
 
 **Which program draws a character's material.** A material names its
 shader by the hash of its name (`ped_standard_head` 379efcef,

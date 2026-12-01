@@ -1,0 +1,273 @@
+//! The lights the light effect extensions carry: a
+//! `CExtensionDefLightEffect` on an entity or an archetype holds an
+//! `offsetPosition` and an array `instances` of `CLightAttrDef` (672
+//! bytes each; 1,182,018 of them in the levels' archive, in 141,315
+//! extensions), each a light in its owner's space.
+//!
+//! Of a `CLightAttrDef` the files name `posn` (three floats), `timeFlags`
+//! (the low 24 bits the hours it is lit), `falloffExponent` and the
+//! cone's `coneInnerAngle` and `coneOuterAngle`; the members read here
+//! whose names the files do not give are found by their hashes, their
+//! meaning read from the values: the colour (three bytes, white in most),
+//! the intensity (1 in most), the falloff (its reach in metres, 1 to 2
+//! for most) and the type (1 a point, 2 a spot, 4 a capsule).
+//!
+//! An entity's lights are placed by its record (position and turn) when
+//! its directory is a map's (it has a `CMapData`); an archetype's are
+//! kept in its space with its name, for its placements to take.
+
+use crate::schema::{self, Element, Struct, kind};
+use crate::world::Fields;
+
+use super::Light;
+
+/// The hashes of the members of `CLightAttrDef` whose names the files do
+/// not give (see the module's comment).
+const COLOUR: u32 = 0x8822_fbce;
+const INTENSITY: u32 = 0xefcd_993d;
+const FALLOFF: u32 = 0xcc68_06e8;
+const LIGHT_TYPE: u32 = 0xced2_2a4c;
+
+/// What a directory's light effects hold.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Effects {
+    /// The lights of a map's entities, in the world.
+    pub placed: Vec<Light>,
+    /// The lights of archetypes, in each archetype's space, by the hash of
+    /// the archetype's name.
+    pub archetypes: Vec<(u32, Light)>,
+}
+
+/// Where a `CLightAttrDef`'s members lie.
+struct Layout {
+    size: usize,
+    position: usize,
+    colour: usize,
+    intensity: usize,
+    falloff: usize,
+    light_type: usize,
+    hours: Option<usize>,
+}
+
+fn offset_of(s: &Struct, name: u32) -> Option<usize> {
+    s.members.iter().find(|m| m.name == name).map(|m| m.offset as usize)
+}
+
+impl Layout {
+    fn of(s: &Struct) -> Option<Layout> {
+        Some(Layout {
+            size: s.size as usize,
+            position: offset_of(s, schema::hash("posn"))?,
+            colour: offset_of(s, COLOUR)?,
+            intensity: offset_of(s, INTENSITY)?,
+            falloff: offset_of(s, FALLOFF)?,
+            light_type: offset_of(s, LIGHT_TYPE)?,
+            hours: offset_of(s, schema::hash("timeFlags")),
+        })
+    }
+
+    /// The light of the record at `at`, `offset` added to its place.
+    fn read(&self, system: &[u8], at: usize, offset: [f32; 3]) -> Option<Light> {
+        let record = system.get(at..at + self.size)?;
+        let float = |at: usize| Some(f32::from_le_bytes(record.get(at..at + 4)?.try_into().ok()?));
+        let position = [float(self.position)? + offset[0], float(self.position + 4)? + offset[1], float(self.position + 8)? + offset[2]];
+        let colour = [*record.get(self.colour)?, *record.get(self.colour + 1)?, *record.get(self.colour + 2)?];
+        let hours = self.hours.and_then(|h| Some(u32::from_le_bytes(record.get(h..h + 4)?.try_into().ok()?)));
+        let light = Light {
+            position,
+            colour,
+            intensity: float(self.intensity)?,
+            kind: *record.get(self.light_type)?,
+            reach: float(self.falloff)?.max(0.0),
+            hours: hours.map_or(crate::marks::ALWAYS, |h| h & crate::marks::ALWAYS),
+        };
+        light.position.iter().all(|v| v.is_finite() && v.abs() < 1e5).then_some(light)
+    }
+}
+
+/// The lights of the light effect at `at` (its struct `effect`).
+fn effect_lights(system: &[u8], effect: &Struct, at: usize, layout: &Layout) -> Vec<Light> {
+    let offset = effect.offset("offsetPosition", kind::VEC3_PADDED).or_else(|| effect.offset("offsetPosition", kind::VEC3));
+    let float = |at: usize| system.get(at..at + 4).map(|b| f32::from_le_bytes(b.try_into().unwrap_or_default())).unwrap_or(0.0);
+    let offset = offset.map_or([0.0; 3], |o| [float(at + o), float(at + o + 4), float(at + o + 8)]);
+    let Some((instances, element)) = effect.array("instances") else {
+        return Vec::new();
+    };
+    schema::elements(system, at + instances, false, element, layout.size)
+        .into_iter()
+        .filter_map(|(_, record)| layout.read(system, record, offset))
+        .collect()
+}
+
+/// The lights the light effects among the references at `at` (an array
+/// of references to extensions) hold.
+fn lights_of(system: &[u8], at: usize, effect: &Struct, layout: &Layout) -> Vec<Light> {
+    schema::elements(system, at, false, Element::Pointer, 0)
+        .into_iter()
+        .filter(|(kind_of, _)| *kind_of == effect.name)
+        .flat_map(|(_, effect_at)| effect_lights(system, effect, effect_at, layout))
+        .collect()
+}
+
+/// The records of struct `s` in the directory's blocks.
+fn records<'a>(blocks: &'a [crate::image::Block], s: &'a Struct) -> impl Iterator<Item = usize> + 'a {
+    let size = s.size as usize;
+    blocks
+        .iter()
+        .filter(move |b| size > 0 && b.kind == s.name && b.segment == crate::image::Segment::System)
+        .flat_map(move |b| (0..b.size as usize / size).map(move |i| b.offset + i * size))
+}
+
+/// What one directory's reader needs: its bytes and blocks, the light
+/// effect's struct and the light's layout.
+struct Directory<'a> {
+    system: &'a [u8],
+    blocks: Vec<crate::image::Block>,
+    effect: &'a Struct,
+    layout: Layout,
+}
+
+impl Directory<'_> {
+    /// The lights of the entities of struct `s` (whose extensions lie at
+    /// `extensions`), placed by each entity's record.
+    fn entities(&self, s: &Struct, entity: &Fields, extensions: usize, out: &mut Vec<Light>) {
+        for at in records(&self.blocks, s) {
+            let Some(placement) = self.system.get(at..at + entity.size).and_then(|r| entity.read(r, 0)) else {
+                continue;
+            };
+            for light in lights_of(self.system, at + extensions, self.effect, &self.layout) {
+                out.push(Light { position: placement.place(light.position), ..light });
+            }
+        }
+    }
+
+    /// The lights of the archetypes of struct `s` (their name at `name`),
+    /// in their own space.
+    fn archetypes(&self, s: &Struct, name: usize, extensions: usize, out: &mut Vec<(u32, Light)>) {
+        for at in records(&self.blocks, s) {
+            let Some(archetype) = self.system.get(at + name..at + name + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap_or_default())) else {
+                continue;
+            };
+            out.extend(lights_of(self.system, at + extensions, self.effect, &self.layout).into_iter().map(|l| (archetype, l)));
+        }
+    }
+}
+
+/// The light effects' lights of the directory at the start of `system`.
+pub fn of_directory(system: &[u8]) -> Effects {
+    let mut out = Effects::default();
+    let Some(structs) = schema::structs_in(system) else {
+        return out;
+    };
+    let effect_name = schema::hash("CExtensionDefLightEffect");
+    let (Some(effect), Some(layout)) =
+        (structs.iter().find(|s| s.name == effect_name), structs.iter().find(|s| s.name == schema::hash("CLightAttrDef")).and_then(Layout::of))
+    else {
+        return out;
+    };
+    let directory = Directory { system, blocks: crate::image::blocks_in(system).unwrap_or_default(), effect, layout };
+    let map = structs.iter().any(|s| s.name == schema::hash("CMapData"));
+    for s in &structs {
+        let Some((extensions, _)) = s.array("extensions") else {
+            continue;
+        };
+        match (Fields::of(s).filter(|_| map), s.offset("name", kind::NAME)) {
+            (Some(entity), _) => directory.entities(s, &entity, extensions, &mut out.placed),
+            (None, Some(name)) => directory.archetypes(s, name, extensions, &mut out.archetypes),
+            (None, None) => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{hash, synthetic_directory_of};
+
+    /// An array member's 16 bytes: a reference to `block` (counted from
+    /// 1) at its start, and the count.
+    fn array_bytes(block: u64, count: u16) -> Vec<u8> {
+        let mut out = block.to_le_bytes().to_vec();
+        out.extend_from_slice(&count.to_le_bytes());
+        out.resize(16, 0);
+        out
+    }
+
+    fn floats(v: &[f32]) -> Vec<u8> {
+        v.iter().flat_map(|f| f.to_le_bytes()).collect()
+    }
+
+    /// A light record of `CLightAttrDef`'s made-up layout below.
+    fn light(posn: [f32; 3], kind_of: u32, colour: [u8; 3]) -> Vec<u8> {
+        let mut out = floats(&posn);
+        out.extend(floats(&[1.0, 2.5]));
+        out.extend_from_slice(&0x00ff_ff00u32.to_le_bytes());
+        out.extend_from_slice(&kind_of.to_le_bytes());
+        out.extend_from_slice(&colour);
+        out.resize(0x30, 0);
+        out
+    }
+
+    #[test]
+    fn light_effects_place_their_lights_by_entity_and_keep_them_by_archetype() {
+        let attr = hash("CLightAttrDef");
+        let structs = vec![
+            (hash("CMapData"), 16, vec![]),
+            (
+                hash("CEntityDef"),
+                0x30,
+                vec![
+                    (hash("rotation"), 0x00, kind::QUATERNION, 0, 0),
+                    (hash("position"), 0x10, kind::VEC3, 0, 0),
+                    (hash("archetypeName"), 0x1c, kind::NAME, 0, 0),
+                    (0x100, 0, kind::POINTER, 0, 0),
+                    (hash("extensions"), 0x20, kind::ARRAY, 3, 0),
+                ],
+            ),
+            (hash("CExtensionDefLightEffect"), 0x20, vec![(hash("offsetPosition"), 0x00, kind::VEC3, 0, 0), (0x100, 0, kind::STRUCT, 0, attr), (hash("instances"), 0x10, kind::ARRAY, 1, 0)]),
+            (
+                attr,
+                0x30,
+                vec![
+                    (hash("posn"), 0x00, 0x50, 0, 0),
+                    (INTENSITY, 0x0c, kind::F32, 0, 0),
+                    (FALLOFF, 0x10, kind::F32, 0, 0),
+                    (hash("timeFlags"), 0x14, kind::U32, 0, 0),
+                    (LIGHT_TYPE, 0x18, kind::U32, 0, 0),
+                    (COLOUR, 0x1c, 0x50, 0, 0),
+                ],
+            ),
+            (hash("CBaseArchetypeDef"), 0x20, vec![(hash("name"), 0x00, kind::NAME, 0, 0), (0x100, 0, kind::POINTER, 0, 0), (hash("extensions"), 0x10, kind::ARRAY, 1, 0)]),
+        ];
+        let mut entity = floats(&[0.0, 0.0, 0.0, 1.0, 100.0, 200.0, 10.0]);
+        entity.extend_from_slice(&0x1234u32.to_le_bytes());
+        entity.extend(array_bytes(3, 1));
+        let mut effect = floats(&[1.0, 2.0, 3.0, 0.0]);
+        effect.extend(array_bytes(5, 2));
+        let mut archetype = 0x5678u32.to_le_bytes().to_vec();
+        archetype.resize(0x10, 0);
+        archetype.extend(array_bytes(7, 1));
+        let lights = [light([0.5, 0.0, 1.0], 1, [255, 200, 100]), light([0.0, 0.0, 2.0], 2, [10, 20, 30])].concat();
+        let blocks = [
+            (hash("CEntityDef"), entity),
+            (hash("CMapData"), vec![0; 16]),
+            (0x07, 4u64.to_le_bytes().to_vec()),
+            (hash("CExtensionDefLightEffect"), effect),
+            (attr, lights),
+            (hash("CBaseArchetypeDef"), archetype),
+            (0x07, 4u64.to_le_bytes().to_vec()),
+        ];
+        let found = of_directory(&synthetic_directory_of(&structs, &blocks));
+        assert_eq!(found.placed.len(), 2);
+        let first = found.placed[0];
+        assert_eq!(first.position, [101.5, 202.0, 14.0]);
+        assert_eq!((first.colour, first.kind, first.intensity, first.reach, first.hours), ([255, 200, 100], 1, 1.0, 2.5, 0x00ff_ff00));
+        assert_eq!(found.placed[1].position, [101.0, 202.0, 15.0]);
+        // The archetype's are in its own space, with its name.
+        assert_eq!(found.archetypes.len(), 2);
+        assert_eq!(found.archetypes[0].0, 0x5678);
+        assert_eq!(found.archetypes[1].1.position, [1.0, 2.0, 5.0]);
+        assert_eq!(found.archetypes[1].1.kind, 2);
+    }
+}
