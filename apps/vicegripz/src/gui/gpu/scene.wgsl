@@ -29,6 +29,17 @@ struct FrameUniforms {
     screen: vec4<f32>,
     // xyz the direction looked in, w the ambient occlusion's strength.
     forward: vec4<f32>,
+    // x the lights that light surfaces (the first of `lights`), y the
+    // lights drawn as glows (all of them).
+    lights: vec4<f32>,
+}
+
+// A light near the eye: its place and reach in metres, its colour as
+// linear light at a metre's distance, its kind (1 point, 2 spot, 4
+// capsule; spots and capsules are lit as points here).
+struct PointLight {
+    place: vec4<f32>,
+    colour: vec4<f32>,
 }
 
 // What changes per drawn part.
@@ -59,6 +70,7 @@ struct PartUniforms {
 @group(0) @binding(6) var prefiltered: texture_cube<f32>;
 @group(0) @binding(7) var env_lut: texture_2d<f32>;
 @group(0) @binding(8) var ambient_occlusion: texture_2d<f32>;
+@group(0) @binding(9) var<storage, read> lights: array<PointLight>;
 @group(1) @binding(0) var t_colour: texture_2d<f32>;
 @group(1) @binding(1) var t_layer: texture_2d<f32>;
 @group(1) @binding(2) var t_dirt: texture_2d<f32>;
@@ -318,6 +330,27 @@ fn sun_light(s: Surface, l: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>) -> Lobes {
     out.diffuse = diff;
     out.specular = spec;
     return out;
+}
+
+// The nearest lights on a surface, each through the same lobes as the
+// sun, falling off as the inverse square of the distance, eased to
+// nothing at the light's reach.
+fn point_lights(s: Surface, world: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let count = u32(frame.lights.x);
+    for (var k = 0u; k < count; k++) {
+        let light = lights[k];
+        let to_light = light.place.xyz - world;
+        let d2 = max(dot(to_light, to_light), 0.04);
+        let reach = light.place.w;
+        let window = clamp(1.0 - (d2 * d2) / (reach * reach * reach * reach), 0.0, 1.0);
+        if window <= 0.0 {
+            continue;
+        }
+        let lobes = sun_light(s, to_light * inverseSqrt(d2), v, wrap);
+        sum += (s.albedo * lobes.diffuse + lobes.specular) * light.colour.rgb * (window * window / d2);
+    }
+    return sum;
 }
 
 // ---- Light from the sky ----
@@ -772,6 +805,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     let nov = clamp(abs(dot(s.normal, v)), 1e-4, 1.0);
     let lobes = sun_light(s, l, v, wrap);
     var direct = (s.albedo * lobes.diffuse + lobes.specular) * sun * shadow;
+    direct += point_lights(s, in.world, v, wrap);
     // Leaves let the sun through from behind.
     if f == FOLIAGE {
         let through = clamp(-dot(geometric, l), 0.0, 1.0);
@@ -846,4 +880,47 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
         discard;
     }
     return vec4<f32>(lit * frame.eye.w, alpha);
+}
+
+// ---- The lights' glows ----
+
+struct Glow {
+    @builtin(position) clip: vec4<f32>,
+    // The corner of the square (-1 to 1) and the light's colour.
+    @location(0) corner: vec2<f32>,
+    @location(1) colour: vec3<f32>,
+}
+
+// A square about light `index`, facing the eye: as wide as the light's
+// glow in metres, and never under a few pixels, so a far light still
+// shows as a point.
+@vertex
+fn vs_glow(@builtin(vertex_index) corner_index: u32, @builtin(instance_index) index: u32) -> Glow {
+    let corners = array<vec2<f32>, 6>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+    let light = lights[index];
+    let corner = corners[corner_index];
+    var out: Glow;
+    let centre = frame.clip * vec4<f32>(light.place.xyz, 1.0);
+    // The projection's vertical scale: 1 / tan(half the vertical angle).
+    let focal = length(vec3<f32>(frame.clip[0][1], frame.clip[1][1], frame.clip[2][1]));
+    let metres = clamp(0.6 * pow(max(luminance(light.colour.rgb), 1e-4), 0.33), 0.3, 4.0);
+    let fewest = 4.0 * frame.screen.w * centre.w;
+    let half_height = max(metres * focal, fewest);
+    out.clip = centre + vec4<f32>(corner.x * half_height * frame.screen.y * frame.screen.z, corner.y * half_height, 0.0, 0.0);
+    out.corner = corner;
+    // Faint and bright lights nearer one another than their light is.
+    let strength = max(luminance(light.colour.rgb), 1e-4);
+    out.colour = light.colour.rgb / strength * clamp(2.0 * sqrt(strength), 0.5, 6.0);
+    return out;
+}
+
+@fragment
+fn fs_glow(in: Glow) -> @location(0) vec4<f32> {
+    let r2 = dot(in.corner, in.corner);
+    if r2 >= 1.0 {
+        discard;
+    }
+    // A bright core in a soft halo, by the frame's exposure.
+    let shape = exp(-r2 * 9.0) + 0.15 * exp(-r2 * 2.5);
+    return vec4<f32>(in.colour * shape * 0.5 * frame.eye.w, 0.0);
 }

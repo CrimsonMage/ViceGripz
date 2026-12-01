@@ -16,7 +16,12 @@ pub const SAMPLES: u32 = 4;
 /// Bytes of a drawn part's immediate data (`PartUniforms` in the shader).
 pub const PART_BYTES: u32 = 64;
 /// Bytes of a frame's uniforms (`FrameUniforms`).
-pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 7;
+pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 8;
+/// Bytes of a light (`PointLight` in the shader), and the lights a view
+/// holds at most (the nearest first: those that light surfaces, then
+/// those only drawn as glows).
+pub const LIGHT_BYTES: u64 = 32;
+pub const MAX_LIGHTS: u64 = 8192;
 /// Bytes of the ambient occlusion's uniforms.
 pub const SSAO_BYTES: u64 = 64 * 2 + 16;
 /// The side of a shadow cascade, and the cascades.
@@ -114,6 +119,8 @@ pub struct Shared {
     mips: wgpu::RenderPipeline,
     pub occlusion: wgpu::ComputePipeline,
     pub blur: wgpu::ComputePipeline,
+    /// The lights' glows (`vs_glow`, `fs_glow`).
+    pub glow: wgpu::RenderPipeline,
     pub sky: Sky,
     /// The GPU's time for the passes, where the device can tell it.
     pub timer: Option<super::timer::Timer>,
@@ -380,7 +387,43 @@ fn frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             texture_entry(6, D::Cube, float),
             texture_entry(7, D::D2, float),
             texture_entry(8, D::D2, wgpu::TextureSampleType::Float { filterable: false }),
+            wgpu::BindGroupLayoutEntry {
+                binding: 9,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(LIGHT_BYTES) },
+                count: None,
+            },
         ],
+    })
+}
+
+/// The lights' glows: a square facing the eye per light, added to what
+/// is there where it is in front of it (no depth written), four samples
+/// a pixel as the colour pass.
+fn glow_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, frame_layout: &wgpu::BindGroupLayout) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("glow"), bind_group_layouts: &[Some(frame_layout)], immediate_size: 0 });
+    let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("glow"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState { module, entry_point: Some("vs_glow"), compilation_options: Default::default(), buffers: &[] },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("fs_glow"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: HDR, blend: Some(wgpu::BlendState { color: add, alpha: wgpu::BlendComponent::OVER }), write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
     })
 }
 
@@ -449,6 +492,7 @@ impl Shared {
             points: program.all(true),
             occlusion: compute(device, &ssao, "cs_occlusion"),
             blur: compute(device, &ssao, "cs_blur"),
+            glow: glow_pipeline(device, &scene, &frame_layout),
             sky: bake_sky(device, queue),
             timer: super::timer::Timer::new(device, queue),
             frame_layout,

@@ -277,6 +277,12 @@ pub struct Frame {
     pub night: bool,
     /// The sea's height, where the sea is drawn.
     pub sea: Option<f32>,
+    /// The lights near the eye, the nearest first (`PointLight` of
+    /// `scene.wgsl`: the place and reach in metres, the colour as linear
+    /// light at a metre, the kind), each drawn as a glow; the first
+    /// `lit_by` light the surfaces too.
+    pub lights: Vec<[f32; 8]>,
+    pub lit_by: u32,
 }
 
 /// Bytes uploaded in one frame at most, and the time spent uploading

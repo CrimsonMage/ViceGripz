@@ -11,6 +11,7 @@ mod frames;
 mod gpu;
 mod items;
 mod kit;
+mod lamps;
 mod models;
 mod places;
 mod shaders;
