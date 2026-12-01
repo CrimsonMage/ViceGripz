@@ -32,7 +32,7 @@ struct ExposureState {
 // it scatters back from below per unit of the light on it (a green-blue
 // of coastal water), the reflectance at normal incidence, and how deep
 // the shallows are over which the surface fades in (metres).
-const WATER_ABSORPTION: vec3<f32> = vec3<f32>(0.45, 0.07, 0.05);
+const WATER_ABSORPTION: vec3<f32> = vec3<f32>(0.6, 0.11, 0.08);
 const WATER_SCATTER: vec3<f32> = vec3<f32>(0.0012, 0.005, 0.008);
 const WATER_F0: f32 = 0.02;
 const SHALLOWS: f32 = 0.3;

@@ -24,12 +24,12 @@ const LOG_HIGH: f32 = 18.0;
 // sunlit street, some 2^11 cd/m², gets close to three stops more light
 // and a room by day two).
 const CURVE_OFFSET: f32 = 13.0;
-// The compensation never darkens a scene beyond this many stops more
-// light than the key alone gives: the curve's dark end (four stops less
+// The compensation never darkens a scene below the key alone (this many
+// stops of correction at most): the curve's dark end (four stops less
 // for the darkest scenes) put a moonlit street into the tone curve's toe,
 // black, where the title's nights (lit by far more lamps and its probes'
 // bounced light) are seen.
-const COMPENSATION_CEILING: f32 = -1.0;
+const COMPENSATION_CEILING: f32 = 0.0;
 // EV at ISO 100 less the log2 luminance (cd/m²).
 const EV100: f32 = 3.0;
 // The share of the way to the target exposure a frame moves.

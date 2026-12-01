@@ -36,7 +36,7 @@ const NIGHT: Daylight = Daylight { sun: 0.12, colour: [0.55, 0.65, 1.0], sky: 0.
 /// Under the timecycle: candela per unit of a light's colour, and
 /// cd/m² per unit of an emissive material's (`light_scale`,
 /// `emissive_scale`).
-const LIGHT_CANDELA: f32 = 150.0;
+const LIGHT_CANDELA: f32 = 50.0;
 const EMISSIVE_NITS: f32 = 25.0;
 /// Under the timecycle, the share of the sky's light that reaches what
 /// stands indoors (the rest is cut off by the walls the title's probes
@@ -336,7 +336,7 @@ fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], size: [u
 
 /// What the lights' colours (`lamps.rs`: light at a metre in the fixed
 /// day's units) are multiplied by: 1, or under the timecycle candela per
-/// unit (a street lamp of the maps' middle intensity some 135 cd).
+/// unit (a street lamp of the maps' middle intensity some 45 cd).
 fn light_scale(frame: &Frame) -> f32 {
     if frame.daylight.is_some() { LIGHT_CANDELA } else { 1.0 }
 }

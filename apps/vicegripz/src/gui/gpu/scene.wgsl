@@ -151,7 +151,7 @@ const PI: f32 = 3.14159265;
 // Added to an instance's palette row when it stands indoors (`view3d.rs`).
 const INDOORS: f32 = 256.0;
 // The share of the direct light's illuminance bounced about a room.
-const INDOOR_BOUNCE: f32 = 0.02;
+const INDOOR_BOUNCE: f32 = 0.006;
 const AMBIENT: f32 = 0.38;
 // Mips of the prefiltered sky (roughness 0 to 1).
 const PREFILTER_MIPS: f32 = 5.0;
