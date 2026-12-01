@@ -9,6 +9,7 @@ mod build;
 mod clips;
 mod hair;
 mod smoke;
+mod vehicle;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::Receiver;

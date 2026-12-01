@@ -10,6 +10,8 @@
 //!   others the secondary: a guess, the paint's slots are in data not
 //!   read); one with no texture at all is **glass** (the windows and
 //!   lamp covers of the vehicles looked at have none);
+//!   vehicles' and weapons' materials then take their shader program's
+//!   shading (`vehicle.rs`, `vg_content::look::vehicle`);
 //! * a weapon's `weapon` shader takes the finish's tint;
 //! * a character's skin without a colour texture takes the skin tone,
 //!   hair the hair tint, and cloth (its colours are a material's values,
@@ -298,18 +300,22 @@ fn assembled_look(mut look: Look, material: &model::Material, kind: Kind, role: 
             } else if *role == Role::Wheel && look.family == Family::Plain {
                 look.family = Family::Chrome;
             }
+            look = super::vehicle::shaded(look, material, data);
         }
         Kind::Weapon => {
             // A colour of a few texels is a placeholder (a weapon's main
             // body names 4 by 4 textures; its look is the finish's).
             let placeholder = look.colour.is_some_and(|id| data.library.as_ref().and_then(|l| l.find(id)).is_some_and(|(_, e)| e.width <= 8 && e.height <= 8));
             if placeholder {
-                look = Look { family: look.family, values: look.values, ..Look::default() };
+                // The `weapon` shader's maps stay: its specular map's red is
+                // the region ids (`look::vehicle`).
+                look = Look { family: look.family, values: look.values, normal: look.normal, specular: look.specular, ..Look::default() };
             }
             if look.family == Family::Gun || (look.family == Family::Plain && look.colour.is_none()) {
                 look.family = Family::Gun;
                 look.tint = tint::FINISH;
             }
+            look = super::vehicle::shaded(look, material, data);
         }
         Kind::Animal => {
             if look.colour.is_none() && !matches!(look.family, Family::Eye | Family::Glass) {

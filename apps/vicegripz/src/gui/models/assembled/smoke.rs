@@ -87,11 +87,17 @@ impl Assembled {
                     }
                 }
             }
+            "finish" => {
+                if let Some(c) = colour(first) {
+                    self.shading.tints[usize::from(tint::FINISH)] = c;
+                }
+            }
             "radius" => {
                 self.vchoice.radius = Some(number);
                 self.stale = true;
             }
             "lights" => self.shading.lights = true,
+            "night" => self.view.set_night(true),
             "dirt" => self.shading.dirt = number.clamp(0.0, 1.0),
             "fit" => self.fit_step(first, rest.get(1).copied().unwrap_or("none")),
             "slot" => self.slot_step(first, rest.get(1).copied().unwrap_or("none"), rest.get(2).copied()),
