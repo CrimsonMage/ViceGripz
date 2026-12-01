@@ -222,13 +222,63 @@ pub fn open(root: &Path, cache: &Path, archives: &[Archive], world: &World, thre
         }
     };
     // Kept dictionaries from before the composed names get them once
-    // (an older reader takes them as words of a text payload).
-    if !names.dictionary.has_composed() || !path.is_file() {
+    // (an older reader takes them as words of a text payload); with the
+    // native table reader's workspace set, the members it gives are
+    // harvested once (a mark beside the dictionary says so).
+    let harvested = path.with_extension("harvested");
+    let harvest = crate::sealed::workspace().is_some() && !harvested.is_file();
+    if !names.dictionary.has_composed() || !path.is_file() || harvest {
+        if harvest {
+            harvest_members(&mut names, cache, &files, archives);
+        }
         compose_names(&mut names, world);
         std::fs::create_dir_all(cache)?;
         names::save(&path, &names)?;
+        if harvest {
+            std::fs::write(&harvested, b"")?;
+        }
     }
     Ok(Some(names))
+}
+
+/// Largest member read for its names.
+const MEMBER_LIMIT: u64 = 256 << 20;
+
+/// What the native table reader gives that the scan does not: the names
+/// in every member no payload of the scan starts in (scripts, data in the
+/// title's binary form, XML; each a text payload's tokens), and what the
+/// sealed directories' archetypes carry (`sealed.rs`).
+fn harvest_members(names: &mut Names, cache: &Path, files: &[PathBuf], archives: &[Archive]) {
+    let Some(workspace) = crate::sealed::workspace() else {
+        return;
+    };
+    let mut collector = Collector::default();
+    for file in files {
+        let Ok(Some(index)) = scan::load(cache, file) else {
+            continue;
+        };
+        let Some((reader, archive)) = crate::sealed::open(&workspace, file) else {
+            continue;
+        };
+        let mut members = Vec::new();
+        crate::sealed::members(&archive, "", &mut members);
+        let starts: Vec<u64> = index.items.iter().map(|i| i.offset).collect();
+        for m in members.iter().filter(|m| !crate::sealed::scanned(&starts, m) && m.stored <= MEMBER_LIMIT) {
+            let mut bytes = Vec::new();
+            if crate::sealed::read(&reader, file, &m.id, &mut bytes) {
+                collector.add_text(&bytes, Source::Member);
+            }
+        }
+    }
+    names.dictionary.absorb(&collector.finish());
+    let mut carried = std::mem::take(&mut names.carried);
+    for a in archives {
+        if let Ok(systems) = crate::sealed::systems(cache, &a.path, a.file.bytes(), &a.items, &mut |_| true) {
+            carried.extend(systems.iter().flat_map(|(_, s)| crate::marks::carried(s)));
+        }
+    }
+    names.carried = names::merge_carried(carried);
+    names.settle();
 }
 
 /// Names composed of the words of the plain payloads (`compose.rs`): for

@@ -347,7 +347,7 @@ music) and streams without a format are listed but not decoded.
 | Hair | the hair drawables are placeholders of one triangle at the crown; no other plain payload names them; five coarse distant shells are the only hair geometry (*Assembled models*) |
 | Scripts (missions, safe codes and other game logic) | see *Scripts* below: their payloads are found, their format is not read |
 | What a material's parameters other than its textures mean; which shader draws it | the hashes of their names are read, nothing more |
-| Most scenario types' and model sets' names; the names of most extension types | not in any plain payload (*Names* below): 12 of 1,638 scenario types are named there; 96 with names composed of their words (`compose.rs`), 24.4% of the points |
+| Most scenario types' and model sets' names; the names of most extension types | not in any plain payload (*Names* below): 12 of 1,638 scenario types are named there; 96 with names composed of their words (`compose.rs`), 24.4% of the points; 102 (28.0%) with the names of the members only the native tables give (below) |
 
 ## Memory images
 
@@ -740,8 +740,19 @@ are per character and not among the plain payloads.
   87,347 more placements (85,174 of them interiors' entities), 187 more
   interiors (1,358), placed by 250 more instances (2,242 of 2,590), and
   72,797 more archetypes defined. 348 instances still place nothing:
-  their interiors are defined in no archive the reader opens. What a
-  sealed directory holds cannot be edited in place.
+  their interiors are defined in no archive the reader opens (each has
+  a member of its own name, a small data resource that defines no
+  interior). What a sealed directory holds cannot be edited in place.
+- **Names from the native tables.** With the workspace set, the names
+  pass also reads the 1,338 members no payload of the scan starts in
+  (the story scripts, data in the title's binary form, the XML of
+  `common.rpf`) and keeps their names (`Source::Member`, once): 124,718
+  more, six more scenario types named. Given the dictionary as extra
+  names (`Reader::open_with`), the reader names about 398,000 members by
+  their 64-bit name hashes (99% of the drawables and fragments, a fifth
+  of the drawable dictionaries; few maps and texture databases, whose
+  names the dictionary lacks); the names it gives are the dictionary's,
+  so they name no more archetypes.
 - **One world from all archives.** A pack archive's maps mostly place
   models of the world archive, so `world`, `render-region` and the
   window take the dump's folder: every scanned archive's index is read

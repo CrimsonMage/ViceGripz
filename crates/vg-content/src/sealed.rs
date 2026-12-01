@@ -4,10 +4,10 @@
 //! world archive and the shared minigame pack of the dump surveyed) do
 //! not load from the scan: what follows their first page is ciphered. The
 //! owner's reader of the archives' native tables (`rpf9`) decodes them
-//! as members of their archive; this module only asks it. For an archive
-//! the reader's workspace stages (`VG_RPF9_WORKSPACE`, the folder whose
-//! `input` holds the archives and the executable, as `vicegripz rpf9`
-//! takes), the directories with entities or interiors whose system
+//! as members of their archive; this module only asks it. With the
+//! reader's workspace set (`VG_RPF9_WORKSPACE`, the folder whose `input`
+//! holds the archives and the executable, as `vicegripz rpf9` takes), for
+//! each archive (opened where it lies, `Reader::archive_at`) the directories with entities or interiors whose system
 //! segment does not load are matched to the members they lie in, once,
 //! and kept in the cache as (item, member) pairs; each opening of the
 //! world decodes those members and reads them as the scan reads a
@@ -18,11 +18,11 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::rpf9::{EntryId, Reader, Root};
+use crate::rpf9::{Archive, Reader};
 use crate::scan::{self, Item, Kind};
 use crate::{Error, image, interior, world};
 
-const MAGIC: &[u8; 8] = b"VVSEALD1";
+const MAGIC: &[u8; 8] = b"VVSEALD2";
 
 /// The reader's workspace, if one is set and staged.
 pub fn workspace() -> Option<PathBuf> {
@@ -30,32 +30,51 @@ pub fn workspace() -> Option<PathBuf> {
     at.join("input").is_dir().then_some(at)
 }
 
-/// The root of the workspace that is `archive` (the same file), if any.
-fn root_of(workspace: &Path, archive: &Path) -> Option<Root> {
-    let archive = archive.canonicalize().ok()?;
-    Root::ALL.into_iter().find(|r| workspace.join("input").join(r.relative_path()).canonicalize().ok().as_ref() == Some(&archive))
+/// The reader of the workspace and `archive` opened through its native
+/// table ([`Reader::archive_at`]).
+pub fn open(workspace: &Path, archive: &Path) -> Option<(Reader, Archive)> {
+    let reader = Reader::open(workspace).ok()?;
+    let opened = reader.archive_at(archive).ok()?;
+    Some((reader, opened))
 }
 
-/// A member of the native table: where it lies in its root, its id and
-/// its system segment's size.
-struct Member {
-    outer: u64,
-    stored: u64,
-    id: String,
-    system: u64,
+/// A member of the native table: where it lies in its archive, its slots
+/// down from the archive's table (`a/b/c`) and, for a resource, its system
+/// segment's size.
+pub struct Member {
+    pub outer: u64,
+    pub stored: u64,
+    pub id: String,
+    pub system: Option<u64>,
 }
 
-fn members(archive: &crate::rpf9::Archive, parent: &str, out: &mut Vec<Member>) {
+/// Every member of `archive` (not the nested archives themselves), down
+/// through its nested archives.
+pub fn members(archive: &Archive, parent: &str, out: &mut Vec<Member>) {
     for e in archive.entries() {
-        let id = format!("{parent}/{}", e.slot);
+        let id = if parent.is_empty() { e.slot.to_string() } else { format!("{parent}/{}", e.slot) };
         if e.is_archive() {
             if let Ok(child) = archive.open_child(e.slot) {
                 members(&child, &id, out);
             }
-        } else if let (Some((system, _)), Ok(outer)) = (e.resource_parts(), archive.outer_offset(e.slot)) {
-            out.push(Member { outer, stored: e.stored, id, system });
+        } else if let Ok(outer) = archive.outer_offset(e.slot) {
+            out.push(Member { outer, stored: e.stored, id, system: e.resource_parts().map(|p| p.0) });
         }
     }
+}
+
+/// The bytes of the member `id` (its slots) of `archive`, decoded.
+pub fn read(reader: &Reader, path: &Path, id: &str, out: &mut Vec<u8>) -> bool {
+    let Ok(slots) = crate::rpf9::parse_slots(id) else {
+        return false;
+    };
+    reader.archive_at(path).and_then(|a| a.descend(&slots)).and_then(|(a, slot)| a.copy_to(slot, out)).is_ok()
+}
+
+/// Whether a payload of the scan starts inside `m`.
+pub fn scanned(starts: &[u64], m: &Member) -> bool {
+    let i = starts.partition_point(|&s| s < m.outer);
+    starts.get(i).is_some_and(|&s| s < m.outer + m.stored.max(1))
 }
 
 /// Whether the directory at `at` describes entities or interiors and its
@@ -75,7 +94,7 @@ fn sealed(bytes: &[u8], items: &[Item], at: usize) -> bool {
 
 /// The sealed directories of `archive` and the members they lie in:
 /// (item, member id, system size), kept under `cache`.
-fn list(cache: &Path, archive: &Path, bytes: &[u8], items: &[Item], reader: &Reader, root: Root, progress: &mut dyn FnMut(usize) -> bool) -> Result<Option<Vec<(u32, String, u64)>>, Error> {
+fn list(cache: &Path, archive: &Path, bytes: &[u8], items: &[Item], table: &Archive, progress: &mut dyn FnMut(usize) -> bool) -> Result<Option<Vec<(u32, String, u64)>>, Error> {
     let path = crate::cachekey::archive_file(cache, archive, "sealed");
     let (size, modified) = crate::cachekey::stamp(archive)?;
     let stamp = format!("{size} {modified} {}", items.len());
@@ -91,21 +110,28 @@ fn list(cache: &Path, archive: &Path, bytes: &[u8], items: &[Item], reader: &Rea
         });
         return Ok(Some(rows.collect()));
     }
-    let mut all = Vec::new();
-    members(&reader.archive(root).map_err(|e| Error::Unsupported(e.to_string()))?, root.alias(), &mut all);
-    all.sort_by_key(|m| m.outer);
-    let mut rows = Vec::new();
+    let mut found = Vec::new();
     for at in 0..items.len() {
         if at % 2_000 == 1_999 && !progress(at + 1) {
             return Ok(None);
         }
-        if !sealed(bytes, items, at) {
-            continue;
+        if sealed(bytes, items, at) {
+            found.push(at);
         }
+    }
+    // The table is walked only for an archive with sealed directories.
+    let mut all = Vec::new();
+    if !found.is_empty() {
+        members(table, "", &mut all);
+    }
+    all.retain(|m| m.system.is_some());
+    all.sort_by_key(|m| m.outer);
+    let mut rows = Vec::new();
+    for at in found {
         let offset = items[at].offset;
         let i = all.partition_point(|m| m.outer <= offset);
         if let Some(m) = i.checked_sub(1).map(|i| &all[i]).filter(|m| offset < m.outer + m.stored.max(1)) {
-            rows.push((at as u32, m.id.clone(), m.system));
+            rows.push((at as u32, m.id.clone(), m.system.unwrap_or(0)));
         }
     }
     let mut out = MAGIC.to_vec();
@@ -123,33 +149,38 @@ fn list(cache: &Path, archive: &Path, bytes: &[u8], items: &[Item], reader: &Rea
 
 /// What the sealed directories of `archive` hold, added to its world
 /// index and its interiors: how many directories were read. Nothing where
-/// no workspace is set or it does not stage this archive.
+/// no workspace is set.
 pub fn add(cache: &Path, archive: &Path, bytes: &[u8], items: &[Item], index: &mut world::Index, inner: &mut interior::Index, progress: &mut dyn FnMut(usize) -> bool) -> Result<usize, Error> {
-    let Some(workspace) = workspace() else {
-        return Ok(0);
-    };
-    let Some(root) = root_of(&workspace, archive) else {
-        return Ok(0);
-    };
-    let reader = Reader::open(&workspace).map_err(|e| Error::Unsupported(e.to_string()))?;
-    let Some(rows) = list(cache, archive, bytes, items, &reader, root, progress)? else {
-        return Ok(0);
-    };
-    let mut read = 0;
-    for (at, id, system) in rows {
-        let Ok(id) = id.parse::<EntryId>() else {
-            continue;
-        };
-        let mut out = Vec::new();
-        if reader.resolve(&id).and_then(|(a, slot)| a.copy_to(slot, &mut out)).is_err() {
-            continue;
-        }
-        let system = &out[..(system as usize).min(out.len())];
-        world::add_directory(system, at as usize, index);
-        if interior::add_directory(system, at as usize, inner) {
+    let systems = systems(cache, archive, bytes, items, progress)?;
+    for (at, system) in &systems {
+        world::add_directory(system, *at as usize, index);
+        if interior::add_directory(system, *at as usize, inner) {
             inner.counts.unreadable = inner.counts.unreadable.saturating_sub(1);
         }
-        read += 1;
     }
-    Ok(read)
+    Ok(systems.len())
+}
+
+/// The system segments of the sealed directories of `archive`, by their
+/// items, as the reader decodes them; none where no workspace is set.
+pub fn systems(cache: &Path, archive: &Path, bytes: &[u8], items: &[Item], progress: &mut dyn FnMut(usize) -> bool) -> Result<Vec<(u32, Vec<u8>)>, Error> {
+    let Some(workspace) = workspace() else {
+        return Ok(Vec::new());
+    };
+    let Some((reader, table)) = open(&workspace, archive) else {
+        return Ok(Vec::new());
+    };
+    let Some(rows) = list(cache, archive, bytes, items, &table, progress)? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (at, id, system) in rows {
+        let mut bytes = Vec::new();
+        if !read(&reader, archive, &id, &mut bytes) {
+            continue;
+        }
+        bytes.truncate(system as usize);
+        out.push((at, bytes));
+    }
+    Ok(out)
 }
