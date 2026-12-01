@@ -522,17 +522,19 @@ mod tests {
         let material = Material {
             shader: 0,
             textures: vec![reference(77), reference(5), reference(9)],
+            ..Material::default()
         };
         assert_eq!(colour_texture(&material, &library), Some(9));
         let plain = Material {
             shader: 0,
             textures: vec![reference(5)],
+            ..Material::default()
         };
         assert_eq!(colour_texture(&plain, &library), None);
         // A material that names its colour: that one, even after another
         // sRGB texture; named but plain, none rather than the other.
         let named = |id: u64| TextureRef { parameter: crate::schema::hash("diffusetex"), id };
-        let mut by_role = Material { shader: 0, textures: vec![reference(9), named(9)] };
+        let mut by_role = Material { shader: 0, textures: vec![reference(9), named(9)], ..Material::default() };
         assert_eq!(colour_texture(&by_role, &library), Some(9));
         by_role.textures = vec![reference(9), named(5)];
         assert_eq!(colour_texture(&by_role, &library), None);
@@ -554,6 +556,7 @@ mod tests {
         let terrain = Material {
             shader: 0,
             textures: [9, 10, 11, 13].map(reference).to_vec(),
+            ..Material::default()
         };
         let mut mesh = Mesh::plain(vec![[0.0; 3]; 3], vec![[0, 1, 2]]);
         mesh.uvs = vec![[0.5, 0.5], [0.6, 0.5], [0.5, 0.6]];
@@ -565,6 +568,7 @@ mod tests {
         let road = Material {
             shader: 0,
             textures: [9, 10, 11, 14].map(reference).to_vec(),
+            ..Material::default()
         };
         assert_eq!(part_texture(&road, &mesh, &library), Some(9));
         mesh.uvs[1] = [3.0, 0.5];

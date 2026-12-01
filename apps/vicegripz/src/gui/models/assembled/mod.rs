@@ -50,6 +50,17 @@ const GARMENTS: [[f32; 3]; 8] = [
     [0.1, 0.28, 0.4],
 ];
 
+/// A slot's first colour: denim for what is worn on the legs, dark
+/// leather for shoes (their colours are in data that is not read, and
+/// most of their textures are in no database), the rest by turns.
+fn first_colour(slot: assembly::Slot, k: usize) -> [f32; 3] {
+    match slot {
+        assembly::Slot::Bottoms => [0.16, 0.22, 0.38],
+        assembly::Slot::Shoes => [0.13, 0.08, 0.05],
+        _ => GARMENTS[k % GARMENTS.len()],
+    }
+}
+
 /// Every vehicle, weapon and character the names put together.
 pub struct Catalog {
     pub garage: Garage,
@@ -314,8 +325,8 @@ impl Assembled {
                 if let Some(p) = catalog.peds.get(index) {
                     self.ped = Some(index);
                     self.pchoice = assembly::first_choice(p);
-                    for (k, _) in p.slots.iter().enumerate() {
-                        self.shading.tints[usize::from(tint::SLOTS) + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS))] = GARMENTS[k % GARMENTS.len()];
+                    for (k, slot) in p.slots.iter().enumerate() {
+                        self.shading.tints[usize::from(tint::SLOTS) + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS))] = first_colour(slot.slot, k);
                     }
                 }
             }
@@ -465,6 +476,10 @@ impl Assembled {
             }
         };
         let stance = self.stance;
+        let shells_skeleton = match self.kind {
+            Kind::Ped => self.ped.and_then(|p| self.catalog.as_ref()?.peds.get(p)?.shells_skeleton),
+            _ => None,
+        };
         let on_gpu = self.on_gpu.clone();
         let textures_on_gpu: HashSet<u64> = self.view.gpu.lock().map(|g| g.texture_ids().collect()).unwrap_or_default();
         let data = Arc::clone(cx.data);
@@ -473,7 +488,7 @@ impl Assembled {
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
             let (placed, slot_tints, skeleton, found) = plan(&data);
-            let request = build::Request { kind, placed, low, slot_tints, skeleton, stance, on_gpu, textures_on_gpu };
+            let request = build::Request { kind, placed, low, slot_tints, skeleton, stance, shells_skeleton, on_gpu, textures_on_gpu };
             let built = build::read(&data, &cache, &request);
             let _ = send.send((built, found));
             ctx2.request_repaint();

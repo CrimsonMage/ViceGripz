@@ -22,12 +22,18 @@
 //! to the record of its vertex block, +0x40 a pointer to a pointer to
 //! the record of its meshlet group (`mesh.rs` reads both buffers).
 //!
-//! A material: +0x00 the hash of its shader's name, +0x10 a pointer to a
-//! table of pointers to textures, +0x20 a pointer to its parameters: a
-//! byte, the number of texture parameters, then from +8 a pair per
-//! parameter (the hash of its name, and for a texture four times its
-//! place in the table). A texture has at +0x30 a pointer to a pointer to
-//! its name and the 64-bit id the texture databases know it by.
+//! A material: +0x00 the hash of its shader's name, +0x08 a pointer to a
+//! pointer to its constants, +0x10 a pointer to a table of pointers to
+//! textures, +0x20 a pointer to its parameters: a byte, the number of
+//! texture parameters, then from +8 a pair per parameter (the hash of its
+//! name, and a word). A texture's word is four times its place in the
+//! table; behind the textures come the values, whose word is 3 in its
+//! low byte, the value's place in the constants in bytes in the next and
+//! sixteen times its size in bytes in the upper half (a float 0x40, a
+//! vector of four 0x100), the constants packed as a shader's constant
+//! buffer is (a vector does not cross sixteen bytes). The list ends with
+//! a pair whose word is 0. A texture has at +0x30 a pointer to a pointer
+//! to its name and the 64-bit id the texture databases know it by.
 //!
 //! An array here is a pointer, a 16-bit count and a 16-bit capacity.
 
@@ -64,12 +70,33 @@ pub struct TextureRef {
     pub id: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// A value parameter of a material: a float or a vector of up to four.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Value {
+    /// The hash of the parameter's name.
+    pub parameter: u32,
+    /// Where it lies in the material's constants, in bytes.
+    pub offset: u16,
+    /// Its floats (1 to 4) and their values.
+    pub count: u8,
+    pub value: [f32; 4],
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Material {
     /// The hash of its shader's name.
     pub shader: u32,
     /// Its texture parameters that have a texture, in parameter order.
     pub textures: Vec<TextureRef>,
+    /// Its value parameters, in parameter order.
+    pub values: Vec<Value>,
+}
+
+impl Material {
+    /// The value of the parameter whose name hashes to `parameter`.
+    pub fn value(&self, parameter: u32) -> Option<&Value> {
+        self.values.iter().find(|v| v.parameter == parameter)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -182,6 +209,7 @@ fn geometries(bytes: &[u8], part: usize, number: u16, out: &mut Vec<Geometry>) -
 fn material(bytes: &[u8], at: usize) -> Option<Material> {
     let shader = u32_at(bytes, at)?;
     let mut textures = Vec::new();
+    let mut values = Vec::new();
     if let (Some(table), Some(parameters)) = (pointer(bytes, at + 0x10), pointer(bytes, at + 0x20))
     {
         let count = usize::from(*bytes.get(parameters + 1)?);
@@ -198,8 +226,38 @@ fn material(bytes: &[u8], at: usize) -> Option<Material> {
                 textures.push(TextureRef { parameter, id });
             }
         }
+        if let Some(constants) = pointer(bytes, at + 8).and_then(|p| pointer(bytes, p)) {
+            values = value_parameters(bytes, parameters + 8 + 8 * count, constants);
+        }
     }
-    Some(Material { shader, textures })
+    Some(Material { shader, textures, values })
+}
+
+/// The value parameters listed from `at` (after the textures), read from
+/// the constants at `constants`.
+fn value_parameters(bytes: &[u8], at: usize, constants: usize) -> Vec<Value> {
+    let mut out = Vec::new();
+    for k in 0..256 {
+        let pair = at + 8 * k;
+        let (Some(parameter), Some(word)) = (u32_at(bytes, pair), u32_at(bytes, pair + 4)) else {
+            break;
+        };
+        if word & 0xff != 3 {
+            break;
+        }
+        let offset = ((word >> 8) & 0xff) as u16;
+        let size = (word >> 16) as usize / 16;
+        if size == 0 || size > 16 || !size.is_multiple_of(4) {
+            break;
+        }
+        let count = (size / 4) as u8;
+        let mut value = [0.0; 4];
+        for (i, v) in value.iter_mut().enumerate().take(usize::from(count)) {
+            *v = f32_at(bytes, constants + usize::from(offset) + 4 * i).unwrap_or(0.0);
+        }
+        out.push(Value { parameter, offset, count, value });
+    }
+    out
 }
 
 /// The drawable at `at` of the system segment `bytes`, if what lies
@@ -436,11 +494,30 @@ pub mod synthetic {
 
         /// A material with the textures (parameter hash, id) given.
         pub fn material(&mut self, shader: u32, textures: &[(u32, u64)]) -> usize {
+            self.material_with_values(shader, textures, &[])
+        }
+
+        /// A material with textures and value parameters (hash, floats),
+        /// the values packed as a shader's constants are.
+        pub fn material_with_values(&mut self, shader: u32, textures: &[(u32, u64)], values: &[(u32, &[f32])]) -> usize {
             let at = self.reserve(0x40);
             self.put(at, &shader.to_le_bytes());
             let table = self.reserve(8 * textures.len().max(1));
-            let parameters = self.reserve(8 + 8 * textures.len());
+            let parameters = self.reserve(8 + 8 * (textures.len() + values.len() + 1));
             self.system[parameters + 1] = textures.len() as u8;
+            let constants = self.reserve(16 * values.len().max(1));
+            let holder = self.reserve(16);
+            self.point(holder, constants);
+            self.point(at + 8, holder);
+            for (k, (parameter, floats)) in values.iter().enumerate() {
+                let pair = parameters + 8 + 8 * (textures.len() + k);
+                let word = 3 | ((16 * k as u32) << 8) | ((floats.len() as u32 * 4 * 16) << 16);
+                self.put(pair, &parameter.to_le_bytes());
+                self.put(pair + 4, &word.to_le_bytes());
+                for (i, f) in floats.iter().enumerate() {
+                    self.put(constants + 16 * k + 4 * i, &f.to_le_bytes());
+                }
+            }
             for (k, (parameter, id)) in textures.iter().enumerate() {
                 self.put(parameters + 8 + 8 * k, &parameter.to_le_bytes());
                 self.put(parameters + 12 + 8 * k, &(4 * k as u32).to_le_bytes());
@@ -536,7 +613,7 @@ mod tests {
         let mut b = Builder::default();
         let root = b.reserve(DRAWABLE);
         let plain = b.material(0x1111, &[]);
-        let textured = b.material(0x2222, &[(0xAAAA, 0x1234_5678_9ABC_DEF0), (0xBBBB, 7)]);
+        let textured = b.material_with_values(0x2222, &[(0xAAAA, 0x1234_5678_9ABC_DEF0), (0xBBBB, 7)], &[(0xCCCC, &[0.5]), (0xDDDD, &[1.0, 0.25, 0.0, 1.0])]);
         let (vertices, triangles) = square();
         let fine = [(vertices.clone(), triangles.clone(), 1u16), (vertices.clone(), triangles.clone(), 0)];
         let coarse = [(vertices, triangles, 1u16)];
@@ -554,7 +631,7 @@ mod tests {
         assert_eq!(counts, [2, 0, 1, 0]);
         assert_eq!(drawable.finest().len(), 2);
         assert_eq!(drawable.finest()[0].material, 1);
-        assert_eq!(drawable.materials[0], Material { shader: 0x1111, textures: vec![] });
+        assert_eq!(drawable.materials[0], Material { shader: 0x1111, ..Material::default() });
         assert_eq!(
             drawable.materials[1].textures,
             [
@@ -562,6 +639,12 @@ mod tests {
                 TextureRef { parameter: 0xBBBB, id: 7 }
             ]
         );
+        // The values: a float and a vector, packed sixteen bytes apart.
+        let values = &drawable.materials[1].values;
+        assert_eq!(values.len(), 2);
+        assert_eq!((values[0].offset, values[0].count, values[0].value[0]), (0, 1, 0.5));
+        assert_eq!(drawable.materials[1].value(0xDDDD).map(|v| (v.offset, v.count, v.value)), Some((16, 4, [1.0, 0.25, 0.0, 1.0])));
+        assert!(drawable.materials[1].value(0xEEEE).is_none());
         let mesh = mesh(&image, &drawable.finest()[0]).unwrap();
         assert_eq!(mesh.triangles, [[0, 1, 2], [2, 1, 3]]);
         assert_eq!(mesh.uvs[3], [1.0, 1.0]);

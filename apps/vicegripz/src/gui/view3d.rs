@@ -207,6 +207,21 @@ pub fn in_view(planes: &[[f32; 4]; 6], matrix: &[[f32; 4]; 3], low: [f32; 3], hi
     })
 }
 
+/// The sphere about the box of `instance` in the world: middle, radius.
+fn sphere(instance: &Instance) -> [f32; 4] {
+    let m = &instance.matrix;
+    let middle: [f32; 3] = std::array::from_fn(|i| (instance.low[i] + instance.high[i]) * 0.5);
+    let centre: [f32; 3] = std::array::from_fn(|r| m[r][0] * middle[0] + m[r][1] * middle[1] + m[r][2] * middle[2] + m[r][3]);
+    let radius = (0..3)
+        .map(|axis| {
+            let scale = (m[0][axis] * m[0][axis] + m[1][axis] * m[1][axis] + m[2][axis] * m[2][axis]).sqrt();
+            (scale * (instance.high[axis] - instance.low[axis]) * 0.5).powi(2)
+        })
+        .sum::<f32>()
+        .sqrt();
+    [centre[0], centre[1], centre[2], radius]
+}
+
 /// Where the ray from `origin` along `direction` passes through the box
 /// of `instance`: how far along the ray it enters, if it does.
 fn enters(instance: &Instance, origin: [f32; 3], direction: [f32; 3]) -> Option<f32> {
@@ -521,12 +536,22 @@ impl View3d {
         let camera = self.camera();
         let clip = camera.clip_matrix(aspect);
         let planes = planes(&clip);
+        let orbit = self.mode == Mode::Orbit;
         let mut frame = Frame {
             clip,
             wire: self.wire,
             textured: self.textured,
             flat: self.flat,
-            eye: self.camera().eye,
+            eye: camera.eye,
+            axes: camera.axes(),
+            tan_half: if camera.angle > 0.0 { (camera.angle * 0.5).tan() } else { 0.0 },
+            aspect,
+            near: camera.near,
+            // An orbit's shadows reach a few times its distance, the first
+            // cascade about what it turns round; a flight's out to 1.5 km.
+            shadow_first: if orbit { self.distance * 1.6 } else { 24.0 },
+            shadow_range: if orbit { (self.distance * 8.0).min(camera.far) } else { 1500.0 },
+            occlusion_radius: if orbit { (self.distance * 0.04).clamp(0.03, 3.0) } else { 1.2 },
             ..Frame::default()
         };
         self.seen_by = vec![0; self.palette.len().max(1)];
@@ -543,6 +568,7 @@ impl View3d {
             for instance in run {
                 if self.shows(instance) && in_view(&planes, &instance.matrix, instance.low, instance.high) {
                     frame.instances.extend(instance.matrix.iter().flatten());
+                    frame.spheres.push(sphere(instance));
                     let category = usize::from(instance.category);
                     frame.instances.extend(self.palette.get(category).unwrap_or(&GREY));
                     if let Some(n) = self.seen_by.get_mut(category) {

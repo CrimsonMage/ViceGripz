@@ -226,7 +226,25 @@ fn assembled_look(mut look: Look, material: &model::Material, kind: Kind, role: 
             _ => {}
         },
     }
+    if kind == Kind::Ped
+        && let Role::Part(slot) = role
+    {
+        look.stack = garment_layer(slot);
+    }
     look
+}
+
+/// The layer of a character's slot: the body; shoes (a trouser's hem
+/// goes over them, and boots that reach higher are covered by the
+/// trousers rather than showing through them in patches); what is worn
+/// on the body; what is worn over that (a jacket over a shirt).
+fn garment_layer(slot: &str) -> u8 {
+    match slot {
+        "head" | "body" | "hands" | "feet" | "eyes" | "teeth" => 0,
+        "shoes" => 1,
+        "jacket" | "gloves" | "hat" | "glasses" | "mask" | "neck" | "bags" | "belts and gear" => 3,
+        _ => 2,
+    }
 }
 
 /// What is asked: the models placed, the level, and per placed model the
@@ -240,6 +258,8 @@ pub struct Request {
     pub skeleton: Option<u32>,
     /// How a character stands.
     pub stance: Stance,
+    /// The skeleton a character's borrowed hair shells were made for.
+    pub shells_skeleton: Option<u32>,
     /// Keys and textures already on the GPU (not sent again).
     pub on_gpu: HashSet<u64>,
     pub textures_on_gpu: HashSet<u64>,
@@ -289,9 +309,27 @@ type Loaded3 = (vg_content::image::Image, model::Drawable, model::Root);
 fn load(data: &Data, model: u32) -> Option<Loaded3> {
     let e = data.world.index.models.get(model as usize)?;
     let archive = data.archives.get(usize::from(e.archive))?;
+    note_place(data, e);
     let image = vg_content::image::load(archive.file.bytes(), &archive.items, e.item as usize).ok()?;
     let drawable = model::drawable(&image.system, e.at as usize)?;
     Some((image, drawable, e.root))
+}
+
+/// With `VG_PIECES=<file>`, where each model read lies (its archive,
+/// item and drawable), a line each, for looking into its records.
+fn note_place(data: &Data, e: &vg_content::world::ModelEntry) {
+    let Some(path) = std::env::var_os("VG_PIECES") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    if vg_content::ensure_outside_repo(&path).is_err() {
+        return;
+    }
+    let file = data.archives.get(usize::from(e.archive)).map(|a| a.path.display().to_string()).unwrap_or_default();
+    if let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write as _;
+        let _ = writeln!(out, "{file} {} {:#x}", e.item, e.at);
+    }
 }
 
 /// The pose of a character's parts: the rig, the bones' moves.
@@ -338,6 +376,46 @@ fn without_face(mut mesh: vg_content::mesh::Mesh, head: [f32; 3]) -> vg_content:
     mesh
 }
 
+/// A hair shell made ready: moved by the difference of the heads when it
+/// is borrowed from another body type, its face cut away, and hair
+/// cards made over it (`vg_content::hair`) into `cards`.
+fn hair_over_shell(shade: &Shade, p: &Posing, mut mesh: vg_content::mesh::Mesh, name: &str, cards: &mut Option<vg_content::mesh::Mesh>) -> vg_content::mesh::Mesh {
+    let Some(head) = p.rig.named("SKEL_Head").map(|i| p.rig.bind[i]) else {
+        return mesh;
+    };
+    let head = [head[0][3], head[1][3], head[2][3]];
+    let theirs = shade.request.shells_skeleton.and_then(|m| skeleton_of(shade.data, m)).and_then(|s| {
+        let rig = Rig::of(&s, 0.0);
+        rig.named("SKEL_Head").map(|i| [rig.bind[i][0][3], rig.bind[i][1][3], rig.bind[i][2][3]])
+    });
+    if let Some(theirs) = theirs {
+        for point in &mut mesh.points {
+            for a in 0..3 {
+                point[a] += head[a] - theirs[a];
+            }
+        }
+    }
+    let mesh = without_face(mesh, head);
+    // The middle of the head: a little above and behind its bone.
+    let middle = [head[0], head[1] + 0.01, head[2] + 0.06];
+    let style = name.trim_start_matches("slod_hair");
+    *cards = Some(vg_content::hair::cards(&mesh, middle, vg_content::hair::length_of(style)));
+    mesh
+}
+
+/// Hair cards as a geometry of their own, drawn as strands in the hair's
+/// tint.
+fn push_cards(shade: &Shade, placed: &Placed, level: usize, k: usize, cards: vg_content::mesh::Mesh, piece: &mut Piece, gpu: &mut Vec<(u64, CpuModel)>) {
+    let key = posed_key(placed.model, level, k | 0x8_0000, shade.posing.map(|p| p.stance));
+    let (low, high) = cards.bounds();
+    let loaded = Loaded { parts: vec![Part { mesh: cards, material: 0 }], ..Loaded::default() };
+    let look = Look { family: Family::Hair, tint: tint::HAIR, strands: true, stack: 1, ..Look::default() };
+    piece.subs.push(Sub { key, material: 0, shader: 0, family: Family::Hair, triangles: loaded.triangles(), low, high });
+    if !shade.request.on_gpu.contains(&key) {
+        gpu.push((key, CpuModel::new(&loaded, &[look])));
+    }
+}
+
 /// One placed model's geometries at the level asked for: its subs, and
 /// the models and texture ids to send the GPU.
 fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3, gpu: &mut Vec<(u64, CpuModel)>, ids: &mut Vec<u64>) -> Piece {
@@ -355,14 +433,21 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
             piece.unread += 1;
             continue;
         };
-        if placed.role == Role::Part("hair shell".into())
-            && let Some(head) = shade.posing.and_then(|p| Some(p.rig.bind[p.rig.named("SKEL_Head")?]))
-        {
-            mesh = without_face(mesh, [head[0][3], head[1][3], head[2][3]]);
+        let shell = placed.role == Role::Part("hair shell".into());
+        let mut cards = None;
+        if shell && let Some(p) = shade.posing {
+            mesh = hair_over_shell(shade, p, mesh, piece.name.as_deref().unwrap_or_default(), &mut cards);
         }
         if let Some(p) = shade.posing {
             let map = pose::map_palette(&p.rig, &model::palette(&image.system, drawable.at, level, geometry.part), piece.skeleton.as_ref());
             pose::skin_mesh(&mut mesh, &p.rig, &map, &p.skins);
+        }
+        if let (Some(p), Some(cards)) = (shade.posing, cards.as_mut()) {
+            let map = pose::map_palette(&p.rig, &model::palette(&image.system, drawable.at, level, geometry.part), piece.skeleton.as_ref());
+            pose::skin_mesh(cards, &p.rig, &map, &p.skins);
+        }
+        if let Some(cards) = cards {
+            push_cards(shade, placed, level, k, cards, &mut piece, gpu);
         }
         let key = posed_key(placed.model, level, k, shade.posing.map(|p| p.stance));
         let (low, high) = mesh.bounds();

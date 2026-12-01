@@ -429,24 +429,22 @@ of its texels or more clear and as many solid) gets its mips made here
 with each mip's alpha scaled so that the cut keeps the share of texels
 it keeps of the picture itself.
 
-**Not read: the material's values.** After the texture parameters a
-material lists value parameters (a hash, then four bytes of which the
-first is 3), and the names `lyr0tint`, `lyr1tint`, `lyr0uvset`,
-`lyr0uvscale`, `lyr1uvset`, `lyr1uvscale`, `lyr0fresnel`,
-`lyr0bumpiness`, `dirtuvscale` answer; but where their values lie was
-not settled (taken as floats at the offsets the records give, a scale
-comes out as (0, -0.3, 0, 1) and a set as (1, 1, 1, 0.6)). Every layer
-is therefore read by the first set of coordinates, untinted. A
-helipad's markings show what is lost: its pad is two layers of one
-white texture, the blend stream painting the ring and the letter where
-the second shows, and the red is that layer's tint; near the eye the
-pad comes out white with grey letters where its stand-in shows the
-red ring and H. Choosing the second set of coordinates where the first
-tiles a texture finer than 2,048 texels a metre was tried and undone
-(over the parts about one city block four in five read their colour at
-64 to 2,048 texels a metre by the first set; the finer ones are meant to
-be fine, and a wire mesh read by the second set showed its holes as
-solid diamonds).
+**The material's values** (`model.rs`). After the texture parameters
+a material lists its value parameters: the hash of the name and a word
+whose low byte is 3, whose next byte is the value's place in the
+material's constants in bytes and whose upper half is sixteen times its
+size in bytes (a float 0x40, a vector of four 0x100). The constants are
+behind the pointer the pointer at +0x08 holds, packed as a shader's
+constant buffer is (a vector does not cross sixteen bytes: a float pair
+at 0x64 is followed by one at 0x70). Read so, `bumpiness` comes out as
+1, `dirtuvscale` as (1, 1), a skin's `fresnel` as -0.3 and a garment's
+as 0 (the program scales a dielectric's reflectance of 0.04 by one plus
+it: 0.028 for skin, as skin is), `hardalphablend` 0. Earlier readings
+took the offset field for a byte offset of the list and found nonsense
+(a scale of (0, -0.3, 0, 1)). The window takes `bumpiness`,
+`specularcolor`, `fresnel` and `hardalphablend` (`look::Values`); the
+layers' tints and coordinate sets are there to be read the same way and
+are not used yet.
 
 ## Placements, and the world
 
@@ -1026,21 +1024,43 @@ What the data gives and does not, for the characters:
   would be). Skin is drawn in the picked tone with its normal map taken
   nearly whole; heads name no texture at all.
 - **Hair**: every `hair*` and `beard*` drawable (`standard_rdp`) is a
-  placeholder of one triangle at the crown, its texture 16 by 16 texels.
-  Their names' hashes are in no other plain payload of `packs.rpf`,
-  `data.rpf`, the packs or `anim.rpf`, and no memory image near them in
-  the archive's order holds geometry; the real hair (a groom of strands
-  or cards, by the names' style, length and density words) is in a
-  resource that is not among the plain payloads or not recognised. The
-  only hair geometry is five coarse shells of the distant stand-ins
-  (`slod_hair<style>_fr1_<NNN>`, 78 to 100 triangles: bob, ponytail,
-  afro, straight): for a female body type the shell of the hair's style
-  (else the first) is drawn with the hair's tint, its face cut away (the
-  shell covers the whole head). Other body types draw no hair.
-- **No texture variations**: a garment's material has no colour texture
-  (its `ped_standard_muv` shader takes a normal map, a mask and packed
-  maps; the colours are the material's values, not read). Each slot has
-  a colour picker instead, multiplied over the material's detail.
+  placeholder: one triangle at the crown in an image of under 2 KiB (an
+  `fr1` afro's: 3 points, a texture of 16 by 16 texels), so no level of
+  detail or sub-mesh was being missed. The title draws hair from grooms
+  of strands (its shader archive has `hair_resolve` programs that tile,
+  classify and resolve hair into the G-buffer, `hair_bvh_resolve` and
+  `smh_*` simulation programs), and no groom is among the plain payloads
+  or recognised. The only hair geometry is five coarse shells of the
+  distant stand-ins (`slod_hair<style>_fr1_<NNN>`: afro, bob, ponytail,
+  straight; 78 to 100 triangles), all `fr1`'s: `fb1` has no hair
+  drawable and no shell, hence bald, and `fr1`'s bun was its shell drawn
+  plain, a lump. Now (`vg_content::hair`): an adult female body type
+  without shells of its own borrows `fr1`'s, moved by the difference of
+  the two skeletons' heads (`fb1`'s skeleton is `ambient_femalebb`), and
+  worn even where it has no hair slot; the shell is drawn in the hair's
+  colour in shadow as the volume, and hair cards are made over it: some
+  16,000 strips a square metre of shell, rooted on it, flowing down its
+  surface and away from the crown, a few centimetres long (shorter for
+  an afro), each card cut into tapering strands of their own lengths by
+  the program, drawn two-sided with alpha to coverage under the four
+  samples and the faint fringes blended after, lit with two shifted
+  strand highlights (Kajiya and Kay). A look of hair over the right
+  volume, not the title's grooms. Male body types still have no hair.
+- **No texture variations**: a garment's material has no colour texture.
+  Its `ped_standard_muv` program (as read from the title's pixel
+  programs) samples four slots: the first map's red as an index (63
+  steps) into per-character entries of colours and coordinate
+  transforms that are not among the plain payloads, a normal map, a
+  packed map and a fourth; and for many garments (a pair of jeans, the
+  `fb1` thigh boots) none of the four is in any texture database. Each
+  slot has a colour picker instead (denim for legs, dark leather for
+  shoes at first). Garments are layered: where an outer garment's mesh
+  and an inner one's pass through each other the outer is drawn (shoes,
+  then what is worn on the body, then jackets and hats; 6 mm a layer):
+  the blue patches on `fb1`'s jeans were the thigh-high boots' shafts
+  showing through the slim jeans in the shoes' blue, and the "flat blue
+  boots" were boots none of whose textures is in a database, drawn in
+  that tint.
 - **Head blends and overlays**: no parent heads or overlay textures
   were found among the parts; not offered.
 - **Props** (hats, glasses, watches) are ordinary parts here, stored in
@@ -1107,62 +1127,63 @@ the view `alod:high|low`, `abones`,
 `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the head, from that far), `simple`, `studio`,
 `aexport:<folder>`. For example `vicegripz gui <dir> --open
 <dir>/levels.rpf --smoke models,assembled,weapon,pick:<weapon>,fit:muzzle:<suppressor>
---screenshot <png>`. Measured: the window with an assembly open stays
+--screenshot <png>`. `VG_PIECES=<file>` appends where each model an
+assembly reads lies (its archive, item and drawable), a line each, for
+looking into its records (outside the repository). Measured: the window with an assembly open stays
 under 0.95 GB of its own memory (anonymous resident), about 1.2 to 3 GB
 resident with the archives' mapped pages.
 
 ## Shading by families
 
-One GPU program draws every view (`gui/gpu.rs`); a material is drawn
-by its **family** (`look.rs`), chosen by its shader's name from the
-shader archive and, in an assembly, by what it names:
+The 3D views are drawn with wgpu and WGSL (`gui/gpu.rs`, the programs
+in `gui/gpu/`). A frame of a view: the sun's shadow cascades (one for
+an orbit, three out to 1.5 km for a flight, each a 2048 by 2048 depth
+map fitted to a slice of the view and moved by whole texels; casters
+smaller than a hundredth of a cascade are left out of it), a depth pass
+of what is solid, ambient occlusion from that depth (8 samples a pixel
+in a hemisphere about the surface, then a blur that keeps to one
+surface), and the colour pass into a target of half floats with four
+samples a pixel, resolved, tone-mapped (an ACES curve) and laid over the
+backdrop. The sky's light is made once by compute programs
+(`ibl.wgsl`): a procedural clear sky, its irradiance, its reflections
+prefiltered for six roughnesses, and the environment table.
 
-| Family | Shaders (by name) | Drawn as |
-|---|---|---|
-| paint | a vehicle's material whose colour is in no database | the picked colour under a clear coat: a sharp highlight and a reflection of a sky gradient rising at grazing angles; the grime map by the dirt slider |
-| chrome | `*vehicle*wheel*`, `*brakedisc*`, `*chrome*`; a rim | mostly the sky's reflection |
-| glass | `*glass*`, `*window*`; a vehicle's material without textures | blended after the solid parts, farthest first, tinted, more opaque at grazing angles |
-| lamp | `*emissive*`, `*reflector*` | lit by the lights switch (the emissive map where there is one) |
-| rubber | `*tyre*`, `*rubber*`; a tyre | dark, a dull highlight |
-| decal | `standard_vehicle*_decal`, `*_signs`, `*licenseplate*`, `*adverts*` | blended by the texture's alpha over what is under |
-| skin | `ped*skin*`, `ped*head*`; a character's head, body, hands, feet | light wrapped round the edge and a little red at the terminator; the skin tone where there is no colour |
-| hair | `*hair*` (not `standard_hair_accessory`) | cut out at half and blended below that in a second pass, two-sided |
-| eye | `*eye*` | a sharp glint |
-| cloth | `ped_standard_muv*`, `ped_standard`, `ped_standard_lod*`, `*secmo*`, `*cloth*` | the slot's colour over the packed map's cavities, a soft sheen |
-| jewel | `*iridescence*`, `*sheen*` | bright metal |
-| gun | `weapon` | the finish over the cavities, a metal highlight; the emissive map for sights |
-| lens | (a scope's lens) | blended |
-| plain | everything else | the colour, layers and grime as before |
+The reflectance model is the title's, as read from its programs (the
+deferred lighting of its studio shots and its `PS_IntegrateEnvBRDF`):
+GGX distribution, height-correlated Smith visibility, Schlick's Fresnel
+with the reflectance at grazing angles taken from the one at normal
+incidence (1 but for the darkest), a Burley diffuse with
+retro-reflection renormalised, and the environment table integrated the
+same way (scale and bias of the reflectance, the diffuse's integral, a
+sheen lobe). A dielectric's reflectance is 0.04 times one plus the
+material's `fresnel`, lowered for the darkest albedos; normal maps are
+read as the title reads them (x and y from the first two channels, z
+made from them before `bumpiness` scales the slope). The title shades
+into a G-buffer and lights it later; the window shades forward with the
+same quantities (albedo, reflectance, roughness, normal, occlusion).
 
-Common to all: a normal map (`bumptex`, else `lyr0normaltex`; its
-frame from the screen-space slopes of the surface and its coordinates,
-at 60% strength, on skin at 90%: its colour maps are not on disk and
-its relief is all the detail it shows), a
-specular term (on cloth and a weapon's body the packed map's red reads
-as cavities, elsewhere its green as the gloss), a key light, a fill and
-a hemisphere of light, a rim, two-sided faces. **Shading** in the row
-of switches above every 3D view turns it off for the plain path as it
-was (`VG_SHADING=simple` starts with it off); the World view takes the
-families from the shader names alone.
+A material is drawn by its **family** (`look.rs`), chosen by its
+shader's name and, in an assembly, by what it names: paint (the picked
+colour, flakes, a clear coat of reflectance 0.02), chrome, glass (blended,
+its reflection by Fresnel), lamps (emissive when lit), rubber, decals,
+skin (the picked tone, light wrapped round the terminator, red the
+farthest, some light through where it is thin), hair (the strands of
+the previous section), eyes (a wet cornea: a sharp lobe of reflectance
+0.02 over the iris), cloth (the slot's colour, a sheen, the second
+packed map's red as the occlusion of its folds: a guess), jewellery and
+a weapon's metal, and the plain path for the world (its colour, layers
+and grime, the specular map's green as gloss: a guess). **Studio** in
+the row above every view turns the families off for the plain path
+(`VG_SHADING=simple` starts with it off); the flat and wire modes draw
+as before.
 
-Counted over every third model of each category, by shader name and
-the assembly's rules: vehicles' 25,484 materials plain 13,991 (layered
-body and trim textures that are in the databases, drawn as before),
-paint 7,591, lamp 2,440, chrome 590, decal 440, glass 323, rubber 109;
-weapons' 1,117: gun 953, plain 163, lamp 1; people's 5,799: cloth
-3,444, skin 1,118, eye 757, plain 444 (`standard_rdp` and unnamed
-shaders), jewel 33, lamp 3; animals' 1,226: plain 709
-(`ped_standard_animal`), cloth 257, eye 97, skin 93, jewel 66, lamp 4.
-
-Measured (headless compositor at 60 Hz, the 40 s textured flight north
-at 60 m/s of *Keeping a flight fluid*): with the families p50 16.7 /
-p95 16.9 / p99 17.1 / max 33.4 ms, 4 frames of 2,397 over 20 ms; the
-plain path p50 16.7 / p95 16.9 / p99 17.1 / max 18.2 ms, none (the run
-before this work: 6 over 20 ms, max 26.6). The window's work drawing
-is the same either way (p99 3.8 ms); the frames over 20 ms come with
-uploads of new textures, 454 MB in the flight against 409 (the normal
-and specular maps are read in both modes). The flat flight returns
-before any of it.
+What is not the title's: the sun and sky (its time of day, weather,
+light probes, ray-traced shadows and global illumination are not read),
+the subsurface scattering (the title blurs the diffuse light in screen
+space and adds a transmittance; here a wrap), hair (strands from grooms
+there, cards here), the eye's and the paint's layers in detail, and
+every colour that comes from per-character or per-vehicle data that is
+not read.
 
 ## Scripts
 

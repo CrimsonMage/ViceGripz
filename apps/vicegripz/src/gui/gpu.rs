@@ -1,25 +1,25 @@
 //! Models drawn on the GPU inside the window: a vertex and an index
 //! buffer per model, drawn once per placement in view (instanced), with
-//! a depth buffer, lit by the normals, coloured by a texture where the
-//! model's material names one. In the flat mode a model is its points
-//! alone, each placement has one colour, and the light comes from the
-//! face's own normal (taken from the screen-space slopes of its points).
+//! the textures their materials name. In the flat mode a model is its
+//! points alone, each placement has one colour, and the light comes from
+//! the face's own normal (taken from the screen-space slopes of its
+//! points).
 //!
-//! The shading (`look.rs`'s families): a part is drawn by its family —
-//! paint under a clear coat, chrome, glass, lamps, rubber, decals, skin,
-//! hair, eyes, cloth, jewellery, a weapon's metal, a lens — with a key,
-//! a fill and a hemisphere of light, normal maps (their frame taken from
-//! the screen-space slopes of the surface: the meshes' tangents are not
-//! read), a specular term, a reflection of a sky gradient, two-sided;
-//! glass, decals, hair and lenses blended after the solid parts, the
-//! farthest first. [`STUDIO`] off is the plain path as it was.
+//! The shading (`look.rs`'s families, `gpu/scene.wgsl`): the title's
+//! reflectance model (GGX, height-correlated Smith, Schlick, Burley),
+//! one sun with cascaded shadows (`gpu/shadow.rs`), the sky as light
+//! (`gpu/ibl.wgsl`), ambient occlusion from the depth (`gpu/ssao.wgsl`),
+//! tone-mapped onto the window (`gpu/composite.wgsl`); normal maps
+//! (their frame from the screen-space slopes of the surface: the
+//! meshes' tangents are not read); glass, decals, hair's fringes and
+//! lenses blended after the solid parts, the farthest first. [`STUDIO`]
+//! off is the plain path.
 //!
-//! Drawn with wgpu (`device.rs`, the programs in WGSL beside it): each
-//! view into its own targets (a colour target of half floats, a reversed
-//! 32-bit depth buffer, four samples a pixel) in egui-wgpu's prepare
-//! step, and the picture put on the window in its paint step
-//! (`draw.rs`). What is to be uploaded waits in [`Gpu`] until then; a
-//! frame uploads a bounded amount.
+//! Drawn with wgpu (`device.rs`): each view into its own targets (a
+//! colour target of half floats, a reversed 32-bit depth buffer, four
+//! samples a pixel) in egui-wgpu's prepare step, and the picture put on
+//! the window in its paint step (`draw.rs`). What is to be uploaded
+//! waits in [`Gpu`] until then; a frame uploads a bounded amount.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +31,7 @@ use vg_content::scene::Loaded;
 
 pub mod device;
 mod draw;
+mod shadow;
 
 pub use draw::ViewCallback;
 
@@ -157,7 +158,7 @@ impl CpuModel {
                 .extend(mesh.triangles.iter().flatten().map(|&i| i + base));
             // Without coordinates no texture is read; the family and the
             // tint stay.
-            let look = if colour_uvs.is_empty() { Look { family: look.family, tint: look.tint, ..Look::default() } } else { look };
+            let look = if colour_uvs.is_empty() { look.untextured() } else { look };
             out.parts.push(Part {
                 first,
                 count: mesh.triangles.len() as u32 * 3,
@@ -224,9 +225,11 @@ struct GpuModel {
     bytes: usize,
 }
 
-/// A texture on the GPU and the bytes it takes.
+/// A texture on the GPU, read plain and through sRGB, and the bytes it
+/// takes.
 struct GpuTexture {
     view: wgpu::TextureView,
+    srgb: wgpu::TextureView,
     bytes: usize,
 }
 
@@ -240,12 +243,27 @@ pub struct Frame {
     pub draws: Vec<(u64, u32, u32)>,
     /// The instances' matrices and colours, [`INSTANCE`] floats each.
     pub instances: Vec<f32>,
+    /// Each instance's sphere in the world (middle, radius): what the
+    /// shadow cascades take.
+    pub spheres: Vec<[f32; 4]>,
     pub wire: bool,
     pub textured: bool,
     /// One colour per instance, lit by the face's normal.
     pub flat: bool,
     /// Where the eye is (the flat mode turns faces toward it).
     pub eye: [f32; 3],
+    /// The camera's right, up and forward; the tangent of half its
+    /// vertical angle (0 for a view without perspective), width over
+    /// height, near plane.
+    pub axes: [[f32; 3]; 3],
+    pub tan_half: f32,
+    pub aspect: f32,
+    pub near: f32,
+    /// How far the first shadow cascade reaches and how far shadows go;
+    /// the radius of the ambient occlusion, in metres.
+    pub shadow_first: f32,
+    pub shadow_range: f32,
+    pub occlusion_radius: f32,
 }
 
 /// Bytes uploaded in one frame at most, and the time spent uploading
@@ -266,7 +284,7 @@ pub struct Gpu {
     view: Option<draw::ViewTargets>,
     /// The textures' bind groups by the ids of the textures bound (0 for
     /// none).
-    materials: HashMap<[u64; 6], wgpu::BindGroup>,
+    materials: HashMap<[u64; 8], wgpu::BindGroup>,
     /// Everything is to be dropped at the next frame.
     clear: bool,
     /// Models to drop at the next frame (with the textures no other

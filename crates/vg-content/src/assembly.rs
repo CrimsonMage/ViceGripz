@@ -686,8 +686,18 @@ pub struct Ped {
     /// Coarse shells of hair (`slod_hair<style>_<body>_<NNN>`, the
     /// distant stand-ins), by style word: the only hair geometry among
     /// the plain payloads (the hair drawables are placeholders of one
-    /// triangle). Drawn where a hair is worn.
+    /// triangle). Drawn where a hair is worn. An adult female body
+    /// type without shells of its own borrows another's.
     pub hair_shells: Vec<(String, u32)>,
+    /// The skeleton of the body type borrowed shells were made for (to
+    /// move them by the difference of the heads); `None` for its own.
+    pub shells_skeleton: Option<u32>,
+}
+
+/// An adult female body type (`fr1`, `fb1`, `fo1`, `fsk1`; not a girl's
+/// or an infant's): one that may wear another's hair shells.
+fn adult_female(body: &str) -> bool {
+    body.starts_with('f') && !matches!(body.get(1..2), Some("c" | "i" | "k"))
 }
 
 /// The model of the whole skeleton a body type's parts are skinned to:
@@ -871,12 +881,17 @@ pub fn peds(entries: &[Entry]) -> Vec<Ped> {
             }
         }
         let name = if owner.is_empty() { body.clone() } else { format!("{owner} {body}") };
-        let hair_shells = gathered.shells.get(body).cloned().unwrap_or_default();
-        out.push(Ped { name, animal: false, slots: ped_slots(slots), skeleton: gathered.holders.get(skeleton_name(body)).copied(), hair_shells });
+        let borrowed = || gathered.shells.iter().find(|(b, _)| adult_female(b)).filter(|_| adult_female(body));
+        let (hair_shells, shells_skeleton) = match (gathered.shells.get(body), borrowed()) {
+            (Some(own), _) => (own.clone(), None),
+            (None, Some((from, shells))) => (shells.clone(), gathered.holders.get(skeleton_name(from)).copied()),
+            (None, None) => (Vec::new(), None),
+        };
+        out.push(Ped { name, animal: false, slots: ped_slots(slots), skeleton: gathered.holders.get(skeleton_name(body)).copied(), hair_shells, shells_skeleton });
     }
     for (base, parts) in gathered.animals {
         let skeleton = parts.get("base").and_then(|v| v.first()).map(|(_, m)| *m);
-        out.push(Ped { name: base, animal: true, slots: animal_slots(parts), skeleton, hair_shells: Vec::new() });
+        out.push(Ped { name: base, animal: true, slots: animal_slots(parts), skeleton, hair_shells: Vec::new(), shells_skeleton: None });
     }
     out
 }
@@ -1141,9 +1156,11 @@ pub fn plan_ped(ped: &Ped, choice: &PedChoice) -> Vec<Placed> {
             Some(Placed { model, matrix: IDENTITY, role: Role::Part(slot.label.clone()) })
         })
         .collect();
-    // A hair worn: the shell of its style, else the first.
-    let worn = ped.slots.iter().zip(choice).find_map(|(s, c)| (s.slot == Slot::Hair).then_some((s, (*c)?)).map(|(s, (d, _))| &s.drawables[d].label));
-    if let Some(label) = worn {
+    // A hair worn: the shell of its style, else the first; a body type
+    // with no hair to choose (its shells borrowed) wears the first.
+    let worn = ped.slots.iter().zip(choice).find_map(|(s, c)| (s.slot == Slot::Hair).then_some((s, (*c)?)).map(|(s, (d, _))| s.drawables[d].label.as_str()));
+    let no_hair_slot = !ped.slots.iter().any(|s| s.slot == Slot::Hair);
+    if let Some(label) = worn.or(no_hair_slot.then_some("")) {
         let style = label.split(' ').next().unwrap_or_default();
         let shell = ped.hair_shells.iter().find(|(g, _)| g == style).or_else(|| ped.hair_shells.first());
         if let Some(&(_, model)) = shell {
