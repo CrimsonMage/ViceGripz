@@ -35,6 +35,8 @@ pub enum Source {
     Xml = 1,
     /// A plain text payload.
     Text = 2,
+    /// Composed of the words of the plain payloads (`compose.rs`).
+    Composed = 3,
 }
 
 impl Source {
@@ -42,6 +44,7 @@ impl Source {
         match n {
             0 => Source::Model,
             1 => Source::Xml,
+            3 => Source::Composed,
             _ => Source::Text,
         }
     }
@@ -51,6 +54,7 @@ impl Source {
             Source::Model => "a model's image",
             Source::Xml => "a plain XML payload",
             Source::Text => "a plain text payload",
+            Source::Composed => "words of the plain payloads, composed",
         }
     }
 }
@@ -228,6 +232,41 @@ impl Dictionary {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Every name kept by its lower-case hash, as written.
+    pub fn lower_names(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().filter(|e| e.how & 3 == LOWER).map(|e| self.text_of(e))
+    }
+
+    /// Whether composed names were added (`add_composed`).
+    pub fn has_composed(&self) -> bool {
+        self.entries.iter().any(|e| Source::of(e.how >> 4) == Source::Composed)
+    }
+
+    /// Adds composed names (lower case), each by its lower-case hash,
+    /// where no name is kept for it.
+    pub fn add_composed(&mut self, names: &[(u32, String)]) {
+        self.add_composed_as(names, LOWER);
+    }
+
+    /// Adds composed names of types, each by its hash as written, where no
+    /// name is kept for it.
+    pub fn add_composed_types(&mut self, names: &[(u32, String)]) {
+        self.add_composed_as(names, EXACT);
+    }
+
+    fn add_composed_as(&mut self, names: &[(u32, String)], how: u8) {
+        let mut rows: Vec<(u32, u8, String)> = self.entries.iter().map(|e| (e.hash, e.how, self.text_of(e).to_owned())).collect();
+        for (h, name) in names.iter().filter(|(h, _)| self.find(*h, how).is_none()) {
+            rows.push((*h, how | (Source::Composed as u8) << 4, name.clone()));
+        }
+        rows.sort_by_key(|r| (r.0, r.1 & 3));
+        let mut out = Dictionary::default();
+        for (h, how, name) in rows {
+            out.push(h, how, &name);
+        }
+        *self = out;
     }
 
     /// Keeps the names `keep(hash, source)` wants; the rest is let go.

@@ -212,13 +212,52 @@ pub fn build(files: &[PathBuf], cache: &Path, archives: &[Archive], world: &Worl
 pub fn open(root: &Path, cache: &Path, archives: &[Archive], world: &World, threads: usize, progress: &Progress) -> Result<Option<Names>, Error> {
     let files = scanned(cache, root)?;
     let path = names::locate(cache, &files);
-    if let Some(names) = names::load(&path) {
-        return Ok(Some(names));
-    }
-    let Some(names) = build(&files, cache, archives, world, threads, progress)? else {
-        return Ok(None);
+    let mut names = match names::load(&path) {
+        Some(names) => names,
+        None => {
+            let Some(names) = build(&files, cache, archives, world, threads, progress)? else {
+                return Ok(None);
+            };
+            names
+        }
     };
-    std::fs::create_dir_all(cache)?;
-    names::save(&path, &names)?;
+    // Kept dictionaries from before the composed names get them once
+    // (an older reader takes them as words of a text payload).
+    if !names.dictionary.has_composed() || !path.is_file() {
+        compose_names(&mut names, world);
+        std::fs::create_dir_all(cache)?;
+        names::save(&path, &names)?;
+    }
     Ok(Some(names))
+}
+
+/// Names composed of the words of the plain payloads (`compose.rs`): for
+/// the world's scenario types they do not name, and for the extension
+/// types the archetypes carry.
+fn compose_names(names: &mut Names, world: &World) {
+    let written: Vec<String> = names.dictionary.lower_names().map(str::to_owned).collect();
+    let lowered: Vec<String> = written.iter().map(|n| n.to_ascii_lowercase()).collect();
+    let identifiers: Vec<&str> = lowered.iter().map(String::as_str).collect();
+    let wanted: HashSet<u32> = world.index.points.iter().map(|p| p.scenario).filter(|&h| names.dictionary.lower(h).is_none()).collect();
+    // The heads: the activity keywords, and the first words of the types
+    // the plain payloads name.
+    let named: HashSet<String> = world
+        .index
+        .points
+        .iter()
+        .filter_map(|p| names.dictionary.lower(p.scenario))
+        .filter_map(|n| n.split('_').next().map(str::to_ascii_lowercase))
+        .collect();
+    let mut heads = crate::activity::keywords();
+    let mut extra: Vec<&str> = named.iter().map(String::as_str).filter(|h| !heads.contains(h)).collect();
+    extra.sort_unstable();
+    heads.extend(extra);
+    if !wanted.is_empty() {
+        let composed = crate::compose::names(&identifiers, &heads, &wanted);
+        names.dictionary.add_composed(&composed);
+    }
+    let types: HashSet<u32> = names.carried.iter().flat_map(|c| c.extensions.iter().copied()).filter(|&h| names.dictionary.exact(h).is_none()).collect();
+    let written: Vec<&str> = written.iter().map(String::as_str).collect();
+    let composed = crate::compose::type_names(&written, "CExtensionDef", &types);
+    names.dictionary.add_composed_types(&composed);
 }

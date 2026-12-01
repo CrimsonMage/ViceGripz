@@ -61,7 +61,7 @@ pub fn run(path: &Path, cache: &Path) -> Result<()> {
     print_points(&opened.world, &names);
     print_references(&names);
     let uses = usable::usables(&names, archetypes.keys().copied());
-    print_uses(&opened.world, &uses);
+    print_uses(&opened.world, &names, &uses);
     if let Some(top) = std::env::var("VG_NAMES_TOP").ok().and_then(|v| v.parse::<usize>().ok()) {
         print_top(&names, &uses, &archetypes, top);
     }
@@ -113,8 +113,10 @@ fn print_references(names: &Names) {
     }
 }
 
-/// Placements of each interactable category by firmness.
-fn print_uses(world: &World, uses: &Uses) {
+/// Placements of each interactable category by firmness, and the marks
+/// (extension types, scenario points) behind the marked ones.
+fn print_uses(world: &World, names: &Names, uses: &Uses) {
+    let mut marks: BTreeMap<(Category, String), usize> = BTreeMap::new();
     let mut kinds: BTreeMap<(Category, Firmness), usize> = BTreeMap::new();
     for p in &world.index.placements {
         let what = category::of(world, p, false, Some(uses));
@@ -125,10 +127,26 @@ fn print_uses(world: &World, uses: &Uses) {
         if let Some(f) = firmness {
             *kinds.entry((what, f)).or_default() += 1;
         }
+        let why = category::usable(world, p, Some(uses)).filter(|u| category::of_use(u) == what).map(|u| &u.why);
+        let mark = match why {
+            Some(usable::Why::Extension(e, n, share)) => {
+                let name = names.dictionary.exact(*e).map_or_else(|| format!("{e:08x}"), str::to_owned);
+                Some(format!("{name} ({n} carriers, {:.0}% named so)", share * 100.0))
+            }
+            Some(usable::Why::Points(..)) => Some("scenario points".to_owned()),
+            _ => None,
+        };
+        if let Some(m) = mark {
+            *marks.entry((what, m)).or_default() += 1;
+        }
     }
     println!("Player interactables by category and firmness (placements):");
     for ((c, f), n) in &kinds {
         println!("  {:<42} {:<40} {n:>8}", c.name(), f.text());
+    }
+    println!("The marks behind them (placements):");
+    for ((c, m), n) in &marks {
+        println!("  {:<42} {m:<60} {n:>8}", c.name());
     }
 }
 

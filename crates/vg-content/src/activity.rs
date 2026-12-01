@@ -154,6 +154,12 @@ const RULES: &[(Group, &[&str])] = &[
     (Group::Idle, &["stand", "standing", "idle", "wait", "waiting", "loiter", "hang", "hangout", "impatient", "watch", "chat", "talk", "gather", "crowd"]),
 ];
 
+/// Every keyword of the groups, in their order: the head words scenario
+/// names are composed from (`compose.rs`).
+pub fn keywords() -> Vec<&'static str> {
+    RULES.iter().flat_map(|(_, words)| words.iter().copied()).collect()
+}
+
 /// The words of a name in lower case: split at anything not a letter
 /// and where a capital follows a small letter.
 pub fn words(name: &str) -> Vec<String> {

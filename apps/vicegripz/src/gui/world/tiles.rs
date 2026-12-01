@@ -324,11 +324,35 @@ fn density(world: &World, frame: Frame, bounds: [f32; 4]) -> Pixels {
         }
     });
     let palette = *theme::palette();
-    let mut rgba = vec![255u8; TILE * TILE * 4];
-    for (pixel, &count) in rgba.chunks_exact_mut(4).zip(&counts) {
-        pixel[..3].copy_from_slice(&density_colour(&palette, count));
+    let mut canvas = Canvas::new(ground());
+    paint_water(&mut canvas, &world.water, frame, bounds);
+    for (pixel, &count) in canvas.rgba.chunks_exact_mut(4).zip(&counts) {
+        // Water shows where nothing stands.
+        if count > 0 {
+            pixel[..3].copy_from_slice(&density_colour(&palette, count));
+        }
     }
-    rgba
+    canvas.rgba
+}
+
+/// The water's colour on the map: the sea dark blue, inland water (lakes,
+/// rivers, pools) lighter and greener the higher it lies.
+fn water_colour(quad: &vg_content::water::Quad) -> [u8; 3] {
+    const SEA: [f32; 3] = [28.0, 62.0, 112.0];
+    const HIGH: [f32; 3] = [58.0, 138.0, 160.0];
+    let t = if quad.height <= 1.0 { 0.0 } else { (0.4 + quad.height / 100.0).min(1.0) };
+    std::array::from_fn(|c| (SEA[c] + (HIGH[c] - SEA[c]) * t) as u8)
+}
+
+/// Fills the water quads that reach into the tile, under everything else.
+fn paint_water(canvas: &mut Canvas, water: &vg_content::water::Water, frame: Frame, bounds: [f32; 4]) {
+    let [west, north, east, south] = bounds;
+    let middle = [(west + east) * 0.5, (north + south) * 0.5];
+    let reach = ((east - west).powi(2) + (north - south).powi(2)).sqrt() * 0.5;
+    for quad in water.near(middle, reach).filter(|q| !q.invisible) {
+        let corners = [frame.pixel(quad.min[0], quad.max[1]), frame.pixel(quad.max[0], quad.max[1]), frame.pixel(quad.max[0], quad.min[1]), frame.pixel(quad.min[0], quad.min[1])];
+        canvas.fill(&corners, water_colour(quad), 0.9);
+    }
 }
 
 /// Draws the tile `key`: the density far out, footprints near.
@@ -356,6 +380,7 @@ pub fn render(source: &Source, key: Key) -> Pixels {
         }
     });
     let mut canvas = Canvas::new(ground());
+    paint_water(&mut canvas, &world.water, frame, bounds);
     paint(&mut canvas, marks, per_pixel);
     if per_pixel < POINTS {
         paint_points(&mut canvas, world, index, frame, bounds);
