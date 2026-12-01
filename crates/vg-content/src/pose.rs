@@ -336,7 +336,8 @@ fn quaternion(m: &Matrix) -> [f32; 4] {
 /// bone, found by its hash, else through the part's own skeleton (a
 /// garment's extra bones hang from the body's: the nearest parent the
 /// rig has, or the main bone the extra bone's name says it rides on,
-/// [`garment_driver`]), else none ([`settle_by_place`] places those).
+/// [`garment_driver`]; a face rig's bones ride on the head,
+/// [`facial_driver`]), else none ([`settle_by_place`] places those).
 pub fn map_palette(rig: &Rig, palette: &[u32], own: Option<&Skeleton>) -> Vec<Option<usize>> {
     palette
         .iter()
@@ -354,10 +355,27 @@ pub fn map_palette(rig: &Rig, palette: &[u32], own: Option<&Skeleton>) -> Vec<Op
                         return Some(found);
                     }
                 }
-                garment_driver(rig, own.bones[first].name.as_deref()?)
+                garment_driver(rig, own.bones[first].name.as_deref()?).or_else(|| facial_driver(rig, own, first))
             })
         })
         .collect()
+}
+
+/// The head bone, for a bone of a part's own face rig (`FACIAL_...`,
+/// `FB_...`: the eyes' and the face's bones, stored in the head bone's
+/// frame under a root of their own that no body skeleton has): the face
+/// rides on the head. A bone whose chain of parents names no such bone
+/// gets none.
+fn facial_driver(rig: &Rig, own: &Skeleton, bone: usize) -> Option<usize> {
+    let mut at = Some(bone);
+    for _ in 0..own.bones.len() {
+        let b = &own.bones[at?];
+        if b.name.as_deref().is_some_and(|n| n.starts_with("FACIAL_") || n.starts_with("FB_")) {
+            return rig.named("SKEL_Head");
+        }
+        at = b.parent;
+    }
+    None
 }
 
 /// The main bone a garment's own bone rides on, by its name. A garment's
@@ -732,6 +750,16 @@ mod tests {
         assert!(close(sub(sleeve.points[0], alone.points[0]), apply_direction(&skins[2], [0.0, 0.0, 0.02]), 1e-4));
         // Out of reach: no skin to follow.
         assert!(field.nearest([0.6, 0.0, 1.0]).is_none());
+    }
+
+    #[test]
+    fn a_face_rigs_bones_ride_on_the_head() {
+        let mut figure = figure();
+        figure.bones.push(bone("SKEL_Head", Some(0), [0.0, 0.0, 0.6]));
+        let rig = Rig::of(&figure, 0.0);
+        let own = Skeleton { bones: vec![bone("FACIAL_C_FacialRoot", None, [0.0; 3]), bone("FB_L_Eyeball", Some(0), [0.05, 0.07, 0.03]), bone("CLOTH_X", None, [0.0; 3])], signature: 0 };
+        let map = map_palette(&rig, &[hash_lower("FB_L_Eyeball"), hash_lower("CLOTH_X")], Some(&own));
+        assert_eq!(map, vec![Some(7), None]);
     }
 
     #[test]
