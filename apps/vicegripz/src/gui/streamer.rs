@@ -40,6 +40,7 @@ impl Streamer {
         for _ in 0..THREADS {
             let (asked, answer, fetch, ctx) = (Arc::clone(&asked), answer.clone(), Arc::clone(&fetch), ctx.clone());
             std::thread::spawn(move || {
+                crate::gui::background::lower_priority();
                 loop {
                     let next = asked.lock().map_err(|_| ()).and_then(|a| a.recv().map_err(|_| ()));
                     let Ok((id, levels)) = next else {

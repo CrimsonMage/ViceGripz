@@ -312,7 +312,10 @@ impl WorldView {
         let (send, incoming) = sync_channel(16);
         for _ in 0..threads {
             let (loading, send, ctx) = (Arc::clone(&loading), send.clone(), ctx.clone());
-            std::thread::spawn(move || loading.run(&send, &ctx));
+            std::thread::spawn(move || {
+                crate::gui::background::lower_priority();
+                loading.run(&send, &ctx);
+            });
         }
         self.shown = Some(Shown {
             loading,

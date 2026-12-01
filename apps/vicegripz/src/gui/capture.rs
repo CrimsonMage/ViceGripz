@@ -84,7 +84,10 @@ impl Capture {
         let every = std::env::var("VG_CAPTURE_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(4u64).max(1);
         let by_step = std::env::var_os("VG_CAPTURE_BY_STEP").is_some();
         let (send, pictures) = channel();
-        let writer = std::thread::Builder::new().name("capture".into()).spawn(move || write_pictures(dir, pictures)).ok()?;
+        let writer = std::thread::Builder::new().name("capture".into()).spawn(move || {
+            crate::gui::background::lower_priority();
+            write_pictures(dir, pictures);
+        }).ok()?;
         Some(Capture { every, frame: 0, kept: Arc::default(), by_step, last_step: None, send: Some(send), writer: Some(writer) })
     }
 
