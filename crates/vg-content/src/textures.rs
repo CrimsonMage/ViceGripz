@@ -9,8 +9,17 @@
 //! display mode where the record's bits 56-57 are 0 (found by looking at
 //! pictures: the other modes of the same block size give stripes); the
 //! parts must fill the texture's span in the file and end where chunks
-//! end, or only the base is read. A cube's streamed level is the whole
-//! cube again at that size ([`cube_level`]).
+//! end, else the other mode is tried, and where neither fits only the
+//! base is read.
+//!
+//! A **cube** is laid out apart ([`cube_level`]): its streamed part is
+//! the whole cube from that mip down (so the last part alone holds every
+//! mip), it is in the 4 KiB standard mode whatever its record's bits say
+//! (that mode is tried first), and a part of more than 128 KiB is padded
+//! to whole 64 KiB. Measured on every cube of a dump: with these rules
+//! all their parts fill their spans and end where chunks end. A mip is
+//! read from the last part that holds it, the earlier ones being the
+//! fallback ([`Plan::parts_holding`]).
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -32,13 +41,22 @@ pub struct Part {
     pub size: u64,
     /// The texture's mip its first mip is (0 is the largest).
     pub first_mip: u32,
+    /// How many mips it holds, from `first_mip` down.
     pub mips: u32,
     layout: Layout,
+}
+
+impl Part {
+    /// Whether it holds the texture's mip `mip`.
+    fn holds(&self, mip: u32) -> bool {
+        (self.first_mip..self.first_mip + self.mips).contains(&mip)
+    }
 }
 
 /// Where the mips of a texture lie.
 #[derive(Debug, Clone)]
 pub struct Plan {
+    /// The swizzle mode the parts are tiled in.
     pub swizzle: Swizzle,
     /// In file order: the base first, mip 0 last.
     pub parts: Vec<Part>,
@@ -54,12 +72,11 @@ impl Plan {
         first..end.unwrap_or(0)
     }
 
-    /// The smallest part that holds `mip` (a cube's parts overlap).
-    fn part_of(&self, mip: u32) -> Option<&Part> {
-        self.parts
-            .iter()
-            .filter(|p| (p.first_mip..p.first_mip + p.mips).contains(&mip))
-            .max_by_key(|p| p.first_mip)
+    /// The parts that hold `mip`, the last in the file first: a cube's
+    /// later parts hold its smaller mips again, so where the last part
+    /// does not read an earlier one may.
+    pub fn parts_holding(&self, mip: u32) -> impl Iterator<Item = &Part> {
+        self.parts.iter().rev().filter(move |p| p.holds(mip))
     }
 }
 
@@ -86,11 +103,27 @@ fn part(entry: &Entry, first_mip: u32, mips: u32, swizzle: Swizzle) -> Result<Pa
     let layout = Layout::new(&desc).map_err(Error::Layout)?;
     Ok(Part {
         address: 0,
-        size: layout.size.next_multiple_of(PAGE),
+        size: part_size(entry, &layout),
         first_mip,
         mips,
         layout,
     })
+}
+
+/// A cube's part of more than this many bytes is padded to whole 64 KiB.
+/// Measured: the dump's cube parts of 96 KiB and less are not padded,
+/// those of 144 KiB and more are, and none lies in between.
+const CUBE_UNPADDED: u64 = 128 << 10;
+
+/// The bytes `layout` takes in the file: whole pages, and for a cube's
+/// part of more than [`CUBE_UNPADDED`], whole 64 KiB.
+fn part_size(entry: &Entry, layout: &Layout) -> u64 {
+    let size = layout.size.next_multiple_of(PAGE);
+    if entry.shape == Shape::Cube && size > CUBE_UNPADDED {
+        size.next_multiple_of(64 << 10)
+    } else {
+        size
+    }
 }
 
 /// The parts of `entry` with blocks of `swizzle`, placed one after the
@@ -118,16 +151,21 @@ fn parts(entry: &Entry, swizzle: Swizzle) -> Result<Vec<Part>, Error> {
 
 /// A streamed level of a cube is not one mip but the whole cube at that
 /// size, every smaller mip again with it (each level can be used without
-/// the ones before). A level of 128 KiB or more is filled up to a multiple
-/// of 64 KiB: levels of 48 and 72 KiB are not filled, levels from 144 KiB
-/// on are, and no level in between was seen.
+/// the ones before); its padding is [`part_size`]'s.
 fn cube_level(entry: &Entry, mip: u32, swizzle: Swizzle) -> Result<Part, Error> {
-    const BLOCK: u64 = 64 << 10;
-    let mut level = part(entry, mip, entry.mips() - mip, swizzle)?;
-    if level.size >= 2 * BLOCK {
-        level.size = level.size.next_multiple_of(BLOCK);
+    part(entry, mip, entry.mips() - mip, swizzle)
+}
+
+/// The tiling modes to try for `entry`, the likelier first: a cube's
+/// is the 4 KiB standard mode whatever its record says; else the
+/// record's bits 56-57 say which (0 the 64 KiB display mode).
+fn swizzle_order(entry: &Entry) -> [Swizzle; 2] {
+    let display = entry.shape != Shape::Cube && (entry.raw[0] >> 56) & 3 == 0;
+    if display {
+        [Swizzle::SW_64KB_D, Swizzle::SW_4KB_S]
+    } else {
+        [Swizzle::SW_4KB_S, Swizzle::SW_64KB_D]
     }
-    Ok(level)
 }
 
 /// Whether a chunk of `chunks` ends at `address`: the parts of a texture
@@ -152,15 +190,9 @@ pub fn plan(entry: &Entry, chunks: &Container) -> Result<Plan, Error> {
             "a shape this reader does not know".into(),
         ));
     }
-    // The record's bits 56-57 say which tiling; a tiling counts only if
-    // its parts end where chunks end.
-    let order = if (entry.raw[0] >> 56) & 3 == 0 {
-        [Swizzle::SW_64KB_D, Swizzle::SW_4KB_S]
-    } else {
-        [Swizzle::SW_4KB_S, Swizzle::SW_64KB_D]
-    };
+    // A tiling counts only if its parts end where chunks end.
     let mut base_only = None;
-    for swizzle in order {
+    for swizzle in swizzle_order(entry) {
         let mut parts = parts(entry, swizzle)?;
         let fits = |p: &Part| chunk_ends_at(chunks, p.address + p.size);
         let end = parts.last().map_or(entry.address, |p| p.address + p.size);
@@ -390,14 +422,21 @@ impl TextureFile {
     }
 
     /// Mip `mip` (0 the largest) of `entry` as pixels: array slice, cube
-    /// face or depth slice `slice`.
+    /// face or depth slice `slice`. It is read from the last part that
+    /// holds it, or where that fails from the one before, and so on.
     pub fn decode(&self, entry: &Entry, mip: u32, slice: u32) -> Result<Image, Error> {
         let plan = self.plan(entry)?;
-        let part = plan
-            .part_of(mip)
-            .ok_or_else(|| Error::Unsupported(format!("mip {mip} cannot be read")))?;
-        let tiled = self.read(part.address, part.size)?;
-        decode_part(entry, part, &tiled, mip, slice)
+        let mut last_error = None;
+        for part in plan.parts_holding(mip) {
+            let decoded = self
+                .read(part.address, part.size)
+                .and_then(|tiled| decode_part(entry, part, &tiled, mip, slice));
+            match decoded {
+                Ok(image) => return Ok(image),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| Error::Unsupported(format!("mip {mip} cannot be read"))))
     }
 }
 
@@ -609,7 +648,7 @@ mod tests {
         let p = opened.plan(&entry).unwrap();
         assert!(p.complete);
         assert_eq!(p.mips(), 0..3);
-        // Mip 0 from the level, mip 1 from the base (the smaller part).
+        // Both mips from the level, the last part that holds them.
         let top = opened.decode(&entry, 0, 4).unwrap();
         assert_eq!(
             (top.width, top.rgba[..4].to_vec()),
@@ -617,7 +656,7 @@ mod tests {
         );
         assert_eq!(top.rgba[4 * 5..4 * 5 + 4], [0, 5, 4, 255]);
         let lower = opened.decode(&entry, 1, 5).unwrap();
-        assert_eq!(lower.rgba[4 * 5..4 * 5 + 4], [5, 0, 45, 255]);
+        assert_eq!(lower.rgba[4 * 5..4 * 5 + 4], [0, 5, 45, 255]);
         assert!(opened.decode(&entry, 0, 6).is_err());
 
         // Sizes as seen in a dump: a 256x256 BC7 cube with three streamed
@@ -636,6 +675,72 @@ mod tests {
             .map(|p| p.size / PAGE)
             .collect();
         assert_eq!(pages, [6, 12, 48, 144]);
+    }
+
+    /// A 64x64 RGBA8 cube whose record names the 64 KiB display mode
+    /// (class 0): mips 1 to 6 in the base, mip 0 streamed.
+    fn class_zero_cube() -> (u64, Entry) {
+        let x = synthetic::cube(record(64, 64, 6, 1, 28, 0));
+        let entry = Entry {
+            id: 0,
+            width: 64,
+            height: 64,
+            base_mips: 6,
+            streamed_mips: 1,
+            format: 28,
+            depth: 6,
+            shape: Shape::Cube,
+            address: PAGE,
+            span: 0,
+            raw: [x, 1],
+        };
+        (x, entry)
+    }
+
+    #[test]
+    fn a_cube_is_tiled_in_4_kib_blocks_whatever_its_class() {
+        let (x, probe) = class_zero_cube();
+        let layout = parts(&probe, Swizzle::SW_4KB_S).unwrap();
+        // The streamed part (the whole cube, 96 KiB of mip 0 alone) is
+        // over 128 KiB, so padded to whole 64 KiB.
+        assert!(layout[1].size > CUBE_UNPADDED && layout[1].size.is_multiple_of(64 << 10));
+        assert!(layout[1].size - layout[1].layout.size < 64 << 10);
+        let chunks: Vec<_> = layout.iter().map(|p| (tiled(p, colour), true)).collect();
+        let f = file(x, &chunks);
+        let opened = TextureFile::open(f.path()).unwrap();
+        let entry = opened.entries()[0];
+        let plan = opened.plan(&entry).unwrap();
+        assert!(plan.complete);
+        assert_eq!(plan.swizzle, Swizzle::SW_4KB_S);
+        for mip in 0..7 {
+            let image = opened.decode(&entry, mip, 2).unwrap();
+            assert_eq!(image.width, 64 >> mip, "mip {mip}");
+            assert_eq!(image.rgba[..4], [0, 0, mip as u8 * 40 + 2, 255], "mip {mip}");
+        }
+    }
+
+    #[test]
+    fn a_cube_mip_is_read_from_an_earlier_part_where_the_last_fails() {
+        let (x, probe) = class_zero_cube();
+        let layout = parts(&probe, Swizzle::SW_4KB_S).unwrap();
+        let level = tiled(&layout[1], colour);
+        let mut bytes = synthetic::file(&[synthetic::Texture {
+            x,
+            id: 0xABCD,
+            parts: vec![(tiled(&layout[0], colour), true), (level.clone(), true)],
+        }]);
+        // Break the level's stream: its first block gets a type that
+        // does not exist.
+        let stream = synthetic::zlib_stored(&level);
+        let at = bytes.windows(64).position(|w| w == &stream[..64]).unwrap();
+        bytes[at + 2] = 0x07;
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(&bytes).unwrap();
+        let opened = TextureFile::open(f.path()).unwrap();
+        let entry = opened.entries()[0];
+        assert!(opened.decode(&entry, 0, 0).is_err());
+        let lower = opened.decode(&entry, 1, 0).unwrap();
+        assert_eq!(lower.rgba[4 * 5..4 * 5 + 4], [5, 0, 40, 255]);
     }
 
     #[test]
