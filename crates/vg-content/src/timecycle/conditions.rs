@@ -1,0 +1,340 @@
+//! What the renderer takes from a weather's cycle at an hour: the sun
+//! and the moon, the atmosphere the sky is made from, the fog, the
+//! ambient light, the exposure and the tone curve, each from the cycle's
+//! variables of the same names (`light_dir_*`, `sky_new_*`,
+//! `local_atmosphere_fog_*`, `postfx_exposure_*`, `postfx_tonemap_*`).
+//!
+//! The atmosphere's variables are those of a physically based sky of
+//! the usual model (Rayleigh and Mie scattering in layers falling off
+//! exponentially with height, an ozone layer shaped like a tent): the
+//! files give colours and scales, not the coefficients themselves. Their
+//! default colours are the measured coefficients of Earth's air scaled
+//! by one number per kind (the Rayleigh colour 0.160, 0.374, 0.913 is
+//! 5.8, 13.6, 33.1 per 1,000 km over 36.3, the ozone colour 0.326, 0.943,
+//! 0.043 is 0.650, 1.881, 0.085 per 1,000 km over 1.99); those numbers
+//! turn a cycle's colours back into coefficients.
+
+use super::{Cycle, Region, moon_direction, sun_direction};
+
+/// The Rayleigh coefficient per km per unit of the files' colour.
+const RAYLEIGH_PER_UNIT: f32 = 0.0331 / 0.9131;
+/// Mie scattering and absorption per km per unit of the files' colour
+/// (the colour's default 0.5767 gives Earth's 0.003996 and 0.000444).
+const MIE_SCATTERING_PER_UNIT: f32 = 0.003996 / 0.5767;
+const MIE_ABSORPTION_PER_UNIT: f32 = 0.000444 / 0.5767;
+/// Ozone absorption per km per unit of the files' colour.
+const OZONE_PER_UNIT: f32 = 0.001881 / 0.9434;
+
+/// The air the sky is made from, in km and per km.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Atmosphere {
+    pub planet_radius: f32,
+    /// The height of the atmosphere's top above the ground.
+    pub thickness: f32,
+    pub rayleigh: [f32; 3],
+    pub rayleigh_height: f32,
+    pub mie_scattering: [f32; 3],
+    pub mie_absorption: [f32; 3],
+    pub mie_height: f32,
+    /// The Mie phase function's asymmetry.
+    pub mie_g: f32,
+    pub ozone: [f32; 3],
+    /// The ozone layer's density: below `ozone_width` km
+    /// `ozone_low.0 + ozone_low.1 * h`, above `ozone_high.0 + ozone_high.1 * h`.
+    pub ozone_width: f32,
+    pub ozone_low: (f32, f32),
+    pub ozone_high: (f32, f32),
+    /// Scales of the sky's light and of the haze toward far things.
+    pub sky_intensity: f32,
+    pub aerial_intensity: f32,
+    pub multiscattering: f32,
+}
+
+/// The fog near the ground (`local_atmosphere_fog_*`), in metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fog {
+    /// Extinction per metre at and below `height`, falling off by e every
+    /// `falloff` metres above it; a second layer the same way.
+    pub density: f32,
+    pub height: f32,
+    pub falloff: f32,
+    pub density2: f32,
+    pub height2: f32,
+    pub falloff2: f32,
+    /// The phase function's asymmetry for the sun's light (the haze).
+    pub anisotropy: f32,
+    /// The sun's light scattered in the fog (a colour and strength over
+    /// the light that reaches it), and how strongly.
+    pub direct: [f32; 3],
+    pub scattering: f32,
+    /// A fill light in the fog (night's blue), and the sky's light in it.
+    pub fill: [f32; 3],
+    pub sky: [f32; 3],
+}
+
+/// The automatic exposure (`postfx_exposure_*`): the scene's mean
+/// luminance between the darkest and brightest shares left out is taken
+/// to the key value, corrected by a curve of the scene's brightness.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Exposure {
+    pub key: f32,
+    pub low_share: f32,
+    pub high_share: f32,
+    /// The exposure's limits in stops.
+    pub ev_min: f32,
+    pub ev_max: f32,
+    /// The correction: `compensation.0` stops at a scene of
+    /// `input.0` stops falling to `compensation.1` at `input.1`, along
+    /// the power `power` of the way.
+    pub input: (f32, f32),
+    pub compensation: (f32, f32),
+    pub power: f32,
+    /// A fixed shift in stops.
+    pub shift: f32,
+    /// How fast it adapts (a share of the way a step).
+    pub adaptation: f32,
+}
+
+impl Exposure {
+    /// The correction in stops for a scene of `ev` stops.
+    pub fn compensation_at(&self, ev: f32) -> f32 {
+        let t = ((ev - self.input.0) / (self.input.1 - self.input.0)).clamp(0.0, 1.0);
+        self.compensation.0 + (self.compensation.1 - self.compensation.0) * t.powf(self.power)
+    }
+}
+
+/// The filmic tone curve (`postfx_tonemap_filmic_*`): Hable's rational
+/// curve of shoulder `a`, linear `b`, angle `c`, toe `d`, `e` over `f`,
+/// white point `w`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tonemap {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub d: f32,
+    pub e: f32,
+    pub f: f32,
+    pub w: f32,
+}
+
+impl Tonemap {
+    fn curve(&self, x: f32) -> f32 {
+        let Tonemap { a, b, c, d, e, f, .. } = *self;
+        ((x * (a * x + c * b) + d * e) / (x * (a * x + b) + d * f)) - e / f
+    }
+
+    /// The display value (linear, 0 to 1) of the exposed value `x`.
+    pub fn apply(&self, x: f32) -> f32 {
+        (self.curve(x.max(0.0)) / self.curve(self.w)).clamp(0.0, 1.0)
+    }
+}
+
+/// A weather at an hour, as the renderer takes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Conditions {
+    pub hour: f32,
+    /// Unit directions toward the sun and the moon (x east, y north, z up).
+    pub sun: [f32; 3],
+    pub moon: [f32; 3],
+    /// The sun's and the moon's light above the atmosphere, in lux, by
+    /// colour: what the sky scatters and what reaches the ground through it.
+    pub sun_light: [f32; 3],
+    pub moon_light: [f32; 3],
+    /// The direct light's colour and strength over what the atmosphere
+    /// lets through (`light_dir_col_*` times `light_dir_mult`).
+    pub direct_tint: [f32; 3],
+    /// The sky's light on surfaces (`ambient_sky_intensity` times its
+    /// colour, times `indirect_light_sky_multiplier`).
+    pub sky_light: [f32; 3],
+    /// Light bounced off the ground (`ambient_bounce_intensity`).
+    pub bounce: f32,
+    /// The direct light indoors (`light_interior_tint_*`).
+    pub interior_tint: [f32; 3],
+    /// The emissive materials' scale (`global_emissive_scale`) and the
+    /// windows' (`window_emissive_intensity_multiplier`).
+    pub emissive: f32,
+    pub windows: f32,
+    /// The sun's disc: its size over the real one, and its brightness.
+    pub sun_disc: f32,
+    pub atmosphere: Atmosphere,
+    pub fog: Fog,
+    pub exposure: Exposure,
+    pub tonemap: Tonemap,
+}
+
+/// The variables of one region at one hour.
+struct At<'a> {
+    region: &'a Region,
+    hour: f32,
+}
+
+impl At<'_> {
+    fn get(&self, name: &str, default: f32) -> f32 {
+        self.region.at(name, self.hour).unwrap_or(default)
+    }
+
+    /// The variables `<prefix>_r`, `_g`, `_b`.
+    fn rgb(&self, prefix: &str, default: f32) -> [f32; 3] {
+        ["r", "g", "b"].map(|c| self.get(&format!("{prefix}_{c}"), default))
+    }
+}
+
+fn scaled(c: [f32; 3], k: f32) -> [f32; 3] {
+    c.map(|v| v * k)
+}
+
+impl Conditions {
+    /// The weather `cycle` (its region `region`, else its first) at the
+    /// clock's `hour` on `day` of the year at `latitude` degrees north.
+    pub fn new(cycle: &Cycle, region: &str, hour: f32, day: f32, latitude: f32) -> Conditions {
+        let empty = Region::default();
+        let at = At { region: cycle.region(region).unwrap_or(&empty), hour };
+        let sun = sun_direction(hour, day, latitude);
+        let sun_strength = at.get("sky_scattering_sun_illuminance", 99968.0) * at.get("sky_scattering_sun_intensity_multiplier", 1.0);
+        let moon_strength = at.get("sky_scattering_moon_illuminance", 1.0) * at.get("sky_scattering_moon_intensity_multiplier", 0.3);
+        let moon_colour = at.rgb("sky_scattering_moon_col", 1.0);
+        let sky_moon = at.rgb("sky_moon_col", 1.0);
+        Conditions {
+            hour,
+            sun,
+            moon: moon_direction(sun),
+            sun_light: scaled(at.rgb("sky_scattering_sun_col", 1.0), sun_strength),
+            moon_light: std::array::from_fn(|i| moon_colour[i] * sky_moon[i] * moon_strength),
+            direct_tint: scaled(at.rgb("light_dir_col", 1.0), at.get("light_dir_mult", 1.0)),
+            sky_light: scaled(at.rgb("ambient_sky_color_mult", 1.0), at.get("ambient_sky_intensity", 1.0) * at.get("indirect_light_sky_multiplier", 1.0)),
+            bounce: at.get("ambient_bounce_intensity", 1.0),
+            interior_tint: at.rgb("light_interior_tint", 1.0),
+            emissive: at.get("global_emissive_scale", 1.0),
+            windows: at.get("window_emissive_intensity_multiplier", 1.0),
+            sun_disc: at.get("sky_sun_disc_size", 2.0),
+            atmosphere: atmosphere(&at),
+            fog: fog(&at),
+            exposure: exposure(&at),
+            tonemap: Tonemap {
+                a: at.get("postfx_tonemap_filmic_a", 0.15),
+                b: at.get("postfx_tonemap_filmic_b", 0.5),
+                c: at.get("postfx_tonemap_filmic_c", 0.1),
+                d: at.get("postfx_tonemap_filmic_d", 0.2),
+                e: at.get("postfx_tonemap_filmic_e", 0.02),
+                f: at.get("postfx_tonemap_filmic_f", 0.3),
+                w: at.get("postfx_tonemap_filmic_w", 11.2),
+            },
+        }
+    }
+}
+
+fn atmosphere(at: &At) -> Atmosphere {
+    let rayleigh = scaled(at.rgb("sky_new_ray_scattering_col", 0.9131), RAYLEIGH_PER_UNIT * at.get("sky_new_ray_scattering_intensity", 1.0));
+    // The aerosols' density through the day (hazier at dusk) scales the
+    // Mie layer: a guess at what `sky_scattering_aerosol_density_scale`
+    // does in the title's own sky.
+    let aerosols = at.get("sky_scattering_aerosol_density_scale", 1.0);
+    let mie = MIE_SCATTERING_PER_UNIT * at.get("sky_new_mie_scattering_intensity", 1.0) * aerosols;
+    let mie_absorption = MIE_ABSORPTION_PER_UNIT * at.get("sky_new_mie_absorption_intensity", 1.0) * aerosols;
+    Atmosphere {
+        planet_radius: at.get("sky_new_planet_radius", 6360.0),
+        thickness: at.get("sky_new_karman_line", 100.0),
+        rayleigh,
+        rayleigh_height: at.get("sky_new_ray_density_scale", 8.0),
+        mie_scattering: scaled(at.rgb("sky_new_mie_scattering_col", 0.5767), mie),
+        mie_absorption: scaled(at.rgb("sky_new_mie_absorption_col", 0.5767), mie_absorption),
+        mie_height: at.get("sky_new_mie_density_scale", 1.2),
+        mie_g: at.get("sky_new_mie_phase_eccentricity", 0.8),
+        ozone: scaled(at.rgb("sky_new_ozo_extinction_col", 0.9434), OZONE_PER_UNIT * at.get("sky_new_ozo_extinction_intensity", 1.0)),
+        ozone_width: at.get("sky_new_ozo_0_width", 25.0),
+        ozone_low: (at.get("sky_new_ozo_0_constant", -2.0 / 3.0), at.get("sky_new_ozo_0_linear", 1.0 / 15.0)),
+        ozone_high: (at.get("sky_new_ozo_1_constant", 8.0 / 3.0), at.get("sky_new_ozo_1_linear", -1.0 / 15.0)),
+        sky_intensity: at.get("sky_new_intensity_sky", 1.0),
+        aerial_intensity: at.get("sky_new_intensity_aerial", 1.0),
+        multiscattering: at.get("sky_new_intensity_multiscattering", 1.0),
+    }
+}
+
+fn fog(at: &At) -> Fog {
+    Fog {
+        density: at.get("local_atmosphere_fog_density", 0.0003) * at.get("local_atmosphere_fog_volume_global_density_mult", 1.0),
+        height: at.get("local_atmosphere_fog_height", 100.0),
+        falloff: at.get("local_atmosphere_fog_falloff", 500.0).max(1.0),
+        density2: at.get("local_atmosphere_fog_density_layer_1", 0.0),
+        height2: at.get("local_atmosphere_fog_height_layer_1", 0.0),
+        falloff2: at.get("local_atmosphere_fog_falloff_layer_1", 50.0).max(1.0),
+        anisotropy: at.get("local_atmosphere_haze_phase_anisotropy", 0.65),
+        direct: scaled(at.rgb("local_atmosphere_direct_light_color", 1.0), at.get("local_atmosphere_direct_light_intensity", 1.0)),
+        scattering: at.get("local_atmosphere_dir_light_scattering_strength", 1.0) * at.get("local_atmosphere_haze_intensity", 1.0),
+        fill: scaled(at.rgb("local_atmosphere_fill_ambient_light_color", 0.0), at.get("local_atmosphere_fill_ambient_light_intensity", 1.0)),
+        sky: scaled(at.rgb("local_atmosphere_sky_col", 1.0), at.get("local_atmosphere_sky_intensity", 1.0)),
+    }
+}
+
+fn exposure(at: &At) -> Exposure {
+    Exposure {
+        key: at.get("postfx_exposure_key_value", 0.18),
+        low_share: at.get("postfx_exposure_lowlights_percent", 0.3),
+        high_share: at.get("postfx_exposure_highlights_percent", 0.2),
+        ev_min: at.get("postfx_exposure_min", -11.0),
+        ev_max: at.get("postfx_exposure_max", 32.0),
+        input: (at.get("postfx_exposure_compensation_input_ev_min", -14.0), at.get("postfx_exposure_compensation_input_ev_max", 10.0)),
+        compensation: (at.get("postfx_exposure_compensation_ev_min", 4.0), at.get("postfx_exposure_compensation_ev_max", -4.0)),
+        power: at.get("postfx_exposure_compensation_curve_exp", 0.25),
+        shift: at.get("postfx_exposure", 0.0) + at.get("postfx_exposure_tweak", 0.0),
+        adaptation: at.get("postfx_exposure_adaption_step_mult", 0.65),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{KEYFRAMES, parse};
+    use super::*;
+
+    fn cycle(rows: &[(&str, [f32; KEYFRAMES])]) -> Cycle {
+        let body: String = rows
+            .iter()
+            .map(|(name, values)| format!("<{name}> {}</{name}>\n", values.map(|v| v.to_string()).join(" ")))
+            .collect();
+        let xml = format!("<timecycle_keyframe_data><cycle name=\"T\"><region name=\"GLOBAL\">{body}</region></cycle></timecycle_keyframe_data>");
+        parse(xml.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn the_files_default_colours_give_earths_air() {
+        let air = Conditions::new(&cycle(&[]), "GLOBAL", 12.0, super::super::SUMMER_DAY, super::super::LATITUDE).atmosphere;
+        assert!((air.rayleigh[2] - 0.0331).abs() < 1e-5);
+        assert!((air.mie_scattering[0] - 0.003996).abs() < 1e-6);
+        assert!((air.ozone[1] - 0.001881).abs() < 1e-6);
+        // The Rayleigh colour of the files: Earth's red and green too.
+        let files = cycle(&[("sky_new_ray_scattering_col_r", [0.1598; KEYFRAMES]), ("sky_new_ray_scattering_col_g", [0.3738; KEYFRAMES])]);
+        let air = Conditions::new(&files, "GLOBAL", 12.0, 200.0, 26.0).atmosphere;
+        assert!((air.rayleigh[0] - 0.0058).abs() < 1e-4 && (air.rayleigh[1] - 0.01356).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_cycle_gives_its_values_at_the_hour() {
+        let mut fog = [0.0003; KEYFRAMES];
+        fog[3] = 0.0005;
+        let c = cycle(&[("local_atmosphere_fog_density", fog), ("light_dir_mult", [2.0; KEYFRAMES]), ("light_dir_col_b", [0.5; KEYFRAMES])]);
+        let dawn = Conditions::new(&c, "GLOBAL", 6.0, 200.0, 26.0);
+        assert!((dawn.fog.density - 0.0005).abs() < 1e-7);
+        assert_eq!(dawn.direct_tint, [2.0, 2.0, 1.0]);
+        let noon = Conditions::new(&c, "GLOBAL", 13.0, 200.0, 26.0);
+        assert!((noon.fog.density - 0.0003).abs() < 1e-7 && noon.sun[2] > 0.9);
+        // The sun's light above the air, by default the files' 99,968 lux.
+        assert!((noon.sun_light[1] - 99968.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn the_tone_curve_and_the_compensation_are_monotonic() {
+        let curve = Tonemap { a: 0.1, b: 0.4, c: 0.1, d: 0.2, e: 0.01, f: 0.3, w: 4.0 };
+        assert!(curve.apply(0.0).abs() < 1e-6);
+        assert!((curve.apply(4.0) - 1.0).abs() < 1e-5);
+        let mut last = 0.0;
+        for k in 1..50 {
+            let v = curve.apply(k as f32 * 0.1);
+            assert!(v >= last);
+            last = v;
+        }
+        let e = Conditions::new(&cycle(&[]), "GLOBAL", 12.0, 200.0, 26.0).exposure;
+        assert_eq!(e.compensation_at(-30.0), 4.0);
+        assert_eq!(e.compensation_at(30.0), -4.0);
+        assert!(e.compensation_at(-2.0) < e.compensation_at(-10.0));
+    }
+}

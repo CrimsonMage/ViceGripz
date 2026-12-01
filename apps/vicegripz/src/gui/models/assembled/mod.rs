@@ -155,6 +155,8 @@ pub struct Assembled {
     filter: String,
     pub vehicle: Option<usize>,
     pub vchoice: VehicleChoice,
+    /// The rims listed: of this family only, or all.
+    rim_family: Option<String>,
     pub weapon: Option<usize>,
     pub wchoice: WeaponChoice,
     pub ped: Option<usize>,
@@ -246,6 +248,7 @@ impl Assembled {
             filter: String::new(),
             vehicle: None,
             vchoice: VehicleChoice::default(),
+            rim_family: None,
             weapon: None,
             wchoice: WeaponChoice { high: true, ..WeaponChoice::default() },
             ped: None,
@@ -540,6 +543,7 @@ impl Assembled {
         };
         let panels = self.vchoice.panels;
         let palette_rows = self.palette_rows.iter().map(|(&k, &rows)| (tint::SLOTS + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS)) as u8, rows)).collect();
+        let hidden_extras = self.vchoice.hidden_extras.clone();
         let on_gpu = self.on_gpu.clone();
         let textures_on_gpu: HashSet<u64> = self.view.gpu.lock().map(|g| g.texture_ids().collect()).unwrap_or_default();
         let data = Arc::clone(cx.data);
@@ -551,7 +555,7 @@ impl Assembled {
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
             let (placed, slot_tints, skeleton, found) = plan(&data);
-            let request = build::Request { kind, placed, low, slot_tints, palette_rows, skeleton, stance, clip, shells_skeleton, hair, panels, on_gpu, textures_on_gpu };
+            let request = build::Request { kind, placed, low, slot_tints, palette_rows, skeleton, stance, clip, shells_skeleton, hair, panels, hidden_extras, on_gpu, textures_on_gpu };
             let built = build::read(&data, &cache, &request);
             let _ = send.send((built, found));
             ctx2.request_repaint();
@@ -835,8 +839,7 @@ impl Assembled {
             });
         });
         kit::section(ui, "asm-wheels", "Wheels", "", true, |ui| {
-            kit::label(ui, "Rim");
-            changed |= Self::stepper(ui, "assembled-rim", &mut self.vchoice.rim, garage.rims.len(), true, |k| garage.rims[k].name.clone());
+            changed |= self.rim_controls(ui, garage);
             kit::label(ui, "Tyre");
             changed |= Self::stepper(ui, "assembled-tyre", &mut self.vchoice.tyre, garage.tyres.len(), true, |k| garage.tyres[k].name.clone());
             let mut radius = self.vchoice.radius.unwrap_or(self.found.radius);
@@ -867,13 +870,67 @@ impl Assembled {
                 });
             }
         });
+        changed |= self.extras(ui);
         changed |= self.vehicle_parts(ui, vehicle);
         if changed {
             self.stale = true;
         }
     }
 
+    /// The rim, from the rims of one family (`uni`, `race`, `street`...,
+    /// the word after `rim_`) or of all; whether it changed.
+    fn rim_controls(&mut self, ui: &mut egui::Ui, garage: &assembly::Garage) -> bool {
+        let mut families: Vec<&str> = garage.rims.iter().map(|r| r.family.as_str()).collect();
+        families.sort_unstable();
+        families.dedup();
+        kit::label(ui, "Rim family");
+        let mut family = self.rim_family.as_ref().and_then(|f| families.iter().position(|g| g == f));
+        if Self::stepper(ui, "assembled-rim-family", &mut family, families.len(), true, |k| families[k].to_owned()) {
+            self.rim_family = family.map(|k| families[k].to_owned());
+        }
+        let list: Vec<usize> = (0..garage.rims.len()).filter(|&k| self.rim_family.as_ref().is_none_or(|f| garage.rims[k].family == *f)).collect();
+        kit::label(ui, "Rim");
+        let mut at = self.vchoice.rim.and_then(|r| list.iter().position(|&k| k == r));
+        let changed = Self::stepper(ui, "assembled-rim", &mut at, list.len(), true, |k| garage.rims[list[k]].name.clone());
+        if changed {
+            self.vchoice.rim = at.map(|k| list[k]);
+        }
+        changed
+    }
+
+    /// The body's optional fittings its skeleton has, each with an eye;
+    /// whether one changed.
+    fn extras(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(body) = self.pieces.iter().find(|p| p.placed.role == assembly::Role::Body).and_then(|p| p.skeleton.as_ref()) else {
+            return false;
+        };
+        let present: Vec<&str> = vg_content::rigid::EXTRAS.iter().map(|(name, _)| *name).filter(|name| !vg_content::rigid::extra_bones(body, name).is_empty()).collect();
+        if present.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        kit::section(ui, "asm-extras", "Fittings", &present.len().to_string(), true, |ui| {
+            kit::note(ui, "Fittings on the body itself, by their bones' names; hidden, the body's points on them are left out.");
+            for name in present {
+                let mut on = !self.vchoice.hidden_extras.iter().any(|h| h == name);
+                ui.horizontal(|ui| {
+                    if kit::eye(ui, &mut on, "Show or hide these fittings") {
+                        if on {
+                            self.vchoice.hidden_extras.retain(|h| h != name);
+                        } else {
+                            self.vchoice.hidden_extras.push(name.to_owned());
+                        }
+                        changed = true;
+                    }
+                    ui.label(name);
+                });
+            }
+        });
+        changed
+    }
+
     /// A vehicle's parts by slot, each with an eye; whether one changed.
+    /// Of a livery, or of one panel's damaged versions, one at a time.
     fn vehicle_parts(&mut self, ui: &mut egui::Ui, vehicle: &assembly::Vehicle) -> bool {
         let mut changed = false;
         let mut by_slot: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
@@ -889,11 +946,7 @@ impl Assembled {
                         let mut on = self.vchoice.parts.contains(&k);
                         ui.horizontal(|ui| {
                             if kit::eye(ui, &mut on, "Show or hide this part") {
-                                if on {
-                                    self.vchoice.parts.push(k);
-                                } else {
-                                    self.vchoice.parts.retain(|&p| p != k);
-                                }
+                                self.show_part(vehicle, k, on);
                                 changed = true;
                             }
                             ui.label(&vehicle.parts[k].name);
@@ -903,6 +956,18 @@ impl Assembled {
             }
         });
         changed
+    }
+
+    /// Part `k` of `vehicle` shown or hidden; shown, the others it
+    /// excludes ([`assembly::VehiclePart::exclusive`]) go.
+    fn show_part(&mut self, vehicle: &assembly::Vehicle, k: usize, on: bool) {
+        self.vchoice.parts.retain(|&p| p != k);
+        if on {
+            if let Some(group) = vehicle.parts[k].exclusive() {
+                self.vchoice.parts.retain(|&p| vehicle.parts[p].exclusive().as_ref() != Some(&group));
+            }
+            self.vchoice.parts.push(k);
+        }
     }
 
     fn weapon_controls(&mut self, ui: &mut egui::Ui) {

@@ -4,7 +4,7 @@
 //!
 //! `vehicle`, `weapon`, `ped` (the kind), `pick:<name>` or `pick:#<n>`,
 //! `random[:<seed>]`; vehicles: `rim:<name|#n|none>`, `tyre:...`,
-//! `vpart:<name>` (shown or hidden), `vopen:<doors|bonnet|boot|steer>:<degrees>`, `paint:<rrggbb>[:<rrggbb>]`,
+//! `vpart:<name>` (shown or hidden), `vopen:<doors|bonnet|boot|steer>:<degrees>`, `vextra:<word>:off|on`, `paint:<rrggbb>[:<rrggbb>]`,
 //! `radius:<m>`, `lights`, `dirt:<0-1>`; weapons:
 //! `fit:<slot>:<name|#n|none>`; characters:
 //! `slot:<slot>:<#drawable|name|none>[:<#variant|words>]`, `tint:<slot>:<rrggbb>`,
@@ -78,6 +78,7 @@ impl Assembled {
             "random" => self.random(first.parse().ok()),
             "rim" | "tyre" => self.wheel_step(what, first),
             "vpart" => self.part_step(first),
+            "vextra" => self.extra_step(first, rest.get(1) != Some(&"off")),
             "vopen" => self.open_step(first, rest.get(1).and_then(|d| d.parse().ok()).unwrap_or(60.0)),
             "paint" => {
                 for (slot, text) in [(tint::PRIMARY, first), (tint::SECONDARY, rest.get(1).copied().unwrap_or_default())] {
@@ -215,6 +216,18 @@ impl Assembled {
             }
             self.stale = true;
         }
+    }
+
+    /// `vextra:<word of its name>:off|on` (`siren`, `wiper`).
+    fn extra_step(&mut self, word: &str, on: bool) {
+        let Some((name, _)) = vg_content::rigid::EXTRAS.iter().find(|(name, _)| name.to_ascii_lowercase().contains(word)) else {
+            return;
+        };
+        self.vchoice.hidden_extras.retain(|h| h != name);
+        if !on {
+            self.vchoice.hidden_extras.push((*name).to_owned());
+        }
+        self.stale = true;
     }
 
     /// `vopen:<doors|bonnet|boot|steer>:<degrees>`.

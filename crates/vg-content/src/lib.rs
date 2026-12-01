@@ -52,6 +52,7 @@ pub mod stats;
 #[cfg(any(test, feature = "synthetic"))]
 pub mod synthetic;
 pub mod textures;
+pub mod timecycle;
 pub mod usable;
 pub mod water;
 pub mod wardrobe;
