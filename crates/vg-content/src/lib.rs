@@ -37,6 +37,7 @@ pub mod names;
 pub mod patch;
 pub mod pixels;
 pub mod policy;
+pub mod pso;
 pub mod pose;
 pub mod raster;
 pub mod rigid;
@@ -51,6 +52,7 @@ pub mod stats;
 pub mod synthetic;
 pub mod textures;
 pub mod usable;
+pub mod water;
 pub mod wardrobe;
 pub mod world;
 
