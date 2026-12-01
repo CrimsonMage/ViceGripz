@@ -1747,10 +1747,40 @@ layers' tints, the overlay, the parallax and the detail array. Over the
 two-layer and parallax shaders traced in part (75%: what each reads and
 how it blends is known, what is drawn of it as said here); the rest by
 their names (10.5%); the minimap and other special shaders (1.3%) not
-the world's. The decals' alpha (fade times vertex alpha times the
-colour's alpha, raised to a power per target), the dirt's blend (the dirt
-map on the second set, by the vertex alpha, overlaid) and the cutout's
-dithered test were traced but are not drawn yet.
+the world's.
+
+Ported from the traced programs since (each in `scene.wgsl`, its values
+in the part's material uniform):
+
+- **Decals**: the alpha is the colour's alpha times the vertices' alpha;
+  a blending decal raises it to a power and scales it per target (the
+  values follow `decalblendmode`: the colour's scale 8 bytes after it,
+  its power 0x18). A decal whose colour scale is 0 writes the normal
+  alone and is not drawn. Not drawn yet: the per-target normal and
+  roughness opacities, the `_hbb` height blend.
+- **Dirt** (`standard_dirt*`): the dirt map (`diffusetex2`) on the second
+  set (`dirtuvscale`, `dirtuvbias`); how much shows is its alpha times the
+  vertices' alpha times `dirtfactor` (past a threshold with
+  `usealphathresholddirt`); the colour moves toward the dirt's by
+  `dirtdiffuseintensity` (overlaid with `dirtblend`), `dirtroughness`
+  roughens.
+- **Cut-outs**: only `cutout` shaders, leaves and hair cut holes (the
+  title runs the alpha test for these alone; others were cut at 0.19
+  before); `hardalphablend` eases the alpha toward a step at one half,
+  less at coarser texture levels, and the pixel goes where an interleaved
+  gradient noise stands above it (a screen door for a soft cut; the
+  title moves the noise each frame and its temporal filter smooths it,
+  here it stays).
+- **Two layers**: the second layer's share is the second colour stream's
+  red hardened by `blendsoftness`, scaled by `blendintensity` (at most 3)
+  and offset by `blendoffset`. Not drawn yet: the blend mask, the
+  per-layer tint palettes.
+- **Four layers**: the mask's weights move toward the second colour
+  stream's by its alpha (the vertex carries the whole second stream now).
+  Not drawn yet: tints, the overlay, the parallax.
+- **Parallax** (`*_pxm*`): the coordinates marched over `speculartex2`'s
+  blue in up to fifteen steps by `heightscale` (and `heightbias`, as
+  depth), faded out from 3 to 18 m.
 
 The families:
 
