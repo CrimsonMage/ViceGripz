@@ -451,6 +451,33 @@ fn bc7_fields_and_indices() {
 }
 
 #[test]
+fn bc7_history_indices_follow_their_precision() {
+    // History entry 0: 4-bit indices, pixel p's index p, the values
+    // right after the precision.
+    let mut file = table_file(0);
+    let entry = 0xbd12;
+    file[entry + 50..entry + 52].copy_from_slice(&4u16.to_le_bytes());
+    for p in 0..16u16 {
+        file[entry + 52 + 2 * p as usize..][..2].copy_from_slice(&p.to_le_bytes());
+    }
+    let tables = Tables::from_bytes(&file).unwrap();
+    // Mode 6, both references one back from block 0 (history entry 0), no
+    // deltas: the entry's endpoints (zero) and its indices.
+    let mut left = vec![0u8; 16];
+    left[1] = 1;
+    let out = decode_units(7, &[left, vec![0; 16]], &tables);
+    let mut expected = Bits::default()
+        .put(1 << 6, 7)
+        .repeat(0, 7, 8)
+        .repeat(0, 1, 2)
+        .put(0, 3);
+    for p in 1..16 {
+        expected = expected.put(p, 4);
+    }
+    assert_eq!(out, expected.bytes());
+}
+
+#[test]
 fn bc7_predicts_across_modes() {
     let tables = Tables::from_bytes(&table_file(0)).unwrap();
     // Block 0: mode 6, R0 field 100. Block 1: mode 4 (column 1), same
