@@ -14,7 +14,6 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
-use vg_content::pixels::Image;
 use vg_content::scene::{self, Region};
 use vg_content::textures::Library;
 use vg_content::patch::{Edit, Patch};
@@ -24,6 +23,7 @@ use super::gpu::CpuModel;
 use super::places;
 use super::theme;
 use super::tree::size_text;
+use super::view_textures::{self, Decoded, Reach};
 use super::view3d::{Handle, Instance, Mode, View3d, pick};
 
 mod fly;
@@ -55,10 +55,14 @@ struct IndexTask {
     result: Receiver<Result<Data, String>>,
 }
 
-/// Textures are read at this many texels a side at most.
+/// Textures read as pixels are read at this many texels a side at most;
+/// those uploaded as they are have room for mips up to
+/// [`STREAMED_SIDE`], the larger read as the camera comes near.
 const TEXTURE_SIDE: u32 = 256;
+const STREAMED_SIDE: u32 = 1024;
 /// Bytes of textures a region takes at most; past half of it textures
-/// are read at half the side.
+/// are read at half the side (pixels) or made with room for a quarter
+/// of it (plain mips, `gpu/stream.rs`).
 const TEXTURE_BYTES: u64 = 512 << 20;
 /// Bytes of vertices and indices a region takes at most.
 const MODEL_BYTES: u64 = 1 << 30;
@@ -96,6 +100,16 @@ const POINT_BASE: u32 = 1 << 31;
 /// A marker's height in metres.
 const MARKER_SIZE: f32 = 1.6;
 
+/// `library` with its BCPack parts kept decoded in the cache folder
+/// (`vg_content::bccache`), unless `VG_TEXTURE_CACHE=off` says not to
+/// (to measure a cold read).
+fn keep_decoded(library: Library, cache: &Path) -> Library {
+    if std::env::var("VG_TEXTURE_CACHE").is_ok_and(|v| v == "off") {
+        return library;
+    }
+    library.with_decoded_cache(cache)
+}
+
 /// A model's key on the GPU: the same for the same model in any region.
 fn key(entry: &ModelEntry) -> u64 {
     u64::from(entry.archive) << 56 | u64::from(entry.item & 0xff_ffff) << 32 | u64::from(entry.at)
@@ -108,7 +122,7 @@ enum Loaded {
     /// A model: its key, its buffers, the name it states, whether its
     /// meshes cover a terrain tile.
     Model(u64, CpuModel, Option<String>, bool),
-    Texture(u64, Image),
+    Texture(u64, Decoded),
     Failed,
 }
 
@@ -164,30 +178,36 @@ impl Loading {
             return out.send(Loaded::Model(key(entry), cpu, model.name, terrain)).is_ok();
         }
         let looks = scene::part_looks(&model, data.library.as_ref());
-        for id in looks.iter().flat_map(vg_content::look::Look::ids) {
-            let first = self.asked.lock().is_ok_and(|mut asked| asked.insert(id));
-            let taken = self.texture_bytes.load(Ordering::Relaxed);
-            if !first || taken >= TEXTURE_BYTES {
-                continue;
-            }
-            let side = if taken >= TEXTURE_BYTES / 2 {
-                TEXTURE_SIDE / 2
-            } else {
-                TEXTURE_SIDE
-            };
-            let decoded = data.library.as_ref().and_then(|l| l.decode(id, side).ok());
-            if let Some(image) = decoded {
-                self.texture_bytes
-                    .fetch_add(image.rgba.len() as u64 * 4 / 3, Ordering::Relaxed);
-                if out.send(Loaded::Texture(id, image)).is_err() {
-                    return false;
-                }
-            }
+        if !self.textures(&looks, out) {
+            return false;
         }
         let cpu = CpuModel::new(&model, &looks);
         self.triangles.fetch_add(cpu.triangles() as u64, Ordering::Relaxed);
         self.model_bytes.fetch_add(cpu.bytes() as u64, Ordering::Relaxed);
         out.send(Loaded::Model(key(entry), cpu, model.name, terrain)).is_ok()
+    }
+
+    /// Reads the textures of `looks` no thread asked for before, several
+    /// side by side, while the budget lasts; whether `out` still takes
+    /// them.
+    fn textures(&self, looks: &[vg_content::look::Look], out: &SyncSender<Loaded>) -> bool {
+        let Some(library) = self.data.library.as_ref() else {
+            return true;
+        };
+        let first = |id: &u64| self.asked.lock().is_ok_and(|mut asked| asked.insert(*id));
+        let ids: Vec<u64> = looks.iter().flat_map(vg_content::look::Look::ids).filter(first).collect();
+        let taken = self.texture_bytes.load(Ordering::Relaxed);
+        if ids.is_empty() || taken >= TEXTURE_BYTES {
+            return true;
+        }
+        let side = if taken >= TEXTURE_BYTES / 2 { TEXTURE_SIDE / 2 } else { TEXTURE_SIDE };
+        for (id, decoded) in view_textures::decode_all(&ids, |id| view_textures::decode(library, id, side, Reach::Base)) {
+            self.texture_bytes.fetch_add(decoded.gpu_bytes() as u64, Ordering::Relaxed);
+            if out.send(Loaded::Texture(id, decoded)).is_err() {
+                return false;
+            }
+        }
+        true
     }
 
     /// A loading thread: the models in order, nearest first, then those
@@ -442,7 +462,7 @@ fn open_data(
         counts,
         archives: opened.archives,
         world: opened.world,
-        library: Library::open(root).ok().map(|(library, _)| library),
+        library: Library::open(root).ok().map(|(library, _)| keep_decoded(library.with_cache(cache), cache)),
     })
 }
 
@@ -466,9 +486,12 @@ impl WorldView {
             by_distance: false,
             budget: 6.0,
             shown: None,
-            view: View3d {
-                palette: named::palette(),
-                ..View3d::new()
+            view: {
+                let view = View3d { palette: named::palette(), sea: true, ..View3d::new() };
+                if let Ok(mut gpu) = view.gpu.lock() {
+                    gpu.set_texture_limits(STREAMED_SIDE, TEXTURE_BYTES as usize);
+                }
+                view
             },
             message: String::new(),
             then_region: None,
@@ -804,7 +827,7 @@ impl WorldView {
         };
         // No more than the GPU takes in a few frames waits there.
         for _ in 0..32 {
-            if !gpu.settled() {
+            if !gpu.has_room() {
                 break;
             }
             match shown.incoming.try_recv() {
@@ -820,7 +843,7 @@ impl WorldView {
                         gpu.add_model(key, model);
                     }
                 }
-                Ok(Loaded::Texture(id, image)) => gpu.add_texture(id, image),
+                Ok(Loaded::Texture(id, decoded)) => decoded.give(&mut gpu, id),
                 Ok(Loaded::Failed) => shown.failed += 1,
                 Err(_) => break,
             }

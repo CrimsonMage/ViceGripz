@@ -9,8 +9,17 @@
 //! display mode where the record's bits 56-57 are 0 (found by looking at
 //! pictures: the other modes of the same block size give stripes); the
 //! parts must fill the texture's span in the file and end where chunks
-//! end, or only the base is read. A cube's streamed level is the whole
-//! cube again at that size ([`cube_level`]).
+//! end, else the other mode is tried, and where neither fits only the
+//! base is read.
+//!
+//! A **cube** is laid out apart ([`cube_level`]): its streamed part is
+//! the whole cube from that mip down (so the last part alone holds every
+//! mip), it is in the 4 KiB standard mode whatever its record's bits say
+//! (that mode is tried first), and a part of more than 128 KiB is padded
+//! to whole 64 KiB. Measured on every cube of a dump: with these rules
+//! all their parts fill their spans and end where chunks end. A mip is
+//! read from the last part that holds it, the earlier ones being the
+//! fallback ([`Plan::parts_holding`]).
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -32,13 +41,27 @@ pub struct Part {
     pub size: u64,
     /// The texture's mip its first mip is (0 is the largest).
     pub first_mip: u32,
+    /// How many mips it holds, from `first_mip` down.
     pub mips: u32,
     layout: Layout,
+}
+
+impl Part {
+    /// Where its mips lie in its tiled memory.
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    /// Whether it holds the texture's mip `mip`.
+    fn holds(&self, mip: u32) -> bool {
+        (self.first_mip..self.first_mip + self.mips).contains(&mip)
+    }
 }
 
 /// Where the mips of a texture lie.
 #[derive(Debug, Clone)]
 pub struct Plan {
+    /// The swizzle mode the parts are tiled in.
     pub swizzle: Swizzle,
     /// In file order: the base first, mip 0 last.
     pub parts: Vec<Part>,
@@ -54,12 +77,11 @@ impl Plan {
         first..end.unwrap_or(0)
     }
 
-    /// The smallest part that holds `mip` (a cube's parts overlap).
-    fn part_of(&self, mip: u32) -> Option<&Part> {
-        self.parts
-            .iter()
-            .filter(|p| (p.first_mip..p.first_mip + p.mips).contains(&mip))
-            .max_by_key(|p| p.first_mip)
+    /// The parts that hold `mip`, the last in the file first: a cube's
+    /// later parts hold its smaller mips again, so where the last part
+    /// does not read an earlier one may.
+    pub fn parts_holding(&self, mip: u32) -> impl Iterator<Item = &Part> {
+        self.parts.iter().rev().filter(move |p| p.holds(mip))
     }
 }
 
@@ -86,16 +108,32 @@ fn part(entry: &Entry, first_mip: u32, mips: u32, swizzle: Swizzle) -> Result<Pa
     let layout = Layout::new(&desc).map_err(Error::Layout)?;
     Ok(Part {
         address: 0,
-        size: layout.size.next_multiple_of(PAGE),
+        size: part_size(entry, &layout),
         first_mip,
         mips,
         layout,
     })
 }
 
+/// A cube's part of more than this many bytes is padded to whole 64 KiB.
+/// Measured: the dump's cube parts of 96 KiB and less are not padded,
+/// those of 144 KiB and more are, and none lies in between.
+const CUBE_UNPADDED: u64 = 128 << 10;
+
+/// The bytes `layout` takes in the file: whole pages, and for a cube's
+/// part of more than [`CUBE_UNPADDED`], whole 64 KiB.
+fn part_size(entry: &Entry, layout: &Layout) -> u64 {
+    let size = layout.size.next_multiple_of(PAGE);
+    if entry.shape == Shape::Cube && size > CUBE_UNPADDED {
+        size.next_multiple_of(64 << 10)
+    } else {
+        size
+    }
+}
+
 /// The parts of `entry` with blocks of `swizzle`, placed one after the
 /// other from the entry's address.
-fn parts(entry: &Entry, swizzle: Swizzle) -> Result<Vec<Part>, Error> {
+pub(crate) fn parts(entry: &Entry, swizzle: Swizzle) -> Result<Vec<Part>, Error> {
     let mut out = Vec::new();
     if entry.base_mips > 0 {
         out.push(part(entry, entry.streamed_mips, entry.base_mips, swizzle)?);
@@ -118,16 +156,21 @@ fn parts(entry: &Entry, swizzle: Swizzle) -> Result<Vec<Part>, Error> {
 
 /// A streamed level of a cube is not one mip but the whole cube at that
 /// size, every smaller mip again with it (each level can be used without
-/// the ones before). A level of 128 KiB or more is filled up to a multiple
-/// of 64 KiB: levels of 48 and 72 KiB are not filled, levels from 144 KiB
-/// on are, and no level in between was seen.
+/// the ones before); its padding is [`part_size`]'s.
 fn cube_level(entry: &Entry, mip: u32, swizzle: Swizzle) -> Result<Part, Error> {
-    const BLOCK: u64 = 64 << 10;
-    let mut level = part(entry, mip, entry.mips() - mip, swizzle)?;
-    if level.size >= 2 * BLOCK {
-        level.size = level.size.next_multiple_of(BLOCK);
+    part(entry, mip, entry.mips() - mip, swizzle)
+}
+
+/// The tiling modes to try for `entry`, the likelier first: a cube's
+/// is the 4 KiB standard mode whatever its record says; else the
+/// record's bits 56-57 say which (0 the 64 KiB display mode).
+fn swizzle_order(entry: &Entry) -> [Swizzle; 2] {
+    let display = entry.shape != Shape::Cube && (entry.raw[0] >> 56) & 3 == 0;
+    if display {
+        [Swizzle::SW_64KB_D, Swizzle::SW_4KB_S]
+    } else {
+        [Swizzle::SW_4KB_S, Swizzle::SW_64KB_D]
     }
-    Ok(level)
 }
 
 /// Whether a chunk of `chunks` ends at `address`: the parts of a texture
@@ -152,15 +195,9 @@ pub fn plan(entry: &Entry, chunks: &Container) -> Result<Plan, Error> {
             "a shape this reader does not know".into(),
         ));
     }
-    // The record's bits 56-57 say which tiling; a tiling counts only if
-    // its parts end where chunks end.
-    let order = if (entry.raw[0] >> 56) & 3 == 0 {
-        [Swizzle::SW_64KB_D, Swizzle::SW_4KB_S]
-    } else {
-        [Swizzle::SW_4KB_S, Swizzle::SW_64KB_D]
-    };
+    // A tiling counts only if its parts end where chunks end.
     let mut base_only = None;
-    for swizzle in order {
+    for swizzle in swizzle_order(entry) {
         let mut parts = parts(entry, swizzle)?;
         let fits = |p: &Part| chunk_ends_at(chunks, p.address + p.size);
         let end = parts.last().map_or(entry.address, |p| p.address + p.size);
@@ -189,7 +226,7 @@ pub fn plan(entry: &Entry, chunks: &Container) -> Result<Plan, Error> {
 fn tables() -> Result<&'static Tables, Error> {
     static TABLES: OnceLock<Result<Tables, bcpack::Error>> = OnceLock::new();
     TABLES
-        .get_or_init(Tables::builtin)
+        .get_or_init(crate::bcpack_tables::load)
         .as_ref()
         .map_err(|e| Error::BcPack(*e))
 }
@@ -238,10 +275,25 @@ pub fn unpack(codec: Codec, packed: &[u8], out: &mut [u8]) -> Result<(), Error> 
     }
 }
 
+/// Most threads one read unpacks its chunks on.
+pub const UNPACK_THREADS: usize = 8;
+
+/// Where an unpacked chunk goes: straight into the read's buffer, or into
+/// a buffer of its own when it reaches past the range read.
+enum Target<'a> {
+    Inside(&'a mut [u8]),
+    Beside(Vec<u8>),
+}
+
+/// A texture database file, mapped, with its chunk table and directory.
 pub struct TextureFile {
     file: Mapped,
     container: Container,
     directory: Directory,
+    /// The cache folder BCPack parts are kept decoded under
+    /// (`bccache.rs`), and the cache, opened when first needed (`None`
+    /// where it cannot be).
+    decoded: Option<(std::path::PathBuf, OnceLock<Option<crate::bccache::BcCache>>)>,
 }
 
 impl TextureFile {
@@ -267,7 +319,27 @@ impl TextureFile {
             file,
             container,
             directory,
+            decoded: None,
         })
+    }
+
+    /// Keeps the parts packed with BCPack, once decoded to plain blocks
+    /// ([`TextureFile::decode_bc`]), in a cache under `cache`
+    /// (`bccache.rs`), and reads them from there after.
+    pub fn keep_decoded(&mut self, cache: &Path) {
+        self.decoded = Some((cache.to_path_buf(), OnceLock::new()));
+    }
+
+    /// The cache of decoded parts, if one is asked for and opens.
+    pub fn decoded_cache(&self) -> Option<&crate::bccache::BcCache> {
+        let (folder, cache) = self.decoded.as_ref()?;
+        cache.get_or_init(|| crate::bccache::BcCache::open(folder, self.path()).ok()).as_ref()
+    }
+
+    /// Whether a chunk holding part of `address..address + size` is
+    /// packed with BCPack.
+    pub fn bcpacked(&self, address: u64, size: u64) -> bool {
+        self.container.covering(address, address + size).iter().any(|c| matches!(c.codec, Codec::BcPack(_) | Codec::Both(_)))
     }
 
     pub fn path(&self) -> &Path {
@@ -297,28 +369,42 @@ impl TextureFile {
             .covering(entry.address, entry.address + entry.span)
     }
 
-    /// `size` bytes of the address space from `address`, unpacked.
+    /// `size` bytes of the address space from `address`, unpacked. The
+    /// chunks are unpacked side by side on up to [`UNPACK_THREADS`]
+    /// threads: one chunk's stream is sequential, but a large mip spans
+    /// several.
     pub fn read(&self, address: u64, size: u64) -> Result<Vec<u8>, Error> {
         let mut out = vec![0u8; size as usize];
         let end = address + size;
-        let mut whole = Vec::new();
-        for chunk in self.container.covering(address, end) {
-            let packed = self
-                .file
-                .range(chunk.offset, chunk.packed)
-                .ok_or(Error::Corrupt("a chunk lies outside the file"))?;
+        let chunks = self.container.covering(address, end);
+        // Chunks that lie inside the range unpack straight into it; one
+        // that reaches past it unpacks beside it and is copied in.
+        let mut jobs: Vec<(&Chunk, Target)> = Vec::with_capacity(chunks.len());
+        let mut rest: &mut [u8] = &mut out;
+        let mut rest_start = address;
+        for chunk in chunks {
             let chunk_end = chunk.address + chunk.size;
             if chunk.address >= address && chunk_end <= end {
-                let at = (chunk.address - address) as usize;
-                unpack(chunk.codec, packed, &mut out[at..at + chunk.size as usize])?;
-                continue;
+                let (_, after_gap) = std::mem::take(&mut rest).split_at_mut((chunk.address - rest_start) as usize);
+                let (inside, after) = after_gap.split_at_mut(chunk.size as usize);
+                rest = after;
+                rest_start = chunk_end;
+                jobs.push((chunk, Target::Inside(inside)));
+            } else {
+                jobs.push((chunk, Target::Beside(Vec::new())));
             }
-            // A chunk that reaches past the range: unpack it beside.
-            whole.clear();
-            whole.resize(chunk.size as usize, 0);
-            unpack(chunk.codec, packed, &mut whole)?;
+        }
+        self.unpack_all(&mut jobs)?;
+        let beside: Vec<(&Chunk, Vec<u8>)> = jobs
+            .into_iter()
+            .filter_map(|(chunk, target)| match target {
+                Target::Beside(whole) => Some((chunk, whole)),
+                Target::Inside(_) => None,
+            })
+            .collect();
+        for (chunk, whole) in beside {
             let from = address.max(chunk.address);
-            let to = end.min(chunk_end);
+            let to = end.min(chunk.address + chunk.size);
             out[(from - address) as usize..(to - address) as usize].copy_from_slice(
                 &whole[(from - chunk.address) as usize..(to - chunk.address) as usize],
             );
@@ -326,15 +412,61 @@ impl TextureFile {
         Ok(out)
     }
 
+    /// Unpacks every job's chunk into its target, in parallel when there
+    /// are several.
+    fn unpack_all(&self, jobs: &mut [(&Chunk, Target<'_>)]) -> Result<(), Error> {
+        let threads = UNPACK_THREADS
+            .min(std::thread::available_parallelism().map_or(1, |n| n.get()))
+            .min(jobs.len());
+        if threads <= 1 {
+            return jobs.iter_mut().try_for_each(|(chunk, target)| self.unpack_into(chunk, target));
+        }
+        let per_thread = jobs.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = jobs
+                .chunks_mut(per_thread)
+                .map(|group| {
+                    scope.spawn(move || {
+                        group.iter_mut().try_for_each(|(chunk, target)| self.unpack_into(chunk, target))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .try_for_each(|handle| handle.join().unwrap_or(Err(Error::Corrupt("an unpacking thread failed"))))
+        })
+    }
+
+    fn unpack_into(&self, chunk: &Chunk, target: &mut Target<'_>) -> Result<(), Error> {
+        let packed = self
+            .file
+            .range(chunk.offset, chunk.packed)
+            .ok_or(Error::Corrupt("a chunk lies outside the file"))?;
+        match target {
+            Target::Inside(out) => unpack(chunk.codec, packed, out),
+            Target::Beside(whole) => {
+                whole.resize(chunk.size as usize, 0);
+                unpack(chunk.codec, packed, whole)
+            }
+        }
+    }
+
     /// Mip `mip` (0 the largest) of `entry` as pixels: array slice, cube
-    /// face or depth slice `slice`.
+    /// face or depth slice `slice`. It is read from the last part that
+    /// holds it, or where that fails from the one before, and so on.
     pub fn decode(&self, entry: &Entry, mip: u32, slice: u32) -> Result<Image, Error> {
         let plan = self.plan(entry)?;
-        let part = plan
-            .part_of(mip)
-            .ok_or_else(|| Error::Unsupported(format!("mip {mip} cannot be read")))?;
-        let tiled = self.read(part.address, part.size)?;
-        decode_part(entry, part, &tiled, mip, slice)
+        let mut last_error = None;
+        for part in plan.parts_holding(mip) {
+            let decoded = self
+                .read(part.address, part.size)
+                .and_then(|tiled| decode_part(entry, part, &tiled, mip, slice));
+            match decoded {
+                Ok(image) => return Ok(image),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| Error::Unsupported(format!("mip {mip} cannot be read"))))
     }
 }
 
@@ -385,18 +517,27 @@ pub fn is_srgb(format: u32) -> bool {
     matches!(format, 29 | 72 | 75 | 78 | 91 | 93 | 99)
 }
 
-/// Every texture database under a folder, each texture found by its id.
+/// Every texture database under a folder, each texture found by its id,
+/// and the texture dictionaries of the archives (`sources.rs`), each
+/// texture found by the hash of its name.
 pub struct Library {
     files: Vec<TextureFile>,
     /// The folder it was opened from (empty for one made of files).
     root: std::path::PathBuf,
     /// (file, entry) by id; of two textures with one id the first stays.
     by_id: std::collections::HashMap<u64, (u32, u32)>,
+    /// The archives' texture dictionaries, opened as they are asked for.
+    shelf: crate::sources::Shelf,
 }
 
 impl Library {
-    /// Opens every texture database under `dir` (links followed). A file
-    /// that does not read is left out and counted.
+    /// Opens every texture database under `dir` (links followed), in the
+    /// order of their paths: for a dump's folder `data/ttdb` first, then
+    /// the packs' own `pack/<name>/data/ttdb`. A file that does not read
+    /// is left out and counted. The archives' texture dictionaries are
+    /// looked for through the default cache folder
+    /// ([`scan::default_cache`](crate::scan::default_cache); another is
+    /// named with [`Library::with_cache`]).
     pub fn open(dir: &Path) -> Result<(Library, usize), Error> {
         let mut files = Vec::new();
         let mut failed = 0;
@@ -409,7 +550,20 @@ impl Library {
                 Err(_) => failed += 1,
             }
         }
-        Ok((Library { root: dir.to_path_buf(), ..Library::of(files) }, failed))
+        let shelf = crate::sources::Shelf::new(crate::scan::default_cache(), dir);
+        Ok((Library { root: dir.to_path_buf(), shelf, ..Library::of(files) }, failed))
+    }
+
+    /// The library with the archives' scan indexes (and their texture
+    /// dictionaries) looked for under `cache`.
+    pub fn with_cache(self, cache: &Path) -> Library {
+        let shelf = crate::sources::Shelf::new(Some(cache.to_path_buf()), &self.root);
+        Library { shelf, ..self }
+    }
+
+    /// The archives' texture dictionaries.
+    pub(crate) fn shelf(&self) -> &crate::sources::Shelf {
+        &self.shelf
     }
 
     /// The folder the library was opened from (empty for one made of
@@ -418,6 +572,16 @@ impl Library {
         &self.root
     }
 
+    /// The library with the BCPack parts of its databases kept decoded
+    /// under `cache` (`bccache.rs`), written as they are first decoded.
+    pub fn with_decoded_cache(mut self, cache: &Path) -> Library {
+        for file in &mut self.files {
+            file.keep_decoded(cache);
+        }
+        self
+    }
+
+    /// A library of database files already open, without dictionaries.
     pub fn of(files: Vec<TextureFile>) -> Library {
         let mut by_id = std::collections::HashMap::new();
         for (f, file) in files.iter().enumerate() {
@@ -425,7 +589,7 @@ impl Library {
                 by_id.entry(entry.id).or_insert((f as u32, e as u32));
             }
         }
-        Library { files, root: std::path::PathBuf::new(), by_id }
+        Library { files, root: std::path::PathBuf::new(), by_id, shelf: crate::sources::Shelf::default() }
     }
 
     /// Textures known (distinct ids).
@@ -433,32 +597,32 @@ impl Library {
         self.by_id.len()
     }
 
+    /// Whether no database texture is known.
     pub fn is_empty(&self) -> bool {
         self.by_id.is_empty()
     }
 
+    /// The database files, in the order they were opened.
     pub fn files(&self) -> &[TextureFile] {
         &self.files
     }
 
+    /// The database file and entry of texture `id`.
     pub fn find(&self, id: u64) -> Option<(&TextureFile, &Entry)> {
         let &(file, entry) = self.by_id.get(&id)?;
         let file = &self.files[file as usize];
         Some((file, &file.entries()[entry as usize]))
     }
 
-    /// The texture `id` as pixels: its largest mip of at most `side`
+    /// The texture `id` (a database id, or a dictionary texture's key,
+    /// [`Library::key`]) as pixels: its largest mip of at most `side`
     /// texels a side (the smallest there is, if all are larger).
     pub fn decode(&self, id: u64, side: u32) -> Result<Image, Error> {
-        let (file, entry) = self
-            .find(id)
-            .ok_or_else(|| Error::Unsupported(format!("no texture {id:016x}")))?;
+        let Some((file, entry)) = self.find(id) else {
+            return self.decode_dictionary(id, side);
+        };
         let mips = file.plan(entry)?.mips();
-        let small = |mip: &u32| entry.width.max(entry.height) >> mip <= side;
-        let mip = mips
-            .clone()
-            .find(small)
-            .unwrap_or(mips.end.saturating_sub(1));
+        let mip = crate::sources::mip_for_side(entry.width, entry.height, mips, side);
         file.decode(entry, mip, 0)
     }
 }
@@ -546,7 +710,7 @@ mod tests {
         let p = opened.plan(&entry).unwrap();
         assert!(p.complete);
         assert_eq!(p.mips(), 0..3);
-        // Mip 0 from the level, mip 1 from the base (the smaller part).
+        // Both mips from the level, the last part that holds them.
         let top = opened.decode(&entry, 0, 4).unwrap();
         assert_eq!(
             (top.width, top.rgba[..4].to_vec()),
@@ -554,7 +718,7 @@ mod tests {
         );
         assert_eq!(top.rgba[4 * 5..4 * 5 + 4], [0, 5, 4, 255]);
         let lower = opened.decode(&entry, 1, 5).unwrap();
-        assert_eq!(lower.rgba[4 * 5..4 * 5 + 4], [5, 0, 45, 255]);
+        assert_eq!(lower.rgba[4 * 5..4 * 5 + 4], [0, 5, 45, 255]);
         assert!(opened.decode(&entry, 0, 6).is_err());
 
         // Sizes as seen in a dump: a 256x256 BC7 cube with three streamed
@@ -573,6 +737,72 @@ mod tests {
             .map(|p| p.size / PAGE)
             .collect();
         assert_eq!(pages, [6, 12, 48, 144]);
+    }
+
+    /// A 64x64 RGBA8 cube whose record names the 64 KiB display mode
+    /// (class 0): mips 1 to 6 in the base, mip 0 streamed.
+    fn class_zero_cube() -> (u64, Entry) {
+        let x = synthetic::cube(record(64, 64, 6, 1, 28, 0));
+        let entry = Entry {
+            id: 0,
+            width: 64,
+            height: 64,
+            base_mips: 6,
+            streamed_mips: 1,
+            format: 28,
+            depth: 6,
+            shape: Shape::Cube,
+            address: PAGE,
+            span: 0,
+            raw: [x, 1],
+        };
+        (x, entry)
+    }
+
+    #[test]
+    fn a_cube_is_tiled_in_4_kib_blocks_whatever_its_class() {
+        let (x, probe) = class_zero_cube();
+        let layout = parts(&probe, Swizzle::SW_4KB_S).unwrap();
+        // The streamed part (the whole cube, 96 KiB of mip 0 alone) is
+        // over 128 KiB, so padded to whole 64 KiB.
+        assert!(layout[1].size > CUBE_UNPADDED && layout[1].size.is_multiple_of(64 << 10));
+        assert!(layout[1].size - layout[1].layout.size < 64 << 10);
+        let chunks: Vec<_> = layout.iter().map(|p| (tiled(p, colour), true)).collect();
+        let f = file(x, &chunks);
+        let opened = TextureFile::open(f.path()).unwrap();
+        let entry = opened.entries()[0];
+        let plan = opened.plan(&entry).unwrap();
+        assert!(plan.complete);
+        assert_eq!(plan.swizzle, Swizzle::SW_4KB_S);
+        for mip in 0..7 {
+            let image = opened.decode(&entry, mip, 2).unwrap();
+            assert_eq!(image.width, 64 >> mip, "mip {mip}");
+            assert_eq!(image.rgba[..4], [0, 0, mip as u8 * 40 + 2, 255], "mip {mip}");
+        }
+    }
+
+    #[test]
+    fn a_cube_mip_is_read_from_an_earlier_part_where_the_last_fails() {
+        let (x, probe) = class_zero_cube();
+        let layout = parts(&probe, Swizzle::SW_4KB_S).unwrap();
+        let level = tiled(&layout[1], colour);
+        let mut bytes = synthetic::file(&[synthetic::Texture {
+            x,
+            id: 0xABCD,
+            parts: vec![(tiled(&layout[0], colour), true), (level.clone(), true)],
+        }]);
+        // Break the level's stream: its first block gets a type that
+        // does not exist.
+        let stream = synthetic::zlib_stored(&level);
+        let at = bytes.windows(64).position(|w| w == &stream[..64]).unwrap();
+        bytes[at + 2] = 0x07;
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(&bytes).unwrap();
+        let opened = TextureFile::open(f.path()).unwrap();
+        let entry = opened.entries()[0];
+        assert!(opened.decode(&entry, 0, 0).is_err());
+        let lower = opened.decode(&entry, 1, 0).unwrap();
+        assert_eq!(lower.rgba[4 * 5..4 * 5 + 4], [5, 0, 40, 255]);
     }
 
     #[test]

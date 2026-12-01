@@ -42,8 +42,10 @@
 //! layers blended by the stream and the grime multiplied in are what
 //! breaks the repeat up again.
 
+use std::path::Path;
+
 use crate::mesh::Mesh;
-use crate::model::Material;
+use crate::model::{Material, TextureRef};
 use crate::schema::hash;
 use crate::textures::{Library, is_srgb};
 
@@ -80,11 +82,12 @@ const PARAMETERS: [&str; 19] = [
 ];
 
 /// The texture of `material` whose parameter's name is one of `names`,
-/// the first name first, if a database holds it.
-fn by_name(material: &Material, library: &Library, names: &[&str]) -> Option<u64> {
+/// the first name first, if it is found (`sources.rs`; `own` is the
+/// archive the model was read from): its key.
+fn by_name(material: &Material, library: &Library, own: Option<&Path>, names: &[&str]) -> Option<u64> {
     names.iter().find_map(|n| {
         let h = hash(n);
-        material.textures.iter().find(|t| t.parameter == h && library.find(t.id).is_some()).map(|t| t.id)
+        material.textures.iter().filter(|t| t.parameter == h).find_map(|t| library.key(t, own))
     })
 }
 
@@ -93,25 +96,35 @@ fn by_name(material: &Material, library: &Library, names: &[&str]) -> Option<u64
 /// (`speculartex2`) and the detail map behind it (the material's
 /// texture parameter after `speculartex2`, whose name is not known), its
 /// values, and its shader's family.
-fn finish(look: Look, material: &Material, library: &Library) -> Look {
+fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>) -> Look {
     Look {
-        normal: by_name(material, library, &["bumptex", "lyr0normaltex"]),
-        specular: by_name(material, library, &["speculartex"]),
-        emissive: by_name(material, library, &["emissivetex"]),
-        packed: by_name(material, library, &["speculartex2"]),
-        detail: after(material, library, "speculartex2"),
+        normal: by_name(material, library, own, &["bumptex", "lyr0normaltex"]),
+        specular: by_name(material, library, own, &["speculartex"]),
+        emissive: by_name(material, library, own, &["emissivetex"]),
+        packed: by_name(material, library, own, &["speculartex2"]),
+        detail: after(material, library, own, "speculartex2"),
+        palette: by_name(material, library, own, &["tintpalettetex"]),
         values: Values::of(material),
         family: shader_families(library).get(&material.shader).copied().unwrap_or_default(),
         ..look
     }
 }
 
-/// The texture of the parameter right after the one named `name`, if a
-/// database holds it.
-fn after(material: &Material, library: &Library, name: &str) -> Option<u64> {
+/// The shape a tint palette's width `width` encodes: (rows, entries a
+/// row). The low three bits are k, a row holds 256 >> k entries, and the
+/// rows are the width over that (`width = rows (256 >> k) + k`: 37 is 4
+/// rows of 8, 2051 64 rows of 32).
+pub fn palette_shape(width: u32) -> (u32, u32) {
+    let k = width & 7;
+    (width >> (8 - k), 256 >> k)
+}
+
+/// The texture of the parameter right after the one named `name`, if it
+/// is found: its key.
+fn after(material: &Material, library: &Library, own: Option<&Path>, name: &str) -> Option<u64> {
     let h = hash(name);
     let at = material.textures.iter().position(|t| t.parameter == h)?;
-    material.textures.get(at + 1).map(|t| t.id).filter(|&id| library.find(id).is_some())
+    material.textures.get(at + 1).and_then(|t| library.key(t, own))
 }
 
 /// A material's values the shading takes, in thousandths (so a look
@@ -126,11 +139,14 @@ pub struct Values {
     pub specular: i16,
     pub fresnel: i16,
     pub hard_alpha: i16,
+    /// `emissivemultiplier`: how bright an emissive surface glows (1 as
+    /// stored).
+    pub emissive: i16,
 }
 
 impl Default for Values {
     fn default() -> Values {
-        Values { bumpiness: 1000, specular: 1000, fresnel: 0, hard_alpha: 0 }
+        Values { bumpiness: 1000, specular: 1000, fresnel: 0, hard_alpha: 0, emissive: 1000 }
     }
 }
 
@@ -146,12 +162,18 @@ impl Values {
             specular: get("specularcolor", d.specular),
             fresnel: get("fresnel", d.fresnel),
             hard_alpha: get("hardalphablend", d.hard_alpha),
+            emissive: get("emissivemultiplier", d.emissive),
         }
     }
 
     /// As floats: bumpiness, specular, fresnel, hard alpha.
     pub fn floats(&self) -> [f32; 4] {
         [self.bumpiness, self.specular, self.fresnel, self.hard_alpha].map(|v| f32::from(v) / 1000.0)
+    }
+
+    /// The rest as floats: the emissive multiplier, then nothing yet.
+    pub fn more(&self) -> [f32; 4] {
+        [f32::from(self.emissive) / 1000.0, 0.0, 0.0, 0.0]
     }
 }
 
@@ -169,13 +191,20 @@ pub fn parameter_name(parameter: u32) -> Option<&'static str> {
 /// colour's set); its normal map (`bumptex`, else the first layer's
 /// `lyr0normaltex`), its `speculartex` and `emissivetex`, the family of
 /// shading its shader belongs to ([`Family`]), and which of the viewer's
-/// tints colours it (0 none: see [`Tint`]).
+/// tints colours it (0 none: see [`Tint`]). Its textures are known by
+/// their keys: a database's id or a dictionary texture's key
+/// ([`Library::key`]), each decoded by [`Library::decode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Look {
     pub colour: Option<u64>,
     pub colour_set: u8,
+    /// How the colour's coordinates are scaled (`lyr0uvscale`), as the
+    /// bits of two floats (1, 1 or 0, 0 for none).
+    pub colour_scale: [u32; 2],
     pub layer: Option<u64>,
     pub layer_set: u8,
+    /// The second layer's scale (`lyr1uvscale`).
+    pub layer_scale: [u32; 2],
     pub dirt: Option<u64>,
     pub normal: Option<u64>,
     pub specular: Option<u64>,
@@ -183,6 +212,10 @@ pub struct Look {
     /// The second packed map (`speculartex2`) and the detail map.
     pub packed: Option<u64>,
     pub detail: Option<u64>,
+    /// The tint palette (`tintpalettetex`): a row of texels whose width
+    /// tells its rows and their length ([`palette_shape`]), indexed by the
+    /// colour stream's blue.
+    pub palette: Option<u64>,
     pub values: Values,
     pub family: Family,
     pub tint: u8,
@@ -198,9 +231,9 @@ pub struct Look {
 impl Look {
     /// The textures it draws with, in the order of the GPU's slots:
     /// colour, second layer, grime, normal, specular, emissive, packed,
-    /// detail.
-    pub fn slots(&self) -> [Option<u64>; 8] {
-        [self.colour, self.layer, self.dirt, self.normal, self.specular, self.emissive, self.packed, self.detail]
+    /// detail, tint palette.
+    pub fn slots(&self) -> [Option<u64>; 9] {
+        [self.colour, self.layer, self.dirt, self.normal, self.specular, self.emissive, self.packed, self.detail, self.palette]
     }
 
     /// The textures it draws with.
@@ -265,10 +298,16 @@ pub enum Family {
     Gun,
     /// A scope's lens: blended.
     Lens,
+    /// Leaves, grass and the like: cut out, two-sided, lit through.
+    Foliage,
+    /// A coloured surface under a clear coat (not a vehicle's paint).
+    Coat,
+    /// Water: the sea's surface the window lays at sea level.
+    Water,
 }
 
 impl Family {
-    pub const ALL: [Family; 14] = [
+    pub const ALL: [Family; 17] = [
         Family::Plain,
         Family::Paint,
         Family::Chrome,
@@ -283,6 +322,9 @@ impl Family {
         Family::Jewel,
         Family::Gun,
         Family::Lens,
+        Family::Foliage,
+        Family::Coat,
+        Family::Water,
     ];
 
     pub fn name(self) -> &'static str {
@@ -301,12 +343,15 @@ impl Family {
             Family::Jewel => "jewel",
             Family::Gun => "gun",
             Family::Lens => "lens",
+            Family::Foliage => "foliage",
+            Family::Coat => "coat",
+            Family::Water => "water",
         }
     }
 
     /// Drawn blended, after everything solid, farthest first.
     pub fn blended(self) -> bool {
-        matches!(self, Family::Glass | Family::Decal | Family::Hair | Family::Lens)
+        matches!(self, Family::Glass | Family::Decal | Family::Hair | Family::Lens | Family::Water)
     }
 
     /// The family a shader's name says, by its words (`None` where the
@@ -327,19 +372,25 @@ impl Family {
 /// Words of shaders' names and the family they say, the first that
 /// applies taken: (family, one of these, all of these, none of these).
 type ShaderWords = (Family, &'static [&'static str], &'static [&'static str], &'static [&'static str]);
-const SHADER_WORDS: [ShaderWords; 12] = [
+const SHADER_WORDS: [ShaderWords; 17] = [
     (Family::Glass, &["glass", "window"], &[], &[]),
     (Family::Hair, &["hair"], &[], &["accessory"]),
     (Family::Eye, &["eye"], &[], &["eyewear"]),
     (Family::Rubber, &["tyre", "tire", "rubber"], &[], &[]),
-    (Family::Decal, &["decal", "sign", "licenseplate", "advert"], &["vehicle"], &[]),
+    (Family::Decal, &["decal", "licenseplate", "advert"], &[], &[]),
     (Family::Lamp, &["emissive", "reflector", "lightbulb"], &[], &[]),
     (Family::Chrome, &["wheel", "brakedisc", "chrome"], &["vehicle"], &[]),
     (Family::Skin, &["skin", "head"], &["ped"], &[]),
-    (Family::Jewel, &["iridescence", "sheen", "jewel"], &[], &[]),
+    (Family::Jewel, &["iridescence", "sheen", "jewel", "diffraction"], &[], &[]),
     (Family::Gun, &["weapon"], &[], &[]),
     (Family::Cloth, &["muv", "cloth", "secmo"], &["ped"], &[]),
     (Family::Cloth, &["ped_standard_lod"], &[], &[]),
+    (Family::Cloth, &["fabric", "_cloth"], &[], &[]),
+    (Family::Foliage, &["trees", "grass", "leaves", "foliage", "bush"], &[], &["trunk"]),
+    (Family::Coat, &["clearcoat"], &[], &[]),
+    // A surface blended by its texture's alpha, as a decal is.
+    (Family::Decal, &["_alpha"], &[], &[]),
+    (Family::Plain, &["standard", "prop", "cable", "trunk", "signs"], &[], &["ped_"]),
 ];
 
 /// The families of the materials' shaders by the hash a material names
@@ -353,7 +404,28 @@ pub fn shader_families(library: &Library) -> &'static std::collections::HashMap<
         if root.as_os_str().is_empty() {
             return std::collections::HashMap::new();
         }
-        crate::shaders::names(root).into_iter().filter_map(|(h, n)| Some((h, Family::of_shader(&n)?))).collect()
+        let names = crate::shaders::names(root);
+        let mut families: std::collections::HashMap<u32, Family> = variants(names.values()).filter_map(|n| Some((hash(&n), Family::of_shader(&n)?))).collect();
+        families.extend(names.into_iter().filter_map(|(h, n)| Some((h, Family::of_shader(&n)?))));
+        families
+    })
+}
+
+/// Words a material shader's name is varied by (`standard` and
+/// `standard_decal`, `standard_dirt` and `standard_dirt_alpha`).
+const VARIANT_WORDS: [&str; 11] = ["decal", "alpha", "emissive", "cutout", "doublesided", "ground", "cloth", "secmo", "lod", "batch", "glass"];
+
+/// Names the shader archive's names give with one of [`VARIANT_WORDS`]
+/// put in at a word boundary or added to the end: the archive names
+/// only the shaders that have programs of their own, and a variant's
+/// name is found by its hash among these.
+fn variants<'a>(names: impl Iterator<Item = &'a String>) -> impl Iterator<Item = String> {
+    names.flat_map(|name| {
+        let parts: Vec<&str> = name.split('_').collect();
+        VARIANT_WORDS.iter().flat_map(move |word| {
+            let parts = parts.clone();
+            (1..=parts.len()).map(move |at| [&parts[..at], &[*word], &parts[at..]].concat().join("_"))
+        })
     })
 }
 
@@ -391,6 +463,31 @@ pub fn density(mesh: &Mesh, uvs: &[[f32; 2]], width: u32) -> Option<f32> {
     (area > 0.0).then(|| (uv_area / area).sqrt() as f32 * width as f32)
 }
 
+/// The coordinates layer `n` of a layered material is read by, as the
+/// title's programs choose them: `lyr<n>uvset` 1 the first set, else the
+/// second (where the mesh has one), and `lyr<n>uvscale` the scale
+/// (`uv_transform`); a material without them the first set, unscaled.
+fn layer_coordinates(material: &Material, mesh: &Mesh, n: u8) -> (u8, [u32; 2]) {
+    let set = material.value(hash(&format!("lyr{n}uvset"))).map(|v| v.value[0]);
+    let set = match set {
+        Some(s) if s != 1.0 && !mesh.uvs2.is_empty() => 1,
+        _ => set_for(mesh),
+    };
+    let scale = material.value(hash(&format!("lyr{n}uvscale"))).filter(|v| v.count >= 2).map_or([1.0, 1.0], |v| [v.value[0], v.value[1]]);
+    (set, scale.map(f32::to_bits))
+}
+
+/// Texture coordinates scaled as the title's programs scale a layer's:
+/// u by the first factor, v about its far edge by the second (v grows
+/// downward: `1 - b (1 - v)`).
+pub fn uv_transform(uv: [f32; 2], scale: [u32; 2]) -> [f32; 2] {
+    let [a, b] = scale.map(f32::from_bits);
+    if (a == 1.0 && b == 1.0) || scale == [0, 0] {
+        return uv;
+    }
+    [a * uv[0], 1.0 - b * (1.0 - uv[1])]
+}
+
 /// The set of coordinates a texture is read by: the first, or the
 /// second where the mesh has no first.
 pub fn set_for(mesh: &Mesh) -> u8 {
@@ -398,37 +495,45 @@ pub fn set_for(mesh: &Mesh) -> u8 {
 }
 
 /// The sRGB texture of `material` in the role `role`, with its width.
-fn in_role(material: &Material, library: &Library, role: Role) -> Option<(u64, u32)> {
-    material
-        .textures
-        .iter()
-        .filter(|t| Role::of(t.parameter) == role)
-        .find_map(|t| library.find(t.id).filter(|(_, e)| is_srgb(e.format)).map(|(_, e)| (t.id, e.width)))
+fn in_role(material: &Material, library: &Library, own: Option<&Path>, role: Role) -> Option<(u64, u32)> {
+    material.textures.iter().filter(|t| Role::of(t.parameter) == role).find_map(|t| srgb_key(t, library, own))
+}
+
+/// The key of the texture of `reference` and its width, where it is
+/// found in an sRGB format.
+pub fn srgb_key(reference: &TextureRef, library: &Library, own: Option<&Path>) -> Option<(u64, u32)> {
+    let key = library.key(reference, own)?;
+    library.info(key).filter(|info| is_srgb(info.format)).map(|info| (key, info.width))
 }
 
 /// How `mesh` drawn with `material` looks: the colour by its role
 /// (`diffusetex`, else the first layer, else `colour` as the caller
 /// chose it), the second layer where the mesh has a blend stream, and the
-/// grime.
-pub fn look(material: &Material, mesh: &Mesh, library: &Library, colour: Option<u64>) -> Look {
-    let named = in_role(material, library, Role::Colour).or_else(|| in_role(material, library, Role::Layer(0)));
+/// grime. Textures are known by their keys, found for a model read from
+/// the archive at `own` (`sources.rs`).
+pub fn look(material: &Material, mesh: &Mesh, library: &Library, own: Option<&Path>, colour: Option<u64>) -> Look {
+    let named = in_role(material, library, own, Role::Colour).or_else(|| in_role(material, library, own, Role::Layer(0)));
     // A terrain's tile colour (chosen by the caller) stays.
     let (id, _) = match named {
         Some(found) if !crate::scene::covers_its_tile(mesh) => found,
         _ => {
-            return finish(Look { colour, colour_set: set_for(mesh), ..Look::default() }, material, library);
+            return finish(Look { colour, colour_set: set_for(mesh), ..Look::default() }, material, library, own);
         }
     };
-    let layer = in_role(material, library, Role::Layer(1)).filter(|_| mesh.blend.len() == mesh.points.len());
+    let layer = in_role(material, library, own, Role::Layer(1)).filter(|_| mesh.blend.len() == mesh.points.len());
+    let (colour_set, colour_scale) = layer_coordinates(material, mesh, 0);
+    let (layer_set, layer_scale) = layer_coordinates(material, mesh, 1);
     let plain = Look {
         colour: Some(id),
-        colour_set: set_for(mesh),
+        colour_set,
+        colour_scale,
         layer: layer.map(|(id, _)| id),
-        layer_set: set_for(mesh),
-        dirt: in_role(material, library, Role::Dirt).map(|(id, _)| id),
+        layer_set,
+        layer_scale,
+        dirt: in_role(material, library, own, Role::Dirt).map(|(id, _)| id),
         ..Look::default()
     };
-    finish(plain, material, library)
+    finish(plain, material, library, own)
 }
 
 #[cfg(test)]
@@ -456,8 +561,18 @@ mod tests {
         assert_eq!(Family::of_shader("ped_standard_muv"), Some(Family::Cloth));
         assert_eq!(Family::of_shader("ped_standard"), Some(Family::Cloth));
         assert_eq!(Family::of_shader("weapon"), Some(Family::Gun));
-        assert_eq!(Family::of_shader("standard_hair_accessory"), None);
-        assert_eq!(Family::of_shader("standard_2lyr"), None);
+        assert_eq!(Family::of_shader("standard_hair_accessory"), Some(Family::Plain));
+        assert_eq!(Family::of_shader("standard_2lyr"), Some(Family::Plain));
+        assert_eq!(Family::of_shader("trees_standard_wind"), Some(Family::Foliage));
+        assert_eq!(Family::of_shader("trunk_wind"), Some(Family::Plain));
+        assert_eq!(Family::of_shader("standard_dirt_alpha"), Some(Family::Decal));
+        assert_eq!(Family::of_shader("signs_emissive"), Some(Family::Lamp));
+        assert_eq!(Family::of_shader("standard_fabric_secmo"), Some(Family::Cloth));
+        assert_eq!(Family::of_shader("standard_clearcoat"), Some(Family::Coat));
+        let names = ["standard".to_owned()];
+        assert!(variants(names.iter()).any(|n| n == "standard_decal"));
+        let vehicle = ["standard_vehicle".to_owned()];
+        assert!(variants(vehicle.iter()).any(|n| n == "standard_vehicle_glass"));
         assert!(Family::Glass.blended() && !Family::Paint.blended());
     }
 
@@ -482,5 +597,12 @@ mod tests {
         tiled.uvs.clear();
         assert_eq!(set_for(&tiled), 1);
         assert_eq!(density(&Mesh::default(), &[], 64), None);
+        // A layer's scale: u times the first, v about its far edge.
+        assert_eq!(uv_transform([0.5, 0.75], [2.0f32, 4.0].map(f32::to_bits)), [1.0, 0.0]);
+        assert_eq!(uv_transform([0.5, 0.75], [0, 0]), [0.5, 0.75]);
+        // Palettes: their width says their rows and row length.
+        assert_eq!(palette_shape(37), (4, 8));
+        assert_eq!(palette_shape(2051), (64, 32));
+        assert_eq!(palette_shape(256), (1, 256));
     }
 }

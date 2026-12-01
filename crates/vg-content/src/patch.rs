@@ -515,6 +515,7 @@ mod tests {
             archive: 0,
             inside: 0,
             marks: 0,
+            tint: 0,
         };
         let moved = Edit {
             position: Some([9.0, 2.0, 3.0]),

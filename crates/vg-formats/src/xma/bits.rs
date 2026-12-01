@@ -80,7 +80,11 @@ impl<'a> BitReader<'a> {
 }
 
 fn mask(count: u32) -> u32 {
-    if count >= 32 { u32::MAX } else { (1 << count) - 1 }
+    if count >= 32 {
+        u32::MAX
+    } else {
+        (1 << count) - 1
+    }
 }
 
 #[cfg(test)]

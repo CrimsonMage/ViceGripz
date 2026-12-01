@@ -71,6 +71,10 @@ pub struct Placement {
     /// The kinds of the extensions its own record carries, and whether
     /// it is of an interior's optional set ([`crate::marks::mark`]).
     pub marks: u16,
+    /// Its `tintValue`: the row of its models' tint palettes it is drawn
+    /// with (kept in byte 72 of its index record, 0 in indexes written
+    /// before it was read).
+    pub tint: u8,
 }
 
 /// The finest level of detail, and the finest of things without a
@@ -193,6 +197,7 @@ pub(crate) struct Fields {
     child_distance: Option<usize>,
     children: Option<usize>,
     parent: Option<usize>,
+    tint: Option<usize>,
     /// The array of references to its extensions.
     pub extensions: Option<usize>,
 }
@@ -212,6 +217,7 @@ impl Fields {
             child_distance: entity.offset("childLodDist", kind::F32),
             children: entity.offset("numChildren", kind::U32),
             parent: entity.offset("parentIndex", kind::I16),
+            tint: entity.offset("tintValue", kind::U32),
             extensions: entity.array("extensions").map(|a| a.0),
         })
     }
@@ -240,6 +246,7 @@ impl Fields {
             archive: 0,
             inside: 0,
             marks: 0,
+            tint: self.tint.and_then(|at| u32_at(record, at)).map_or(0, |t| t.min(255) as u8),
         })
     }
 }
@@ -420,6 +427,7 @@ pub(crate) fn placement_bytes(p: &Placement) -> [u8; RECORD] {
     for (i, v) in words.iter().enumerate() {
         out[48 + 4 * i..52 + 4 * i].copy_from_slice(&v.to_le_bytes());
     }
+    out[72] = p.tint;
     out
 }
 
@@ -482,6 +490,7 @@ pub(crate) fn placement_of(r: &[u8]) -> Option<Placement> {
         archive: 0,
         inside: 0,
         marks: u16::from_le_bytes([*r.get(2)?, *r.get(3)?]),
+        tint: r.get(72).copied().unwrap_or(0),
     })
 }
 
@@ -1246,6 +1255,31 @@ mod tests {
     use super::synthetic::{archive, entity, map};
     use super::*;
     use crate::schema::{hash, synthetic_directory};
+
+    #[test]
+    fn a_placement_keeps_its_tint_in_its_index_record() {
+        let p = Placement {
+            position: [1.0, 2.0, 3.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0],
+            model: 7,
+            flags: 0,
+            distance: 100.0,
+            level: 0,
+            item: 4,
+            ordinal: 2,
+            children: 0,
+            child_distance: 0.0,
+            parent: -1,
+            archive: 0,
+            inside: 0,
+            marks: 0,
+            tint: 5,
+        };
+        let back = placement_of(&placement_bytes(&p)).unwrap();
+        assert_eq!(back.tint, 5);
+        assert_eq!(back, p);
+    }
 
     #[test]
     fn a_map_gives_its_placements_by_the_members_names() {

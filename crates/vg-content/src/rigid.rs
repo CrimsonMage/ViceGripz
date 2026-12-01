@@ -105,56 +105,57 @@ pub type Middles = HashMap<usize, [f32; 3]>;
 /// front of it (the bonnet). The front wheels turn about their bones.
 /// Every bone under a moved one goes with it.
 pub fn moves(skeleton: &Skeleton, panels: &Panels, middles: &Middles) -> HashMap<usize, Matrix> {
-    let mut own: Vec<Option<Matrix>> = vec![None; skeleton.bones.len()];
-    for (i, bone) in skeleton.bones.iter().enumerate() {
-        let Some(h) = bone.name.as_deref().and_then(hinge) else {
-            continue;
-        };
-        let at = bone.at;
-        let (axis, degrees, guess) = match h {
-            Hinge::Door => (2, panels.doors, [at[0], at[1] - 1.0, at[2]]),
-            Hinge::Lid { bonnet: true } => (0, panels.bonnet, [at[0], at[1] + 1.0, at[2]]),
-            Hinge::Lid { bonnet: false } => (0, panels.boot, [at[0], at[1] - 1.0, at[2]]),
-            Hinge::Steer => (2, panels.steer, at),
-        };
-        if degrees == 0.0 {
-            continue;
-        }
-        if matches!(h, Hinge::Steer) {
-            own[i] = Some(turn_about(2, degrees, at));
-            continue;
-        }
-        let middle = middles.get(&i).copied().unwrap_or(guess);
-        // How good a turn is: a door's middle far from the middle line,
-        // a lid's high.
-        let score = |m: &Matrix| {
-            let p = apply(m, middle);
-            if axis == 2 { p[0] * p[0] + p[1] * p[1] } else { p[2] }
-        };
-        let (one, other) = (turn_about(axis, degrees, at), turn_about(axis, -degrees, at));
-        own[i] = Some(if score(&one) >= score(&other) { one } else { other });
+    let own: Vec<Option<Matrix>> = skeleton
+        .bones
+        .iter()
+        .enumerate()
+        .map(|(i, bone)| own_turn(bone.name.as_deref().and_then(hinge)?, bone.at, panels, middles.get(&i).copied()))
+        .collect();
+    carried(skeleton, &own)
+}
+
+/// The turn of one hinged bone standing at `at`, if its panel opens:
+/// the sense that takes the panel's middle (`middle`, else a guess) out
+/// or up.
+fn own_turn(h: Hinge, at: [f32; 3], panels: &Panels, middle: Option<[f32; 3]>) -> Option<Matrix> {
+    let (axis, degrees, guess) = match h {
+        Hinge::Door => (2, panels.doors, [at[0], at[1] - 1.0, at[2]]),
+        Hinge::Lid { bonnet: true } => (0, panels.bonnet, [at[0], at[1] + 1.0, at[2]]),
+        Hinge::Lid { bonnet: false } => (0, panels.boot, [at[0], at[1] - 1.0, at[2]]),
+        Hinge::Steer => return (panels.steer != 0.0).then(|| turn_about(2, panels.steer, at)),
+    };
+    if degrees == 0.0 {
+        return None;
     }
-    // Parents come before their children in a skeleton; where one does
-    // not, walk up to the root.
+    let middle = middle.unwrap_or(guess);
+    // How good a turn is: a door's middle far from the middle line, a
+    // lid's high.
+    let score = |m: &Matrix| {
+        let p = apply(m, middle);
+        if axis == 2 { p[0] * p[0] + p[1] * p[1] } else { p[2] }
+    };
+    let (one, other) = (turn_about(axis, degrees, at), turn_about(axis, -degrees, at));
+    Some(if score(&one) >= score(&other) { one } else { other })
+}
+
+/// Each bone's move from the bones' own turns (`own`): its own after
+/// those of every bone above it, the root's last; bones that do not
+/// move are left out. Parents may come after their children.
+fn carried(skeleton: &Skeleton, own: &[Option<Matrix>]) -> HashMap<usize, Matrix> {
     let mut out = HashMap::new();
     for i in 0..skeleton.bones.len() {
         let mut chain = Vec::new();
         let mut at = Some(i);
-        let mut steps = 0;
-        while let Some(b) = at {
-            if let Some(m) = own[b] {
-                chain.push(m);
-            }
-            at = skeleton.bones[b].parent.filter(|&p| p != b);
-            steps += 1;
-            if steps > skeleton.bones.len() {
+        // A loop in the parents ends after as many steps as bones.
+        for _ in 0..=skeleton.bones.len() {
+            let Some(b) = at else {
                 break;
-            }
+            };
+            chain.extend(own[b]);
+            at = skeleton.bones[b].parent.filter(|&p| p != b);
         }
-        // The root's move last: m = root ... parent own.
-        if let Some(first) = chain.first().copied() {
-            let m = chain[1..].iter().fold(first, |m, parent| mul(parent, &m));
-            out.insert(i, m);
+        if let Some((&first, above)) = chain.split_first() {
+            out.insert(i, above.iter().fold(first, |m, parent| mul(parent, &m)));
         }
     }
     out

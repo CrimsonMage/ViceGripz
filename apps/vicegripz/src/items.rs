@@ -310,7 +310,7 @@ fn export_mesh(
     let mapped = Mapped::open(file)?;
     let image = vg_content::image::load(mapped.bytes(), &index.items, at)?;
     let library = match textures {
-        Some(dir) => Some(vg_content::textures::Library::open(dir)?.0),
+        Some(dir) => Some(vg_content::textures::Library::open(dir)?.0.with_cache(cache)),
         None => None,
     };
     let is_png = out.extension().and_then(|e| e.to_str()) == Some("png");
@@ -356,6 +356,7 @@ fn export_mesh(
             }
         }
     };
+    let loaded = scene::Loaded { archive: Some(file.to_path_buf()), ..loaded };
     if loaded.parts.is_empty() {
         bail!("the model has no mesh that reads");
     }

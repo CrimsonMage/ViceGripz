@@ -3,6 +3,7 @@
 //! software picture and the window's drawing on the GPU both start here.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use crate::Error;
 use crate::image;
@@ -10,7 +11,8 @@ use crate::mesh::Mesh;
 use crate::model::{self, Material};
 use crate::pixels::Image;
 use crate::raster::{Camera, Canvas, Surface};
-use crate::textures::{Library, is_srgb};
+use crate::look::srgb_key;
+use crate::textures::Library;
 use crate::world::{Archive, ModelEntry, World};
 
 /// One mesh of a model with the material it is drawn with.
@@ -30,9 +32,17 @@ pub struct Loaded {
     pub unread: usize,
     /// The name it states in its image, if any (shown, never kept).
     pub name: Option<String>,
+    /// The archive it was read from, if known: its texture dictionaries
+    /// are searched before the shared ones (`sources.rs`).
+    pub archive: Option<PathBuf>,
 }
 
 impl Loaded {
+    /// The archive it was read from, as the texture lookup takes it.
+    pub fn own(&self) -> Option<&Path> {
+        self.archive.as_deref()
+    }
+
     pub fn triangles(&self) -> usize {
         self.parts.iter().map(|p| p.mesh.triangles.len()).sum()
     }
@@ -107,8 +117,9 @@ pub fn load(archives: &[Archive], entry: &ModelEntry) -> Result<Loaded, Error> {
         .get(usize::from(entry.archive))
         .ok_or_else(|| Error::Unsupported("a model of an archive that is not open".into()))?;
     let image = image::load(archive.file.bytes(), &archive.items, entry.item as usize)?;
-    drawable(&image, entry.at as usize)
-        .ok_or_else(|| Error::Unsupported("no drawable where the index says".into()))
+    let loaded = drawable(&image, entry.at as usize)
+        .ok_or_else(|| Error::Unsupported("no drawable where the index says".into()))?;
+    Ok(Loaded { archive: Some(archive.path.clone()), ..loaded })
 }
 
 /// Draws one model in software, at the origin of its own space.
@@ -127,7 +138,7 @@ pub fn model_picture(
     ];
     let mut textures: HashMap<u64, Option<Image>> = HashMap::new();
     for part in &model.parts {
-        let id = library.and_then(|l| colour_texture(model.materials.get(part.material)?, l));
+        let id = library.and_then(|l| colour_texture(model.materials.get(part.material)?, l, model.own()));
         let texture = id.and_then(|id| {
             textures
                 .entry(id)
@@ -154,7 +165,7 @@ pub fn obj(model: &Loaded, library: Option<&Library>) -> String {
     for (n, part) in model.parts.iter().enumerate() {
         let mesh = &part.mesh;
         let _ = writeln!(out, "o mesh{n}");
-        let colour = library.and_then(|l| colour_texture(model.materials.get(part.material)?, l));
+        let colour = library.and_then(|l| colour_texture(model.materials.get(part.material)?, l, model.own()));
         if let Some(id) = colour {
             let _ = writeln!(out, "# material {}, colour texture {id:016x}", part.material);
         }
@@ -187,14 +198,14 @@ pub fn obj(model: &Loaded, library: Option<&Library>) -> String {
 
 /// The colour texture of a material: the one its parameters name the
 /// colour (`diffusetex`, else the first layer's `lyr0diffusetex`;
-/// `look.rs`) where the databases hold it in an sRGB format; for a
-/// material that names neither, the first of its textures, in parameter
-/// order, that the databases hold in an sRGB format (normals and masks
-/// are stored plain).
-pub fn colour_texture(material: &Material, library: &Library) -> Option<u64> {
-    let srgb = |id: u64| library.find(id).is_some_and(|(_, e)| is_srgb(e.format));
+/// `look.rs`) where it is found (`sources.rs`, for a model of the
+/// archive at `own`) in an sRGB format; for a material that names
+/// neither, the first of its textures, in parameter order, found in an
+/// sRGB format (normals and masks are stored plain). Its key.
+pub fn colour_texture(material: &Material, library: &Library, own: Option<&Path>) -> Option<u64> {
+    let srgb = |t: &crate::model::TextureRef| srgb_key(t, library, own).map(|(key, _)| key);
     let named = |role: crate::look::Role| {
-        material.textures.iter().find(|t| crate::look::Role::of(t.parameter) == role && srgb(t.id)).map(|t| t.id)
+        material.textures.iter().filter(|t| crate::look::Role::of(t.parameter) == role).find_map(srgb)
     };
     // A material that names its colour has no other: where that texture
     // is in no database (a vehicle's paint, a placeholder of 4 by 4) the
@@ -204,7 +215,7 @@ pub fn colour_texture(material: &Material, library: &Library) -> Option<u64> {
     if names {
         return named(crate::look::Role::Colour).or_else(|| named(crate::look::Role::Layer(0)));
     }
-    material.textures.iter().map(|t| t.id).find(|&id| srgb(id))
+    material.textures.iter().find_map(srgb)
 }
 
 /// Whether a mesh is a terrain's by its texture coordinates: the first
@@ -223,13 +234,10 @@ pub fn covers_its_tile(mesh: &Mesh) -> bool {
 /// map of the whole tile at less detail than the layers) on a mesh that
 /// covers its tile ([`covers_its_tile`]) is drawn with that colour map,
 /// by the first texture coordinates; how the title blends the layers is
-/// not read. Any other part with its material's colour texture.
-pub fn part_texture(material: &Material, mesh: &Mesh, library: &Library) -> Option<u64> {
-    let srgb: Vec<(u64, u32)> = material
-        .textures
-        .iter()
-        .filter_map(|t| library.find(t.id).filter(|(_, e)| is_srgb(e.format)).map(|(_, e)| (t.id, e.width)))
-        .collect();
+/// not read. Any other part with its material's colour texture. Its key,
+/// for a model of the archive at `own`.
+pub fn part_texture(material: &Material, mesh: &Mesh, library: &Library, own: Option<&Path>) -> Option<u64> {
+    let srgb: Vec<(u64, u32)> = material.textures.iter().filter_map(|t| srgb_key(t, library, own)).collect();
     let (first, last) = (srgb.first()?, srgb.last()?);
     let terrain = srgb.len() >= 4 && last.1 < first.1 && covers_its_tile(mesh);
     if terrain && !white_under(library, last.0, mesh) {
@@ -238,7 +246,7 @@ pub fn part_texture(material: &Material, mesh: &Mesh, library: &Library) -> Opti
     if terrain {
         return Some(first.0);
     }
-    colour_texture(material, library)
+    colour_texture(material, library, own)
 }
 
 /// Whether the tile's colour map is near white over the part of the
@@ -282,7 +290,8 @@ pub fn part_looks(model: &Loaded, library: Option<&Library>) -> Vec<crate::look:
             let (Some(material), Some(library)) = (model.materials.get(p.material), library) else {
                 return crate::look::Look::default();
             };
-            crate::look::look(material, &p.mesh, library, part_texture(material, &p.mesh, library))
+            let own = model.own();
+            crate::look::look(material, &p.mesh, library, own, part_texture(material, &p.mesh, library, own))
         })
         .collect()
 }
@@ -292,7 +301,7 @@ pub fn part_textures(model: &Loaded, library: Option<&Library>) -> Vec<Option<u6
     model
         .parts
         .iter()
-        .map(|p| part_texture(model.materials.get(p.material)?, &p.mesh, library?))
+        .map(|p| part_texture(model.materials.get(p.material)?, &p.mesh, library?, model.own()))
         .collect()
 }
 
@@ -557,7 +566,7 @@ pub fn picture(
         let matrix = placement.matrix();
         for part in &model.parts {
             let id = options.library.and_then(|library| {
-                part_texture(model.materials.get(part.material)?, &part.mesh, library)
+                part_texture(model.materials.get(part.material)?, &part.mesh, library, model.own())
             });
             let texture = id.and_then(|id| {
                 textures
@@ -617,6 +626,7 @@ mod tests {
             archive: 0,
             inside: 0,
             marks: 0,
+            tint: 0,
         };
         let index = Index { placements: vec![placement(1, 0.0), placement(2, 1000.0), placement(1, 1010.0)], models: vec![model(1, 10), model(2, 20)], ..Index::default() };
         let world = World::new(index);
@@ -642,26 +652,26 @@ mod tests {
         assert_eq!((library.len(), failed), (2, 0));
         assert!(library.find(9).is_some() && library.find(6).is_none());
         let _: &TextureFile = &library.files()[0];
-        let reference = |id: u64| TextureRef { parameter: 1, id };
+        let reference = |id: u64| TextureRef { parameter: 1, id, name_hash: None };
         let material = Material {
             shader: 0,
             textures: vec![reference(77), reference(5), reference(9)],
             ..Material::default()
         };
-        assert_eq!(colour_texture(&material, &library), Some(9));
+        assert_eq!(colour_texture(&material, &library, None), Some(9));
         let plain = Material {
             shader: 0,
             textures: vec![reference(5)],
             ..Material::default()
         };
-        assert_eq!(colour_texture(&plain, &library), None);
+        assert_eq!(colour_texture(&plain, &library, None), None);
         // A material that names its colour: that one, even after another
         // sRGB texture; named but plain, none rather than the other.
-        let named = |id: u64| TextureRef { parameter: crate::schema::hash("diffusetex"), id };
+        let named = |id: u64| TextureRef { parameter: crate::schema::hash("diffusetex"), id, name_hash: None };
         let mut by_role = Material { shader: 0, textures: vec![reference(9), named(9)], ..Material::default() };
-        assert_eq!(colour_texture(&by_role, &library), Some(9));
+        assert_eq!(colour_texture(&by_role, &library, None), Some(9));
         by_role.textures = vec![reference(9), named(5)];
-        assert_eq!(colour_texture(&by_role, &library), None);
+        assert_eq!(colour_texture(&by_role, &library, None), None);
         // A terrain's: four sRGB textures, the last smaller; drawn with
         // the last where the mesh's first coordinates stay in the tile
         // and the second repeat.
@@ -686,7 +696,7 @@ mod tests {
         mesh.uvs = vec![[0.5, 0.5], [0.6, 0.5], [0.5, 0.6]];
         mesh.uvs2 = vec![[0.0, 0.0], [40.0, 0.0], [0.0, 40.0]];
         assert!(covers_its_tile(&mesh));
-        assert_eq!(part_texture(&terrain, &mesh, &library), Some(13));
+        assert_eq!(part_texture(&terrain, &mesh, &library, None), Some(13));
         // Where the tile's colour map is white it tints nothing: the
         // first layer as before.
         let road = Material {
@@ -694,9 +704,9 @@ mod tests {
             textures: [9, 10, 11, 14].map(reference).to_vec(),
             ..Material::default()
         };
-        assert_eq!(part_texture(&road, &mesh, &library), Some(9));
+        assert_eq!(part_texture(&road, &mesh, &library, None), Some(9));
         mesh.uvs[1] = [3.0, 0.5];
-        assert_eq!(part_texture(&terrain, &mesh, &library), Some(9));
+        assert_eq!(part_texture(&terrain, &mesh, &library, None), Some(9));
         let picture = library.decode(9, 64).unwrap();
         assert_eq!((picture.width, picture.height), (4, 4));
         assert!(library.decode(77, 64).is_err());

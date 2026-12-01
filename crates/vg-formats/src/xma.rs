@@ -19,13 +19,15 @@
 //! XMA stream of the title is mono.
 
 mod bits;
+// The tables keep their columns.
+#[rustfmt::skip]
 mod codebooks;
 mod huffman;
 mod spectrum;
 mod transform;
 
 use bits::BitReader;
-use spectrum::{Bands, CoefficientLayout, Codebooks, ScaleFactors};
+use spectrum::{Bands, Codebooks, CoefficientLayout, ScaleFactors};
 use transform::InverseMdct;
 
 /// Bytes of a packet.
@@ -200,7 +202,9 @@ impl Decoder {
             books: Codebooks::new(),
             bands: Bands::new(FRAME_SAMPLES, BLOCK_SIZES, coding_rate(sample_rate))
                 .expect("every coding rate has bands"),
-            transforms: (0..BLOCK_SIZES).map(|i| InverseMdct::new(FRAME_SAMPLES >> i)).collect(),
+            transforms: (0..BLOCK_SIZES)
+                .map(|i| InverseMdct::new(FRAME_SAMPLES >> i))
+                .collect(),
             windows: (0..=FRAME_SAMPLES.trailing_zeros() as usize)
                 .map(|bits| transform::sine_window(1 << bits))
                 .collect(),
@@ -259,7 +263,13 @@ impl Decoder {
         Ok(())
     }
 
-    fn block(&mut self, reader: &mut BitReader, offset: usize, length: usize, first: bool) -> Result<(), Error> {
+    fn block(
+        &mut self,
+        reader: &mut BitReader,
+        offset: usize,
+        length: usize,
+        first: bool,
+    ) -> Result<(), Error> {
         let size = (FRAME_SAMPLES / length).trailing_zeros() as usize;
         skip_filler(reader)?;
         if reader.bit()? {
@@ -270,23 +280,38 @@ impl Decoder {
             let spectrum = self.spectrum(reader, length, size, first)?;
             // Back to full scale at 1.0: halved block length, 16-bit range.
             let scale = 2.0 / length as f64 / 32768.0;
-            self.transforms[size].samples(&spectrum, scale, &mut self.pending[start..start + length]);
+            self.transforms[size].samples(
+                &spectrum,
+                scale,
+                &mut self.pending[start..start + length],
+            );
         } else {
             self.pending[start..start + length].fill(0.0);
         }
         let window_length = self.previous_block.min(length);
         let window = &self.windows[window_length.trailing_zeros() as usize];
-        transform::overlap(&mut self.pending[start - window_length / 2..start + window_length / 2], window);
+        transform::overlap(
+            &mut self.pending[start - window_length / 2..start + window_length / 2],
+            window,
+        );
         self.previous_block = length;
         Ok(())
     }
 
     /// Reads a block's spectrum and scales it by its quantization step and
     /// scale factors.
-    fn spectrum(&mut self, reader: &mut BitReader, length: usize, size: usize, first: bool) -> Result<Vec<f32>, Error> {
+    fn spectrum(
+        &mut self,
+        reader: &mut BitReader,
+        length: usize,
+        size: usize,
+        first: bool,
+    ) -> Result<Vec<f32>, Error> {
         let layout = read_vector_count(reader, length)?;
         let quant_step = read_quant_step(reader)?;
-        let (factors, largest) = self.factors.read(reader, &self.books, &self.bands, size, first)?;
+        let (factors, largest) =
+            self.factors
+                .read(reader, &self.books, &self.bands, size, first)?;
         let mut coefficients = if reader.remaining() > 0 {
             spectrum::read_coefficients(reader, &self.books, layout)?
         } else {
@@ -340,7 +365,11 @@ fn read_block_length(reader: &mut BitReader, offset: usize) -> Result<usize, Err
     if offset == FRAME_SAMPLES - SUBFRAME_SAMPLES {
         return Ok(SUBFRAME_SAMPLES);
     }
-    let halvings = if reader.bit()? { 1 + reader.read(1)? } else { 0 };
+    let halvings = if reader.bit()? {
+        1 + reader.read(1)?
+    } else {
+        0
+    };
     Ok(FRAME_SAMPLES >> halvings)
 }
 
@@ -464,10 +493,22 @@ mod tests {
             // Vectors of zeros up to past the switch to run-level coding.
             let zeros_symbol = 1;
             for _ in 0..1 {
-                w.code(codebooks::VEC4_SYMBOLS.iter().copied().zip(codebooks::VEC4_LENGTHS), zeros_symbol);
+                w.code(
+                    codebooks::VEC4_SYMBOLS
+                        .iter()
+                        .copied()
+                        .zip(codebooks::VEC4_LENGTHS),
+                    zeros_symbol,
+                );
             }
             // Escape: level 1 after a long run, positive.
-            w.code(codebooks::COEF0_SYMBOLS.iter().copied().zip(codebooks::COEF0_LENGTHS), 0);
+            w.code(
+                codebooks::COEF0_SYMBOLS
+                    .iter()
+                    .copied()
+                    .zip(codebooks::COEF0_LENGTHS),
+                0,
+            );
             w.put(0, 1);
             w.put(1, 8); // level 1 in 8 bits
             w.put(1, 1);
@@ -475,7 +516,13 @@ mod tests {
             w.put(0, 1); // a run in `escape_bits` bits
             w.put((bin - 4 - 4) as u32, 9);
             w.put(1, 1); // positive
-            w.code(codebooks::COEF0_SYMBOLS.iter().copied().zip(codebooks::COEF0_LENGTHS), 1);
+            w.code(
+                codebooks::COEF0_SYMBOLS
+                    .iter()
+                    .copied()
+                    .zip(codebooks::COEF0_LENGTHS),
+                1,
+            );
         }
         w.put(0, 2); // trailer
         let bits = w.bits;
@@ -505,7 +552,9 @@ mod tests {
         let mut decoder = Decoder::new(1, 32_000);
         let mut out = Vec::new();
         decoder.decode(&data, bits, &mut out).unwrap();
-        decoder.decode(&frame(None).0, frame(None).1, &mut out).unwrap();
+        decoder
+            .decode(&frame(None).0, frame(None).1, &mut out)
+            .unwrap();
         // The block's full inverse MDCT spans the first 1024 samples, under
         // a sine window of that length, at a gain of 10^(90/20) * 2 / 512
         // on the 16-bit scale.
@@ -517,7 +566,11 @@ mod tests {
             let basis = -(pi / n * (t as f64 + 0.5 + n / 2.0) * (bin as f64 + 0.5)).cos();
             let window = ((t as f64 + 0.5) * pi / (2.0 * n)).sin();
             let expected = gain * basis * window;
-            assert!((f64::from(out[t]) - expected).abs() <= 1.0, "{t}: {} vs {expected}", out[t]);
+            assert!(
+                (f64::from(out[t]) - expected).abs() <= 1.0,
+                "{t}: {} vs {expected}",
+                out[t]
+            );
         }
     }
 

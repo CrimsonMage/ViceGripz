@@ -25,7 +25,12 @@ pub struct Instance {
     pub hours: u32,
     /// A scenario point's type (the hash of its name); 0 for a model.
     pub kind: u32,
+    /// The row of its models' tint palettes (a placement's `tintValue`).
+    pub tint: u8,
 }
+
+/// The height of the sea's surface in the world's space, in metres.
+pub const SEA_LEVEL: f32 = 0.0;
 
 /// Every hour of the day.
 pub const ALWAYS: u32 = (1 << 24) - 1;
@@ -41,6 +46,7 @@ impl Instance {
             category: 0,
             hours: ALWAYS,
             kind: 0,
+            tint: 0,
         }
     }
 }
@@ -87,6 +93,13 @@ pub struct View3d {
     pub speed: f32,
     /// What is painted behind the models.
     pub backdrop: Backdrop,
+    /// Reads the larger mips of the textures as the GPU asks for them
+    /// (`streamer.rs`); without one textures come whole.
+    pub streamer: Option<super::streamer::Streamer>,
+    /// Night: a moon for a sun, the lamps and signs lit.
+    pub night: bool,
+    /// The sea is drawn at sea level (the world's views).
+    pub sea: bool,
 }
 
 /// How the models are drawn: textured, in their materials' plain
@@ -374,6 +387,9 @@ impl View3d {
             seen_by: Vec::new(),
             speed: 0.0,
             backdrop: Backdrop::Dusk,
+            streamer: None,
+            night: false,
+            sea: false,
         }
     }
 
@@ -553,6 +569,8 @@ impl View3d {
             shadow_first: if orbit { self.distance * 2.5 } else { 24.0 },
             shadow_range: if orbit { self.distance * 2.5 } else { 1500.0 },
             occlusion_radius: if orbit { (self.distance * 0.04).clamp(0.03, 3.0) } else { 1.2 },
+            night: self.night,
+            sea: self.sea.then_some(SEA_LEVEL),
             ..Frame::default()
         };
         self.seen_by = vec![0; self.palette.len().max(1)];
@@ -571,7 +589,10 @@ impl View3d {
                     frame.instances.extend(instance.matrix.iter().flatten());
                     frame.spheres.push(sphere(instance));
                     let category = usize::from(instance.category);
-                    frame.instances.extend(self.palette.get(category).unwrap_or(&GREY));
+                    // The colour's fourth is the palette row (the flat mode
+                    // takes the colour alone).
+                    let colour = self.palette.get(category).unwrap_or(&GREY);
+                    frame.instances.extend([colour[0], colour[1], colour[2], f32::from(instance.tint)]);
                     if let Some(n) = self.seen_by.get_mut(category) {
                         *n += 1;
                     }
@@ -601,6 +622,9 @@ impl View3d {
         let [_, _, forward] = camera.axes();
         let tilt = (-forward[2]).clamp(-1.0, 1.0).asin();
         super::theme::backdrop(&ui.painter().with_clip_rect(rect), rect, self.backdrop, tilt, camera.angle.max(0.1) * 0.5);
+        if let (Some(streamer), Ok(mut gpu)) = (&self.streamer, self.gpu.lock()) {
+            streamer.pump(&mut gpu);
+        }
         let frame = self.frame(instances, rect.width() / rect.height().max(1.0));
         let callback = super::gpu::ViewCallback { gpu: Arc::clone(&self.gpu), frame, size: rect.size() };
         ui.painter().add(eframe::egui_wgpu::Callback::new_paint_callback(rect, callback));
@@ -658,6 +682,7 @@ impl View3d {
         }
         kit::divider(ui);
         super::gpu::shading_switch(ui);
+        kit::toggle(ui, &mut self.night, kit::glyph::MOON, "Night", "Night: a moon for the sun, the lamps and signs lit");
         self.backdrop_choice(ui);
         changed.then_some(look)
     }

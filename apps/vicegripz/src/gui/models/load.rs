@@ -10,12 +10,12 @@ use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui;
 use vg_content::model::{self, LEVELS, Root};
-use vg_content::pixels::Image;
 use vg_content::scene::{Loaded, Part};
 use vg_content::skeleton::Skeleton;
 use vg_content::textures::{Library, is_srgb};
 
 use super::super::gpu::CpuModel;
+use super::super::view_textures::{self, Decoded, Reach};
 use super::super::world::Data;
 
 /// A texture a material names.
@@ -70,11 +70,12 @@ pub struct Shown {
     /// The piece the model picked is.
     pub chosen: usize,
     pub gpu: Vec<(u64, CpuModel)>,
-    pub textures: Vec<(u64, Image)>,
+    pub textures: Vec<(u64, Decoded)>,
 }
 
-/// Textures are read at this many texels a side at most, and this many
-/// bytes of them in all.
+/// Textures read as pixels are read at this many texels a side at most
+/// (those uploaded as they are start with their base and stream the
+/// rest), and this many bytes of them in all.
 const SIDE: u32 = 512;
 const TEXTURE_BYTES: usize = 256 << 20;
 
@@ -94,7 +95,7 @@ fn texture(library: Option<&Library>, parameter: u32, id: u64) -> Texture {
     }
 }
 
-fn piece(image: &vg_content::image::Image, library: Option<&Library>, n: usize, (hash, d): (u32, &model::Drawable), gpu: &mut Vec<(u64, CpuModel)>, ids: &mut Vec<u64>) -> Piece {
+fn piece(image: &vg_content::image::Image, library: Option<&Library>, archive: &std::path::Path, n: usize, (hash, d): (u32, &model::Drawable), gpu: &mut Vec<(u64, CpuModel)>, ids: &mut Vec<u64>) -> Piece {
     let mut out = Piece {
         name: model::drawable_name(&image.system, d.at),
         hash,
@@ -123,6 +124,7 @@ fn piece(image: &vg_content::image::Image, library: Option<&Library>, n: usize, 
             let loaded = Loaded {
                 parts: vec![Part { mesh, material: geometry.material }],
                 materials: d.materials.clone(),
+                archive: Some(archive.to_path_buf()),
                 ..Loaded::default()
             };
             let looks = vg_content::scene::part_looks(&loaded, library);
@@ -147,7 +149,7 @@ pub fn read(data: &Data, model: u32) -> Result<Shown, String> {
         .drawables
         .iter()
         .enumerate()
-        .map(|(n, (hash, d))| piece(&image, library, n, (*hash, d), &mut gpu, &mut ids))
+        .map(|(n, (hash, d))| piece(&image, library, &archive.path, n, (*hash, d), &mut gpu, &mut ids))
         .collect();
     let mut pieces = pieces;
     if found.root == Root::Fragment
@@ -158,17 +160,16 @@ pub fn read(data: &Data, model: u32) -> Result<Shown, String> {
     let chosen = pieces.iter().position(|p| p.at == entry.at as usize).unwrap_or(0);
     ids.sort_unstable();
     ids.dedup();
-    let mut textures = Vec::new();
+    let decoded = library.map(|l| view_textures::decode_all(&ids, |id| view_textures::decode(l, id, SIDE, Reach::Base))).unwrap_or_default();
     let mut bytes = 0;
-    for id in ids {
-        if bytes >= TEXTURE_BYTES {
-            break;
-        }
-        if let Some(image) = library.and_then(|l| l.decode(id, SIDE).ok()) {
-            bytes += image.rgba.len();
-            textures.push((id, image));
-        }
-    }
+    let textures = decoded
+        .into_iter()
+        .take_while(|(_, d)| {
+            let room = bytes < TEXTURE_BYTES;
+            bytes += d.bytes();
+            room
+        })
+        .collect();
     Ok(Shown { model, root: found.root, pieces, chosen, gpu, textures })
 }
 
@@ -201,7 +202,7 @@ fn merged(data: &Data, job: &Export) -> Result<Loaded, String> {
     let archive = data.archives.get(usize::from(entry.archive)).ok_or("its archive is not open")?;
     let image = vg_content::image::load(archive.file.bytes(), &archive.items, entry.item as usize).map_err(|e| e.to_string())?;
     let found = model::read(&image.system).ok_or("its image has no model at the root")?;
-    let mut out = Loaded::default();
+    let mut out = Loaded { archive: Some(archive.path.clone()), ..Loaded::default() };
     for (n, (_, d)) in found.drawables.iter().enumerate() {
         if job.piece.is_some_and(|p| p != n) {
             continue;

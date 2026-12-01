@@ -100,6 +100,9 @@ impl Pane {
     }
 
     pub fn open(&mut self, data: Arc<Data>, model: u32, ctx: &egui::Context) {
+        if self.view.streamer.is_none() {
+            self.view.streamer = Some(crate::gui::view_textures::streamer(Arc::clone(&data), ctx));
+        }
         self.reading = Some(load::start(data, model, ctx));
         self.message.clear();
     }
@@ -155,8 +158,8 @@ impl Pane {
             Ok(mut shown) => {
                 if let Ok(mut gpu) = self.view.gpu.lock() {
                     gpu.clear();
-                    for (id, image) in std::mem::take(&mut shown.textures) {
-                        gpu.add_texture(id, image);
+                    for (id, decoded) in std::mem::take(&mut shown.textures) {
+                        decoded.give(&mut gpu, id);
                     }
                     for (key, model) in std::mem::take(&mut shown.gpu) {
                         gpu.add_model(key, model);

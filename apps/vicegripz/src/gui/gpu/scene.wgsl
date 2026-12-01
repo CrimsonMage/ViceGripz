@@ -39,12 +39,15 @@ struct PartUniforms {
     values: vec4<f32>,
     family: u32,
     // Bit n: texture slot n is bound (colour, layer, grime, normal,
-    // specular, emissive, packed, detail).
+    // specular, emissive, packed, detail, palette); bit 8 hair cards
+    // (the palette's bit is 9).
     flags: u32,
     // 0 the solid pass, 1 the blended; a shadow pass's cascade.
     pass_: u32,
     // Bit 0 the wireframe; bits 8 to 15 a garment's layer.
     wire: u32,
+    // x the material's emissive multiplier.
+    more: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -64,6 +67,7 @@ struct PartUniforms {
 @group(1) @binding(5) var t_emissive: texture_2d<f32>;
 @group(1) @binding(6) var t_packed: texture_2d<f32>;
 @group(1) @binding(7) var t_detail: texture_2d<f32>;
+@group(1) @binding(8) var t_palette: texture_2d<f32>;
 var<immediate> part: PartUniforms;
 
 const PLAIN: u32 = 0u;
@@ -80,6 +84,9 @@ const CLOTH: u32 = 10u;
 const JEWEL: u32 = 11u;
 const GUN: u32 = 12u;
 const LENS: u32 = 13u;
+const FOLIAGE: u32 = 14u;
+const COAT: u32 = 15u;
+const WATER: u32 = 16u;
 
 const PI: f32 = 3.14159265;
 const AMBIENT: f32 = 0.38;
@@ -92,6 +99,10 @@ struct Vertex {
     @location(2) uv: vec2<f32>,
     @location(3) uv2: vec2<f32>,
     @location(4) shade: vec2<f32>,
+    // The tangent, the bitangent's sign fourth (zero where the mesh has
+    // none); the first colour stream.
+    @location(9) tangent: vec4<f32>,
+    @location(10) colour: vec4<f32>,
 }
 
 struct Instance {
@@ -109,6 +120,8 @@ struct Varyings {
     @location(3) shade: vec2<f32>,
     @location(4) world: vec3<f32>,
     @location(5) colour: vec4<f32>,
+    @location(6) tangent: vec4<f32>,
+    @location(7) stream: vec4<f32>,
 }
 
 fn place(i: Instance, p: vec3<f32>) -> vec3<f32> {
@@ -141,6 +154,8 @@ fn vs_main(v: Vertex, i: Instance) -> Varyings {
     var out: Varyings;
     var world = place(i, v.position);
     out.normal = turn(i, v.normal);
+    out.tangent = vec4<f32>(turn(i, v.tangent.xyz), v.tangent.w);
+    out.stream = v.colour;
     if v.shade.x < 0.0 {
         let faced = facing_strand(world, out.normal, v.uv2.x, normalize(frame.eye.xyz - world));
         world = faced[0];
@@ -165,6 +180,8 @@ fn vs_shadow(v: Vertex, i: Instance) -> Varyings {
     var out: Varyings;
     var world = place(i, v.position);
     out.normal = turn(i, v.normal);
+    out.tangent = vec4<f32>(0.0);
+    out.stream = v.colour;
     if v.shade.x < 0.0 {
         let faced = facing_strand(world, out.normal, v.uv2.x, normalize(frame.sun.xyz));
         world = faced[0];
@@ -185,6 +202,8 @@ fn vs_points(@location(0) position: vec3<f32>, i: Instance) -> Varyings {
     var out: Varyings;
     let world = place(i, position);
     out.normal = vec3<f32>(0.0, 0.0, 1.0);
+    out.tangent = vec4<f32>(0.0);
+    out.stream = vec4<f32>(1.0);
     out.uv = vec2<f32>(0.0);
     out.uv2 = vec2<f32>(0.0);
     out.shade = vec2<f32>(1.0);
@@ -378,24 +397,56 @@ fn sample_all(uv: vec2<f32>, uv2: vec2<f32>) -> Sampled {
     return s;
 }
 
-// The normal map in the frame of the surface's slopes (the meshes'
-// tangents are not read): x and y from its first two channels, z made
-// from them before the material's bumpiness scales the slope.
-fn mapped_normal(n: vec3<f32>, texel: vec4<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> vec3<f32> {
-    let dp2perp = cross(dp2, n);
-    let dp1perp = cross(n, dp1);
-    let t = dp2perp * duv1.x + dp1perp * duv2.x;
-    let b = dp2perp * duv1.y + dp1perp * duv2.y;
-    let scale = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-20));
+// The normal map: x and y from its first two channels, z made from
+// them before the material's bumpiness scales the slope (as the title's
+// programs decode it), in the frame of the mesh's tangent `t` (its
+// bitangent the sign times the normal crossed with it: up the texture,
+// v growing downward), else in the frame of the surface's slopes and of
+// its coordinates across the screen.
+fn mapped_normal(n: vec3<f32>, t: vec4<f32>, texel: vec4<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> vec3<f32> {
     var xy = texel.rg * 2.0 - 1.0;
     let z = sqrt(max(1e-4, 1.0 - dot(xy, xy)));
     xy *= part.values.x;
-    // v grows downward in the meshes' coordinates.
-    let bent = t * scale * xy.x - b * scale * xy.y + n * z;
+    var tangent: vec3<f32>;
+    var bitangent: vec3<f32>;
+    if dot(t.xyz, t.xyz) > 0.25 {
+        tangent = normalize(t.xyz - n * dot(n, t.xyz));
+        bitangent = cross(n, tangent) * select(1.0, -1.0, t.w < 0.0);
+    } else {
+        let dp2perp = cross(dp2, n);
+        let dp1perp = cross(n, dp1);
+        let along_u = dp2perp * duv1.x + dp1perp * duv2.x;
+        let along_v = dp2perp * duv1.y + dp1perp * duv2.y;
+        let scale = inverseSqrt(max(max(dot(along_u, along_u), dot(along_v, along_v)), 1e-20));
+        tangent = along_u * scale;
+        bitangent = -along_v * scale;
+    }
+    let bent = tangent * xy.x + bitangent * xy.y + n * z;
     if dot(bent, bent) < 1e-10 {
         return n;
     }
     return normalize(bent);
+}
+
+// The sea's normal: a few waves across the flat surface, each faded out
+// where it is finer than the pixel's footprint (`footprint` metres), so
+// the far sea does not shimmer.
+fn water_normal(world: vec3<f32>, n: vec3<f32>, footprint: f32) -> vec3<f32> {
+    let p = world.xy;
+    var slope = vec2<f32>(0.0);
+    let waves = array<vec4<f32>, 4>(
+        vec4<f32>(0.8, 0.6, 0.35, 0.020),
+        vec4<f32>(-0.4, 0.9, 0.9, 0.012),
+        vec4<f32>(0.95, -0.3, 2.3, 0.006),
+        vec4<f32>(-0.7, -0.7, 5.1, 0.003),
+    );
+    for (var k = 0; k < 4; k++) {
+        let w = waves[k];
+        let phase = dot(p, w.xy) * w.z;
+        let resolved = exp(-4.0 * (w.z * footprint) * (w.z * footprint));
+        slope += w.xy * w.z * w.w * cos(phase) * 6.0 * resolved;
+    }
+    return normalize(vec3<f32>(-slope, 1.0) * select(1.0, -1.0, n.z < 0.0));
 }
 
 // A cheap hash for the paint's flakes.
@@ -424,6 +475,22 @@ fn strand_highlight(t: vec3<f32>, n: vec3<f32>, h: vec3<f32>, shift: f32, power:
     let toh = dot(shifted, h);
     let sinth = sqrt(max(0.0, 1.0 - toh * toh));
     return smoothstep(-1.0, 0.0, toh) * pow(sinth, power);
+}
+
+// The tint palette's colour for the colour stream's blue `blue` and the
+// placement's row `row`, as the title's mesh program (`MS_VS_Transform`)
+// reads it: the palette's width tells its shape (the low three bits k:
+// rows of 256 >> k entries, the rows the width over that), the row is
+// clamped to the last, the column is the blue in 255ths rounded.
+fn palette_tint(blue: f32, row: f32) -> vec3<f32> {
+    let width = textureDimensions(t_palette).x;
+    let k = width & 7u;
+    let entries = 256u >> k;
+    let rows = max(width >> (8u - k), 1u);
+    let row_index = min(u32(max(row, 0.0) + 0.5), rows - 1u);
+    let column = u32(blue * 255.0 + 0.5);
+    let at = min(row_index * entries + column, width - 1u);
+    return textureLoad(t_palette, vec2<u32>(at, 0u), 0).rgb;
 }
 
 // The strands cut out of a hair card (`hair.rs`): across it (its first
@@ -540,6 +607,9 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     }
     // The colour textures are sampled through sRGB views: linear here.
     var albedo = select(to_linear(colour.rgb), colour.rgb, textured);
+    if has(9u) {
+        albedo *= palette_tint(in.stream.b, in.colour.w);
+    }
 
     let v = normalize(frame.eye.xyz - in.world);
     var n = normalize(in.normal);
@@ -548,7 +618,9 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     }
     let geometric = n;
     if has(3u) {
-        n = mapped_normal(n, t.normal, dp1, dp2, duv1, duv2);
+        // Seen from behind the normal is turned; the bitangent stays.
+        let frame_tangent = vec4<f32>(in.tangent.xyz, in.tangent.w * select(-1.0, 1.0, front));
+        n = mapped_normal(n, frame_tangent, t.normal, dp1, dp2, duv1, duv2);
     }
 
     var s: Surface;
@@ -573,8 +645,11 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             metal = 0.15;
             coat = 1.0;
             coat_roughness = 0.035;
-            let cell = hash2(floor(in.world.xy * 900.0 + in.world.z * 377.0));
-            s.normal = normalize(n + (vec3<f32>(cell, 0.5) - 0.5) * 0.25);
+            // Flakes: the title tiles a three-channel flake texture at a
+            // per-vehicle density (not read); here a faint tilt of the
+            // normal by a fine hash, only under the coat's sharp lobe.
+            let cell = hash2(floor(in.world.xy * 2400.0 + in.world.z * 977.0));
+            s.normal = normalize(n + (vec3<f32>(cell, 0.5) - 0.5) * 0.04);
         }
         case 2u: { // chrome
             albedo = select(vec3<f32>(0.92, 0.91, 0.88), albedo, textured);
@@ -589,7 +664,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             roughness = 0.2;
             if frame.switches.y > 0.5 {
                 let glow = select(albedo, to_linear(t.emissive.rgb), has(5u));
-                s.emissive = glow * 12.0;
+                s.emissive = glow * 12.0 * max(part.more.x, 0.05);
             }
         }
         case 5u: { // rubber
@@ -631,31 +706,59 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             roughness = 0.82;
             sheen = 0.5;
             if has(6u) {
-                // The second packed map: red the occlusion of the folds.
-                s.occlusion *= mix(0.4, 1.0, t.packed.r);
+                // The second packed map (as the garment program reads it):
+                // blue a brightness offset about a half, green how much of
+                // it applies; red masks a per-character tint not read.
+                let offset = clamp(albedo + vec3<f32>(2.0 * t.packed.b - 1.0), vec3<f32>(0.0), vec3<f32>(1.0));
+                albedo = mix(albedo, offset, t.packed.g);
             }
+        }
+        case 14u: { // foliage: cut out, two-sided, lit through (below)
+            roughness = 0.7;
+            if has(4u) {
+                roughness = clamp(t.specular.g, 0.05, 1.0);
+            }
+        }
+        case 15u: { // a clear coat over the colour
+            roughness = 0.4;
+            coat = 1.0;
+            coat_roughness = 0.04;
+        }
+        case 16u: { // water: dark, smooth, waves in its normal
+            albedo = vec3<f32>(0.004, 0.018, 0.022);
+            roughness = 0.04;
+            s.normal = water_normal(in.world, geometric, max(length(dp1), length(dp2)));
         }
         case 11u: { // jewellery
             albedo = select(vec3<f32>(0.9, 0.75, 0.45), albedo, textured);
             metal = 1.0;
             roughness = 0.22;
         }
-        case 12u: { // a weapon: the finish over the cavities
-            let finish = select(vec3<f32>(0.08), tint, tinted);
-            albedo = select(finish, albedo * finish * 3.0, textured);
-            if has(4u) {
-                s.occlusion *= mix(0.5, 1.0, t.specular.r);
+        case 12u: { // a weapon: `weapon_standard` as `standard` (its colour,
+            // the specular map's red the metalness and green the
+            // roughness); the `weapon` shader (its first map an index into
+            // per-weapon colours not read) in the picked finish
+            if !textured {
+                albedo = select(vec3<f32>(0.03), tint, tinted);
             }
             metal = 0.6;
             roughness = 0.38;
+            // `weapon_standard`'s specular map is metalness and roughness;
+            // the `weapon` shader's (it has no colour) is its region ids.
+            if has(4u) && textured {
+                metal = t.specular.r;
+                roughness = clamp(t.specular.g, 0.02, 1.0);
+            }
             if has(5u) {
                 s.emissive = to_linear(t.emissive.rgb) * 4.0;
             }
         }
         default: { // plain, decals: the colour; the specular map's
-            // green is taken as the gloss
+            // red is the metalness and its green the perceptual
+            // roughness, as the `standard` program reads them
             if has(4u) {
-                roughness = clamp(1.0 - t.specular.g * 0.9, 0.1, 1.0);
+                metal = t.specular.r;
+                roughness = clamp(t.specular.g, 0.02, 1.0);
             }
         }
     }
@@ -669,6 +772,11 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     let nov = clamp(abs(dot(s.normal, v)), 1e-4, 1.0);
     let lobes = sun_light(s, l, v, wrap);
     var direct = (s.albedo * lobes.diffuse + lobes.specular) * sun * shadow;
+    // Leaves let the sun through from behind.
+    if f == FOLIAGE {
+        let through = clamp(-dot(geometric, l), 0.0, 1.0);
+        direct += s.albedo * through * 0.35 * sun * shadow;
+    }
     // Skin lets the light through where it is thin, reddened.
     if f == SKIN {
         let back = clamp(dot(-s.normal, l) * 0.5 + 0.5, 0.0, 1.0);
@@ -719,9 +827,12 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     }
 
     var alpha = 1.0;
-    if f == GLASS || f == LENS {
+    if f == WATER {
+        let fv = 0.02 + 0.98 * pow(1.0 - nov, 5.0);
+        alpha = clamp(0.75 + fv, 0.0, 1.0);
+    } else if f == GLASS || f == LENS {
         let fv = 0.04 + 0.96 * pow(1.0 - nov, 5.0);
-        alpha = clamp(0.18 + fv, 0.0, 0.95);
+        alpha = clamp(0.32 + fv, 0.0, 0.95);
         let tinted_glass = select(vec3<f32>(0.55, 0.62, 0.66), tint, tinted);
         lit = lit + sky_specular(r, 0.03) * fv * sky + tinted_glass * 0.02 * sky;
     } else if f == DECAL {

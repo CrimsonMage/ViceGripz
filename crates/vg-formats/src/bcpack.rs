@@ -17,8 +17,8 @@
 //!
 //! Some of the format's constants (code tables, the history that stands
 //! in for the blocks before a chunk) are not in this repository: they are
-//! read at run time from a file the user supplies ([`Tables::builtin`],
-//! layout in `tables`).
+//! read at run time from a file the user supplies ([`Tables::from_bytes`]; the
+//! caller finds and reads the file, and its layout is in `tables`).
 //!
 //! The record format, the rANS coder, the model law, the scheduler and the
 //! BC1 block layout are as described in Tim0219800's `bcpack-decoder`
@@ -37,16 +37,10 @@ mod tables;
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
-
 use blocks::Lanes;
+use entropy::LaneModels;
 use model::Models;
 use tables::FormatTables;
-
-/// Environment variable naming the table file, over the default place.
-pub const TABLES_ENV: &str = "VG_BCPACK_TABLES";
-/// The table file's place under the user's data directory.
-const TABLES_PATH: &str = ".local/share/vicegripz/bcpack-tables.bin";
 
 /// Output bytes per lane symbol.
 const UNIT_BYTES: usize = 8;
@@ -81,40 +75,24 @@ impl std::error::Error for Error {}
 /// models and the tables read from the user's file.
 #[derive(Debug, Clone)]
 pub struct Tables {
-    models: Models,
+    lanes: LaneModels,
     formats: FormatTables,
     bc6_history: Vec<bc6::State>,
     bc7: bc7::Bc7Tables,
 }
 
 impl Tables {
-    /// Reads the table file from `$VG_BCPACK_TABLES`, or else from
-    /// `~/.local/share/vicegripz/bcpack-tables.bin`.
-    pub fn builtin() -> Result<Tables, Error> {
-        let path = tables_path().ok_or(Error::Tables("no path (set VG_BCPACK_TABLES)"))?;
-        let file = std::fs::read(path).map_err(|_| Error::Tables("cannot read the file"))?;
-        Tables::from_bytes(&file)
-    }
-
     /// The tables from the table file's bytes.
     pub fn from_bytes(file: &[u8]) -> Result<Tables, Error> {
         let models = Models::new();
         tables::check(file, &models)?;
         Ok(Tables {
+            lanes: LaneModels::new(&models),
             formats: tables::parse(file),
             bc6_history: bc6::parse_history(file)?,
             bc7: bc7::parse_tables(file)?,
-            models,
         })
     }
-}
-
-/// Where [`Tables::builtin`] looks for the table file.
-pub fn tables_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os(TABLES_ENV) {
-        return Some(PathBuf::from(path));
-    }
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(TABLES_PATH))
 }
 
 /// One format's lane widths and block size.
@@ -154,11 +132,8 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
         ));
     }
     let units = dst.len() / UNIT_BYTES;
-    let symbols = entropy::decode_lanes(src, format.widths, units, &tables.models)?;
-    let lanes = Lanes {
-        symbols: &symbols,
-        units,
-    };
+    let rows = entropy::decode_rows(src, format.widths, units, &tables.lanes)?;
+    let lanes = Lanes { rows: &rows, units };
     match bc {
         1 => blocks::bc1(&lanes, &tables.formats, dst),
         3 => blocks::bc3(&lanes, &tables.formats, dst),

@@ -42,6 +42,7 @@ vicegripz census <file.rpf> [--every N]     # what its memory images are made of
 vicegripz footprints <file.rpf> --out x.png # where its meshes' boxes lie, from above
 vicegripz texture-refs <file.rpf> --textures <dir>   # texture ids found in its images
 vicegripz check  <file | dir> [--every N]   # decode textures and audio, count failures
+vicegripz cache-textures <dump dir> [--threads N]   # decode every BCPack part into the cache folder
 vicegripz types  <file.rpf | dump dir> [--all] [--dump <type hash>]   # the types the directories describe
 vicegripz names  <file.rpf | dump dir>      # gather the dictionary of names; how much of the world it names
 vicegripz gui    [dump dir] [--patches <dir>] [--theme sunset|neon-night|ocean-dusk] [--size WxH]   # the window (the folder is remembered)
@@ -92,8 +93,11 @@ files are mapped and never read whole, pictures are kept up to 256 MiB and
 1,024 thumbnails. Sound is played by the system's player program
 (`pw-play`, `paplay` or `aplay`), given a WAV written to the cache folder.
 `vicegripz gui <dir> --open <file> --entry N --screenshot <png>` draws,
-writes a picture of the window and closes: the self-test
-(`--world x,y,radius` shows a region of the world instead, and `--smoke
+writes a picture of the window and closes: the self-test (it prints
+the seconds from the window's opening to the picture and the status
+line then, which says what textures are on the GPU: `picture after N
+s: ...`;
+`--world x,y,radius` shows a region of the world instead, and `--smoke
 pick,select2,move,gizmo,scale,revert,save,load,lod,fly,stream,lists,wire`
 does those steps, one a frame, once the region is loaded; the steps of a
 flight and of the categories are under *Flying the whole map*, those
@@ -120,6 +124,8 @@ from their parts (*Assembled models*).
 | Shader records | `crates/vg-game/src/sgd5.rs` |
 | A shader record's native GFX10 programs and their instructions as text (the DXBC container, the console's `XDAT`/`XBCH`/`FSSM` payloads and AMD's `FSPX`, and a decoder whose opcode tables are generated from AMD's machine-readable RDNA 2 ISA specification) | `crates/vg-gfx10` |
 | BCPack, tiled layouts, XMA2 | `crates/vg-formats` |
+| Textures as stored for the GPU (`bc.rs`), the decoded cache (`bccache.rs`) | `crates/vg-content` |
+| Textures to the GPU as stored (`gui/gpu/upload.rs`), streaming's side on the GPU (`gui/gpu/stream.rs`), what the views read (`gui/view_textures.rs`) and the streamer (`gui/streamer.rs`) | `apps/vicegripz` |
 | File access, chunks to pixels, the scan and its index, audio to samples, shader records to text, statistics; the asset-policy guard (`policy.rs`) and the first run's copy of the old cache (`migrate.rs`) | `crates/vg-content` |
 | Memory images (`image.rs`), the types a directory describes (`schema.rs`), vertex blocks and meshlet groups (`mesh.rs`), models with materials (`model.rs`), placements and the world index (`world.rs`), interiors and their instances (`interior.rs`), a region as things to draw (`scene.rs`), the software rasterizer (`raster.rs`) | `crates/vg-content` |
 | Extensions, time archetypes, scenario points (`marks.rs`); one category per placement (`category.rs`) | `crates/vg-content` |
@@ -173,10 +179,52 @@ The bit layout is in the module comment of `ttpf.rs`. In words:
 
 - A **cube map's streamed level is the whole cube again** at that size,
   every smaller mip with it, as one six-slice texture, so each level can
-  be used without the ones before; a level of 128 KiB or more is filled up
-  to a multiple of 64 KiB. (Checked by halving each mip and comparing it
-  with the next: mean differences of 0.2 to 3 of 255 against 10 to 200 for
-  a mismatched picture.)
+  be used without the ones before; any part of a cube over 128 KiB is
+  filled up to a multiple of 64 KiB. (Checked by halving each mip and
+  comparing it with the next: mean differences of 0.2 to 3 of 255 against
+  10 to 200 for a mismatched picture.) A cube is in the 4 KiB standard
+  mode whatever its record's bits say, so that mode is tried first; a mip
+  is read from the last part that holds it, an earlier one where that
+  fails. With these rules all 357,115 entries of the dump's 57 databases
+  (`data/ttdb` and each `pack/<name>/data/ttdb`) are placed whole and
+  read, and all 567 cubes read from mip 0 (the ignored tests of
+  `crates/vg-content/tests/dump.rs`).
+
+**As stored, for the GPU** (`bc.rs`). A flat 2D texture of a block
+format (BC1 to BC7) or of RGBA8 is also given as plain mips: each
+mip's 4x4 blocks (or texels) detiled into rows, not decoded
+(`BcMips`: the DXGI format and per mip its level, size, row bytes,
+rows and bytes). `TextureFile::bc_layout` and `Library::bc_layout`
+say which mips each part holds (the base first, mip 0's part last),
+and `decode_bc(key, part)` gives one part's mips, unpacking that
+part's chunks alone; a dictionary texture is one part of every mip.
+The window uploads these as they are (*Textures in the 3D views*
+below); the pixel path stays for thumbnails, export and the formats
+the window does not send as blocks.
+
+**The decoded cache** (`bccache.rs`). A part packed with BCPack is the
+slow one to read (about 2 ms a 150 KB chunk), so a library made
+`with_decoded_cache` keeps each such part, once decoded, as plain
+blocks in the cache folder (`textures/<database>-<fingerprint>.bcdata`
+with a sorted `.bcindex`), and reads it from there (memory-mapped)
+after. The data file only grows; the index is written beside and moved
+into place every few hundred records, every 2 s and at the end. The
+name carries the database's fingerprint (`cachekey.rs`), so a changed
+database gets a cache of its own. One program writes a cache at a time
+(a `.bclock` file with its process id); another meanwhile only reads.
+The window fills it as it goes (`VG_TEXTURE_CACHE=off` reads without
+it); `vicegripz cache-textures <dump>` fills it for every database at
+once, `--threads` side by side (default 4), passing over what is kept.
+Measured on the dump: a full fill decodes 108,472 parts of the 57
+databases into 15.6 GiB in 60 s on 6 threads (the packed parts take
+12.45 GB in the databases). The region about (-988, 342), radius 150,
+reads 56 MiB of such parts: with the cache empty it settled in 29.9 s,
+with it filled in 38.1 and 28.6 s, and without it in 24.4 and 26.4 s,
+so for a region the cache's gain is within the run-to-run spread (the
+parts decode in well under a second on the loaders' threads), and the
+same pictures come out (a mean difference of 0.3 of 255, as between two
+runs). The cache is therefore filled lazily by default; the full fill
+is there for a slow machine, at the price of about 16 GiB of disk.
 
 **How far it reads.** Every texture of the dump surveyed has a place for
 every mip, and `vicegripz check` decodes all of them. Not read:
@@ -392,6 +440,26 @@ paired by sizes any more.
   first of a material's textures, in parameter order, that the databases
   hold in an sRGB format** (normals and masks are stored plain). The
   databases under `pack/` are part of the set.
+- **Texture dictionaries.** A texture's name record states, besides the
+  id, the hash of the texture's name (where +0x10 holds 6, at +0x18).
+  Textures in no database are found by that hash in **texture
+  dictionaries**: memory images whose root is laid out like a dictionary
+  of drawables, its entries textures (size, format and mips at
+  +0x38..+0x42, a full mip chain in the graphics segment in 4 KiB
+  standard blocks; each dictionary comes as a small copy and a full one,
+  the larger kept). A reference is looked up in the databases by id,
+  then in the dictionaries of the model's own archive, then in those of
+  `textures.rpf` and `data.rpf` (`vg_content::sources`). An archive's
+  dictionaries are found by one pass the first time they are asked for
+  (half a minute for `levels.rpf`, a second or less for the others) and
+  kept in the cache folder. Measured with `vicegripz models`: a pack's
+  world archive (`core_restofworld.rpf`) finds 5,834 of its 9,712
+  references (4,042 in the databases, 1,725 in its own dictionaries, 67
+  in the shared ones), `shared_minigame000.rpf` 65,868 of 73,426 (64,601
+  in the databases), `data.rpf` 10,603 of 13,413 (10,378); the region
+  about (-988, 342), radius 150, 56,166 of 65,726 (54,553), and 9,861 of
+  its 10,076 parts have a colour texture (9,732 from the databases
+  alone).
 
 Checked on every model read (`vicegripz models`): nearly every geometry of the finest level reads, the
 stored normals agree with the faces, and most materials have a colour
@@ -460,7 +528,9 @@ triangles that use them repeat the picture many times. Which stream
 those vertices should be read from is not known; they are drawn as
 read.
 
-**Cut-out textures keep their holes in their mips.** A wire mesh's
+**Cut-out textures keep their holes in their mips** (textures read as
+pixels; those uploaded as stored draw the title's own mips,
+*Textures in the 3D views*). A wire mesh's
 texture is alpha 0 in its holes; averaged into smaller mips the wires
 and holes become a grey alpha that the cut (alpha under 0.19) keeps or
 drops whole, so a fence or a helipad's netting read as solid panels
@@ -471,9 +541,10 @@ it keeps of the picture itself.
 
 **The material's values** (`model.rs`). After the texture parameters
 a material lists its value parameters: the hash of the name and a word
-whose low byte is 3, whose next byte is the value's place in the
-material's constants in bytes and whose upper half is sixteen times its
-size in bytes (a float 0x40, a vector of four 0x100). The constants are
+whose low byte is 3, whose bits 8 to 19 are the value's place in the
+material's constants in bytes and whose bits 20 to 31 its size in bytes
+(a float 4, a vector of four 16; a world material's values run past
+256 bytes, which a reading of one byte for the place wrapped). The constants are
 behind the pointer the pointer at +0x08 holds, packed as a shader's
 constant buffer is (a vector does not cross sixteen bytes: a float pair
 at 0x64 is followed by one at 0x70). Read so, `bumpiness` comes out as
@@ -485,6 +556,44 @@ took the offset field for a byte offset of the list and found nonsense
 `specularcolor`, `fresnel` and `hardalphablend` (`look::Values`); the
 layers' tints and coordinate sets are there to be read the same way and
 are not used yet.
+
+**The layers' coordinates.** Named by the hash of their names, a
+layered material's values include `lyr<n>uvset`, `lyr<n>uvscale` (two
+floats), `lyr<n>tint`, `lyr<n>bumpiness`, `lyr<n>fresnel`,
+`dirtuvscale`, `dirtintensity`, `dirtroughness`, `blendintensity`,
+`blendoffset`, `heightscale`, `heightuvset` and `emissivemultiplier`
+(found among the values of three regions' materials; most of the 585
+distinct names there are unnamed). As the title's world programs use
+them (`PS_DeferredTextured`, read from their translated code), a
+layer's set is the first where its `uvset` is 1 and the second
+otherwise, and its coordinates are scaled before its texture is read,
+u by the first factor and v about its far edge by the second
+(`u' = a u`, `v' = 1 - b (1 - v)`); some variants add offsets or a turn
+from other values, which are not named yet. The window now reads each
+layer by its own set and scale (a second layer at `uvset` 2 was read by
+the first set before).
+
+**The tint palette.** A material's `tintpalettetex` is a single row of
+sRGB texels whose width tells its own shape: its low three bits k, a
+row of 256 >> k entries, and the rows the width over that (37 is 4 rows
+of 8, 2051 64 rows of 32; it held for every one of 3,438 palettes seen
+while the title ran, by Vulkan-Victory's notes). The world's mesh
+program `MS_VS_Transform` reads it so (traced in its native code: the
+width taken from the palette's descriptor, the row from the instance's
+entry of a table, clamped to the last row, a default where it is below
+0; the column the colour stream's blue times 255 rounded; a load of
+that texel of the one-row image), and passes the colour to the pixel
+stage in its first interpolant's second half; an earlier reading had
+looked only at the mesh programs whose names end in D, which do not.
+The instance's row is the placement's `tintValue` (a member of the
+entity's record, kept in byte 72 of the world index's record: indexes
+written before it was read hold 0 there, the first row, until the
+world index is built again). How the pixel stage applies the colour is
+not traced: here it multiplies the albedo. The characters' `_Tint`
+programs have a palette of their own: the base map's green picks the
+column of a palette bound per draw, three rows from a per-draw constant
+(red and blue blend in the second and third); that palette and its rows
+are per character and not among the plain payloads.
 
 ## Placements, and the world
 
@@ -595,10 +704,13 @@ first, with their models. Two things draw them:
   when the window opens (`wgpu: <name> (Vulkan, DiscreteGpu)`). A vertex
   and an index buffer per model, drawn once per
   placement in view (instanced), placements culled by their model's box
-  against the camera's planes, mipmapped textures. Models are loaded on
+  against the camera's planes, mipmapped textures (*Textures in the 3D
+  views* below). Models are loaded on
   three threads, nearest first, up to a budget of triangles (set in the
-  window) and of bytes (1 GiB of meshes, 512 MiB of textures, read at
-  256 texels a side at most and at half that once half is spent); what
+  window) and of bytes (1 GiB of meshes, 512 MiB of textures; read as
+  pixels at 256 texels a side at most and at half that once half is
+  spent, as stored with room for 1,024 texels a side, a quarter of that
+  once half is spent and the base alone past the budget); what
   is loaded goes to the GPU a bounded amount per frame and the copies
   are dropped. The camera orbits a point or flies; wireframe and
   textures are switches.
@@ -658,6 +770,56 @@ finest level of detail is drawn (the coarser are a switch), so beyond
 the radius there is nothing. `render-region --cut z` draws nothing
 above a height: a cut through buildings that shows their rooms. Vertex colours,
 decals' blending, glass, water, lights and the sky are not drawn.
+
+## Textures in the 3D views
+
+Where the device takes block-compressed textures (wgpu's
+`TEXTURE_COMPRESSION_BC`, asked for when the window opens), a texture
+of BC1, BC2, BC3 or BC7 (plain or sRGB), unsigned BC5 or RGBA8 whose
+mip 0 is whole blocks goes to the GPU as stored (`gui/view_textures.rs`,
+`gui/gpu/upload.rs`): the GPU decodes the blocks when it samples, and
+the title's own mips are drawn. The rest (BC4, which the pixel path
+shows as grey and the GPU as red; signed BC4 and BC5 and BC6H, which
+the pixel path moves into 0..1; cubes, arrays, volumes) are read as
+pixels as before, their smaller mips made on the GPU.
+`VG_TEXTURES=rgba` reads every texture as pixels (to compare).
+
+**Streaming.** A view reads a texture's base (its smallest mips: one
+part of the database) at first, and makes the texture with room for
+its whole chain from the largest mip it allows: 1,024 texels a side in
+the region view, 2,048 in the Models views; a quarter of that once the
+view's textures take half its budget (512 MiB in the region, 1 GiB in
+the Models views), the base alone past the budget. The texture is
+viewed from its largest mip written, so a mip not there yet is never
+sampled. Every 8 frames (and at once when a texture arrives or grows)
+the instances drawn say how many pixels across each model is
+(its sphere's size at its distance); a texture whose models want a
+larger mip (two texels a pixel) than it has is asked for the mips
+between, the most wanted first, at most 48 requests on the way
+(`gui/gpu/stream.rs`). The view's streamer reads them on three threads
+of its own, each streamed mip one part of the database, and hands them
+back (`gui/streamer.rs`); they are written into the texture and its
+views moved up. What is decided on the GPU's side depends only on
+sizes on the screen and the budget. The loaders read a model's
+textures four side by side. The payload view's preview has no
+streamer and reads every mip up to 512 texels at once.
+
+Measured with the window's self-test at 2560x1440 (the picture taken
+once everything settled, larger mips included), against the pixel path
+before: the region about (-988, 342), radius 150, settles in 24 to 26 s
+instead of 101 to 104 s, with 5,557 textures taking 402 MiB on the GPU
+instead of 4,730 taking 512 MiB (the budget, spent before all were
+read: the rest were drawn untextured, white). Character fr1 takes 8.8
+MiB of textures on the GPU instead of 29.7, the first vehicle 12.7
+instead of 45.4; there the time to settle is mostly reading the
+assemblies and did not change beyond its spread. The pictures: the
+assembled models' match the pixel path's (a mean difference under 0.1
+of 255); in the region the ground and roads are sharper (mips of up to
+1,024 texels near the eye instead of 256), and wire fences and
+railings draw the title's own mips instead of the coverage mips made
+here, with no change seen in these pictures. The region also loads a
+few other models first (the triangle budget is spent in another order
+when textures read faster): 962 models instead of 959.
 
 ## What a world viewer can show without the table of contents
 
@@ -1204,6 +1366,27 @@ What the data gives and does not, for the characters:
   showing through the slim jeans in the shoes' blue, and the "flat blue
   boots" were boots none of whose textures is in a database, drawn in
   that tint.
+- **Where a garment's textures come from** (looked into, not drawn
+  yet). A pair of jeans or boots whose textures are in no database
+  names in each of its four texture slots one stand-in texture (the
+  checker `givemechecker`): the real ones are chosen while the title
+  runs. The choice is in plain metadata of the archives' `PSIN`
+  payloads (the title's structured metadata: a schema section `LSCH`,
+  enums, the data; a reference is a block number in its low 20 bits
+  and an offset): asset databases in `packs.rpf` (maps keyed by 64-bit
+  keys: drawables with tags such as `pants`, `jeans`, `slim`, albedo
+  and normal textures by id, materials naming an id map and a second
+  map), a catalogue of items and their variants (each variant's
+  drawable, albedo, normal and material keys), and in `data.rpf` a
+  library of fabrics (some 8,000 records of `tiletint` colours,
+  `sheencolor`, `tilescale`, `tilerotation`, `tilemetallic`, tile and
+  colour textures, translucency profiles): the stuff of the layered
+  garment the characters' pixel program builds from a map of material
+  numbers. Two links are missing: the 64-bit key a drawable's name
+  hashes to (none of the usual 64-bit hashes of its name matched), and
+  any catalogue variant of `fb1`'s jeans and boots (their keys, found by
+  their tags, are in no catalogue). A t-shirt that binds its textures
+  directly draws them.
 - **Head blends and overlays**: no parent heads or overlay textures
   were found among the parts; not offered.
 - **Props** (hats, glasses, watches) are ordinary parts here, stored in
@@ -1255,8 +1438,9 @@ list (none, its own, the shared that fit) with previous and next.
 Characters: the skin tone and the hair tint, per slot a drawable and a
 variant with previous and next and a colour; an animal's fur. The side
 lists the pieces with their shaders and the family each is shaded as.
-Decoded textures are kept between assemblies up to 384 MiB (read at
-1,024 texels a side), the least recently used dropped first.
+Decoded textures are kept between assemblies up to 384 MiB (their
+bases where they are uploaded as stored, else pixels at 1,024 texels a
+side), the least recently used dropped first.
 
 **The self-test**: `--smoke models,assembled,<steps>`: `vehicle`,
 `weapon`, `ped` (the kind); `pick:<name>` or `pick:#<n>`;
@@ -1306,19 +1490,32 @@ into a G-buffer and lights it later; the window shades forward with the
 same quantities (albedo, reflectance, roughness, normal, occlusion).
 
 A material is drawn by its **family** (`look.rs`), chosen by its
-shader's name and, in an assembly, by what it names: paint (the picked
-colour, flakes, a clear coat of reflectance 0.02), chrome, glass (blended,
-its reflection by Fresnel), lamps (emissive when lit), rubber, decals,
-skin (the picked tone, light wrapped round the terminator, red the
-farthest, some light through where it is thin), hair (the strands of
-the previous section), eyes (a wet cornea: a sharp lobe of reflectance
-0.02 over the iris), cloth (the slot's colour, a sheen, the second
-packed map's red as the occlusion of its folds: a guess), jewellery and
-a weapon's metal, and the plain path for the world (its colour, layers
-and grime, the specular map's green as gloss: a guess). **Studio** in
-the row above every view turns the families off for the plain path
-(`VG_SHADING=simple` starts with it off); the flat and wire modes draw
-as before.
+shader's name and, in an assembly, by what it names. The shader archive
+names only the shaders that have programs of their own (their
+ray-traced resolve programs); a variant's name (`standard_decal`,
+`standard_vehicle_glass`, `standard_dirt_alpha`) is found by its hash
+among the archive's names with one of a few words (decal, alpha,
+emissive, cutout, doublesided, ground, cloth, secmo, lod, batch, glass)
+put in at a word boundary. The families:
+
+| Family | Shaders | Drawn as | Read from the title's programs |
+|---|---|---|---|
+| plain | `standard*`, `prop*`, `cable`, `trunk*`, `signs`, the layered and `uber` ground shaders, unnamed ones | colour (layers, grime), normal map, the specular map's red as metalness and green as perceptual roughness | `standard`: colour, normal, metal/roughness slots traced; the fourth map's alpha is a wetness/porosity term (not drawn) |
+| paint | a vehicle's material whose colour is in no database | the picked colour, a clear coat of reflectance 0.02, flakes | colour from a per-vehicle buffer (traced: the picker stands for it); flakes are a tiled three-channel texture there, procedural here; the coat's parameters were not found |
+| chrome, rubber | vehicle wheels, brake discs; tyres | metal, rough | guessed |
+| glass | `*glass*`, `*window*` (`standard_vehicle_glass`) | blended by Fresnel, tinted | no glass program to read (forward-only) |
+| lamp | `*emissive*`, `*reflector*`, `signs_emissive` | the emissive map times `emissivemultiplier`, lit with the lights switch or at night | `standard_emissive_layer`: emissive colour times a material value times a day/night fade (traced) |
+| decal | `*decal*`, `*licenseplate*`, `*advert*`, `*_alpha` | blended by its alpha | guessed |
+| skin, eye, hair, cloth | the characters' shaders | as before; a garment's second packed map's blue a brightness offset weighted by its green | `ped_standard_muv`, `ped_standard_skin`, `ped_standard_head` slots partly traced (the garment's red is a per-character tint mask, not occlusion) |
+| jewel | `*iridescence*`, `*sheen*`, `*diffraction*` | bright metal | guessed |
+| gun | `weapon*` | `weapon_standard` as `standard`; `weapon` (its first map an index into per-weapon colours) in the picked finish | both traced in part |
+| foliage | `trees*`, `*grass*`, `*leaves*`, `*foliage*` | cut out, two-sided, the sun through from behind | guessed |
+| coat | `*clearcoat*` | colour under a clear coat | the ray-traced path ignores the coat (guessed) |
+| water | the sea | a plane at sea level (0 m) under the eye: dark, waves in its normal, reflecting the sky by Fresnel | the title's water is its own system (ocean simulation, tessellation programs) from data not read: a stand-in |
+
+The world's views draw the sea, and every 3D view has a **Night**
+switch (☽, smoke step `night`): a dim blue moon for the sun, the sky
+light at a thirtieth, a higher exposure, and the lamps and signs lit.
 
 What is not the title's: the sun and sky (its time of day, weather,
 light probes, ray-traced shadows and global illumination are not read),

@@ -196,6 +196,142 @@ pub fn opus_packets(data: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
+/// The layout tag (0x48) of an interleaved stream: several channels, each
+/// a stream of its own (listed in the bank without tags of their own),
+/// whose data shares the interleaved stream's data tag.
+///
+/// ```text
+/// +0x00 u32 (2), u32 bytes per section, u32 channel count
+/// +0x0c per channel stream 16 B: u32 its id, u32 samples (every channel
+///       counted), u16 (not decoded), u16 rate, u8 codec, u8 channels
+///       (1 or 2), u16 ffff
+/// ```
+///
+/// The data is sections of that many bytes (the last one shorter). A
+/// section starts with a header: per channel 24 B (u32 ffffffff, u32 its
+/// 2 KiB blocks in the section, u32 samples to drop at the section's start,
+/// u32 samples in the section with those (both counting every channel of
+/// the channel stream), u64 0), then every channel's
+/// table of its blocks' first samples (u32 each), padded to whole 2 KiB
+/// blocks. Then each channel's blocks follow, channel by channel, in the
+/// same packet blocks as a plain Opus stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    /// Bytes of a section of the data.
+    pub section_bytes: usize,
+    pub channels: Vec<ChannelFormat>,
+}
+
+/// One channel of an interleaved stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelFormat {
+    /// The id of the channel's own stream in the bank.
+    pub id: u32,
+    pub samples: u32,
+    pub rate: u16,
+    pub codec: u8,
+    pub channels: u8,
+}
+
+/// One channel's share of one section of an interleaved stream's data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelPart {
+    /// Its packet blocks, as a byte range of the data.
+    pub bytes: std::ops::Range<usize>,
+    /// Samples decoded at its start that belong to the section before: a
+    /// lead-in for a decoder that starts here.
+    pub skip: u32,
+    /// Samples it declares, the skipped ones included. A section may hold
+    /// fewer; the next one then opens with the rest, under its skip.
+    pub samples: u32,
+}
+
+/// Bytes of a section header's entry for one channel.
+const SECTION_ENTRY: usize = 24;
+/// Most channels an interleaved stream is believed to have.
+const MAX_CHANNELS: usize = 64;
+
+impl Layout {
+    /// The layout in a layout tag's bytes.
+    pub fn parse(tag: &[u8]) -> Option<Layout> {
+        let section_bytes = u32_at(tag, 4)? as usize;
+        let count = u32_at(tag, 8)? as usize;
+        if count == 0
+            || count > MAX_CHANNELS
+            || section_bytes < OPUS_BLOCK
+            || !section_bytes.is_multiple_of(OPUS_BLOCK)
+        {
+            return None;
+        }
+        let channels = (0..count)
+            .map(|k| {
+                let entry = tag.get(12 + 16 * k..28 + 16 * k)?;
+                Some(ChannelFormat {
+                    id: u32_at(entry, 0)? & 0x1fff_ffff,
+                    samples: u32_at(entry, 4)?,
+                    rate: u16::from_le_bytes([entry[10], entry[11]]),
+                    codec: entry[12],
+                    channels: entry[13],
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Layout {
+            section_bytes,
+            channels,
+        })
+    }
+
+    /// Each channel's parts, section by section, of the stream data
+    /// `data`; `None` if a section header does not read.
+    pub fn parts(&self, data: &[u8]) -> Option<Vec<Vec<ChannelPart>>> {
+        let mut out = vec![Vec::new(); self.channels.len()];
+        for start in (0..data.len()).step_by(self.section_bytes) {
+            let section = &data[start..data.len().min(start + self.section_bytes)];
+            for (channel, part) in self.section(section)?.into_iter().enumerate() {
+                out[channel].push(ChannelPart {
+                    bytes: start + part.bytes.start..start + part.bytes.end,
+                    ..part
+                });
+            }
+        }
+        Some(out)
+    }
+
+    /// The parts of one section, its byte ranges from the section's start.
+    fn section(&self, section: &[u8]) -> Option<Vec<ChannelPart>> {
+        let count = self.channels.len();
+        let mut entries = Vec::with_capacity(count);
+        for k in 0..count {
+            let at = SECTION_ENTRY * k;
+            if u32_at(section, at)? != u32::MAX {
+                return None;
+            }
+            entries.push((
+                u32_at(section, at + 4)? as usize,
+                u32_at(section, at + 8)?,
+                u32_at(section, at + 12)?,
+            ));
+        }
+        let blocks: usize = entries.iter().map(|e| e.0).sum();
+        let header = (SECTION_ENTRY * count + 4 * blocks).div_ceil(OPUS_BLOCK) * OPUS_BLOCK;
+        let mut at = header;
+        let mut parts = Vec::with_capacity(count);
+        for (blocks, skip, samples) in entries {
+            let end = at + blocks * OPUS_BLOCK;
+            if end > section.len() {
+                return None;
+            }
+            parts.push(ChannelPart {
+                bytes: at..end,
+                skip,
+                samples,
+            });
+            at = end;
+        }
+        Some(parts)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -309,5 +445,50 @@ pub(crate) mod tests {
         assert_eq!(packets, [&[1u8, 2, 3][..], &[9, 9], &[7]]);
         // A length that runs past the block ends it.
         assert_eq!(opus_packets(&[5, 0, 1]).count(), 0);
+    }
+
+    #[test]
+    fn an_interleaved_layout_splits_its_sections_by_channel() {
+        let mut tag = Vec::new();
+        for word in [2u32, 4 * OPUS_BLOCK as u32, 2] {
+            tag.extend_from_slice(&word.to_le_bytes());
+        }
+        for id in [0x11u32, 0x22] {
+            tag.extend_from_slice(&id.to_le_bytes());
+            tag.extend_from_slice(&5000u32.to_le_bytes());
+            tag.extend_from_slice(&[0, 0, 0x80, 0xbb, CODEC_OPUS, 1, 0xff, 0xff]);
+        }
+        let layout = Layout::parse(&tag).unwrap();
+        assert_eq!(layout.section_bytes, 4 * OPUS_BLOCK);
+        assert_eq!(
+            (layout.channels[1].id, layout.channels[1].rate),
+            (0x22, 48_000)
+        );
+        // Two sections: 1 + 2 blocks for channel 0 + 1 for channel 1, then
+        // a shorter one of 1 + 1 + 1 with 300 samples to drop on channel 1.
+        let section = |blocks: [u32; 2], skips: [u32; 2]| {
+            let mut out = Vec::new();
+            for k in 0..2 {
+                for word in [u32::MAX, blocks[k], skips[k], 1000, 0, 0] {
+                    out.extend_from_slice(&word.to_le_bytes());
+                }
+            }
+            out.resize(OPUS_BLOCK * (1 + (blocks[0] + blocks[1]) as usize), 0);
+            out
+        };
+        let mut data = section([2, 1], [0, 0]);
+        data.extend(section([1, 1], [0, 300]));
+        let parts = layout.parts(&data).unwrap();
+        let block = |n: usize| n * OPUS_BLOCK;
+        assert_eq!(parts[0][0].bytes, block(1)..block(3));
+        assert_eq!(parts[1][0].bytes, block(3)..block(4));
+        assert_eq!(parts[0][1].bytes, block(5)..block(6));
+        assert_eq!(
+            (parts[1][1].bytes.clone(), parts[1][1].skip),
+            (block(6)..block(7), 300)
+        );
+        // A section header that is not one is refused.
+        data[block(4)] = 0;
+        assert_eq!(layout.parts(&data), None);
     }
 }

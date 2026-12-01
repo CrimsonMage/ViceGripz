@@ -12,6 +12,7 @@ mod gui;
 mod items;
 mod names;
 mod show;
+mod texture_cache;
 mod types;
 mod world;
 
@@ -111,6 +112,16 @@ enum Command {
     /// Count the files under a directory by kind, and what the texture
     /// databases hold.
     Stats { dir: PathBuf },
+    /// Decode every BCPack-packed part of the texture databases under a
+    /// dump's folder into the cache folder (`textures/` there), so the
+    /// window never unpacks one; parts kept already are passed over. The
+    /// window fills the same cache as it goes.
+    CacheTextures {
+        dir: PathBuf,
+        /// Threads that decode side by side.
+        #[arg(long, default_value_t = 4)]
+        threads: usize,
+    },
     /// Count what the memory images of a scanned archive are made of, by
     /// structure: block types (by hash), their sizes and pointers, buffer
     /// records, position-like numbers. Kept in the cache folder.
@@ -600,6 +611,7 @@ fn main() -> Result<()> {
             textures,
         } => world::models(&file, &cache()?, every, textures.as_deref()),
         Command::Stats { dir } => show::stats(&dir),
+        Command::CacheTextures { dir, threads } => texture_cache::run(&dir, &cache()?, threads),
         Command::Catalogue { dir } => catalogue::run(&dir, &cache()?),
         Command::Types { path, all, dump } => {
             let dump = dump.map(|hex| u32::from_str_radix(&hex, 16)).transpose()?;

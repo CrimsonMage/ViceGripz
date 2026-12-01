@@ -545,12 +545,18 @@ impl ModelsView {
         let models = data.world.index.models.len();
         let unknown = self.categories.as_ref().map(|c| c.iter().filter(|&&c| c == Category::Unknown).count());
         format!(
-            "{models} models in {} archives; {} of them read{}. (Found by what their images state; the table of contents is not read.)",
+            "{models} models in {} archives; {} of them read{}. {} (Found by what their images state; the table of contents is not read.)",
             data.archives.len(),
             self.read,
-            unknown.map_or_else(String::new, |u| format!(", {u} of unknown category"))
+            unknown.map_or_else(String::new, |u| format!(", {u} of unknown category")),
+            gpu_textures(&self.pane.view.gpu)
         )
     }
+}
+
+/// What textures a view has on the GPU, in a sentence.
+pub fn gpu_textures(gpu: &std::sync::Mutex<crate::gui::gpu::Gpu>) -> String {
+    gpu.lock().map_or_else(|_| String::new(), |g| format!("On the GPU: {} of {} textures.", size_text(g.texture_bytes as u64), g.textures()))
 }
 
 /// Models one at a time, or assembled.

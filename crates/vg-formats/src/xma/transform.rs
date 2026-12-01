@@ -72,12 +72,20 @@ impl InverseMdct {
             before: (0..half)
                 .map(|k| Complex::polar(-PI * (4 * k + 1) as f64 / (4.0 * n)))
                 .collect(),
-            after: (0..half).map(|k| Complex::polar(-PI * k as f64 / n)).collect(),
+            after: (0..half)
+                .map(|k| Complex::polar(-PI * k as f64 / n))
+                .collect(),
             roots: (0..half / 2)
                 .map(|k| Complex::polar(-2.0 * PI * k as f64 / half as f64))
                 .collect(),
             order: (0..half)
-                .map(|i| if bits == 0 { 0 } else { i.reverse_bits() >> (usize::BITS - bits) })
+                .map(|i| {
+                    if bits == 0 {
+                        0
+                    } else {
+                        i.reverse_bits() >> (usize::BITS - bits)
+                    }
+                })
                 .collect(),
         }
     }
@@ -181,7 +189,9 @@ mod tests {
     #[test]
     fn the_fast_transform_matches_the_definition() {
         for size in [4, 16, 128, 512] {
-            let coefficients: Vec<f32> = (0..size).map(|i| ((i * 37 % 23) as f32 - 11.0) / 7.0).collect();
+            let coefficients: Vec<f32> = (0..size)
+                .map(|i| ((i * 37 % 23) as f32 - 11.0) / 7.0)
+                .collect();
             let mut fast = vec![0.0; size];
             InverseMdct::new(size).samples(&coefficients, 1.0, &mut fast);
             for (a, b) in fast.iter().zip(reference(&coefficients)) {

@@ -119,6 +119,7 @@ impl Snapshot {
                 let instance = Instance {
                     category: what as u8,
                     hours: category::hours(world, &p),
+                    tint: p.tint,
                     ..Instance::plain(model, matrix, entry.low, entry.high)
                 };
                 (instance, placement)
@@ -256,6 +257,9 @@ impl WorldView {
         let Some(data) = self.data.clone() else {
             return;
         };
+        if self.view.streamer.is_none() {
+            self.view.streamer = Some(crate::gui::view_textures::streamer(Arc::clone(&data), ctx));
+        }
         let Plan { eye, circle, region, instances, numbers } = plan;
         if instances.iter().any(|i| i.model == MARKER)
             && let Ok(mut gpu) = self.view.gpu.lock()

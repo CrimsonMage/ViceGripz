@@ -14,7 +14,7 @@ pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Samples a pixel of a view takes.
 pub const SAMPLES: u32 = 4;
 /// Bytes of a drawn part's immediate data (`PartUniforms` in the shader).
-pub const PART_BYTES: u32 = 48;
+pub const PART_BYTES: u32 = 64;
 /// Bytes of a frame's uniforms (`FrameUniforms`).
 pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 7;
 /// Bytes of the ambient occlusion's uniforms.
@@ -23,15 +23,15 @@ pub const SSAO_BYTES: u64 = 64 * 2 + 16;
 pub const SHADOW_SIZE: u32 = 2048;
 pub const CASCADES: u32 = 3;
 /// Bytes a vertex of a full model and of a model of points take.
-const VERTEX_BYTES: u64 = 12 * 4;
+const VERTEX_BYTES: u64 = 17 * 4;
 const POINT_BYTES: u64 = 3 * 4;
 /// Bytes an instance takes: three rows of four, then its colour.
 pub const INSTANCE_BYTES: u64 = 16 * 4;
 /// Textures a part binds: colour, second layer, grime, normal,
-/// specular, emissive, packed, detail; the first three and the emissive
-/// read through sRGB views.
-pub const MATERIAL_TEXTURES: u32 = 8;
-pub const SRGB_SLOTS: [bool; 8] = [true, true, true, false, false, true, false, false];
+/// specular, emissive, packed, detail, tint palette; the first three,
+/// the emissive and the palette read through sRGB views.
+pub const MATERIAL_TEXTURES: u32 = 9;
+pub const SRGB_SLOTS: [bool; 9] = [true, true, true, false, false, true, false, false, true];
 /// The sky's cubes and the environment table.
 const IRRADIANCE_SIZE: u32 = 32;
 const PREFILTER_SIZE: u32 = 128;
@@ -153,8 +153,8 @@ fn fullscreen(device: &wgpu::Device, label: &str, module: &wgpu::ShaderModule, l
 }
 
 const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
-const FULL_ATTRIBUTES: [wgpu::VertexAttribute; 5] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x2];
+const FULL_ATTRIBUTES: [wgpu::VertexAttribute; 7] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x2, 9 => Float32x4, 10 => Unorm8x4];
 const POINT_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
 
 /// Colour and alpha blended over what is there, the alpha kept as the
@@ -244,9 +244,14 @@ pub const SSAO_WGSL: &str = include_str!("ssao.wgsl");
 
 /// The device features the views ask for when the window opens: immediate
 /// data for each part's few values, lines for the wireframe, timestamps
-/// for the GPU's time.
+/// for the GPU's time, and block-compressed textures (BC1 to BC7) to
+/// upload the title's textures as they are.
 pub fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    adapter.features() & (wgpu::Features::IMMEDIATES | wgpu::Features::POLYGON_MODE_LINE | super::timer::features())
+    adapter.features()
+        & (wgpu::Features::IMMEDIATES
+            | wgpu::Features::POLYGON_MODE_LINE
+            | wgpu::Features::TEXTURE_COMPRESSION_BC
+            | super::timer::features())
 }
 
 fn module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
