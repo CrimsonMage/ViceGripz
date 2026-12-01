@@ -1698,11 +1698,36 @@ archives' materials use (2.32 million materials over the levels', data,
 characters' and story archives): `terrain_decal_ground`,
 `standard_decal_blend`, `water_micro_geom`, `minimap_interior`, ... A
 name no description gives is still looked for among the names with one
-to three variant words added. The families:
+to three variant words added. **The four-layer shaders** (`standard_uber_4lyr_*`, a third of the
+world's materials: the ground, pavements, walls; traced in their
+ray-traced resolve and pixel programs, `look::Uber`): sixteen textures in
+one order (each layer's colour, normal map and surface map, a mask, a
+map of parallax steps, an overlay), the surface map's green the
+roughness and its blue the height; the mask's red, green and blue weigh
+layers 0 to 2 and what is left layer 3, each weight sharpened by its
+layer's height (a threshold, a contrast and a softness per layer, in the
+material's second block of constants, which lists no names), then all
+normalised; each layer takes one of two coordinate transforms. Drawn so:
+the colour, the normal (each layer's slope by its bumpiness) and the
+roughness blended by these weights, in thirteen more texture slots of a
+part (a device's limit of sampled textures a stage is asked up to 40).
+Not drawn: the second vertex colour set the weights are mixed with, the
+layers' tints, the overlay, the parallax and the detail array. Over the
+2.32 million materials counted, the families' status after this round:
+`standard` verified (13%); the four-layer, decal, dirt, cutout,
+two-layer and parallax shaders traced in part (75%: what each reads and
+how it blends is known, what is drawn of it as said here); the rest by
+their names (10.5%); the minimap and other special shaders (1.3%) not
+the world's. The decals' alpha (fade times vertex alpha times the
+colour's alpha, raised to a power per target), the dirt's blend (the dirt
+map on the second set, by the vertex alpha, overlaid) and the cutout's
+dithered test were traced but are not drawn yet.
+
+The families:
 
 | Family | Shaders | Drawn as | Read from the title's programs |
 |---|---|---|---|
-| plain | `standard*`, `prop*`, `cable`, `trunk*`, `signs`, the layered and `uber` ground shaders, unnamed ones | colour (layers, grime), normal map, the specular map's red as metalness and green as perceptual roughness | `standard`: colour, normal, metal/roughness slots traced; the fourth map's alpha is a wetness/porosity term (not drawn) |
+| plain | `standard*`, `prop*`, `cable`, `trunk*`, `signs`, the layered and `uber` ground shaders, unnamed ones | colour (layers, grime), normal map, the specular map's red as metalness and green as perceptual roughness; the two-layer shaders' `lyr0materialatex` as that map; the four-layer (`standard_uber_4lyr_*`) blend below | `standard`: colour, normal, metal/roughness slots traced; the fourth map's alpha is a wetness/porosity term (not drawn); `standard_2lyr`: `lyr0materialatex` red the metalness, green the roughness (traced) |
 | paint | a vehicle's material whose colour is in no database | the picked colour, a clear coat of reflectance 0.02, flakes | colour from a per-vehicle buffer (traced: the picker stands for it); flakes are a tiled three-channel texture there, procedural here; the coat's parameters were not found |
 | chrome, rubber | vehicle wheels, brake discs; tyres | metal, rough | guessed |
 | glass | `*glass*`, `*window*` (`standard_vehicle_glass`) | blended by Fresnel, tinted | no glass program to read (forward-only) |

@@ -41,6 +41,21 @@ const SEA: u64 = u64::MAX - 2;
 /// Half the sea's side, in metres.
 const SEA_REACH: f32 = 8000.0;
 
+/// What a material's bind group binds: the textures' ids (0 for none)
+/// and a four-layer material's values (`look::Uber`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct MaterialKey {
+    ids: [u64; vg_content::look::TEXTURE_SLOTS],
+    uber: [[u32; 4]; 7],
+}
+
+impl MaterialKey {
+    /// Whether it binds the texture `id`.
+    pub fn binds(&self, id: u64) -> bool {
+        self.ids.contains(&id)
+    }
+}
+
 /// One part of a model drawn for a run of instances: the model, the
 /// part's number, the instances, the textures bound and the flags.
 #[derive(Clone, Copy)]
@@ -49,7 +64,7 @@ struct Draw {
     part: usize,
     first: u32,
     count: u32,
-    ids: [u64; 9],
+    ids: MaterialKey,
     flags: u32,
 }
 
@@ -440,7 +455,7 @@ impl Gpu {
 
     /// The textures a part is drawn with, by the ids of those on the GPU
     /// (0 where none is bound), and its flags for the program.
-    fn bound(&self, part: &Part, frame: &Frame, studio: bool) -> ([u64; 9], u32) {
+    fn bound(&self, part: &Part, frame: &Frame, studio: bool) -> (MaterialKey, u32) {
         let on = |id: Option<u64>| id.filter(|_| frame.textured && !frame.wire).filter(|id| self.textures.contains_key(id));
         let mut ids = part.look.slots().map(on);
         if ids[0].is_none() {
@@ -449,33 +464,47 @@ impl Gpu {
         if !studio {
             ids[3..].fill(None);
         }
+        // A four-layer material draws by its layers where its first
+        // layer's colour is there.
+        let uber = part.look.uber.filter(|_| ids[9].is_some());
+        if uber.is_none() {
+            ids[9..].fill(None);
+        }
         // Slot n sets bit n, but the palette's (slot 8) is bit 9: bit 8
         // marks hair cards.
-        let flags = ids.iter().enumerate().fold(0u32, |f, (slot, id)| f | (u32::from(id.is_some()) << if slot == 8 { 9 } else { slot }));
+        let flags = ids.iter().take(9).enumerate().fold(0u32, |f, (slot, id)| f | (u32::from(id.is_some()) << if slot == 8 { 9 } else { slot }));
         let flags = flags | u32::from(part.look.strands) << 8;
         // Bit 10: the colour is read through the tint palette by rows.
         let garment = part.look.palette_rows.is_some() && ids[0].is_some() && ids[8].is_some();
         let flags = flags | u32::from(garment) << 10;
-        (ids.map(|id| id.unwrap_or(0)), flags)
+        // Bit 11: the four layers (slots 9 on), which give the colour,
+        // the normal and the roughness the plain path takes (bits 0, 3, 4).
+        let flags = flags | if uber.is_some() { 1 << 11 | 1 << 0 | 1 << 3 | 1 << 4 } else { 0 };
+        let key = MaterialKey { ids: ids.map(|id| id.unwrap_or(0)), uber: uber.map_or([[0; 4]; 7], |u| u.values) };
+        (key, flags)
     }
 
     /// Makes the bind group of the textures `ids` if it is not made yet.
-    fn material(&mut self, device: &wgpu::Device, shared: &Shared, ids: [u64; 9]) {
-        if self.materials.contains_key(&ids) {
+    fn material(&mut self, device: &wgpu::Device, shared: &Shared, key: MaterialKey) {
+        if self.materials.contains_key(&key) {
             return;
         }
         if self.materials.len() > 8192 {
             self.materials.clear();
         }
-        let views: Vec<&wgpu::TextureView> = ids
+        let views: Vec<&wgpu::TextureView> = key
+            .ids
             .iter()
             .zip(device::SRGB_SLOTS)
             .map(|(id, srgb)| self.textures.get(id).map_or(&shared.blank, |t| if srgb { &t.srgb } else { &t.view }))
             .collect();
-        let entries: Vec<wgpu::BindGroupEntry> =
+        let values: Vec<u8> = key.uber.as_flattened().iter().flat_map(|v| v.to_le_bytes()).collect();
+        let uber = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("layers"), contents: &values, usage: wgpu::BufferUsages::UNIFORM });
+        let mut entries: Vec<wgpu::BindGroupEntry> =
             views.iter().enumerate().map(|(k, view)| wgpu::BindGroupEntry { binding: k as u32, resource: wgpu::BindingResource::TextureView(view) }).collect();
+        entries.push(wgpu::BindGroupEntry { binding: device::MATERIAL_TEXTURES, resource: uber.as_entire_binding() });
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("material"), layout: &shared.material_layout, entries: &entries });
-        self.materials.insert(ids, bind);
+        self.materials.insert(key, bind);
     }
 
     /// The tint a part is drawn with: (rgb, whether it applies).
@@ -703,7 +732,7 @@ impl Gpu {
         let mut blended = blended;
         if let Some(sea) = &sea {
             self.ensure_sea(device);
-            blended.insert(0, Draw { key: SEA, part: 0, first: sea.first, count: 1, ids: [0; 9], flags: 0 });
+            blended.insert(0, Draw { key: SEA, part: 0, first: sea.first, count: 1, ids: MaterialKey::default(), flags: 0 });
         }
         for d in solid.iter().chain(&blended).chain(shadow_draws.iter().flatten()) {
             self.material(device, shared, d.ids);

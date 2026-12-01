@@ -75,10 +75,12 @@ impl Role {
 
 /// The names texture parameters answer to (`model.rs` keeps their
 /// hashes), for showing.
-const PARAMETERS: [&str; 19] = [
+const PARAMETERS: [&str; 27] = [
     "diffusetex", "diffusetex2", "bumptex", "speculartex", "speculartex2", "emissivetex", "dirtdiffusetex",
     "tintpalettetex", "lyr0diffusetex", "lyr1diffusetex", "lyr2diffusetex", "lyr3diffusetex", "lyr0normaltex",
     "lyr1normaltex", "lyr2normaltex", "lyr3normaltex", "lyr2controltex", "lyr3controltex", "dirtnoisetex",
+    "lyr0materialatex", "lyr0materialbtex", "lyr1materialatex", "lyr1materialbtex", "materialbtexture", "heighttexture",
+    "tinttexture", "tintbumptexture",
 ];
 
 /// The texture of `material` whose parameter's name is one of `names`,
@@ -97,16 +99,81 @@ fn by_name(material: &Material, library: &Library, own: Option<&Path>, names: &[
 /// texture parameter after `speculartex2`, whose name is not known), its
 /// values, and its shader's family.
 fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>) -> Look {
+    let families = shader_families(library);
     Look {
         normal: by_name(material, library, own, &["bumptex", "lyr0normaltex"]),
-        specular: by_name(material, library, own, &["speculartex"]),
+        // The two-layer shaders' metal and roughness map is their first
+        // layer's `materiala` (red the metalness, green the roughness).
+        specular: by_name(material, library, own, &["speculartex", "lyr0materialatex"]),
+        uber: families.name(material.shader).and_then(|name| Uber::of(name, material, library, own)),
         emissive: by_name(material, library, own, &["emissivetex"]),
         packed: by_name(material, library, own, &["speculartex2"]),
         detail: after(material, library, own, "speculartex2"),
         palette: by_name(material, library, own, &["tintpalettetex"]),
         values: Values::of(material),
-        family: shader_families(library).get(material.shader).unwrap_or_default(),
+        family: families.get(material.shader).unwrap_or_default(),
         ..look
+    }
+}
+
+/// Textures of a four-layer material the GPU binds: each layer's colour,
+/// normal map and surface map, then the mask that weighs them.
+pub const UBER_TEXTURES: usize = 13;
+
+/// A four-layer material (`standard_uber_4lyr_*`, the most used shaders
+/// after `standard`: a third of the world's materials), as its programs
+/// read it (traced in its ray-traced resolve and pixel programs):
+///
+/// * its sixteen textures stand in one order (their names are not
+///   known): the surface maps of layers 1 and 3, the mask, a map of the
+///   parallax's steps, the surface maps of layers 0 and 2, the normal
+///   map of layer 3, one not read, the colour of layer 2, the normal maps
+///   of layers 1 and 2, the colours of layers 1, 3 and 0, the normal map
+///   of layer 0, an overlay colour;
+/// * a surface map's green is the roughness, its blue the height;
+/// * the mask's red, green and blue weigh layers 0 to 2, what is left
+///   layer 3; the weights are sharpened by the layers' heights (a
+///   threshold, a contrast and a softness per layer);
+/// * the layers' values are in the material's second block of constants:
+///   two coordinate transforms (scale xy, offset zw) at 0x00 and 0x10,
+///   which one each layer takes at 0x20 (1 the first), the bumpiness per
+///   layer at 0x60, and contrast, threshold and softness per layer at
+///   0xf0, 0x100 and 0x110 (0x20 lower in the `dfm` shaders without
+///   `dpm`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Uber {
+    /// Colours of layers 0 to 3, their normal maps, their surface maps,
+    /// the mask.
+    pub textures: [Option<u64>; UBER_TEXTURES],
+    /// As f32 bits: the two transforms, the coordinate set per layer, the
+    /// bumpiness, the contrast, the threshold and the softness per layer.
+    pub values: [[u32; 4]; 7],
+}
+
+impl Uber {
+    /// Positions of the textures in the material's order: colours,
+    /// normal maps, surface maps (layers 0 to 3), the mask.
+    const ORDER: [usize; UBER_TEXTURES] = [13, 11, 8, 12, 14, 9, 10, 6, 4, 0, 5, 1, 2];
+
+    fn of(shader: &str, material: &Material, library: &Library, own: Option<&Path>) -> Option<Uber> {
+        if !shader.contains("uber_4lyr") || material.textures.len() != 16 {
+            return None;
+        }
+        let key = |k: usize| material.textures.get(k).and_then(|t| library.key(t, own));
+        Some(Uber { textures: Self::ORDER.map(key), values: Self::values_of(shader, &material.second) })
+    }
+
+    /// The values a material's second block of constants holds for the
+    /// shader named `shader` (as f32 bits; 0 where the block is short).
+    fn values_of(shader: &str, second: &[u8]) -> [[u32; 4]; 7] {
+        let sharpening = if shader.contains("_dfm") && !shader.contains("_dpm") { 0xd0 } else { 0xf0 };
+        let float4 = |at: usize| -> [u32; 4] { std::array::from_fn(|k| second.get(at + 4 * k..at + 4 * k + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap_or_default()))) };
+        [float4(0x00), float4(0x10), float4(0x20), float4(0x60), float4(sharpening), float4(sharpening + 0x10), float4(sharpening + 0x20)]
+    }
+
+    /// The values as floats (`values`' order).
+    pub fn floats(&self) -> [[f32; 4]; 7] {
+        self.values.map(|v| v.map(f32::from_bits))
     }
 }
 
@@ -226,6 +293,9 @@ pub struct Look {
     /// Hair cards made here (`hair.rs`): the program cuts strands out of
     /// each card by its texture coordinates.
     pub strands: bool,
+    /// A four-layer material (`standard_uber_4lyr_*`): its layers'
+    /// textures and values (`Uber`).
+    pub uber: Option<Uber>,
     /// A garment read through its tint palette (`wardrobe.rs`): the colour
     /// texture's green is a column of the palette, the rows these three
     /// (the second blended in by the colour's red, the third by its blue;
@@ -233,12 +303,18 @@ pub struct Look {
     pub palette_rows: Option<[u8; 3]>,
 }
 
+/// The GPU's texture slots of a look: the nine of every material, then a
+/// four-layer material's thirteen.
+pub const TEXTURE_SLOTS: usize = 9 + UBER_TEXTURES;
+
 impl Look {
     /// The textures it draws with, in the order of the GPU's slots:
     /// colour, second layer, grime, normal, specular, emissive, packed,
-    /// detail, tint palette.
-    pub fn slots(&self) -> [Option<u64>; 9] {
-        [self.colour, self.layer, self.dirt, self.normal, self.specular, self.emissive, self.packed, self.detail, self.palette]
+    /// detail, tint palette, then a four-layer material's ([`Uber`]).
+    pub fn slots(&self) -> [Option<u64>; TEXTURE_SLOTS] {
+        let uber = self.uber.map_or([None; UBER_TEXTURES], |u| u.textures);
+        let plain = [self.colour, self.layer, self.dirt, self.normal, self.specular, self.emissive, self.packed, self.detail, self.palette];
+        std::array::from_fn(|k| if k < plain.len() { plain[k] } else { uber[k - plain.len()] })
     }
 
     /// The textures it draws with.
@@ -409,6 +485,8 @@ pub struct ShaderFamilies {
     known: std::collections::HashMap<u32, Family>,
     /// The archives' names, lower case.
     names: Vec<String>,
+    /// The same by their hashes.
+    by_hash: std::collections::HashMap<u32, String>,
     /// Hashes searched for, and what was found.
     searched: std::sync::Mutex<std::collections::HashMap<u32, Option<Family>>>,
 }
@@ -417,7 +495,14 @@ impl ShaderFamilies {
     fn of_names(names: Vec<String>) -> ShaderFamilies {
         let mut known: std::collections::HashMap<u32, Family> = variants(names.iter()).filter_map(|n| Some((hash(&n), Family::of_shader(&n)?))).collect();
         known.extend(names.iter().filter_map(|n| Some((hash(n), Family::of_shader(n)?))));
-        ShaderFamilies { known, names, searched: std::sync::Mutex::default() }
+        let by_hash = names.iter().map(|n| (hash(n), n.clone())).collect();
+        ShaderFamilies { known, names, by_hash, searched: std::sync::Mutex::default() }
+    }
+
+    /// The name of the shader of hash `shader`, as the archives state it
+    /// (lower case).
+    pub fn name(&self, shader: u32) -> Option<&str> {
+        self.by_hash.get(&shader).map(String::as_str)
     }
 
     /// The family of the shader of hash `shader`, if its name is found.
@@ -630,6 +715,27 @@ mod tests {
         );
         mesh.uvs = vec![[0.0, 0.0], [uv, 0.0], [0.0, uv], [uv, uv]];
         mesh
+    }
+
+    #[test]
+    fn a_four_layer_material_reads_its_layers_values_by_its_layout() {
+        let mut second = vec![0u8; 0x120];
+        let put = |block: &mut Vec<u8>, at: usize, v: [f32; 4]| {
+            for (k, f) in v.iter().enumerate() {
+                block[at + 4 * k..at + 4 * k + 4].copy_from_slice(&f.to_le_bytes());
+            }
+        };
+        put(&mut second, 0x00, [2.0, 3.0, 0.5, 0.0]);
+        put(&mut second, 0x20, [1.0, 2.0, 1.0, 1.0]);
+        put(&mut second, 0xf0, [1.0, 1.0, 1.0, 1.0]);
+        put(&mut second, 0x110, [0.6, 0.6, 0.7, 0.8]);
+        put(&mut second, 0xd0, [9.0; 4]);
+        let uber = Uber { textures: [None; UBER_TEXTURES], values: Uber::values_of("standard_uber_4lyr_dpm_dm_hbb", &second) };
+        let [a, _, set, _, contrast, _, softness] = uber.floats();
+        assert_eq!((a, set, contrast, softness), ([2.0, 3.0, 0.5, 0.0], [1.0, 2.0, 1.0, 1.0], [1.0; 4], [0.6, 0.6, 0.7, 0.8]));
+        // The deforming shaders without displacement keep them 0x20 lower.
+        let deforming = Uber { textures: [None; UBER_TEXTURES], values: Uber::values_of("standard_uber_4lyr_dfm_dm_hbb", &second) };
+        assert_eq!(deforming.floats()[4], [9.0; 4]);
     }
 
     #[test]
