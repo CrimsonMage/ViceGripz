@@ -1,159 +1,116 @@
-//! Rule #1, enforced at runtime: game-derived data never lands in the repo.
-//!
-//! Everything ViceGripz produces from the user's files (converted assets,
-//! prepared images, shader caches, crash dumps) is as much "from the game"
-//! as the files themselves. Every tool that writes such output must call
-//! [`ensure_outside_repo`] on the destination first. The static half of the
-//! rule is `cargo xtask policy`, which checks what git tracks.
+//! The asset-policy guard at run time: whatever is made from a dump
+//! (indexes, exports, pictures) is never written inside a ViceGripz source
+//! tree, so it cannot end up committed. A source tree is any folder with
+//! the [`ROOT_MARKER`] file in it; the rest of the policy is in
+//! CONTRIBUTING.md.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-/// Marker file at the root of the source tree.
+/// The file that marks the top of a ViceGripz source tree.
 pub const ROOT_MARKER: &str = ".vicegripz-root";
 
-/// The source tree this binary was compiled from.
-fn compiled_workspace_root() -> PathBuf {
-    // crates/vg-content -> workspace root
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
-}
-
+/// Why a path may not be written.
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
+    /// The path lies in the source tree whose top is `root`.
     #[error(
-        "refusing to use {path} for game-derived data: it is inside the ViceGripz source tree \
-         ({root}). Keep game files, caches and outputs outside the repository \
-         (see the asset policy in CONTRIBUTING.md)"
+        "{} is inside the ViceGripz source tree at {}; data made from a dump \
+         is kept outside it (CONTRIBUTING.md)",
+        path.display(),
+        root.display()
     )]
     InsideRepo { path: PathBuf, root: PathBuf },
-    #[error("cannot resolve {path}: {source}")]
+    /// The path could not be resolved to check it.
+    #[error("cannot check {}: {source}", path.display())]
     Io {
         path: PathBuf,
+        #[source]
         source: std::io::Error,
     },
 }
 
-/// Returns `Ok` only if `path` is outside every ViceGripz source tree.
-///
-/// `path` does not have to exist yet. Two checks are made:
-/// 1. it is not below the source tree this binary was built from;
-/// 2. none of its ancestors contains the [`ROOT_MARKER`] file (catches
-///    other clones/copies of the repository).
+/// Fails if `path`, a file or folder that may not exist yet, lies inside a
+/// ViceGripz source tree: if a folder above it, as written or with links
+/// resolved, holds the [`ROOT_MARKER`] file.
 pub fn ensure_outside_repo(path: &Path) -> Result<(), PolicyError> {
-    let resolved = resolve(path)?;
-
-    if let Ok(root) = std::fs::canonicalize(compiled_workspace_root())
-        && root.join(ROOT_MARKER).is_file()
-        && resolved.starts_with(&root)
-    {
-        return Err(PolicyError::InsideRepo {
-            path: path.to_path_buf(),
-            root,
-        });
-    }
-
-    for ancestor in resolved.ancestors() {
-        if ancestor.join(ROOT_MARKER).is_file() {
+    let io_error = |source| PolicyError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let absolute = std::path::absolute(path).map_err(io_error)?;
+    let resolved = resolve_existing(&absolute).map_err(io_error)?;
+    for candidate in [&absolute, &resolved] {
+        if let Some(root) = tree_root(candidate) {
             return Err(PolicyError::InsideRepo {
                 path: path.to_path_buf(),
-                root: ancestor.to_path_buf(),
+                root,
             });
         }
     }
     Ok(())
 }
 
-/// Canonicalizes the longest existing prefix of `path` and re-appends the
-/// rest, so that paths which do not exist yet can still be compared.
-fn resolve(path: &Path) -> Result<PathBuf, PolicyError> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|source| PolicyError::Io {
-                path: path.to_path_buf(),
-                source,
-            })?
-            .join(path)
-    };
-
-    let mut existing = absolute.as_path();
-    let mut rest = Vec::new();
-    loop {
-        match std::fs::canonicalize(existing) {
-            Ok(canon) => {
-                let mut out = canon;
-                for component in rest.iter().rev() {
-                    out.push(component);
-                }
-                return Ok(normalize(&out));
-            }
-            Err(source) => match (existing.parent(), existing.file_name()) {
-                (Some(parent), Some(name)) => {
-                    rest.push(name.to_os_string());
-                    existing = parent;
-                }
-                _ => {
-                    return Err(PolicyError::Io {
-                        path: path.to_path_buf(),
-                        source,
-                    });
-                }
-            },
-        }
+/// `path` with links resolved as far as it exists; the parts that do not
+/// exist yet are kept as written.
+fn resolve_existing(path: &Path) -> std::io::Result<PathBuf> {
+    let mut missing = Vec::new();
+    let mut existing = path;
+    while !existing.exists() {
+        let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
+            break;
+        };
+        missing.push(name.to_owned());
+        existing = parent;
     }
+    let mut resolved = existing.canonicalize()?;
+    resolved.extend(missing.iter().rev());
+    Ok(resolved)
 }
 
-/// Removes `.` and resolves `..` lexically (only used on the non-existing tail).
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            c => out.push(c),
-        }
-    }
-    out
+/// The nearest folder at or above `path` that holds the marker.
+fn tree_root(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .find(|folder| folder.join(ROOT_MARKER).is_file())
+        .map(Path::to_path_buf)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A temporary source tree with an `out` folder in it.
+    fn tree() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(ROOT_MARKER), "marker").unwrap();
+        std::fs::create_dir(dir.path().join("out")).unwrap();
+        dir
+    }
+
     #[test]
-    fn rejects_paths_inside_this_repo() {
-        let inside = compiled_workspace_root().join("cache").join("textures");
+    fn paths_in_a_source_tree_are_refused() {
+        let dir = tree();
+        let refused = |p: PathBuf| matches!(ensure_outside_repo(&p), Err(PolicyError::InsideRepo { .. }));
+        assert!(refused(dir.path().join("out")));
+        assert!(refused(dir.path().join("out/new/deeper/file.png")));
+        assert!(refused(dir.path().to_path_buf()));
+    }
+
+    #[test]
+    fn paths_outside_are_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(ensure_outside_repo(&dir.path().join("exports/a.glb")).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_into_a_source_tree_is_refused() {
+        let repo = tree();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let link = elsewhere.path().join("shortcut");
+        std::os::unix::fs::symlink(repo.path().join("out"), &link).unwrap();
         assert!(matches!(
-            ensure_outside_repo(&inside),
+            ensure_outside_repo(&link.join("file.png")),
             Err(PolicyError::InsideRepo { .. })
         ));
-        let sneaky = std::env::temp_dir().join("..").join("x"); // sanity: no panic
-        let _ = ensure_outside_repo(&sneaky);
-    }
-
-    #[test]
-    fn rejects_dotdot_escapes_back_into_repo() {
-        let root = compiled_workspace_root();
-        let path = root
-            .join("crates")
-            .join("..")
-            .join("not-yet-created")
-            .join("out");
-        assert!(ensure_outside_repo(&path).is_err());
-    }
-
-    #[test]
-    fn rejects_other_clones_via_marker() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join(ROOT_MARKER), "").unwrap();
-        assert!(ensure_outside_repo(&tmp.path().join("cache")).is_err());
-    }
-
-    #[test]
-    fn accepts_unrelated_directories() {
-        let tmp = tempfile::tempdir().unwrap();
-        ensure_outside_repo(&tmp.path().join("does").join("not").join("exist")).unwrap();
     }
 }
