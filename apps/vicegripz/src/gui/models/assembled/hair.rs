@@ -46,6 +46,8 @@ pub struct Grown {
 #[derive(Debug, Clone, Default)]
 pub struct HairRequest {
     pub grooms: Vec<groom::Entry>,
+    /// Members by name hash, as (archive, item) (`Catalog::named`).
+    pub named: std::sync::Arc<std::collections::HashMap<u64, (u8, u32)>>,
     pub choice: StyleChoice,
     /// Layers (grooms, by item) left out.
     pub hidden: HashSet<u32>,
@@ -79,9 +81,17 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &
     };
     let mut fitting: Vec<Style> = groom::styles(&hair.grooms).into_iter().filter(|s| s.fits_head(head)).collect();
     fitting.sort_by_key(|s| (std::cmp::Reverse(s.bytes()), s.grooms[0].item));
+    // The hair drawable's own grooms, where the archive's names say them,
+    // come first and are the default.
+    let own = hair_name.map(|name| own_style(hair, name)).filter(|s| !s.grooms.is_empty());
+    let has_own = own.is_some();
+    if let Some(own) = own {
+        fitting.insert(0, own);
+    }
     let chosen = match hair.choice {
         StyleChoice::None => None,
         StyleChoice::Pick(k) => (!fitting.is_empty()).then(|| k % fitting.len()),
+        StyleChoice::Default if has_own => Some(0),
         StyleChoice::Default => covering_style(data, &fitting, head, hair_name.map(groom::Wanted::of).unwrap_or_default(), scalp),
     };
     if let Some(k) = chosen {
@@ -110,6 +120,27 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &
         }
     }
     built.styles = fitting;
+}
+
+/// The grooms the archive names for the hair drawable `name` (its stem
+/// and a layer word: `groom::named`), as a style.
+fn own_style(hair: &HairRequest, name: &str) -> Style {
+    let wanted: Vec<(u8, u32)> = groom::named::layer_hashes(name).into_iter().filter_map(|(_, h)| hair.named.get(&h).copied()).collect();
+    let grooms = hair.grooms.iter().filter(|g| wanted.contains(&(g.archive, g.item))).copied().collect();
+    Style::from_grooms(grooms)
+}
+
+/// An animal's fur: the grooms the archive names for each of its fur
+/// drawables (`<drawable stem>_head`, `_body`, `_tail`, ...:
+/// `groom::named`; the fur drawables are placeholders), grown as stored.
+pub fn grow_fur(data: &Data, hair: &HairRequest, drawables: &[String], on_gpu: &HashSet<u64>, built: &mut Built) {
+    let fur = Growth { segments: 600_000, most: 150_000, width: 0.0006, styling: hair.curls, ..Growth::default() };
+    for name in drawables {
+        let wanted: Vec<(u8, u32)> = groom::named::layer_hashes(name).into_iter().filter_map(|(_, h)| hair.named.get(&h).copied()).collect();
+        for g in hair.grooms.iter().filter(|g| wanted.contains(&(g.archive, g.item))) {
+            grow_groom(data, g, &fur, None, on_gpu, built);
+        }
+    }
 }
 
 /// Styles tried for their coverage of the scalp, and the share of the
@@ -158,12 +189,20 @@ fn guide_roots(groom: &groom::Groom) -> Vec<[f32; 3]> {
 /// One groom grown and pushed as a piece of ribbons: its item, its
 /// strands and whether it curled.
 fn grow_layer(data: &Data, entry: &groom::Entry, growth: &Growth, rig: &Rig, (stance, skins): (Stance, &[Matrix]), on_gpu: &HashSet<u64>, built: &mut Built) -> Option<(u32, usize, bool)> {
+    grow_groom(data, entry, growth, Some((rig, stance, skins)), on_gpu, built)
+}
+
+/// A groom grown, skinned by `posing` where there is one (else as
+/// stored), and pushed as a piece of ribbons.
+fn grow_groom(data: &Data, entry: &groom::Entry, growth: &Growth, posing: Option<(&Rig, Stance, &[Matrix])>, on_gpu: &HashSet<u64>, built: &mut Built) -> Option<(u32, usize, bool)> {
     let groom = read_groom(data, entry)?;
     let mut strands = groom::strands(&groom, growth);
-    skin_strands(&groom, growth, rig, skins, &mut strands);
+    if let Some((rig, _, skins)) = posing {
+        skin_strands(&groom, growth, rig, skins, &mut strands);
+    }
     let curled = growth.styling && !groom.curls.is_empty();
     // Curled or not, the same groom is another model.
-    let key = posed_key(0xff00_0000 | entry.item, usize::from(curled), 0, Some(stance));
+    let key = posed_key(0xff00_0000 | entry.item, usize::from(curled), 0, posing.map(|p| p.1));
     let look = Look { family: Family::Hair, tint: tint::HAIR, strands: true, stack: 1, ..Look::default() };
     let model = facing_ribbons(&strands, growth.width, look);
     let (low, high) = bounds(&strands);

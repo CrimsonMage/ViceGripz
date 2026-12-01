@@ -41,6 +41,7 @@ use crate::image::Image;
 use crate::scan::Item;
 
 mod grow;
+pub mod named;
 mod style;
 
 pub use grow::{Growth, Strand, ribbons, strand_skins, strands};

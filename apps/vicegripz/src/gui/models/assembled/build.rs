@@ -504,6 +504,11 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
         }
         built.pieces.push(piece);
     }
+    // An animal's fur grows from the grooms named for its fur drawables.
+    if request.kind == Kind::Animal {
+        let fur: Vec<String> = built.pieces.iter().filter_map(|p| p.name.clone()).filter(|n| n.contains("_fur_")).collect();
+        super::hair::grow_fur(data, &request.hair, &fur, &request.on_gpu, &mut built);
+    }
     built.skeleton = match &posing {
         Some(p) => Some(p.rig.skeleton(&p.posed)),
         None => whole,
