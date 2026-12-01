@@ -616,14 +616,18 @@ fn strand_highlight(t: vec3<f32>, n: vec3<f32>, h: vec3<f32>, shift: f32, power:
 // rows of 256 >> k entries, the rows the width over that), the row is
 // clamped to the last, the column is the blue in 255ths rounded.
 fn palette_tint(blue: f32, row: f32) -> vec3<f32> {
-    let width = textureDimensions(t_palette).x;
+    let size = textureDimensions(t_palette);
+    let width = size.x;
     let k = width & 7u;
-    let entries = 256u >> k;
-    let rows = max(width >> (8u - k), 1u);
+    // A strip too wide for the device comes folded into a grid, a row of
+    // entries per texel row (`gpu::fit_to`).
+    let folded = size.y > 1u;
+    let entries = select(256u >> k, width, folded);
+    let rows = select(max(width >> (8u - k), 1u), size.y, folded);
     let row_index = min(u32(max(row, 0.0) + 0.5), rows - 1u);
     let column = u32(blue * 255.0 + 0.5);
-    let at = min(row_index * entries + column, width - 1u);
-    return textureLoad(t_palette, vec2<u32>(at, 0u), 0).rgb;
+    let at = min(row_index * entries + column, select(width - 1u, rows * entries - 1u, folded));
+    return textureLoad(t_palette, select(vec2<u32>(at, 0u), vec2<u32>(at % entries, at / entries), folded), 0).rgb;
 }
 
 // The strands cut out of a hair card (`hair.rs`): across it (its first

@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui_wgpu::wgpu;
-use vg_content::look::{Look, tint};
+use vg_content::look::{Look, palette_shape, tint};
 use vg_content::pixels::Image;
 use vg_content::scene::Loaded;
 
@@ -463,6 +463,30 @@ fn halved(image: &Image) -> Image {
     Image { width, height, rgba }
 }
 
+/// A picture fitted to a device that takes textures up to `largest` a
+/// side. A tint palette's strip (one texel high, its width telling its
+/// rows and their length: [`palette_shape`]) wider than that is folded
+/// into a grid, a row of entries per texel row (`palette_tint` reads
+/// either; one of 128 rows of 64 is 8194 wide). Others are halved until
+/// they fit.
+fn fit_to(image: Image, largest: u32) -> Image {
+    if image.width <= largest && image.height <= largest {
+        return image;
+    }
+    let (rows, entries) = palette_shape(image.width);
+    if image.height == 1 && rows > 1 && rows * entries + (image.width & 7) == image.width && rows.max(entries) <= largest {
+        eprintln!("texture: a tint palette {} wide folded into {rows} rows of {entries}", image.width);
+        let rgba = image.rgba[..(rows * entries * 4) as usize].to_vec();
+        return Image { width: entries, height: rows, rgba };
+    }
+    eprintln!("texture: {}x{} halved to fit {largest}", image.width, image.height);
+    let mut image = image;
+    while image.width > largest || image.height > largest {
+        image = halved(&image);
+    }
+    image
+}
+
 /// The share of a picture's texels the cut keeps with alpha scaled by
 /// `scale`.
 fn kept(image: &Image, scale: f32) -> f32 {
@@ -508,6 +532,23 @@ mod tests {
     use super::*;
     use vg_content::mesh::Mesh;
     use vg_content::scene::Part;
+
+    #[test]
+    fn a_palette_strip_too_wide_is_folded_into_its_rows() {
+        // 128 rows of 64 entries: 8194 wide (k = 2).
+        let width = 128 * 64 + 2;
+        let rgba: Vec<u8> = (0..width).flat_map(|x| [(x % 251) as u8, (x / 251) as u8, 0, 255]).collect();
+        let grid = fit_to(Image { width, height: 1, rgba: rgba.clone() }, 8192);
+        assert_eq!((grid.width, grid.height), (64, 128));
+        // Row 3's entry 5 is the strip's texel 3 * 64 + 5.
+        let at = ((3 * 64 + 5) * 4) as usize;
+        assert_eq!(grid.rgba[at..at + 4], rgba[at..at + 4]);
+        // Any other picture too big is halved; one that fits is kept.
+        let big = fit_to(Image { width: 16_384, height: 2, rgba: vec![9; 16_384 * 2 * 4] }, 8192);
+        assert_eq!((big.width, big.height), (8192, 1));
+        let small = fit_to(Image { width: 37, height: 1, rgba: vec![0; 37 * 4] }, 8192);
+        assert_eq!((small.width, small.height), (37, 1));
+    }
 
     #[test]
     fn a_mesh_of_holes_keeps_its_holes_in_its_mips() {

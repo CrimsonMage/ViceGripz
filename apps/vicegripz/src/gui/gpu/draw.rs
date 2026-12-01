@@ -504,12 +504,10 @@ impl Gpu {
         let time_left = || started.elapsed() < UPLOAD_TIME;
         while budget > 0 && time_left() && !self.waiting_textures.is_empty() {
             let (id, image) = self.waiting_textures.remove(0);
-            // A picture wider or taller than the device takes is left out
-            // (its slot drawn as unbound) rather than failing the frame.
-            let largest = device.limits().max_texture_dimension_2d;
-            if image.width > largest || image.height > largest {
-                continue;
-            }
+            // A picture wider or taller than the device takes is fitted to
+            // it (a tint palette's strip folded into its rows, others
+            // halved) rather than failing the frame.
+            let image = super::fit_to(image, device.limits().max_texture_dimension_2d);
             let bytes = image.rgba.len() * 4 / 3;
             budget -= bytes as isize;
             crate::gui::frames::uploaded(bytes);
