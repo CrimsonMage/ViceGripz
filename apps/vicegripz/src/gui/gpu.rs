@@ -33,6 +33,7 @@ pub mod device;
 mod draw;
 mod shadow;
 mod timer;
+pub mod upload;
 
 pub use draw::ViewCallback;
 
