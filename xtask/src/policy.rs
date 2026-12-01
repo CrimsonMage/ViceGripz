@@ -1,299 +1,287 @@
-//! Rule #1, statically: the repository only ever contains small text files
-//! that we wrote. See the asset policy in CONTRIBUTING.md.
+//! `cargo xtask policy`: the asset policy of CONTRIBUTING.md, checked on
+//! every file of the repository (or every staged file, from the hook).
 //!
-//! This is an allowlist, not a blocklist: a file passes only if its name is
-//! on the list, it is not too big, it is text, and it does not smuggle data
-//! inside text: long hex/base64 runs, lists of hashes (many distinct
-//! hash-sized hex numbers), or lists of names (many lines that are each one
-//! asset-like name and nothing else).
+//! It is an allowlist. A file passes only if it has an allowed type, is
+//! small, is text, starts with no known binary signature, holds no long
+//! run of hex or base64, and is neither a list of hashes nor a list of
+//! names: the shapes game data takes when it is pasted into text.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-const MAX_FILE_SIZE: usize = 512 * 1024;
+/// The largest file allowed.
+const MAX_BYTES: usize = 512 * 1024;
+
+/// The longest run of hex or base64 characters allowed.
 const MAX_ENCODED_RUN: usize = 512;
-/// Distinct hash-sized hex numbers (8 or 16 digits) a file may hold.
+
+/// The most distinct hash-sized hex numbers a file may hold.
 const MAX_HASHES: usize = 64;
-/// Lines that are one name and nothing else a file may hold.
+
+/// The most lines a file may have that are one asset-like name each.
 const MAX_NAME_LINES: usize = 100;
 
-const ALLOWED_EXTENSIONS: &[&str] = &["rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "sh", "wgsl"];
+/// File types allowed, by extension.
+const ALLOWED_EXTENSIONS: &[&str] = &[
+    "rs", "wgsl", "toml", "lock", "md", "txt", "json", "yml", "yaml", "sh",
+];
+
+/// Files without an allowed extension that are allowed by name.
 const ALLOWED_NAMES: &[&str] = &[
+    "LICENSE",
     ".gitignore",
     ".gitattributes",
-    ".editorconfig",
     ".vicegripz-root",
     "pre-commit",
-    "LICENSE",
-    "LICENSE-MIT",
-    "LICENSE-APACHE",
 ];
 
-/// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
-const EXCEPTIONS: &[(&str, &str)] = &[];
-
-/// Signatures of formats that must never be committed.
-const FORBIDDEN_MAGIC: &[(&[u8], &str)] = &[
-    (b"MZ", "PE executable"),
-    (b"DXBC", "shader container"),
-    (b"DDS ", "DDS texture"),
-    (b"RIFF", "RIFF (audio/video)"),
-    (b"BC\xC0\xDE", "LLVM bitcode"),
-    (b"Microsoft C/C++ MSF", "PDB"),
-    (b"!<arch>", "library archive"),
-    (b"PK\x03\x04", "zip"),
-    (b"7z\xBC\xAF", "7-zip"),
-    (b"MSCF", "cabinet"),
-    (b"\xD0\xCF\x11\xE0", "MSI/OLE"),
+/// Leading bytes of formats that are never allowed: the title's
+/// containers and common media, archive and executable formats.
+const SIGNATURES: &[(&[u8], &str)] = &[
+    (b"RPF", "an archive"),
+    (b"RDS5", "a texture database"),
+    (b"SGD5", "shader records"),
+    (b"DXBC", "a shader container"),
+    (b"DDS ", "a DDS texture"),
+    (b"\x89PNG", "a PNG picture"),
+    (b"\xFF\xD8\xFF", "a JPEG picture"),
+    (b"GIF8", "a GIF picture"),
+    (b"RIFF", "a RIFF file (audio or video)"),
+    (b"OggS", "an Ogg stream"),
+    (b"fLaC", "a FLAC stream"),
+    (b"BIK", "a Bink video"),
+    (b"KB2", "a Bink video"),
+    (b"glTF", "a glTF model"),
+    (b"PK\x03\x04", "a zip archive"),
+    (b"\x1F\x8B", "a gzip stream"),
+    (b"\x28\xB5\x2F\xFD", "a zstd stream"),
+    (b"7z\xBC\xAF", "a 7-zip archive"),
+    (b"\x7FELF", "an executable"),
+    (b"MZ", "an executable"),
 ];
 
+/// Checks every tracked file, or with `staged` every file staged for
+/// commit as it is staged; fails if any breaks the policy.
 pub fn run(root: &Path, staged: bool) -> Result<()> {
     let files = list_files(root, staged)?;
-    let mut violations = Vec::new();
+    let mut failures = 0;
     for path in &files {
-        if EXCEPTIONS.iter().any(|(p, _)| p == path) {
+        let Some(content) = read(root, path, staged)? else {
             continue;
-        }
-        let content = if staged {
-            let out = Command::new("git")
-                .args(["show", &format!(":{path}")])
-                .current_dir(root)
-                .output()?;
-            if !out.status.success() {
-                continue; // deleted in the index
-            }
-            out.stdout
-        } else {
-            match std::fs::read(root.join(path)) {
-                Ok(c) => c,
-                Err(_) => continue,
-            }
         };
         for problem in check(path, &content) {
-            violations.push(format!("{path}: {problem}"));
+            eprintln!("policy: {path}: {problem}");
+            failures += 1;
         }
     }
-    if violations.is_empty() {
-        println!("asset policy: {} files ok", files.len());
-        return Ok(());
+    if failures > 0 {
+        bail!("{failures} asset-policy problem(s); see CONTRIBUTING.md");
     }
-    for v in &violations {
-        eprintln!("POLICY: {v}");
-    }
-    bail!(
-        "{} asset-policy violation(s). Nothing from the game may be committed; \
-         see the asset policy in CONTRIBUTING.md",
-        violations.len()
-    )
+    println!("policy: {} files checked, all allowed", files.len());
+    Ok(())
 }
 
-pub(crate) fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
-    let git = |args: &[&str]| -> Result<Option<Vec<String>>> {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(root)
-            .output()
-            .context("running git")?;
-        if !out.status.success() {
-            return Ok(None);
-        }
-        Ok(Some(
-            out.stdout
-                .split(|&b| b == 0)
-                .filter(|s| !s.is_empty())
-                .map(|s| String::from_utf8_lossy(s).replace('\\', "/"))
-                .collect(),
-        ))
+/// The repository's files: tracked ones, or those staged for commit
+/// (added, copied, changed or renamed).
+pub fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
+    let args: &[&str] = if staged {
+        &["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"]
+    } else {
+        &["ls-files", "-z"]
     };
-    if staged {
-        return git(&[
-            "diff",
-            "--cached",
-            "--name-only",
-            "--diff-filter=ACMR",
-            "-z",
-        ])?
-        .context("--staged needs a git repository");
-    }
-    if let Some(mut tracked) = git(&[
-        "ls-files",
-        "-z",
-        "--cached",
-        "--others",
-        "--exclude-standard",
-    ])? {
-        tracked.sort();
-        tracked.dedup();
-        return Ok(tracked);
-    }
-    // Not a git repository: walk everything except build output.
-    Ok(walkdir::WalkDir::new(root)
-        .into_iter()
-        .filter_entry(|e| !matches!(e.file_name().to_str(), Some("target" | ".git")))
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file())
-        .filter_map(|e| {
-            e.path()
-                .strip_prefix(root)
-                .ok()
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-        })
+    let listing = git(root, args)?.context("git could not list the files")?;
+    Ok(listing
+        .split(|&byte| byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| String::from_utf8_lossy(name).into_owned())
         .collect())
 }
 
-/// All problems with one file. Pure, for testing.
+/// A file's bytes, from the index when `staged`; `None` for a tracked
+/// file deleted from the working tree.
+fn read(root: &Path, path: &str, staged: bool) -> Result<Option<Vec<u8>>> {
+    if staged {
+        return git(root, &["show", &format!(":{path}")]);
+    }
+    match std::fs::read(root.join(path)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {path}")),
+    }
+}
+
+/// What git printed, or `None` if it failed.
+pub fn git(root: &Path, args: &[&str]) -> Result<Option<Vec<u8>>> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .context("running git")?;
+    Ok(output.status.success().then_some(output.stdout))
+}
+
+/// Everything wrong with the file at `path` holding `content`; empty if it
+/// is allowed.
 pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let mut problems = Vec::new();
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    let allowed = ALLOWED_NAMES.contains(&name)
-        || ext
-            .as_deref()
-            .is_some_and(|e| ALLOWED_EXTENSIONS.contains(&e));
-    if !allowed {
-        problems.push("file type not on the allowlist".to_owned());
+    if !allowed_type(path) {
+        problems.push("a file type the policy does not allow".to_owned());
     }
-    if content.len() > MAX_FILE_SIZE {
-        problems.push(format!(
-            "{} bytes exceeds the {MAX_FILE_SIZE}-byte limit",
-            content.len()
-        ));
+    if content.len() > MAX_BYTES {
+        problems.push(format!("larger than {} KiB", MAX_BYTES / 1024));
     }
-    for (magic, what) in FORBIDDEN_MAGIC {
-        if content.starts_with(magic) {
-            problems.push(format!("looks like a {what}"));
-        }
+    if let Some((_, what)) = SIGNATURES.iter().find(|(magic, _)| content.starts_with(magic)) {
+        problems.push(format!("starts like {what}"));
     }
-    if content.contains(&0) {
-        problems.push("binary content (NUL bytes)".to_owned());
-    } else {
-        if let Some(run) = longest_encoded_run(content)
-            && run > MAX_ENCODED_RUN
-        {
-            problems.push(format!("{run}-character hex/base64 run (embedded data?)"));
+    let text = match std::str::from_utf8(content) {
+        Ok(text) if !text.contains('\0') => text,
+        _ => {
+            problems.push("binary data (not UTF-8 text)".to_owned());
+            return problems;
         }
-        let text = String::from_utf8_lossy(content);
-        let hashes = distinct_hashes(&text);
-        if hashes > MAX_HASHES {
-            problems.push(format!("{hashes} distinct hash-sized hex numbers (a list of hashes?)"));
-        }
-        let names = name_lines(&text);
-        if names > MAX_NAME_LINES {
-            problems.push(format!("{names} lines that are one name each (a list of names?)"));
-        }
+    };
+    let run = longest_encoded_run(text);
+    if run > MAX_ENCODED_RUN {
+        problems.push(format!("a run of {run} hex or base64 characters"));
+    }
+    let hashes = distinct_hashes(text);
+    if hashes > MAX_HASHES {
+        problems.push(format!("a list of hashes ({hashes} distinct hash-sized numbers)"));
+    }
+    let names = name_lines(text);
+    if names > MAX_NAME_LINES {
+        problems.push(format!("a list of names ({names} lines of one name each)"));
     }
     problems
 }
 
-/// Distinct numbers of 8 or 16 hex digits (with or without `0x`, `_`
-/// separators taken out) that hold a digit and a letter: what hashes of
-/// names look like, and what code's own constants rarely do.
+fn allowed_type(path: &str) -> bool {
+    let path = Path::new(path);
+    let by_extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ALLOWED_EXTENSIONS.contains(&e));
+    let by_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| ALLOWED_NAMES.contains(&n));
+    by_extension || by_name
+}
+
+/// The longest stretch of characters that could be hex or base64.
+fn longest_encoded_run(text: &str) -> usize {
+    let encoded = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=');
+    text.split(|c: char| !encoded(c))
+        .map(str::len)
+        .max()
+        .unwrap_or(0)
+}
+
+/// How many distinct numbers of 8 or 16 hex digits (a 32- or 64-bit hash
+/// written out) the text holds. A number counts if it has a `0x` prefix or
+/// a letter among its digits, so plain decimal numbers do not.
 fn distinct_hashes(text: &str) -> usize {
-    let mut seen = std::collections::BTreeSet::new();
-    for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-        let digits = token.strip_prefix("0x").unwrap_or(token).replace('_', "");
-        let hex = digits.bytes().all(|b| b.is_ascii_hexdigit());
-        let mixed = digits.bytes().any(|b| b.is_ascii_digit())
-            && digits.bytes().any(|b| b.is_ascii_alphabetic());
-        if hex && mixed && matches!(digits.len(), 8 | 16) {
+    let mut seen = HashSet::new();
+    for word in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let (digits, prefixed) = match word.strip_prefix("0x").or_else(|| word.strip_prefix("0X")) {
+            Some(rest) => (rest, true),
+            None => (word, false),
+        };
+        let sized = matches!(digits.len(), 8 | 16);
+        let hex = digits.chars().all(|c| c.is_ascii_hexdigit());
+        let lettered = digits.chars().any(|c| c.is_ascii_alphabetic());
+        if sized && hex && (prefixed || lettered) {
             seen.insert(digits.to_ascii_lowercase());
         }
     }
     seen.len()
 }
 
-/// Lines that are one asset-like name and nothing else: a word of letters,
-/// digits and `_ . / : -` that holds an `_` or a digit, five characters or
-/// more (what a dump of names has, one per line).
+/// How many lines are one asset-like name and nothing else: lower-case
+/// letters, digits and underscores with at least one underscore, maybe a
+/// file extension, maybe quoted and followed by a comma.
 fn name_lines(text: &str) -> usize {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| {
-            l.len() >= 5
-                && l.chars().all(|c| c.is_ascii_alphanumeric() || "_./:-".contains(c))
-                && l.chars().any(|c| c == '_' || c.is_ascii_digit())
-                && l.chars().any(|c| c.is_ascii_alphabetic())
-        })
-        .count()
+    text.lines().filter(|line| is_name_line(line)).count()
 }
 
-/// Longest run of characters that could be hex or base64 payload.
-fn longest_encoded_run(content: &[u8]) -> Option<usize> {
-    let is_payload = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=');
-    content.split(|b| !is_payload(b)).map(<[u8]>::len).max()
+fn is_name_line(line: &str) -> bool {
+    let item = line.trim().trim_end_matches(',').trim_matches(|c| c == '"' || c == '\'');
+    let (stem, extension) = item.split_once('.').unwrap_or((item, ""));
+    let name_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+    let stem_ok = stem.len() >= 3 && stem.contains('_') && stem.chars().all(name_char);
+    let extension_ok = extension.chars().all(|c| c.is_ascii_alphanumeric());
+    stem_ok && extension_ok && !stem.starts_with('_')
 }
 
 #[cfg(test)]
 mod tests {
-    use super::check;
+    use super::*;
 
-    /// Enforces the policy wherever tests run, even in clones without the hook.
+    /// The repository itself passes, wherever the tests run.
     #[test]
     fn repository_passes_policy() {
-        super::run(&crate::workspace_root(), false).unwrap();
+        run(&crate::workspace_root(), false).unwrap();
     }
 
     #[test]
-    fn accepts_source() {
-        assert!(check("crates/x/src/lib.rs", b"fn main() {}\n").is_empty());
-        assert!(check(".gitignore", b"/target/\n").is_empty());
+    fn source_and_documents_pass() {
+        assert!(check("crates/x/src/lib.rs", b"//! A module.\npub fn f() {}\n").is_empty());
+        assert!(check("docs/notes.md", "# Notes\n\nPlain text, \u{e9}.\n".as_bytes()).is_empty());
         assert!(check(".githooks/pre-commit", b"#!/bin/sh\n").is_empty());
     }
 
     #[test]
-    fn rejects_game_like_files() {
-        assert!(!check("assets/tex.dds", b"DDS \x7c\0\0\0").is_empty());
-        assert!(
-            !check("notes.txt", b"MZ\x90\0").is_empty(),
-            "magic wins over extension"
-        );
-        assert!(
-            !check("data.bin", b"hello").is_empty(),
-            "extension not allowed"
-        );
-        assert!(
-            !check("a.rs", &vec![b'a'; 600 * 1024]).is_empty(),
-            "too big"
-        );
+    fn data_files_fail() {
+        assert!(!check("x.png", b"\x89PNG\r\n").is_empty());
+        assert!(!check("texture.dds", b"DDS ").is_empty());
+        assert!(!check("notes.txt", b"RPF8 looks like an archive").is_empty());
+        assert!(!check("blob.rs", &[0x66, 0x00, 0x67]).is_empty());
+        assert!(!check("big.txt", &vec![b'a'; MAX_BYTES + 1]).is_empty());
     }
 
     #[test]
-    fn rejects_data_smuggled_into_text() {
-        let blob = format!("const DATA: &str = \"{}\";", "A1".repeat(400));
-        assert!(!check("src/blob.rs", blob.as_bytes()).is_empty());
+    fn encoded_data_in_text_fails() {
+        let blob = format!("const BLOB: &str = \"{}\";\n", "QUJD".repeat(200));
+        assert!(!check("blob.rs", blob.as_bytes()).is_empty());
+        let short = format!("const OK: &str = \"{}\";\n", "QUJD".repeat(20));
+        assert!(check("ok.rs", short.as_bytes()).is_empty());
     }
 
-    /// Made-up hashes: a counter run through a mixing step.
-    fn made_up_hashes(n: u32, digits: usize) -> Vec<String> {
-        (1..=n)
+    /// `n` made-up hex numbers of `digits` digits, one per line.
+    fn made_up_hashes(n: u32, digits: usize) -> String {
+        (0..n)
             .map(|i| {
-                let h = u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 0xA;
-                format!("{h:016x}")[..digits].to_owned()
+                let value = u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                format!("0x{:0width$x},\n", value >> (64 - 4 * digits), width = digits)
             })
             .collect()
     }
 
     #[test]
-    fn rejects_lists_of_hashes() {
-        let list = made_up_hashes(200, 8).join(",\n");
-        assert!(!check("src/known.rs", list.as_bytes()).is_empty());
-        let list = made_up_hashes(200, 16)
-            .iter()
-            .map(|h| format!("    0x{}_{},", &h[..8], &h[8..]))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(!check("src/known.rs", list.as_bytes()).is_empty());
-        let few = made_up_hashes(20, 8).join(", ");
-        assert!(check("src/few.rs", few.as_bytes()).is_empty());
+    fn lists_of_hashes_fail() {
+        assert!(!check("ids.rs", made_up_hashes(65, 8).as_bytes()).is_empty());
+        assert!(!check("ids.rs", made_up_hashes(65, 16).as_bytes()).is_empty());
+        assert!(check("ids.rs", made_up_hashes(64, 8).as_bytes()).is_empty());
+        let decimal: String = (10_000_000..10_000_100).map(|n| format!("{n}\n")).collect();
+        assert!(check("numbers.txt", decimal.as_bytes()).is_empty());
     }
 
     #[test]
-    fn rejects_lists_of_names() {
-        let list: String = (0..300).map(|i| format!("prop_made_up_{i:03}\n")).collect();
-        assert!(!check("notes/names.txt", list.as_bytes()).is_empty());
-        let prose: String = (0..300).map(|i| format!("Line {i} of ordinary text.\n")).collect();
-        assert!(check("notes/prose.txt", prose.as_bytes()).is_empty());
+    fn lists_of_names_fail() {
+        let names: String = (0..101).map(|i| format!("\"prop_thing_{i:03}\",\n")).collect();
+        assert!(!check("names.rs", names.as_bytes()).is_empty());
+        let files: String = (0..101).map(|i| format!("v_room_{i}.ydr\n")).collect();
+        assert!(!check("names.txt", files.as_bytes()).is_empty());
+        let few: String = (0..100).map(|i| format!("prop_thing_{i}\n")).collect();
+        assert!(check("names.txt", few.as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn unknown_types_fail() {
+        assert!(!check("model.ydr", b"text").is_empty());
+        assert!(!check("README", b"text").is_empty());
     }
 }

@@ -10,24 +10,24 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
-# Internal crates
+# The workspace's own crates.
 vg-formats = { path = "crates/vg-formats" }
 vg-game = { path = "crates/vg-game" }
 vg-gfx10 = { path = "crates/vg-gfx10" }
 vg-content = { path = "crates/vg-content" }
 
-# External crates
+# Crates from crates.io.
 anyhow = "1.0.104"
 thiserror = "2.0.21"
 clap = { version = "4.6.9", features = ["derive"] }
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.2.2"
 memchr = "2.8.3"
-# SIMD-accelerated pure-Rust zlib/deflate (Zlib license, runtime AVX2/SSE4.2 dispatch).
+# zlib and deflate in pure Rust, with SIMD picked at run time (Zlib licence).
 zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 walkdir = "2.5.1"
 tempfile = "3.27.0"
-# Opus decoding for the audio banks (BSD-3-Clause, pure Rust).
+# Opus for the audio banks, in pure Rust (BSD-3-Clause).
 opus-pure = "0.2.4"
 
 [workspace.lints.rust]
@@ -36,7 +36,7 @@ unused_must_use = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
-# Style lints let through, as in Vulkan-Victory, which this code comes from.
+# Style lints the code base allows.
 type_complexity = "allow"
 needless_range_loop = "allow"
 chunks_exact_to_as_chunks = "allow"
@@ -48,8 +48,8 @@ min_max = "allow"
 undocumented_unsafe_blocks = "allow"
 
 [profile.dev.package."*"]
-# Dependencies (hashing, parsing) are hot paths when chewing through
-# gigabytes of game data; keep them fast even in debug builds.
+# Optimise the dependencies even in debug builds: hashing and parsing them
+# run over gigabytes of data.
 opt-level = 2
 
 [profile.release]

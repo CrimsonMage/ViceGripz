@@ -1,2 +1,2 @@
-# The repository is text-only by policy (see the asset policy in CONTRIBUTING.md).
+# Text only, with Unix line ends (the asset policy keeps binaries out).
 * text=auto eol=lf

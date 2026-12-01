@@ -1,9 +1,12 @@
+# Checks every pull request and every push to main: lints with and without
+# the window, the tests, a release build, and the repository rules. Nothing
+# from the game is used: the tests make their own data.
 name: CI
 
 on:
-  pull_request:
   push:
     branches: [main]
+  pull_request:
 
 permissions:
   contents: read
@@ -15,29 +18,27 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# No game data is needed or present: every test runs on made-up data.
 jobs:
-  check:
+  checks:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
-      # The version and components pinned in rust-toolchain.toml.
+      # Installs the toolchain rust-toolchain.toml names.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      # The window's libraries (OpenGL, Wayland, X11) are loaded at run
-      # time, so building it needs no system packages.
-      - name: Clippy, command line only
-        run: cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
-      - name: Clippy, with the window (gui)
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Tests, command line only
-        run: cargo test --workspace --no-default-features --locked
-      # Includes xtask's repository_passes_policy and repository_passes_quality.
-      - name: Tests, with the window (gui)
-        run: cargo test --workspace --locked
-      - name: Build, release
-        run: cargo build --release --locked -p vicegripz
+      # The window loads its system libraries at run time; no packages to
+      # install for the build.
+      - name: Lints (command line)
+        run: cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings
+      - name: Lints (with the window)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests (command line)
+        run: cargo test --locked --workspace --no-default-features
+      - name: Tests (with the window)
+        run: cargo test --locked --workspace
+      - name: Release build
+        run: cargo build --locked --release -p vicegripz
       - name: Asset policy
         run: cargo xtask policy
       - name: Code shape
