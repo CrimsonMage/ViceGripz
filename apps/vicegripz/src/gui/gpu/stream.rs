@@ -205,6 +205,10 @@ impl Gpu {
 
     fn make_plain(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: u64, mut plain: PlainTexture, streams: bool) {
         let skip = self.streaming.skip_for(&plain, self.texture_bytes);
+        // A texture larger than the device takes starts at the first mip
+        // that fits.
+        let largest = device.limits().max_texture_dimension_2d;
+        let skip = (skip..plain.levels).find(|&s| (plain.width >> s) <= largest && (plain.height >> s) <= largest).unwrap_or(skip);
         let (width, height) = ((plain.width >> skip).max(1), (plain.height >> skip).max(1));
         plain.mips.retain(|m| m.level >= skip && m.level < plain.levels);
         let Some(top) = plain.mips.iter().map(|m| m.level).min() else {
