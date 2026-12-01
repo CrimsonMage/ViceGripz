@@ -188,6 +188,8 @@ pub struct Assembled {
     dice: Dice,
     /// Steps of the self-test, done one at a time once idle.
     pub smoke: Vec<String>,
+    /// The picture a self-test step waits for (`snap.rs`).
+    pub snap: Option<String>,
 }
 
 fn identity() -> Matrix {
@@ -257,6 +259,7 @@ impl Assembled {
             message: String::new(),
             dice: Dice(0x9e37_79b9_7f4a_7c15),
             smoke: Vec::new(),
+            snap: None,
         }
     }
 

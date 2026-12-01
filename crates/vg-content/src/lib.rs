@@ -48,6 +48,7 @@ pub mod stats;
 pub mod synthetic;
 pub mod textures;
 pub mod usable;
+pub mod wardrobe;
 pub mod world;
 
 use std::path::Path;

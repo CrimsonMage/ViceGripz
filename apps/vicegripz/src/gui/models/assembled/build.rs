@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 
 use vg_content::assembly::{Placed, Role};
 use vg_content::look::{Family, Look, tint};
+use vg_content::wardrobe::Variant;
 use vg_content::model::{self, LEVELS};
 use vg_content::scene::{Loaded, Part};
 use vg_content::pose::{self, Rig, Stance};
@@ -337,6 +338,31 @@ fn garment_layer(slot: &str) -> u8 {
     }
 }
 
+/// The catalogue variant a character's garment is worn in: the first
+/// whose normal map a database holds (`vg_content::wardrobe`).
+fn garment_variant(shade: &Shade, placed: &Placed, name: Option<&str>) -> Option<Variant> {
+    let data = shade.data;
+    // The body, the head and the hair keep their own shading.
+    let worn = !matches!(&placed.role, Role::Part(p) if matches!(p.as_str(), "head" | "body" | "hands" | "feet" | "eyes" | "teeth" | "hair shell"));
+    let name = name.filter(|_| shade.request.kind == Kind::Ped && worn)?;
+    let library = data.library.as_ref()?;
+    let archive = data.world.index.models.get(placed.model as usize)?.archive;
+    let wardrobe = data.wardrobe(archive);
+    wardrobe.of(vg_content::assembly::stem(name)).iter().find(|v| library.find(v.normal).is_some()).copied()
+}
+
+/// A garment's look with its variant's normal map (the drawable names a
+/// stand-in). The variant's albedo is left out: a layered garment's is a
+/// tint palette's coordinates, not its colour (`vg_content::wardrobe`).
+fn dressed(mut look: Look, variant: Option<&Variant>) -> Look {
+    if let Some(variant) = variant
+        && matches!(look.family, Family::Cloth | Family::Plain)
+    {
+        look.normal = Some(variant.normal);
+    }
+    look
+}
+
 /// What is asked: the models placed, the level, and per placed model the
 /// tint its cloth takes (characters).
 pub struct Request {
@@ -599,9 +625,11 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
         let (low, high) = mesh.bounds();
         let loaded = Loaded { parts: vec![Part { mesh, material: geometry.material }], materials: drawable.materials.clone(), archive: own.clone(), ..Loaded::default() };
         let material = drawable.materials.get(geometry.material).cloned().unwrap_or_default();
+        let variant = garment_variant(shade, placed, piece.name.as_deref());
         let looks: Vec<Look> = vg_content::scene::part_looks(&loaded, shade.data.library.as_ref())
             .into_iter()
             .map(|l| assembled_look(l, &material, shade.request.kind, &placed.role, shade.paint, shade.slot_tint, shade.data))
+            .map(|l| dressed(l, variant.as_ref()))
             .collect();
         let family = looks.first().map_or(Family::Plain, |l| l.family);
         piece.subs.push(Sub { key, material: geometry.material, shader: material.shader, family, triangles: loaded.triangles(), low, high });

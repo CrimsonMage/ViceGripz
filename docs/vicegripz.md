@@ -105,7 +105,10 @@ pick,select2,move,gizmo,scale,revert,save,load,lod,fly,stream,lists,wire`
 does those steps, one a frame, once the region is loaded; the steps of a
 flight and of the categories are under *Flying the whole map*, those
 of the Models view under *The Models view*; `--channel r|g|b|a` shows
-a texture by one channel).
+a texture by one channel). In any view's steps, `snap:<name>` takes a
+picture once what is shown has settled (`<name>.png` beside the
+`--screenshot` picture, or a path) and goes on with the next steps, so
+one start of the viewer takes a set of pictures (`gui/snap.rs`).
 
 An archive that is scanned has a third view, **World**: the world of the
 whole folder (every scanned archive's maps and models), as a map of its
@@ -1376,27 +1379,47 @@ What the data gives and does not, for the characters:
   showing through the slim jeans in the shoes' blue, and the "flat blue
   boots" were boots none of whose textures is in a database, drawn in
   that tint.
-- **Where a garment's textures come from** (looked into, not drawn
-  yet). A pair of jeans or boots whose textures are in no database
-  names in each of its four texture slots one stand-in texture (the
-  checker `givemechecker`): the real ones are chosen while the title
-  runs. The choice is in plain metadata of the archives' `PSIN`
-  payloads (the title's structured metadata: a schema section `LSCH`,
-  enums, the data; a reference is a block number in its low 20 bits
-  and an offset): asset databases in `packs.rpf` (maps keyed by 64-bit
-  keys: drawables with tags such as `pants`, `jeans`, `slim`, albedo
-  and normal textures by id, materials naming an id map and a second
-  map), a catalogue of items and their variants (each variant's
-  drawable, albedo, normal and material keys), and in `data.rpf` a
-  library of fabrics (some 8,000 records of `tiletint` colours,
-  `sheencolor`, `tilescale`, `tilerotation`, `tilemetallic`, tile and
-  colour textures, translucency profiles): the stuff of the layered
-  garment the characters' pixel program builds from a map of material
-  numbers. Two links are missing: the 64-bit key a drawable's name
-  hashes to (none of the usual 64-bit hashes of its name matched), and
-  any catalogue variant of `fb1`'s jeans and boots (their keys, found by
-  their tags, are in no catalogue). A t-shirt that binds its textures
-  directly draws them.
+- **Where a garment's textures come from** (`vg_content::wardrobe`).
+  A garment drawable such as a pair of jeans or boots names one
+  stand-in texture (the checker `givemechecker`) in each of its texture
+  slots; the real ones are chosen while the title runs, from the
+  archive's plain metadata. That metadata comes in two containers with
+  the same structs: `PSIN` payloads (`vg_game::pso`: a schema section
+  `LSCH` and blocks; a reference is a block number in its low 20 bits
+  and an offset) and page directories (`schema.rs`). The characters'
+  archive holds asset databases (maps keyed by 64-bit asset keys:
+  `drawables` with `properties` of tag words such as `pants`, `jeans`,
+  `slim`; `normals`; `materials` naming two textures), a catalogue of
+  items and their variants, and catalogue variants in page directories;
+  a variant's `Asset` has `Drawable`, `Albedo`, `Normal` and `Material`
+  keys. An asset key is the hash of the asset's name, read in the
+  title's executable: MurmurHash3 (x64, 128 bits, seed 0) of the name
+  lower-cased with `\` as `/`, the low half, with only the low byte of
+  the length mixed in at the end. A texture database's id is the same
+  hash of the texture's name, so the variant's keys are texture ids.
+  What they hold (looked at on a dump): the `Normal` is the garment's
+  normal map (BC5 or BC1, 512 or 1024 a side), drawn; the `Albedo` of a
+  layered garment (shader `ped_standard_muv`: jeans, boots, the
+  jumpsuits) is in pure colours (green, orange, blue), or one black
+  texture 2,698 variants share, so it is not drawn as a colour: the
+  characters' pixel program (`PS_DeferredPedTexturedNC`, traced) reads
+  it as the coordinates of a tint palette (green the column, red and
+  blue the weights of three rows the draw names) whose colour replaces
+  it, then lays up to a draw's count of fabric layers over it (128-byte
+  records: two colours, a tile texture tiled with a random hexagonal
+  scatter, a mask, a tile normal, weights for albedo and material); the
+  palette, the rows and the records come from data not yet found; other garments' albedo is their colour (a camo
+  vest's print, wood, a chain). Measured on a dump: 98.6% of the asset
+  databases' drawable keys are keys of drawable names the images state;
+  the characters' archive gives variants for 6,224 drawables (2,170 from
+  the payload catalogue, the rest from page directories, some of which
+  are read whole as their page maps do not read) and reads in about 0.8
+  s, when a character is first dressed. `data.rpf` holds a library of
+  fabrics (some 8,000 records of `tiletint` colours, `sheencolor`,
+  `tilescale`, `tilerotation`, `tilemetallic`, tile textures,
+  translucency profiles): the stuff of the layered garment the
+  characters' pixel program builds from a material's map of material
+  numbers; not drawn yet.
 - **Head blends and overlays**: no parent heads or overlay textures
   were found among the parts; not offered.
 - **Props** (hats, glasses, watches) are ordinary parts here, stored in
@@ -1419,7 +1442,11 @@ legs).
 
 **Paint and tints.** A vehicle's material that names a colour texture
 no database holds is its paint: the most named such id the primary
-colour, the others the secondary (a guess), each a picker; a vehicle's
+colour, the others the secondary (a guess), each a picker. Checked
+since the archives' texture dictionaries are read: on the ambulance,
+the `akane` and the `allander` the paint ids (the checker stand-in and
+two others) are found in no dictionary either, own or shared, so they
+stay paint. A vehicle's
 material with no texture at all is glass (the windows and lamp covers
 looked at have none). A weapon's `weapon` shader takes the finish's
 colour; a character's skin without a colour texture the skin tone,

@@ -14,6 +14,7 @@ mod kit;
 mod models;
 mod places;
 mod shaders;
+mod snap;
 mod state;
 mod streamer;
 mod textures;
@@ -196,6 +197,22 @@ impl App {
     }
 
     /// Nothing is being opened or decoded.
+    /// The picture a view's self-test step waits for (`snap.rs`).
+    fn snap_wanted(&self) -> Option<String> {
+        let Content::Archive(pane) = &self.content else {
+            return None;
+        };
+        pane.models.snap_wanted().or_else(|| pane.world.snap.clone())
+    }
+
+    /// The picture is written: the view's steps go on.
+    fn snap_written(&mut self) {
+        if let Content::Archive(pane) = &mut self.content {
+            pane.models.snap_written();
+            pane.world.snap = None;
+        }
+    }
+
     pub fn settled(&self) -> bool {
         match &self.content {
             Content::Opening => false,
@@ -441,6 +458,8 @@ struct Window {
     shot: Option<Shot>,
     frames: frames::Frames,
     capture: Option<capture::Capture>,
+    /// The picture a self-test step asked for, being taken.
+    snapping: Option<snap::Snapping>,
 }
 
 impl Drop for Window {
@@ -450,7 +469,34 @@ impl Drop for Window {
 }
 
 impl Window {
+    /// Takes the pictures the self-test's steps ask for (`snap.rs`);
+    /// whether one is being taken.
+    fn snap(&mut self, ctx: &egui::Context) -> bool {
+        if let Some(snapping) = &mut self.snapping {
+            if snapping.tick(ctx, SETTLE_FRAMES) {
+                self.snapping = None;
+                self.app.snap_written();
+            }
+            return true;
+        }
+        let Some(name) = self.app.snap_wanted() else {
+            return false;
+        };
+        let out = snap::file(&name, self.shot.as_ref().map(|s| s.out.as_path()));
+        if let Err(e) = vg_content::ensure_outside_repo(&out) {
+            eprintln!("{e:#}");
+            self.app.snap_written();
+            return false;
+        }
+        self.snapping = Some(snap::Snapping::new(out));
+        ctx.request_repaint();
+        true
+    }
+
     fn shoot(&mut self, ctx: &egui::Context) {
+        if self.snap(ctx) {
+            return;
+        }
         let Some(shot) = &mut self.shot else {
             return;
         };
@@ -596,7 +642,7 @@ pub fn run(options: Options) -> Result<()> {
                 asked: false,
                 done: Arc::default(),
             });
-            Ok(Box::new(Window { app, shot, frames: frames::Frames::new(), capture: capture::Capture::from_env() }))
+            Ok(Box::new(Window { app, shot, frames: frames::Frames::new(), capture: capture::Capture::from_env(), snapping: None }))
         }),
     )
     .map_err(|e| anyhow!("the window could not be opened: {e}"))

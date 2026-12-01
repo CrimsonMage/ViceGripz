@@ -55,7 +55,7 @@ impl WorldView {
     /// what a hand would do in the window.
     pub(super) fn smoke_steps(&mut self, ctx: &egui::Context, rect: egui::Rect) {
         let idle = self.shown.as_ref().is_some_and(|s| s.loading.running.load(Ordering::Acquire) == 0);
-        if !idle || self.smoke.is_empty() || self.waiting(ctx) {
+        if !idle || self.snap.is_some() || self.smoke.is_empty() || self.waiting(ctx) {
             return;
         }
         let step = self.smoke.remove(0);
@@ -74,6 +74,7 @@ impl WorldView {
             }
         };
         match step.as_str() {
+            s if crate::gui::snap::name(s).is_some() => self.snap = crate::gui::snap::name(s).map(str::to_owned),
             "wire" => self.view.wire = true,
             "night" => self.view.night = true,
             "day" => self.view.night = false,
