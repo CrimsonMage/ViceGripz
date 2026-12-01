@@ -100,10 +100,20 @@ fn finish(look: Look, material: &Material, library: &Library) -> Look {
         emissive: by_name(material, library, &["emissivetex"]),
         packed: by_name(material, library, &["speculartex2"]),
         detail: after(material, library, "speculartex2"),
+        palette: by_name(material, library, &["tintpalettetex"]),
         values: Values::of(material),
         family: shader_families(library).get(&material.shader).copied().unwrap_or_default(),
         ..look
     }
+}
+
+/// The shape a tint palette's width `width` encodes: (rows, entries a
+/// row). The low three bits are k, a row holds 256 >> k entries, and the
+/// rows are the width over that (`width = rows (256 >> k) + k`: 37 is 4
+/// rows of 8, 2051 64 rows of 32).
+pub fn palette_shape(width: u32) -> (u32, u32) {
+    let k = width & 7;
+    (width >> (8 - k), 256 >> k)
 }
 
 /// The texture of the parameter right after the one named `name`, if a
@@ -197,6 +207,10 @@ pub struct Look {
     /// The second packed map (`speculartex2`) and the detail map.
     pub packed: Option<u64>,
     pub detail: Option<u64>,
+    /// The tint palette (`tintpalettetex`): a row of texels whose width
+    /// tells its rows and their length ([`palette_shape`]), indexed by the
+    /// colour stream's blue.
+    pub palette: Option<u64>,
     pub values: Values,
     pub family: Family,
     pub tint: u8,
@@ -212,9 +226,9 @@ pub struct Look {
 impl Look {
     /// The textures it draws with, in the order of the GPU's slots:
     /// colour, second layer, grime, normal, specular, emissive, packed,
-    /// detail.
-    pub fn slots(&self) -> [Option<u64>; 8] {
-        [self.colour, self.layer, self.dirt, self.normal, self.specular, self.emissive, self.packed, self.detail]
+    /// detail, tint palette.
+    pub fn slots(&self) -> [Option<u64>; 9] {
+        [self.colour, self.layer, self.dirt, self.normal, self.specular, self.emissive, self.packed, self.detail, self.palette]
     }
 
     /// The textures it draws with.
@@ -577,5 +591,9 @@ mod tests {
         // A layer's scale: u times the first, v about its far edge.
         assert_eq!(uv_transform([0.5, 0.75], [2.0f32, 4.0].map(f32::to_bits)), [1.0, 0.0]);
         assert_eq!(uv_transform([0.5, 0.75], [0, 0]), [0.5, 0.75]);
+        // Palettes: their width says their rows and row length.
+        assert_eq!(palette_shape(37), (4, 8));
+        assert_eq!(palette_shape(2051), (64, 32));
+        assert_eq!(palette_shape(256), (1, 256));
     }
 }

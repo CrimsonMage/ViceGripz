@@ -28,10 +28,10 @@ const POINT_BYTES: u64 = 3 * 4;
 /// Bytes an instance takes: three rows of four, then its colour.
 pub const INSTANCE_BYTES: u64 = 16 * 4;
 /// Textures a part binds: colour, second layer, grime, normal,
-/// specular, emissive, packed, detail; the first three and the emissive
-/// read through sRGB views.
-pub const MATERIAL_TEXTURES: u32 = 8;
-pub const SRGB_SLOTS: [bool; 8] = [true, true, true, false, false, true, false, false];
+/// specular, emissive, packed, detail, tint palette; the first three,
+/// the emissive and the palette read through sRGB views.
+pub const MATERIAL_TEXTURES: u32 = 9;
+pub const SRGB_SLOTS: [bool; 9] = [true, true, true, false, false, true, false, false, true];
 /// The sky's cubes and the environment table.
 const IRRADIANCE_SIZE: u32 = 32;
 const PREFILTER_SIZE: u32 = 128;

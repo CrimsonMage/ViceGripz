@@ -49,7 +49,7 @@ struct Draw {
     part: usize,
     first: u32,
     count: u32,
-    ids: [u64; 8],
+    ids: [u64; 9],
     flags: u32,
 }
 
@@ -419,7 +419,7 @@ impl Gpu {
 
     /// The textures a part is drawn with, by the ids of those on the GPU
     /// (0 where none is bound), and its flags for the program.
-    fn bound(&self, part: &Part, frame: &Frame, studio: bool) -> ([u64; 8], u32) {
+    fn bound(&self, part: &Part, frame: &Frame, studio: bool) -> ([u64; 9], u32) {
         let on = |id: Option<u64>| id.filter(|_| frame.textured && !frame.wire).filter(|id| self.textures.contains_key(id));
         let mut ids = part.look.slots().map(on);
         if ids[0].is_none() {
@@ -428,13 +428,15 @@ impl Gpu {
         if !studio {
             ids[3..].fill(None);
         }
-        let flags = ids.iter().enumerate().fold(0u32, |f, (bit, id)| f | (u32::from(id.is_some()) << bit));
+        // Slot n sets bit n, but the palette's (slot 8) is bit 9: bit 8
+        // marks hair cards.
+        let flags = ids.iter().enumerate().fold(0u32, |f, (slot, id)| f | (u32::from(id.is_some()) << if slot == 8 { 9 } else { slot }));
         let flags = flags | u32::from(part.look.strands) << 8;
         (ids.map(|id| id.unwrap_or(0)), flags)
     }
 
     /// Makes the bind group of the textures `ids` if it is not made yet.
-    fn material(&mut self, device: &wgpu::Device, shared: &Shared, ids: [u64; 8]) {
+    fn material(&mut self, device: &wgpu::Device, shared: &Shared, ids: [u64; 9]) {
         if self.materials.contains_key(&ids) {
             return;
         }
@@ -669,7 +671,7 @@ impl Gpu {
         let mut blended = blended;
         if let Some(sea) = &sea {
             self.ensure_sea(device);
-            blended.insert(0, Draw { key: SEA, part: 0, first: sea.first, count: 1, ids: [0; 8], flags: 0 });
+            blended.insert(0, Draw { key: SEA, part: 0, first: sea.first, count: 1, ids: [0; 9], flags: 0 });
         }
         for d in solid.iter().chain(&blended).chain(shadow_draws.iter().flatten()) {
             self.material(device, shared, d.ids);

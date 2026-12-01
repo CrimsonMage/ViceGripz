@@ -484,21 +484,23 @@ from other values, which are not named yet. The window now reads each
 layer by its own set and scale (a second layer at `uvset` 2 was read by
 the first set before).
 
-**No vertex-colour palette.** The tint palette was looked for as a
-lookup by the colour stream's blue channel: none of the 273 mesh
-programs of the families that read the colour stream (`MS_VS_*D`)
-samples a texture by a vertex's colour (they pass the colour stream to
-the pixel stage untouched), nor do the 165 world pixel programs, the
-vehicle and the prop ones. The world's plain programs multiply the
-colour by `lerp(1, colour.rgb, w)`, `w` a material value and a
-texture's alpha (which value is not named yet: not drawn); the layered
-ones take its red and green as weights of their layers' blend. The one
-palette found is the characters' `_Tint` programs': the base map's
-green picks the column of a palette bound per draw, three rows from a
-per-draw constant (red and blue blend in the second and third), the
-result replacing the colour; the palette and the rows are per
-character and not among the plain payloads, so it is not drawn
-(garments keep their slot's colour).
+**The tint palette.** A material's `tintpalettetex` is a single row of
+sRGB texels whose width tells its own shape: its low three bits k, a
+row of 256 >> k entries, and the rows the width over that (37 is 4 rows
+of 8, 2051 64 rows of 32; it held for every one of 3,438 palettes seen
+while the title ran, by Vulkan-Victory's notes). The column is the
+colour stream's blue in 255ths and the row a value of the placement
+(not read: the first row here); the palette's colour multiplies the
+albedo. A reading of the translated programs did not find the lookup
+(none of the 273 mesh programs checked samples a texture by a vertex's
+colour as an ordinary texture read, the world's plain pixel programs
+tint by `lerp(1, colour.rgb, w)` with a value not yet named), so how
+the colour is applied is the usual one, not traced. The characters'
+`_Tint` programs have a palette of their own: the base map's green
+picks the column of a palette bound per draw, three rows from a
+per-draw constant (red and blue blend in the second and third); that
+palette and its rows are per character and not among the plain
+payloads, so garments keep their slot's colour.
 
 ## Placements, and the world
 
