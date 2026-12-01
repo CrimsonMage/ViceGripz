@@ -1,4 +1,5 @@
+# The pinned compiler, with formatter and linter.
 [toolchain]
 channel = "1.98.1"
-components = ["rustfmt", "clippy"]
 profile = "minimal"
+components = ["clippy", "rustfmt"]

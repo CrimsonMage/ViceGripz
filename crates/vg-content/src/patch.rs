@@ -80,8 +80,8 @@ pub fn hash(bytes: &[u8]) -> u64 {
 }
 
 const FIRST_LINE: &str = "vicegripz patch 1";
-/// The same format as written by `victory-view`, the viewer ViceGripz was
-/// split from: read, and written back under [`FIRST_LINE`].
+/// The same format under the first line an older viewer wrote: read, and
+/// written back under [`FIRST_LINE`].
 const OLD_FIRST_LINE: &str = "victory-view patch 1";
 
 fn floats<const N: usize>(words: &[&str]) -> Option<[f32; N]> {

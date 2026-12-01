@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use vg_formats::bcpack::{self, Tables};
-use vg_formats::texture::{Dimension, Layout, Swizzle, Texture, TextureDesc};
+use vg_formats::texture::{Dimension, Layout, Swizzle, TextureDesc};
 use vg_game::ttpf::{Chunk, Codec, Container, Directory, Entry, PAGE, Shape};
 
 use crate::Error;
@@ -83,16 +83,10 @@ fn part(entry: &Entry, first_mip: u32, mips: u32, swizzle: Swizzle) -> Result<Pa
         samples: 1,
         swizzle,
     };
-    let texture = Texture::new(&desc).map_err(Error::Layout)?;
-    let layout = texture
-        .planes
-        .into_iter()
-        .next()
-        .ok_or(Error::Corrupt("a texture without a plane"))?
-        .layout;
+    let layout = Layout::new(&desc).map_err(Error::Layout)?;
     Ok(Part {
         address: 0,
-        size: texture.size.next_multiple_of(PAGE),
+        size: layout.size.next_multiple_of(PAGE),
         first_mip,
         mips,
         layout,
@@ -358,11 +352,11 @@ fn decode_part(
         .mips
         .get(local as usize)
         .ok_or(Error::Corrupt("a mip outside its part"))?;
-    let row = m.width as usize * layout.desc.element_bytes as usize;
+    let row = m.width as usize * layout.element_bytes as usize;
     let plane = row * m.height as usize;
     let volume = layout.desc.dimension == Dimension::Tex3d;
     let (layers, array_slice) = if volume { (m.depth, 0) } else { (1, slice) };
-    if slice >= if volume { m.depth } else { layout.desc.depth } {
+    if slice >= if volume { m.depth } else { layout.desc.depth_or_array } {
         return Err(Error::Unsupported(format!("no slice {slice}")));
     }
     let mut linear = vec![0u8; plane * layers as usize];
@@ -495,7 +489,7 @@ mod tests {
         let mut out = vec![0u8; part.size as usize];
         for local in 0..part.mips {
             let m = part.layout.mips[local as usize];
-            for slice in 0..part.layout.desc.depth {
+            for slice in 0..part.layout.desc.depth_or_array {
                 let mut linear = Vec::new();
                 for y in 0..m.height {
                     for x in 0..m.width {
