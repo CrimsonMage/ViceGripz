@@ -27,7 +27,7 @@ impl ModelsView {
             return false;
         };
         let needs_categories = step.starts_with("first:") || step.starts_with("category:");
-        self.data.is_some() && self.pane.settled() && !(needs_categories && self.categories.is_none())
+        self.snap.is_none() && self.data.is_some() && self.pane.settled() && !(needs_categories && self.categories.is_none())
     }
 
     pub(super) fn smoke_step(&mut self, world: &mut WorldView, state: &State, ctx: &egui::Context) -> Option<Action> {
@@ -36,6 +36,10 @@ impl ModelsView {
         }
         let step = self.smoke.remove(0);
         ctx.request_repaint();
+        if let Some(name) = crate::gui::snap::name(&step) {
+            self.snap = Some(name.to_owned());
+            return None;
+        }
         let (what, value) = step.split_once(':').unwrap_or((step.as_str(), ""));
         match what {
             "select" | "first" | "category" | "filter" => self.list_step(what, value, ctx),

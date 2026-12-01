@@ -11,8 +11,8 @@
 //! `skin:<rrggbb>`, `hair:<rrggbb>`; the view: `alod:high|low`, `abones`,
 //! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
 //! `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the top of the
-//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed`, `style:<n|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
-//! `aexport:<folder>`.
+//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `garmentguess:on|off`, `stance:bind|relaxed`, `style:<n|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
+//! `aexport:<folder>`, `snap:<name>` (a picture, `snap.rs`).
 
 use std::sync::atomic::Ordering;
 
@@ -46,7 +46,7 @@ fn choose(value: &str, names: impl Iterator<Item = String>) -> Option<Option<usi
 impl Assembled {
     fn ready_for_step(&self) -> bool {
         let uploaded = self.view.gpu.lock().is_ok_and(|gpu| gpu.settled());
-        !self.smoke.is_empty() && self.catalog.is_some() && self.reading.is_none() && !self.stale && self.exporting.is_none() && uploaded
+        self.snap.is_none() && !self.smoke.is_empty() && self.catalog.is_some() && self.reading.is_none() && !self.stale && self.exporting.is_none() && uploaded
     }
 
     pub(super) fn smoke_step(&mut self, cx: &Context, state: &State, ctx: &egui::Context) {
@@ -102,7 +102,7 @@ impl Assembled {
                 self.stale = true;
             }
             "abones" => self.bones = true,
-            "stance" | "dress" => self.person_step(what, first),
+            "stance" | "dress" | "garmentguess" => self.person_step(what, first),
             // `style:<n>` the n-th style that fits the head (from 0), `style:none`
             // none, `style:default` the default; `layer:<k>:off|on` its k-th
             // layer (from 0); `curls:off|on`.
@@ -115,6 +115,7 @@ impl Assembled {
                 self.stale = true;
             }
             "layer" => self.layer_step(first, rest.get(1).copied().unwrap_or("off")),
+            "snap" => self.snap = Some(first.to_owned()),
             "curls" => {
                 self.curls = first != "off";
                 self.stale = true;
@@ -175,12 +176,12 @@ impl Assembled {
         }
     }
 
-    /// `stance:bind|relaxed`, `dress:on|off`.
+    /// `stance:bind|relaxed`, `dress:on|off`, `garmentguess:on|off`.
     fn person_step(&mut self, what: &str, value: &str) {
-        if what == "stance" {
-            self.stance = if value == "bind" { vg_content::pose::Stance::Bind } else { vg_content::pose::Stance::Relaxed };
-        } else {
-            self.dress = value != "off";
+        match what {
+            "stance" => self.stance = if value == "bind" { vg_content::pose::Stance::Bind } else { vg_content::pose::Stance::Relaxed },
+            "garmentguess" => self.guess_garments = value == "on",
+            _ => self.dress = value != "off",
         }
         self.stale = true;
     }

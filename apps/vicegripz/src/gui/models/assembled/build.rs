@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 
 use vg_content::assembly::{Placed, Role};
 use vg_content::look::{Family, Look, tint};
+use vg_content::wardrobe::Variant;
 use vg_content::model::{self, LEVELS};
 use vg_content::scene::{Loaded, Part};
 use vg_content::pose::{self, Rig, Stance};
@@ -261,6 +262,45 @@ fn garment_layer(slot: &str) -> u8 {
     }
 }
 
+/// The catalogue variant a character's garment is worn in: the first
+/// whose colour texture a database holds; where it has none, with the
+/// guess on, the variant of the garment most like it by its tags.
+fn garment_variant(shade: &Shade, placed: &Placed, name: Option<&str>) -> Option<Variant> {
+    let data = shade.data;
+    // The body, the head and the hair keep their own shading.
+    let worn = !matches!(&placed.role, Role::Part(p) if matches!(p.as_str(), "head" | "body" | "hands" | "feet" | "eyes" | "teeth" | "hair shell"));
+    let name = name.filter(|_| shade.request.kind == Kind::Ped && worn)?;
+    let library = data.library.as_ref()?;
+    let archive = data.world.index.models.get(placed.model as usize)?.archive;
+    let wardrobe = data.wardrobe(archive);
+    let held = |v: &&Variant| library.find(v.albedo).is_some();
+    if let Some(found) = wardrobe.of(name).iter().find(held) {
+        return Some(*found);
+    }
+    shade.request.guess_garments.then(|| wardrobe.guess(name)).flatten().filter(|v| held(&v))
+}
+
+/// A garment's look with its variant's colour and normal textures (the
+/// drawable names placeholders); the normal is the variant's id where a
+/// database holds it, else the first texture of its `normals` entry.
+fn dressed(mut look: Look, variant: Option<&Variant>, data: &Data) -> Look {
+    let Some(variant) = variant else {
+        return look;
+    };
+    if !matches!(look.family, Family::Cloth | Family::Plain) {
+        return look;
+    }
+    let Some(library) = data.library.as_ref() else {
+        return look;
+    };
+    look.colour = Some(variant.albedo);
+    look.tint = 0;
+    look.family = Family::Cloth;
+    let normal = Some(variant.normal).filter(|&id| library.find(id).is_some());
+    look.normal = normal.or(look.normal);
+    look
+}
+
 /// What is asked: the models placed, the level, and per placed model the
 /// tint its cloth takes (characters).
 pub struct Request {
@@ -277,6 +317,9 @@ pub struct Request {
     /// The hair as strands (`super::hair`): the grooms, the style asked
     /// for, its hidden layers, the curls.
     pub hair: super::hair::HairRequest,
+    /// A garment found in no catalogue variant takes the variant of the
+    /// garment most like it by its tags (a guess; `vg_content::wardrobe`).
+    pub guess_garments: bool,
     /// Keys and textures already on the GPU (not sent again).
     pub on_gpu: HashSet<u64>,
     pub textures_on_gpu: HashSet<u64>,
@@ -510,9 +553,11 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
         let (low, high) = mesh.bounds();
         let loaded = Loaded { parts: vec![Part { mesh, material: geometry.material }], materials: drawable.materials.clone(), archive: own.clone(), ..Loaded::default() };
         let material = drawable.materials.get(geometry.material).cloned().unwrap_or_default();
+        let variant = garment_variant(shade, placed, piece.name.as_deref());
         let looks: Vec<Look> = vg_content::scene::part_looks(&loaded, shade.data.library.as_ref())
             .into_iter()
             .map(|l| assembled_look(l, &material, shade.request.kind, &placed.role, shade.paint, shade.slot_tint, shade.data))
+            .map(|l| dressed(l, variant.as_ref(), shade.data))
             .collect();
         let family = looks.first().map_or(Family::Plain, |l| l.family);
         piece.subs.push(Sub { key, material: geometry.material, shader: material.shader, family, triangles: loaded.triangles(), low, high });

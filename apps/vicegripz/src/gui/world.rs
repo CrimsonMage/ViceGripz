@@ -46,6 +46,25 @@ pub(super) struct Data {
     pub(super) library: Option<Library>,
     /// Placements in the whole world by the hash of their model's name.
     pub(super) counts: HashMap<u32, u32>,
+    /// What each archive's payloads say of garments, read when a garment
+    /// of that archive is first dressed (`vg_content::wardrobe`).
+    pub(super) wardrobes: std::sync::Mutex<HashMap<u8, Arc<vg_content::wardrobe::Wardrobe>>>,
+}
+
+impl Data {
+    /// The garments' variants of archive `archive` (read once, about
+    /// half a second for the characters' archive).
+    pub(super) fn wardrobe(&self, archive: u8) -> Arc<vg_content::wardrobe::Wardrobe> {
+        if let Some(kept) = self.wardrobes.lock().ok().and_then(|w| w.get(&archive).cloned()) {
+            return kept;
+        }
+        let read = self.archives.get(usize::from(archive)).map_or_else(Default::default, |a| vg_content::wardrobe::Wardrobe::read(a.file.bytes(), &a.items));
+        let read = Arc::new(read);
+        if let Ok(mut kept) = self.wardrobes.lock() {
+            kept.insert(archive, Arc::clone(&read));
+        }
+        read
+    }
 }
 
 /// The index being read or built on a thread of its own.
@@ -340,6 +359,8 @@ pub struct WorldView {
     /// Things to do once, for the self-test: fly, wireframe, pick the
     /// placement in the middle of the view, move it.
     pub smoke: Vec<String>,
+    /// The picture a self-test step waits for (`snap.rs`).
+    pub snap: Option<String>,
     /// Models drawn flat: one colour per placement by its category.
     flat: bool,
     /// Models known to cover a terrain tile, by key.
@@ -460,6 +481,7 @@ fn open_data(
     }
     Ok(Data {
         counts,
+        wardrobes: std::sync::Mutex::default(),
         archives: opened.archives,
         world: opened.world,
         library: Library::open(root).ok().map(|(library, _)| keep_decoded(library.with_cache(cache), cache)),
@@ -511,6 +533,7 @@ impl WorldView {
             visited: HashMap::new(),
             lists_open: false,
             smoke: Vec::new(),
+            snap: None,
             flat: false,
             terrain: HashSet::new(),
             teleport: String::new(),

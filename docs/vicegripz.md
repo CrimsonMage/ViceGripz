@@ -102,7 +102,10 @@ pick,select2,move,gizmo,scale,revert,save,load,lod,fly,stream,lists,wire`
 does those steps, one a frame, once the region is loaded; the steps of a
 flight and of the categories are under *Flying the whole map*, those
 of the Models view under *The Models view*; `--channel r|g|b|a` shows
-a texture by one channel).
+a texture by one channel). In any view's steps, `snap:<name>` takes a
+picture once what is shown has settled (`<name>.png` beside the
+`--screenshot` picture, or a path) and goes on with the next steps, so
+one start of the viewer takes a set of pictures (`gui/snap.rs`).
 
 An archive that is scanned has a third view, **World**: the world of the
 whole folder (every scanned archive's maps and models), as a map of its
@@ -1350,27 +1353,39 @@ What the data gives and does not, for the characters:
   showing through the slim jeans in the shoes' blue, and the "flat blue
   boots" were boots none of whose textures is in a database, drawn in
   that tint.
-- **Where a garment's textures come from** (looked into, not drawn
-  yet). A pair of jeans or boots whose textures are in no database
-  names in each of its four texture slots one stand-in texture (the
-  checker `givemechecker`): the real ones are chosen while the title
-  runs. The choice is in plain metadata of the archives' `PSIN`
-  payloads (the title's structured metadata: a schema section `LSCH`,
-  enums, the data; a reference is a block number in its low 20 bits
-  and an offset): asset databases in `packs.rpf` (maps keyed by 64-bit
-  keys: drawables with tags such as `pants`, `jeans`, `slim`, albedo
-  and normal textures by id, materials naming an id map and a second
-  map), a catalogue of items and their variants (each variant's
-  drawable, albedo, normal and material keys), and in `data.rpf` a
-  library of fabrics (some 8,000 records of `tiletint` colours,
-  `sheencolor`, `tilescale`, `tilerotation`, `tilemetallic`, tile and
-  colour textures, translucency profiles): the stuff of the layered
-  garment the characters' pixel program builds from a map of material
-  numbers. Two links are missing: the 64-bit key a drawable's name
-  hashes to (none of the usual 64-bit hashes of its name matched), and
-  any catalogue variant of `fb1`'s jeans and boots (their keys, found by
-  their tags, are in no catalogue). A t-shirt that binds its textures
-  directly draws them.
+- **Where a garment's textures come from** (`vg_content::wardrobe`).
+  A garment drawable such as a pair of jeans or boots names one
+  stand-in texture (the checker `givemechecker`) in each of its texture
+  slots; the real ones are chosen while the title runs, from the
+  archive's plain metadata. That metadata comes in two containers with
+  the same structs: `PSIN` payloads (`vg_game::pso`: a schema section
+  `LSCH` and blocks; a reference is a block number in its low 20 bits
+  and an offset) and page directories (`schema.rs`). The characters'
+  archive holds asset databases (maps keyed by 64-bit asset keys:
+  `drawables` with `properties` of tag words such as `pants`, `jeans`,
+  `slim`; `normals`; `materials` naming two textures), a catalogue of
+  items and their variants, and catalogue variants in page directories;
+  a variant's `Asset` has `Drawable`, `Albedo`, `Normal` and `Material`
+  keys. An asset key is the hash of the asset's name, read in the
+  title's executable: MurmurHash3 (x64, 128 bits, seed 0) of the name
+  lower-cased with `\` as `/`, the low half, with only the low byte of
+  the length mixed in at the end. A texture database's id is the same
+  hash of the texture's name, so an `Albedo` key is a texture id: the
+  colour (BC1, 512 by 512) and the normal map (BC5 or BC1) are drawn
+  from the database directly. Measured on a dump: 98.6% of the asset
+  databases' drawable keys are keys of drawable names the images state;
+  the characters' archive gives 5,988 drawables variants (2,170 from the
+  payload catalogue, the rest from page directories) and reads in about
+  half a second, when a character is first dressed. `fb1`'s jeans and
+  boots, and the jumpsuits, have their variants there. A garment with
+  none can take the variant of the catalogue garment whose tags are
+  most like its own: a guess (another drawable's texture may not fit),
+  off by default, behind its own switch. `data.rpf` holds a library of
+  fabrics (some 8,000 records of `tiletint` colours, `sheencolor`,
+  `tilescale`, `tilerotation`, `tilemetallic`, tile textures,
+  translucency profiles): the stuff of the layered garment the
+  characters' pixel program builds from a material's map of material
+  numbers; not drawn yet.
 - **Head blends and overlays**: no parent heads or overlay textures
   were found among the parts; not offered.
 - **Props** (hats, glasses, watches) are ordinary parts here, stored in
@@ -1432,7 +1447,7 @@ side), the least recently used dropped first.
 `vpart:<name>`, `paint:<rrggbb>[:<rrggbb>]`, `radius:<m>`, `lights`,
 `dirt:<0-1>`; weapons `fit:<slot>:<name|#n|none>`; characters
 `slot:<slot>:<#drawable|none>[:<#variant>]`, `tint:<slot>:<rrggbb>`,
-`skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind`, `dress:on|off`, `style:<n|none|default>` (the n-th style that fits the head, from 0), `layer:<k>:off|on`, `curls:off|on`;
+`skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind`, `dress:on|off`, `garmentguess:on|off` (garments with no catalogue variant guessed by tags), `style:<n|none|default>` (the n-th style that fits the head, from 0), `layer:<k>:off|on`, `curls:off|on`;
 the view `alod:high|low`, `abones`,
 `aflat`, `aturntable`, `abg:<0-3>` (the backdrop), `aturn:<degrees>`,
 `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the head, from that far), `simple`, `studio`,
