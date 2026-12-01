@@ -707,7 +707,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     let uv = parallax_uv(in.uv, in.world, in.normal, in.tangent);
     var t = sample_all(uv, in.uv2);
     if has(11u) {
-        t = uber_sample(t, in.uv, in.uv2, in.second, in.stream);
+        t = uber_sample(t, in.uv, in.uv2, in.second, in.stream, in.world, in.normal, in.tangent);
     }
     if has(19u) {
         t = with_detail(t, uv, in.scale);

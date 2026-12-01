@@ -35,7 +35,10 @@ fn uber_layer_colour(k: u32, albedo: vec3<f32>, surface_alpha: f32, first: vec4<
     return mix(mix(base, laid, cover), base, first.a);
 }
 
-fn uber_sample(t: Sampled, uv: vec2<f32>, uv2: vec2<f32>, second: vec4<f32>, first: vec4<f32>) -> Sampled {
+fn uber_sample(t: Sampled, base: vec2<f32>, base2: vec2<f32>, second: vec4<f32>, first: vec4<f32>, world: vec3<f32>, geometric: vec3<f32>, tangent: vec4<f32>) -> Sampled {
+    let shift = uber_parallax(base, base2, dpdx(base), dpdy(base), dpdx(base2), dpdy(base2), second, world, geometric, tangent);
+    let uv = base + shift;
+    let uv2 = base2 + shift;
     let uv0 = uber_layer_uv(0u, uv, uv2);
     let uv1 = uber_layer_uv(1u, uv, uv2);
     let uv2_ = uber_layer_uv(2u, uv, uv2);
@@ -58,23 +61,7 @@ fn uber_sample(t: Sampled, uv: vec2<f32>, uv2: vec2<f32>, second: vec4<f32>, fir
         textureSample(t_normal2, linear_repeat, uv2_),
         textureSample(t_normal3, linear_repeat, uv3),
     );
-    // The mask's weights, toward the second colour stream's by its alpha.
-    let m = textureSample(t_mask, linear_repeat, uv).rgb;
-    let from_mask = vec4<f32>(m, clamp(1.0 - m.r - m.g - m.b, 0.0, 1.0));
-    let c = second.rgb;
-    let from_vertices = vec4<f32>(c, clamp(1.0 - c.r - c.g - c.b, 0.0, 1.0));
-    let mask = mix(from_mask, from_vertices, second.a);
-    var sharpened = vec4<f32>(0.0);
-    for (var k = 0u; k < 4u; k++) {
-        sharpened[k] = clamp(max(0.01, (surface[k].b - uber.threshold[k]) * uber.contrast[k]) * mask[k], 0.0, 1.0);
-    }
-    let most = max(max(max(sharpened.x, sharpened.y), max(sharpened.z, sharpened.w)), 1e-4);
-    var weights = vec4<f32>(0.0);
-    for (var k = 0u; k < 4u; k++) {
-        let power = 20.0 - 19.0 * clamp((uber.softness[k] - 0.2) * 1.7544, 0.0, 1.0);
-        weights[k] = max(pow(sharpened[k] / most, power) - 0.001, 0.0);
-    }
-    weights = weights / max(dot(weights, vec4<f32>(1.0)), 1e-4);
+    let weights = uber_weights(vec4<f32>(surface[0].b, surface[1].b, surface[2].b, surface[3].b), textureSample(t_mask, linear_repeat, uv).rgb, second);
     let overlay = textureSample(t_overlay, linear_repeat, select(uv2, uv, uber.switches.w == 1.0)).rgb;
     var out = t;
     var albedo = vec3<f32>(0.0);
@@ -412,4 +399,89 @@ fn surface_roughness(roughness: f32, n: vec3<f32>, v: vec3<f32>) -> f32 {
     }
     let grazing = roughness * (1.0 + uber.surface_terms.z * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 10.0));
     return grazing + sqrt(min(0.18, uber.surface_terms.y * 0.15915494 * variance));
+}
+
+// The four layers' parallax (bit 23, the `pxm` and `spx` shaders; traced
+// in their deferred program): the weights at the coordinates as they are
+// pick the dominant layer, and the coordinates are marched over its height
+// (its surface map's blue) along the view in the tangent frame, from the
+// coordinates moved by its height bias (`mask_switches`) down in up to
+// fifteen steps until the height is reached; the shift is its depth
+// (`masks`) times the view's slope. Faded out from 3 to 18 metres as the
+// plain parallax is (the title's own fade is not followed). The shift in
+// the first coordinates, given to both sets.
+fn uber_parallax(uv: vec2<f32>, uv2: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, dx2: vec2<f32>, dy2: vec2<f32>, second: vec4<f32>, world: vec3<f32>, normal: vec3<f32>, tangent: vec4<f32>) -> vec2<f32> {
+    if !has(23u) || tangent.w == 0.0 {
+        return vec2<f32>(0.0);
+    }
+    var heights = vec4<f32>(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        heights[k] = uber_height(k, uber_layer_uv(k, uv, uv2), vec2<f32>(0.0), vec2<f32>(0.0), false);
+    }
+    let w = uber_weights(heights, textureSampleLevel(t_mask, linear_repeat, uv, 0.0).rgb, second);
+    var d = 0u;
+    for (var k = 1u; k < 4u; k++) {
+        if w[k] > w[d] {
+            d = k;
+        }
+    }
+    let n = normalize(normal);
+    let t = normalize(tangent.xyz - n * dot(n, tangent.xyz));
+    let b = cross(n, t) * tangent.w;
+    let to_eye = frame.eye.xyz - world;
+    let fade = 1.0 - clamp((length(to_eye) - 3.0) / 15.0, 0.0, 1.0);
+    let v = normalize(to_eye);
+    let along = vec3<f32>(dot(v, t), dot(v, b), dot(v, n));
+    let steps = floor(15.0 - 14.0 * clamp(abs(along.z), 0.0, 1.0));
+    let shift = vec2<f32>(along.x, -along.y) / max(along.z, 0.5) * uber.masks[d] * fade;
+    // The layer's gradients through its (affine) transform.
+    let here = uber_layer_uv(d, uv, uv2);
+    let gx = uber_layer_uv(d, uv + dx, uv2 + dx2) - here;
+    let gy = uber_layer_uv(d, uv + dy, uv2 + dy2) - here;
+    var height = 1.0;
+    var at = shift * uber.mask_switches[d];
+    for (var k = 0; k < 15; k++) {
+        if f32(k) >= steps || fade <= 0.0 {
+            break;
+        }
+        if uber_height(d, uber_layer_uv(d, uv + at, uv2 + at), gx, gy, true) >= height {
+            break;
+        }
+        height -= 1.0 / steps;
+        at -= shift / steps;
+    }
+    return select(at, vec2<f32>(0.0), fade <= 0.0);
+}
+
+// Layer `k`'s height (its surface map's blue) at `uv`, by the gradients
+// given where `grad`.
+fn uber_height(k: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, grad: bool) -> f32 {
+    var texel = vec4<f32>(0.0);
+    switch k {
+        case 0u: { texel = select(textureSampleLevel(t_surface0, linear_repeat, uv, 0.0), textureSampleGrad(t_surface0, linear_repeat, uv, dx, dy), grad); }
+        case 1u: { texel = select(textureSampleLevel(t_surface1, linear_repeat, uv, 0.0), textureSampleGrad(t_surface1, linear_repeat, uv, dx, dy), grad); }
+        case 2u: { texel = select(textureSampleLevel(t_surface2, linear_repeat, uv, 0.0), textureSampleGrad(t_surface2, linear_repeat, uv, dx, dy), grad); }
+        default: { texel = select(textureSampleLevel(t_surface3, linear_repeat, uv, 0.0), textureSampleGrad(t_surface3, linear_repeat, uv, dx, dy), grad); }
+    }
+    return texel.b;
+}
+
+// The four layers' weights (`uber_sample`): the mask's, toward the second
+// colour stream's by its alpha, sharpened by the layers' heights.
+fn uber_weights(heights: vec4<f32>, m: vec3<f32>, second: vec4<f32>) -> vec4<f32> {
+    let from_mask = vec4<f32>(m, clamp(1.0 - m.r - m.g - m.b, 0.0, 1.0));
+    let c = second.rgb;
+    let from_vertices = vec4<f32>(c, clamp(1.0 - c.r - c.g - c.b, 0.0, 1.0));
+    let mask = mix(from_mask, from_vertices, second.a);
+    var sharpened = vec4<f32>(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        sharpened[k] = clamp(max(0.01, (heights[k] - uber.threshold[k]) * uber.contrast[k]) * mask[k], 0.0, 1.0);
+    }
+    let most = max(max(max(sharpened.x, sharpened.y), max(sharpened.z, sharpened.w)), 1e-4);
+    var weights = vec4<f32>(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        let power = 20.0 - 19.0 * clamp((uber.softness[k] - 0.2) * 1.7544, 0.0, 1.0);
+        weights[k] = max(pow(sharpened[k] / most, power) - 0.001, 0.0);
+    }
+    return weights / max(dot(weights, vec4<f32>(1.0)), 1e-4);
 }

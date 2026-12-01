@@ -1953,7 +1953,11 @@ in the part's material uniform):
   per layer, multiplied in or by luminance, masked by the surface map's
   alpha where asked) and the overlay (the sixteenth texture) is laid over
   it by an intensity and an amount per layer, the first stream's alpha
-  taking it away. Not drawn yet: the parallax, the detail array.
+  taking it away. The parallax shaders (`pxm`, `spx`) march the
+  coordinates over the dominant layer's height (its surface map's blue)
+  by its depth (0xe0 in the second block) from its height bias (0xd0),
+  then read every layer there. Not drawn yet: the detail (an engine table
+  not found yet).
 - **Standard's surface** (`standard` and the shaders laid out like it):
   the colour is the colour map times one moved toward the tint palette's
   colour and then toward a tint colour, by amounts the packed map's alpha

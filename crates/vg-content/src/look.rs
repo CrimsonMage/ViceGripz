@@ -160,7 +160,11 @@ pub type MaterialValues = [[u32; 4]; MATERIAL_ROWS];
 ///   `dpm`: the overlay's mode, intensity and amount, the tint's mode,
 ///   scale and amount per layer, then whether to tint (+0x60), whether the
 ///   surface map's alpha masks the overlay (+0x74) and the tint (+0x78);
-///   the overlay's coordinate set is at 0x78.
+///   the overlay's coordinate set is at 0x78;
+/// * the parallax shaders (`pxm`, `spx`) march the coordinates over the
+///   dominant layer's height (its surface map's blue): the depth per layer
+///   at 0xe0, a height bias per layer at 0xd0 (the `dpm` ones displace
+///   by tessellation instead).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Uber {
     /// Colours of layers 0 to 3, their normal maps, their surface maps,
@@ -196,6 +200,9 @@ impl Uber {
         let word = |at: usize| second.get(at..at + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap_or_default()));
         let float4 = |at: usize| -> [u32; 4] { std::array::from_fn(|k| word(at + 4 * k)) };
         let switches = [word(tints + 0x60), word(tints + 0x74), word(tints + 0x78), word(0x78)];
+        // The parallax shaders' march depth and height bias per layer.
+        let parallax = shader.contains("_pxm") || shader.contains("_spx");
+        let (depth, bias) = if parallax { (float4(0xe0), float4(0xd0)) } else { ([0; 4], [0; 4]) };
         [
             float4(0x00),
             float4(0x10),
@@ -211,8 +218,8 @@ impl Uber {
             float4(tints + 0x40),
             float4(tints + 0x50),
             switches,
-            [0; 4],
-            [0; 4],
+            depth,
+            bias,
             [0; 4],
             [0; 4],
         ]
@@ -1153,6 +1160,10 @@ mod tests {
         assert_eq!((a, set, contrast, softness), ([2.0, 3.0, 0.5, 0.0], [1.0, 2.0, 1.0, 1.0], [1.0; 4], [0.6, 0.6, 0.7, 0.8]));
         let floats = uber.floats();
         assert_eq!((floats[8], floats[13][0]), ([0.5; 4], 1.0));
+        // The parallax's depth and bias in the parallax shaders alone.
+        assert_eq!(floats[14], [0.0; 4]);
+        let parallax = Uber::values_of("standard_uber_4lyr_pxm_hbb", &second).map(|v| v.map(f32::from_bits));
+        assert_eq!(parallax[15], [9.0; 4]);
         // The deforming shaders without displacement keep them 0x20 lower.
         let deforming = Uber { textures: [None; UBER_TEXTURES], values: Uber::values_of("standard_uber_4lyr_dfm_dm_hbb", &second) };
         assert_eq!(deforming.floats()[4], [9.0; 4]);

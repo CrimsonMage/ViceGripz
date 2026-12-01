@@ -628,6 +628,9 @@ impl Gpu {
         // Bit 11: the four layers (slots 9 on), which give the colour,
         // the normal and the roughness the plain path takes (bits 0, 3, 4).
         let flags = flags | if uber.is_some() { 1 << 11 | 1 << 0 | 1 << 3 | 1 << 4 } else { 0 };
+        // Bit 23: the four layers' parallax (a depth stated: its values
+        // fifteenth and sixteenth).
+        let flags = flags | u32::from(uber.is_some_and(|u| u.values[14] != [0; 4])) << 23;
         // Bit 12: a dirt shader's dirt (its values where the layers' are).
         let dirt = part.look.dirt_values.filter(|_| uber.is_none() && ids[2].is_some());
         let flags = flags | u32::from(dirt.is_some()) << 12;
