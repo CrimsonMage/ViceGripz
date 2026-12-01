@@ -62,11 +62,13 @@ fn head_of(rig: &Rig) -> Option<f32> {
 /// styles that fit (densest first), and per layer not hidden a piece of
 /// ribbons. `hair_name` is the hair drawable worn (for the default).
 ///
-/// The strands are grown in the rest pose and moved with the head as one
-/// (`posing`: the stance, for the GPU's keys, and the head bone's move
-/// from the bind pose); the title skins each guide to eight bones and
-/// simulates it, which is not done here.
-pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, Matrix), hair_name: Option<&str>, on_gpu: &HashSet<u64>, built: &mut Built) {
+/// The strands are grown in the rest pose and skinned as the title skins
+/// its guides (`CS_PreSkinSimGuides`): each strand by the blend of its
+/// three guides' eight bones (the groom's palette, bones of the body:
+/// the neck's, the head's, the ears'), so a tail hangs with the neck
+/// (`posing`: the stance, for the GPU's keys, and each bone's move from
+/// the bind pose). The simulation that follows is not done here.
+pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &[Matrix]), hair_name: Option<&str>, on_gpu: &HashSet<u64>, built: &mut Built) {
     let Some(head) = head_of(rig) else {
         return;
     };
@@ -85,7 +87,7 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, M
         let mut grown = Grown { style: k, layers: Vec::new() };
         for g in &layers {
             let share = Growth { segments: (growth.segments as u64 * g.bytes / total).max(2_000) as usize, ..growth };
-            if let Some(layer) = grow_layer(data, g, &share, posing, on_gpu, built) {
+            if let Some(layer) = grow_layer(data, g, &share, rig, posing, on_gpu, built) {
                 grown.layers.push(layer);
             }
         }
@@ -96,14 +98,12 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, M
 
 /// One groom grown and pushed as a piece of ribbons: its item, its
 /// strands and whether it curled.
-fn grow_layer(data: &Data, entry: &groom::Entry, growth: &Growth, (stance, head_move): (Stance, Matrix), on_gpu: &HashSet<u64>, built: &mut Built) -> Option<(u32, usize, bool)> {
+fn grow_layer(data: &Data, entry: &groom::Entry, growth: &Growth, rig: &Rig, (stance, skins): (Stance, &[Matrix]), on_gpu: &HashSet<u64>, built: &mut Built) -> Option<(u32, usize, bool)> {
     let archive = data.archives.get(usize::from(entry.archive))?;
     let image = vg_content::image::load(archive.file.bytes(), &archive.items, entry.item as usize).ok()?;
     let groom = groom::Groom::read(&image)?;
     let mut strands = groom::strands(&groom, growth);
-    for point in strands.iter_mut().flat_map(|s| s.0.iter_mut()) {
-        *point = vg_content::assembly::apply(&head_move, *point);
-    }
+    skin_strands(&groom, growth, rig, skins, &mut strands);
     let curled = growth.styling && !groom.curls.is_empty();
     // Curled or not, the same groom is another model.
     let key = posed_key(0xff00_0000 | entry.item, usize::from(curled), 0, Some(stance));
@@ -117,6 +117,22 @@ fn grow_layer(data: &Data, entry: &groom::Entry, growth: &Growth, (stance, head_
     let placed = Placed { model: u32::MAX, matrix: IDENTITY, role: Role::Part("strands".into()) };
     built.pieces.push(Piece { placed, name: Some(format!("groom (item {})", entry.item)), subs: vec![sub], skeleton: None, unread: 0 });
     Some((entry.item, strands.len(), curled))
+}
+
+/// Moves each strand by the blend of its guides' bones' moves; a strand
+/// none of whose bones the rig has (a groom without a skin) moves with
+/// the head.
+fn skin_strands(groom: &groom::Groom, growth: &Growth, rig: &Rig, skins: &[Matrix], strands: &mut [groom::Strand]) {
+    let palette: Vec<Option<usize>> = groom.palette.iter().map(|&h| rig.bone(h)).collect();
+    let head = rig.named("SKEL_Head").and_then(|h| skins.get(h)).copied().unwrap_or(IDENTITY);
+    let strand_skins = groom::strand_skins(groom, growth);
+    for (k, strand) in strands.iter_mut().enumerate() {
+        let parts: Vec<(usize, f32)> = strand_skins.get(k).into_iter().flatten().filter_map(|&(b, w)| Some((palette.get(b).copied().flatten()?, w))).collect();
+        let m = vg_content::pose::weighted(skins, &parts).unwrap_or(head);
+        for point in &mut strand.0 {
+            *point = vg_content::assembly::apply(&m, *point);
+        }
+    }
 }
 
 /// The box about the strands' points (a ribbon reaches half its width
