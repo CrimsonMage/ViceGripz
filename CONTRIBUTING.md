@@ -13,7 +13,7 @@ snapshots, documents, screenshots):
 - assets: models, textures, shaders, audio, video, text, archives;
 - the game's executables or any part of them;
 - anything derived from those: converted or exported assets, pictures of
-  the game, disassembled shaders, extracted tables;
+  the game, disassembled or decompiled shader text, extracted tables;
 - **lists of names or hashes** taken from a dump: the dictionary of names,
   indexes, catalogues, counts per name. The tools write those to the cache
   folder (`~/.cache/vicegripz`) and nowhere else;
@@ -31,6 +31,9 @@ Allowed:
   made-up data**; a test that needs a real dump takes its path from an
   environment variable, is `#[ignore]`d, and asserts on properties, never
   on snapshots;
+- **WGSL ports of the title's shaders** (the user's decision): written by
+  hand as readable WGSL with named inputs, as hand-written or hand-tuned
+  families, never massive generated shader files or decompiler output;
 - no exceptions: the BCPack format's constant tables are read at run time
   from the user's machine and are never committed.
 
