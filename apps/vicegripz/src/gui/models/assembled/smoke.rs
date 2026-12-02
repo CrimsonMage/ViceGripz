@@ -111,6 +111,8 @@ impl Assembled {
             // `lamps:head+tail+brake`, `lamps:all`, `lamps:none`: the lights switched on.
             "lamps" => self.shading.lamps = lamp_switches(first),
             "night" => self.view.set_night(true),
+            // `sun:<azimuth>:<elevation>` about the view (180 behind what is seen).
+            "sun" => self.view.sun = Some([number, rest.get(1).and_then(|e| e.parse().ok()).unwrap_or(30.0)]),
             "dirt" => self.shading.dirt = number.clamp(0.0, 1.0),
             "fit" => self.fit_step(first, rest.get(1).copied().unwrap_or("none")),
             "slot" => self.slot_step(first, rest.get(1).copied().unwrap_or("none"), rest.get(2).copied()),

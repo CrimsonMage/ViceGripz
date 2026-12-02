@@ -424,6 +424,9 @@ fn inverse(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
 /// The direction toward the light that casts the shadows: the
 /// timecycle's sun or moon, else the fixed sun.
 fn light_direction(frame: &Frame) -> [f32; 3] {
+    if let Some(sun) = frame.sun {
+        return sun;
+    }
     match &frame.daylight {
         Some(conditions) => super::air::direct(conditions, frame.eye[2]).toward,
         None => {
