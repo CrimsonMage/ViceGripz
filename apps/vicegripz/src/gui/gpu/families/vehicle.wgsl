@@ -101,10 +101,11 @@ fn weapon_region(region: u32, finish: vec3<f32>) -> vec4<f32> {
 }
 
 // A light's colour (`look::vehicle::LampGroup` in `uber.uv_set.z`): tail
-// and brake lights red, indicators amber, the rest white. The title's
-// emissive colour multiplier is white on the lamps read and their
-// emissive maps are stand-ins; the colour comes from the lens or per-light
-// data not traced, so this is a guess by the light.
+// and brake lights red, indicators amber, the rest white, a guess by the
+// light. Traced in the programs' drafts: a lamp's bowl glows in its part's
+// paint record's colour, gated by part flags the game sets as the lights
+// switch (neither in the dump); a lens passes light by a grey
+// transmittance and tints nothing.
 fn lamp_colour(group: f32) -> vec3<f32> {
     switch u32(group + 0.5) {
         case 1u, 2u: { return vec3<f32>(1.0, 0.03, 0.02); }
