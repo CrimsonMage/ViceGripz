@@ -106,6 +106,11 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
     let families = shader_families(library);
     let lowest = (families.get(material.shader) == Some(Family::Prop)).then(|| props::lowest(material)).flatten();
     let flora = families.name(material.shader).and_then(|name| flora::of(name, material));
+    // The surface terms and the microdetail are found by their places in
+    // `standard`'s layout (traced there; `prop_batch` shares it): another
+    // shader with a like layout (a character's, an animal's) would give
+    // them values that mean something else.
+    let standard_like = families.name(material.shader).is_some_and(|name| (name.starts_with("standard") || name.starts_with("prop_batch")) && !name.contains("vehicle"));
     Look {
         normal: by_name(material, library, own, &["bumptex", "lyr0normaltex"]),
         // The two-layer shaders' metal and roughness map is their first
@@ -127,7 +132,8 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
         // The lowest level has no colour map: no stand-in (the first sRGB
         // texture would be its palette, read at its first texel).
         colour: look.colour.filter(|_| lowest.is_none()),
-        surface: lowest.map(|(_, surface)| surface).or(look.surface),
+        surface: lowest.map(|(_, surface)| surface).or(look.surface.filter(|_| standard_like)),
+        microdetail: look.microdetail.filter(|_| standard_like),
         flora,
         // A cable's mesh program reads its radius and sway weight from
         // the second set of coordinates.
