@@ -257,7 +257,7 @@ impl Gizmo {
 #[derive(Default)]
 pub struct Steadiness {
     frames: u32,
-    look: (bool, u32, String, usize),
+    look: (bool, u32, String, usize, [u32; 2]),
 }
 
 /// Frames the timecycle's exposure takes to adapt to a change of light
@@ -698,7 +698,7 @@ impl View3d {
 
     /// Counts the frames since the light last changed.
     fn count_steady(&mut self) {
-        let look = (self.night, (self.daylight.hour * 100.0) as u32, self.daylight.weather.clone(), self.lights.len());
+        let look = (self.night, (self.daylight.hour * 100.0) as u32, self.daylight.weather.clone(), self.lights.len(), self.daylight.applied());
         let steadiness = &mut self.steadiness;
         if look == steadiness.look {
             steadiness.frames = steadiness.frames.saturating_add(1);

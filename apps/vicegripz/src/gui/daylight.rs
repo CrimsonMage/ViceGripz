@@ -98,6 +98,11 @@ impl Daylight {
         Some(conditions)
     }
 
+    /// The modifiers applied: the room's and the script's (0 for none).
+    pub fn applied(&self) -> [u32; 2] {
+        [self.modifier, self.script]
+    }
+
     /// Whether the sun is down at the hour (the lamps are lit).
     pub fn night(&self) -> bool {
         vg_content::timecycle::sun_direction(self.hour, SUMMER_DAY, LATITUDE)[2] < -0.02
