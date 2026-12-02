@@ -68,7 +68,12 @@ pub fn card(key: u64) -> CpuModel {
     let mut vertices = Vec::new();
     for [x, y] in [[-0.5f32, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]] {
         let uv = [x + 0.5, 0.5 - y];
-        vertices.extend_from_slice(&[x, y, 0.0, 0.0, 0.0, 1.0, uv[0], uv[1], uv[0], uv[1], 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, white, 0.0]);
+        // Position, normal, both coordinates, the layer's share and the
+        // occlusion, no tangent, a white colour stream; the rest (the second
+        // stream, an interior's room) zero.
+        let mut vertex = [0.0f32; super::VERTEX];
+        vertex[..17].copy_from_slice(&[x, y, 0.0, 0.0, 0.0, 1.0, uv[0], uv[1], uv[0], uv[1], 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, white]);
+        vertices.extend_from_slice(&vertex);
     }
     let look = Look { colour: Some(colour), packed: Some(normal), family: Family::Foliage, flora: Some(Flora::imposter()), ..Look::default() };
     CpuModel { vertices, indices: vec![0, 1, 2, 2, 3, 0], parts: vec![Part { first: 0, count: 6, look, centre: [0.0; 3] }], stride: super::VERTEX }
