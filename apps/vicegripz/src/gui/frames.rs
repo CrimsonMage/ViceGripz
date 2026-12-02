@@ -68,6 +68,10 @@ pub struct Record {
     /// its work, not its waits, so it compares builds even while other
     /// processes slow the machine.
     pub cpu_us: u64,
+    /// The window thread's CPU time in the window's own work (`ui`); the
+    /// rest of `cpu_us` is eframe's: laying out and painting the frame,
+    /// the views' paint callbacks, submitting and presenting.
+    pub ui_cpu_us: u64,
 }
 
 /// The calling thread's CPU time, in microseconds (0 where the system
@@ -127,6 +131,7 @@ impl Frames {
             uploaded: UPLOADED.swap(0, Ordering::Relaxed),
             cruising: CRUISING.load(Ordering::Relaxed),
             cpu_us: self.cpu_started.saturating_sub(self.cpu_last.unwrap_or(self.cpu_started)),
+            ui_cpu_us: thread_cpu_us().saturating_sub(self.cpu_started),
         };
         self.last_start = Some(start);
         self.cpu_last = Some(self.cpu_started);
@@ -197,6 +202,15 @@ pub fn report(all: &[Record]) -> String {
         let mean = cpu.iter().sum::<u64>() / cpu.len().max(1) as u64;
         let [c50, c95] = percentiles(&mut cpu, [0.5, 0.95]);
         out += &format!("window thread CPU a frame: mean {:.2} ms, p50 {:.2} ms, p95 {:.2} ms\n", ms(mean), ms(c50), ms(c95));
+        let n = measured.len().max(1) as u64;
+        let ui = measured.iter().map(|r| r.ui_cpu_us).sum::<u64>() / n;
+        let painted = measured.iter().map(|r| r.parts[1] + r.parts[2]).sum::<u64>() / n;
+        out += &format!(
+            "of which: window work {:.2} ms, the views' upload and draw {:.2} ms, eframe's own (layout, paint, submit, present) {:.2} ms\n",
+            ms(ui),
+            ms(painted),
+            ms(mean.saturating_sub(ui + painted))
+        );
     }
     let mut gpu: Vec<u64> = measured.iter().map(|r| r.gpu_us).filter(|&t| t > 0).collect();
     if !gpu.is_empty() {
