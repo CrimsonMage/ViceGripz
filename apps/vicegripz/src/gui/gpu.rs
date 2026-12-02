@@ -336,6 +336,10 @@ pub struct Frame {
     pub rooms: std::sync::Arc<Vec<RoomLight>>,
     /// How wet the world is, and how soaked (0 to 1; the timecycle's rain).
     pub wetness: [f32; 2],
+    /// The direction toward the sun where it is set by hand (the studio's
+    /// sun control, `View3d::sun`), in place of the timecycle's or the
+    /// fixed one.
+    pub sun: Option<[f32; 3]>,
 }
 
 /// A room's openings onto the world (their corners in the world and a

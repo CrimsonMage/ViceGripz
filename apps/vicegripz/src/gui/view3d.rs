@@ -139,6 +139,11 @@ pub struct View3d {
     /// Frames drawn since the light last changed: the exposure adapts
     /// over some frames after (`steady`).
     pub steadiness: Steadiness,
+    /// The sun set by hand: its azimuth about the view (0 behind the eye,
+    /// lighting what is seen from the front; 180 facing the eye, lighting
+    /// it from behind) and its elevation, in degrees; `None` the
+    /// timecycle's or the fixed sun.
+    pub sun: Option<[f32; 2]>,
     /// The level's visible water quads (`vg_content::water`), shaded under
     /// the timecycle in place of the flat sea.
     pub water: Vec<vg_content::water::Quad>,
@@ -468,6 +473,7 @@ impl View3d {
             lights: Vec::new(),
             daylight: super::daylight::Daylight::default(),
             steadiness: Steadiness::default(),
+            sun: None,
             water: Vec::new(),
             wind: super::wind::Wind::default(),
             rooms: Arc::default(),
@@ -693,6 +699,7 @@ impl View3d {
             wind: self.wind.uniform(),
             rooms: Arc::clone(&self.rooms),
             wetness: daylight.map_or([0.0; 2], |c| [c.wetness, c.soak]),
+            sun: self.sun.map(|turn| sun_toward(turn, camera.axes()[2])),
             ..Frame::default()
         };
         self.seen_by = vec![0; self.palette.len().max(1)];
@@ -831,11 +838,25 @@ impl View3d {
             self.set_night(night);
         }
         self.wind.switch(ui);
+        self.sun_control(ui);
         self.daylight.controls(ui);
         if !self.daylight.ready() {
             self.backdrop_choice(ui);
         }
         changed.then_some(look)
+    }
+
+    /// The sun set by hand (`sun`): a switch, and its azimuth about the
+    /// view and its elevation while on.
+    fn sun_control(&mut self, ui: &mut egui::Ui) {
+        let mut by_hand = self.sun.is_some();
+        if super::kit::toggle(ui, &mut by_hand, "", "Sun", "Set the sun by hand: its azimuth about the view (0 behind the eye, 180 facing it: lit from behind) and its elevation") {
+            self.sun = by_hand.then_some([180.0, 25.0]);
+        }
+        if let Some([azimuth, elevation]) = self.sun.as_mut() {
+            ui.add(egui::DragValue::new(azimuth).range(0.0..=360.0).suffix("°")).on_hover_text("The sun's azimuth about the view");
+            ui.add(egui::DragValue::new(elevation).range(-10.0..=90.0).suffix("°")).on_hover_text("The sun's elevation");
+        }
     }
 
     /// The water quads within [`WATER_REACH`] of `eye`, as the GPU takes
@@ -875,9 +896,32 @@ impl View3d {
     }
 }
 
+/// The direction toward a sun at `[azimuth, elevation]` degrees about a
+/// view looking along `forward` (`View3d::sun`): azimuth 0 behind the
+/// eye, 90 to the view's right, 180 facing the eye.
+pub fn sun_toward([azimuth, elevation]: [f32; 2], forward: [f32; 3]) -> [f32; 3] {
+    let flat = [forward[0], forward[1]];
+    let length = (flat[0] * flat[0] + flat[1] * flat[1]).sqrt().max(1e-6);
+    let ahead = [flat[0] / length, flat[1] / length];
+    let right = [ahead[1], -ahead[0]];
+    let (a, e) = (azimuth.to_radians(), elevation.to_radians());
+    let across = [-ahead[0] * a.cos() + right[0] * a.sin(), -ahead[1] * a.cos() + right[1] * a.sin()];
+    [across[0] * e.cos(), across[1] * e.cos(), e.sin()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sun_at_azimuth_180_faces_the_eye() {
+        let forward = [0.0, 1.0, -0.2];
+        let close = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5);
+        assert!(close(sun_toward([180.0, 0.0], forward), [0.0, 1.0, 0.0]), "ahead of the eye: lighting what is seen from behind");
+        assert!(close(sun_toward([0.0, 0.0], forward), [0.0, -1.0, 0.0]));
+        assert!(close(sun_toward([90.0, 0.0], forward), [1.0, 0.0, 0.0]));
+        assert!(close(sun_toward([0.0, 90.0], forward), [0.0, 0.0, 1.0]));
+    }
 
     const IDENTITY: [[f32; 4]; 3] = [
         [1.0, 0.0, 0.0, 0.0],
@@ -1019,3 +1063,4 @@ mod tests {
     }
 
 }
+
