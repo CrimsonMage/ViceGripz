@@ -306,6 +306,8 @@ pub const COMPOSITE_WGSL: &str = include_str!("composite.wgsl");
 pub const MIPS_WGSL: &str = include_str!("mips.wgsl");
 pub const IBL_WGSL: &str = include_str!("ibl.wgsl");
 pub const SSAO_WGSL: &str = include_str!("ssao.wgsl");
+/// The tree imposters' atlases (`imposter.rs`).
+pub const IMPOSTER_WGSL: &str = include_str!("imposter.wgsl");
 
 /// The device features the views ask for when the window opens: immediate
 /// data for each part's few values, lines for the wireframe, timestamps
@@ -681,7 +683,7 @@ mod tests {
 
     #[test]
     fn the_programs_are_valid_wgsl() {
-        for source in [SCENE_WGSL, TRANSMIT_WGSL, COMPOSITE_WGSL, MIPS_WGSL, IBL_WGSL, SSAO_WGSL] {
+        for source in [SCENE_WGSL, TRANSMIT_WGSL, COMPOSITE_WGSL, MIPS_WGSL, IBL_WGSL, SSAO_WGSL, IMPOSTER_WGSL] {
             validate(source);
         }
     }

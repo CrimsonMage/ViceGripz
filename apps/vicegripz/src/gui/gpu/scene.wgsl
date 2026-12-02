@@ -283,10 +283,12 @@ fn vs_main(v: Vertex, i: Instance) -> Varyings {
     out.room_size = v.room_size;
     out.room_codes = v.room_codes;
     // The plants' wind, a cable's thickness (`families/flora.wgsl`).
-    let moved = flora_vertex(FloraVertex(world, out.normal, out.tangent, v.uv, v.uv2), v, i, false);
+    let moved = flora_vertex(FloraVertex(world, out.normal, out.tangent, v.uv, v.uv2, v.colour, v.second), v, i, false);
     world = moved.world;
     out.normal = moved.normal;
     out.tangent = moved.tangent;
+    out.stream = moved.stream;
+    out.second = moved.second;
     if v.shade.x < 0.0 {
         // A strand keeps its direction for the hair's lighting
         // (`families/hair.wgsl`).
@@ -317,9 +319,12 @@ fn vs_shadow(v: Vertex, i: Instance) -> Varyings {
     out.tangent = vec4<f32>(0.0);
     out.stream = v.colour;
     out.second = v.second;
-    let moved = flora_vertex(FloraVertex(world, out.normal, out.tangent, v.uv, v.uv2), v, i, true);
+    let moved = flora_vertex(FloraVertex(world, out.normal, out.tangent, v.uv, v.uv2, v.colour, v.second), v, i, true);
     world = moved.world;
     out.normal = moved.normal;
+    out.tangent = moved.tangent;
+    out.stream = moved.stream;
+    out.second = moved.second;
     if v.shade.x < 0.0 {
         let faced = facing_strand(world, out.normal, v.uv2.x, normalize(frame.sun.xyz));
         world = faced[0];

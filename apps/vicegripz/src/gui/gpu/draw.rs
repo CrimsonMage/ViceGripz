@@ -317,7 +317,7 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 // | 22 | a standard-like material's surface terms | 16-17 | renderer |
 // | 23 | the four layers' parallax (four-layer parts only) | 14-15 | renderer |
 // | 24 | a batched prop's lowest level | 13 (unused by non-layered parts) | xlate (translated families) |
-// | 25-28, 29 | a plant, cable, emissive-layer, glass or liquid program (`look::flora`) and its wind; the extras are off for it | 0-6 | flora |
+// | 25-28, 29 | a plant, cable, emissive-layer, glass, liquid or tree imposter program (`look::flora`) and its wind; the extras are off for it | 0-6 | flora |
 // | 30 | a translated program, its number in row 13's w (`XLATE_*`): 1 an interior's room behind its windows (`look::room`, `families/interior.wgsl`; slot 9 its card atlas), 2 a retroreflector, 3 an anisotropy, 4 a thin film (`look::lobe`, `families/lobes.wgsl`; row 4 their terms, slot 13 their texture) | 4-5, 12-13 (a lobe 4 and 13): a decal's (bits 16, 20) and a prop's (24), such a part is neither (a retroreflecting decal, a road marking, takes 4 and 13 where it has no height blend: bit 16's rows); clear of a vehicle's 0-2 (bit 31, never an interior); flora's 0-6 overlap but a flora part takes no extras, and the program tests bit 30 only without a flora program | xlate (translated families) |
 // | 31 | a vehicle's or weapon's material (`families/vehicle.wgsl`; its kind a sub-mode in row 0) | 0-2 (bits 12 and 14 cleared for it) | veh |
 //
@@ -800,7 +800,7 @@ impl Gpu {
     /// The textures a part is drawn with, by the ids of those on the GPU
     /// (0 where none is bound), and its flags for the program.
     fn bound(&self, part: &Part, frame: &Frame, studio: bool) -> (MaterialKey, u32) {
-        let on = |id: Option<u64>| id.filter(|_| frame.textured && !frame.wire).filter(|id| self.textures.get(id).is_some_and(|t| !t.cube));
+        let on = |id: Option<u64>| id.filter(|_| frame.textured && !frame.wire).filter(|&id| self.bindable(id));
         let mut ids = part.look.slots().map(on);
         if ids[0].is_none() {
             (ids[1], ids[2]) = (None, None);
@@ -845,6 +845,8 @@ impl Gpu {
         let flags = flags | u32::from(cut_by_alpha(&part.look)) << 13;
         let mut values = uber.map(|u| u.values).or(dirt).unwrap_or_default();
         let flags = flags | if uber.is_none() { program_or_extras(&part.look, &ids, self.detail.is_some(), dirt.is_some(), &mut values) } else { 0 };
+        // A tree imposter's card: its tree's sphere, once its atlas is made.
+        self.imposters.values(&part.look, &mut values);
         // Bit 31: a vehicle's or weapon's material (`families/vehicle.wgsl`),
         // its values in rows 0 to 2 (where a dirt shader's and a two-layer
         // blend's would be: those are not drawn on it).
@@ -860,6 +862,12 @@ impl Gpu {
         (key, flags)
     }
 
+    /// Whether the texture `id` is there to bind in a material's plain
+    /// slots: one on the GPU (not a cube map) or a tree imposter's atlas.
+    fn bindable(&self, id: u64) -> bool {
+        self.textures.get(&id).is_some_and(|t| !t.cube) || self.imposters.has(id)
+    }
+
     /// Makes the bind group of the textures `ids` if it is not made yet.
     fn material(&mut self, device: &wgpu::Device, shared: &Shared, key: MaterialKey) {
         if self.materials.contains_key(&key) {
@@ -872,7 +880,7 @@ impl Gpu {
             .ids
             .iter()
             .zip(device::SRGB_SLOTS)
-            .map(|(id, srgb)| self.textures.get(id).map_or(&shared.blank, |t| if srgb { &t.srgb } else { &t.view }))
+            .map(|(id, srgb)| self.textures.get(id).map(|t| if srgb { &t.srgb } else { &t.view }).or_else(|| self.imposters.view(*id)).unwrap_or(&shared.blank))
             .collect();
         let values: Vec<u8> = key.uber.as_flattened().iter().flat_map(|v| v.to_le_bytes()).collect();
         let uber = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("layers"), contents: &values, usage: wgpu::BufferUsages::UNIFORM });
@@ -1225,6 +1233,10 @@ impl Gpu {
         let started = std::time::Instant::now();
         self.drop_evicted();
         self.upload(device, queue, encoder, shared);
+        if self.imposters.waiting() {
+            let queued: std::collections::HashSet<u64> = self.waiting_textures.iter().map(|(id, _)| *id).chain(self.streaming.waiting_ids()).collect();
+            self.imposters.make(device, encoder, shared, &self.textures, &queued);
+        }
         crate::gui::frames::note(crate::gui::frames::Part::Upload, started);
         let started = std::time::Instant::now();
         if frame.daylight.is_some() && self.atmosphere.is_none() {

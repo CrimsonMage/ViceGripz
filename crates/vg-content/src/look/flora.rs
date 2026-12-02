@@ -75,6 +75,14 @@ pub enum Program {
     /// the view; 1 the tint (rgb) and the coordinate set (1 the second);
     /// 2 the exponent per channel; 3 the coordinates' turn (cosine, sine).
     Emissive = 5,
+    /// A tree's imposter (the `*_imposter` models of the instanced
+    /// forests: cards the title draws over an atlas it renders at run
+    /// time, their own textures 4x4 placeholders): a card turned to the
+    /// eye over the viewer's own atlas of the tree, views on a
+    /// hemi-octahedron, the three nearest blended. Its values are set once
+    /// the atlas is made: row 0 the tree's middle in its model's space and
+    /// its radius.
+    Imposter = 8,
 }
 
 /// What a family program draws a material with.
@@ -91,7 +99,13 @@ impl Flora {
     /// alpha tests and dither, a cable's coverage) in place of the
     /// cut-outs' test.
     pub fn cuts(&self) -> bool {
-        matches!(self.program, Program::Leaves | Program::Grass | Program::Cable)
+        matches!(self.program, Program::Leaves | Program::Grass | Program::Cable | Program::Imposter)
+    }
+
+    /// A tree imposter's card ([`Program::Imposter`]); its values come
+    /// with its atlas.
+    pub fn imposter() -> Flora {
+        Flora { program: Program::Imposter, wind: false, values: FloraValues::default() }
     }
 
     /// Whether light comes through it per channel (glass, liquids: drawn
@@ -203,7 +217,7 @@ pub fn of(shader: &str, material: &Material) -> Option<Flora> {
     let wind = shader.contains("wind") || program == Program::Cable;
     let rows = match program {
         Program::Leaves => leaves_values(material),
-        Program::Trunk => [[0.0; 4]; FLORA_ROWS],
+        Program::Trunk | Program::Imposter => [[0.0; 4]; FLORA_ROWS],
         Program::Grass => grass_values(material),
         Program::Cable => cable_values(material),
         Program::Emissive => emissive_values(shader, material),
@@ -244,6 +258,20 @@ fn program_of(shader: &str) -> Option<Program> {
         return Some(Program::Liquid);
     }
     (shader == "cable").then_some(Program::Cable)
+}
+
+/// The end of an imposter model's name: the rest is its tree's.
+const IMPOSTER_SUFFIX: &str = "_imposter";
+
+/// The hash of the name of the tree a model named `name` stands in for,
+/// if it is a tree's imposter (`<tree>_imposter`, as the instanced
+/// forests' coarser lists name them; a model's image states its name
+/// with its file's extension, `.#dr`).
+pub fn imposter_of(name: &str) -> Option<u32> {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.split_once('.').map_or(lower.as_str(), |(stem, _)| stem);
+    let tree = stem.strip_suffix(IMPOSTER_SUFFIX).filter(|t| !t.is_empty())?;
+    Some(crate::schema::hash_lower(tree))
 }
 
 /// Glass's and liquids' values ([`Program::Glass`], [`Program::Liquid`]).
@@ -472,6 +500,17 @@ mod tests {
         assert_eq!(f[2], [1.0, 0.0, 0.0, 0.0]);
         assert_eq!(of("standard_alpha_liquid_open_vessel", &Material::default()).map(|f| f.program), Some(Program::Liquid));
         assert_eq!(of("standard_vehicle_glass", &Material::default()), None);
+    }
+
+    #[test]
+    fn an_imposter_names_its_tree_by_the_rest_of_its_name() {
+        assert_eq!(imposter_of("plant_tall_IMPOSTER"), Some(crate::schema::hash_lower("plant_tall")));
+        assert_eq!(imposter_of("plant_tall_imposter.#dr"), Some(crate::schema::hash_lower("plant_tall")));
+        assert_eq!(imposter_of("plant_tall"), None);
+        assert_eq!(imposter_of("_imposter"), None);
+        let card = Flora::imposter();
+        assert!(card.cuts() && !card.wind && !card.transmits());
+        assert_eq!(card.program as u8, 8);
     }
 
     #[test]
