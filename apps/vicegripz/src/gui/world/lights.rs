@@ -48,7 +48,7 @@ fn about(all: &Read, data: &Data, [x, y]: [f32; 2], reach: f32) -> Vec<Light> {
     }
     for placement in data.world.index.placements.iter().filter(|p| near(p.position)) {
         if let Some(lights) = all.archetypes.get(&placement.model) {
-            out.extend(lights.iter().map(|l| Light { position: placement.place(l.position), ..*l }));
+            out.extend(lights.iter().map(|l| l.placed(placement)));
         }
     }
     out
@@ -85,9 +85,10 @@ impl WorldLights {
         self.chosen_for = Some(circle);
     }
 
-    /// Whether no lights are being read.
-    pub(super) fn settled(&self) -> bool {
-        self.reading.is_none()
+    /// Whether no lights are being read, nor wanted (at night) and not
+    /// read yet: a picture of the night waits for them.
+    pub(super) fn settled(&self, night: bool) -> bool {
+        self.reading.is_none() && (!night || self.all.is_some())
     }
 }
 

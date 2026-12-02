@@ -160,11 +160,47 @@ impl Layout {
 
     /// The room (other than the outside) whose box holds `local` (a point
     /// in the interior's space); of several, the smallest.
+    /// The openings of room `room` onto the world, for the light that
+    /// comes in: the corners of its portals to the outside (room 0) and of
+    /// those to rooms with their own portals to the outside, the latter
+    /// with a share of `through` (the light of a neighbouring room's
+    /// window reaches this one through the door between them, weakened).
+    /// Each opening is its corners in the interior's space and its weight.
+    pub fn openings(&self, room: u16, through: f32) -> Vec<([[f32; 3]; 4], f32)> {
+        let room = u32::from(room);
+        let other = |p: &Portal| if p.from == room { Some(p.to) } else if p.to == room { Some(p.from) } else { None };
+        let to_outside = |r: u32| self.portals.iter().filter(move |p| (p.from == r && p.to == 0) || (p.to == r && p.from == 0));
+        let mut out: Vec<([[f32; 3]; 4], f32)> = to_outside(room).map(|p| (p.corners, 1.0)).collect();
+        for neighbour in self.portals.iter().filter_map(other).filter(|&r| r != 0) {
+            out.extend(to_outside(neighbour).map(|p| (p.corners, through)));
+        }
+        out.retain(|(corners, _)| quad_area(corners) > 1e-3);
+        out
+    }
+
+    /// The area of room `room`'s box's faces (square metres): what the light
+    /// that comes in is spread over.
+    pub fn surface(&self, room: u16) -> f32 {
+        let Some(r) = self.rooms.get(usize::from(room)) else {
+            return 0.0;
+        };
+        let [x, y, z] = std::array::from_fn(|a| (r.high[a] - r.low[a]).max(0.0));
+        2.0 * (x * y + y * z + z * x)
+    }
+
     pub fn room_at(&self, local: [f32; 3]) -> Option<u16> {
         let inside = |r: &Room| (0..3).all(|a| (r.low[a]..=r.high[a]).contains(&local[a]));
         let volume = |r: &Room| (0..3).map(|a| (r.high[a] - r.low[a]).max(0.0)).product::<f32>();
         self.rooms.iter().enumerate().skip(1).filter(|(_, r)| inside(r)).min_by(|a, b| volume(a.1).total_cmp(&volume(b.1))).map(|(n, _)| n as u16)
     }
+}
+
+/// The area of a quad of four corners in order.
+pub fn quad_area(c: &[[f32; 3]; 4]) -> f32 {
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let (d1, d2) = (sub(c[2], c[0]), sub(c[3], c[1]));
+    let cross = [d1[1] * d2[2] - d1[2] * d2[1], d1[2] * d2[0] - d1[0] * d2[2], d1[0] * d2[1] - d1[1] * d2[0]];
+    0.5 * (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt()
 }
 
 /// Where a point of the world stands in an interior placed by an
@@ -291,6 +327,29 @@ pub fn visible(layout: &Layout, start: u16, project: &dyn Fn([f32; 3]) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_room_opens_onto_the_world_through_its_portals_and_its_neighbours() {
+        let window = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 0.0, 1.0], [0.0, 0.0, 1.0]];
+        let door = [[5.0, 0.0, 0.0], [6.0, 0.0, 0.0], [6.0, 0.0, 2.0], [5.0, 0.0, 2.0]];
+        let flat = [[1.0, 1.0, 1.0]; 4];
+        let portal = |from: u32, to: u32, corners: [[f32; 3]; 4]| Portal { from, to, corners, ..Portal::default() };
+        let room = |high: [f32; 3]| Room { high, ..Room::default() };
+        let layout = Layout {
+            low: [0.0; 3],
+            high: [10.0; 3],
+            rooms: vec![Room::default(), room([4.0, 3.0, 2.5]), room([2.0, 2.0, 2.0]), room([1.0; 3])],
+            // Room 1 has a window; room 2 a door into room 1; room 3 a
+            // portal of no area.
+            portals: vec![portal(1, 0, window), portal(2, 1, door), portal(0, 3, flat)],
+        };
+        assert_eq!(layout.openings(1, 0.3), vec![(window, 1.0)]);
+        assert_eq!(layout.openings(2, 0.3), vec![(window, 0.3)]);
+        assert!(layout.openings(3, 0.3).is_empty());
+        assert!((quad_area(&window) - 2.0).abs() < 1e-5);
+        assert!((layout.surface(1) - 2.0 * (12.0 + 7.5 + 10.0)).abs() < 1e-4);
+        assert_eq!(layout.surface(9), 0.0);
+    }
     use crate::world::Placement;
 
     fn at(position: [f32; 3], rotation: [f32; 4]) -> Placement {

@@ -42,14 +42,20 @@ struct FrameUniforms {
     wind: vec4<f32>,
     // x 1 at night, 0 by day (the emissive layers' night multiplier).
     hour: vec4<f32>,
+    // x the rooms the rooms' buffer holds (`rooms`), z how wet the world
+    // is and w how soaked (0 to 1: the timecycle's rain).
+    indoor: vec4<f32>,
 }
 
 // A light near the eye: its place and reach in metres, its colour as
 // linear light at a metre's distance, its kind (1 point, 2 spot, 4
-// capsule; spots and capsules are lit as points here).
+// capsule; capsules are lit as points here, spots in their cone).
 struct PointLight {
     place: vec4<f32>,
     colour: vec4<f32>,
+    // A spot's direction, and the cosine of its cone's half angle (-1:
+    // all round).
+    cone: vec4<f32>,
 }
 
 // What changes per drawn part.
@@ -81,6 +87,10 @@ struct PartUniforms {
 @group(0) @binding(7) var env_lut: texture_2d<f32>;
 @group(0) @binding(8) var ambient_occlusion: texture_2d<f32>;
 @group(0) @binding(9) var<storage, read> lights: array<PointLight>;
+// The rooms' light (`gpu/rooms.rs`): per room two vectors (where its
+// openings start and how many; the sun's light bounced about it, lux),
+// then per opening its four corners (the first's w its weight).
+@group(0) @binding(10) var<storage, read> rooms: array<vec4<f32>>;
 @group(1) @binding(0) var t_colour: texture_2d<f32>;
 @group(1) @binding(1) var t_layer: texture_2d<f32>;
 @group(1) @binding(2) var t_dirt: texture_2d<f32>;
@@ -444,8 +454,11 @@ fn point_lights(s: Surface, world: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>) -> 
         if window <= 0.0 {
             continue;
         }
-        let lobes = sun_light(s, to_light * inverseSqrt(d2), v, wrap);
-        sum += (s.albedo * lobes.diffuse + lobes.specular) * light.colour.rgb * frame.lights.z * (window * window / d2);
+        let l = to_light * inverseSqrt(d2);
+        // A spot lights what lies in its cone, softened over its edge.
+        let spot = select(1.0, smoothstep(light.cone.w, mix(light.cone.w, 1.0, 0.2), dot(-l, light.cone.xyz)), light.cone.w > -0.99);
+        let lobes = sun_light(s, l, v, wrap);
+        sum += (s.albedo * lobes.diffuse + lobes.specular) * light.colour.rgb * frame.lights.z * (window * window / d2) * spot;
     }
     return sum;
 }
@@ -460,6 +473,51 @@ fn sky_specular(r: vec3<f32>, roughness: f32) -> vec3<f32> {
 // z the diffuse's integral, w the sheen's.
 fn env_terms(nov: f32, roughness: f32) -> vec4<f32> {
     return textureSampleLevel(env_lut, linear_clamp, vec2<f32>(nov, roughness), 0.0);
+}
+
+// ---- Light through a room's openings ----
+
+// The irradiance a quad of uniform radiance 1 gives a surface at `p` with
+// normal `n` (Lambert's formula for a polygon: half the sum over its
+// edges of the angle each subtends times the cosine of its plane to `n`),
+// none from behind the surface.
+fn quad_irradiance(p: vec3<f32>, n: vec3<f32>, c0: vec3<f32>, c1: vec3<f32>, c2: vec3<f32>, c3: vec3<f32>) -> f32 {
+    let corners = array<vec3<f32>, 4>(c0 - p, c1 - p, c2 - p, c3 - p);
+    var sum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let a = normalize(corners[i]);
+        let b = normalize(corners[(i + 1) % 4]);
+        let edge = cross(a, b);
+        let length_of = length(edge);
+        if length_of > 1e-6 {
+            sum += acos(clamp(dot(a, b), -1.0, 1.0)) * dot(n, edge / length_of);
+        }
+    }
+    // The winding faces either way: the side the surface sees is lit.
+    return max(abs(sum) * 0.5, 0.0) * select(0.0, 1.0, dot(n, (c0 + c1 + c2 + c3) * 0.25 - p) > 0.0);
+}
+
+// The light of room `room` on a surface at `p` (normal `n`), as the
+// irradiance cube gives it (irradiance over pi): the surroundings seen
+// through each of its openings (blurred, in the opening's direction), and
+// the direct light bounced about it.
+fn room_light(room: u32, p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let header = rooms[2u * room];
+    let first = u32(header.x);
+    let count = min(u32(header.y), 16u);
+    var sum = rooms[2u * room + 1u].rgb / PI;
+    for (var k = 0u; k < count; k++) {
+        let at = first + 4u * k;
+        let c0 = rooms[at];
+        let c1 = rooms[at + 1u].xyz;
+        let c2 = rooms[at + 2u].xyz;
+        let c3 = rooms[at + 3u].xyz;
+        let centre = (c0.xyz + c1 + c2 + c3) * 0.25;
+        let toward = normalize(centre - p);
+        let through = textureSampleLevel(prefiltered, linear_clamp, toward, 0.8 * PREFILTER_MIPS).rgb;
+        sum += through * quad_irradiance(p, n, c0.xyz, c1, c2, c3) / PI * c0.w;
+    }
+    return sum;
 }
 
 // ---- Shadows ----
@@ -1030,14 +1088,21 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     // direct light that comes in is bounced about the room (the title's
     // probes; here a share of it, by the timecycle's interior tint).
     let indoors = in.colour.w >= INDOORS - 0.5;
+    let room = u32(max(floor(in.colour.w / INDOORS) - 1.0, 0.0));
+    let in_room = indoors && f32(room) < frame.indoor.x;
     let sky = frame.sun_colour.a * select(1.0, frame.lights.w, indoors);
-    let diffuse_sky = textureSampleLevel(irradiance, linear_clamp, s.normal, 0.0).rgb * s.albedo * env.z;
+    var diffuse_sky = textureSampleLevel(irradiance, linear_clamp, s.normal, 0.0).rgb * s.albedo * env.z;
+    if in_room {
+        // In a known room: the sky through its openings and the sun's
+        // light bounced about it, not the share of the open sky.
+        diffuse_sky = room_light(room, in.world, s.normal) * s.albedo * env.z / max(sky, 1e-6);
+    }
     let specular_sky = sky_specular(r, s.roughness) * (s.f0 * env.x + vec3<f32>(f90 * env.y));
     var ambient = (diffuse_sky + specular_sky * mix(0.4, 1.0, occlusion)) * occlusion * sky;
     if sheen > 0.0 {
         ambient += textureSampleLevel(irradiance, linear_clamp, s.normal, 0.0).rgb * albedo * env.w * sheen * occlusion * sky;
     }
-    if indoors {
+    if indoors && !in_room {
         ambient += s.albedo * frame.sun_colour.rgb * frame.sun.w * (1.0 - frame.lights.w) * INDOOR_BOUNCE / PI * occlusion;
     }
 

@@ -29,6 +29,8 @@ pub struct Instance {
     pub tint: u8,
     /// It stands inside an interior (lit less by the sky).
     pub indoors: bool,
+    /// Its room among the view's `rooms`, from 1 (0: none known).
+    pub room: u16,
 }
 
 /// Added to an instance's palette row for the GPU when it stands indoors
@@ -36,10 +38,20 @@ pub struct Instance {
 const INDOORS_ROW: f32 = 256.0;
 
 /// The fourth of an instance's colour for the GPU: its palette row, and
-/// whether it stands indoors.
+/// whether it stands indoors and in which room (indoors: the row plus
+/// [`INDOORS_ROW`] times one more than the room's number from 0, or than
+/// [`NO_ROOM`]).
 fn palette_row(instance: &Instance) -> f32 {
-    f32::from(instance.tint) + if instance.indoors { INDOORS_ROW } else { 0.0 }
+    if !instance.indoors {
+        return f32::from(instance.tint);
+    }
+    let room = if instance.room > 0 { f32::from(instance.room - 1) } else { NO_ROOM };
+    f32::from(instance.tint) + INDOORS_ROW * (1.0 + room)
 }
+
+/// The room number of an indoor instance whose room is not known (above
+/// every room's: `room_light::MOST_ROOMS`).
+const NO_ROOM: f32 = 60_001.0;
 
 /// How far from the eye water quads are drawn, seen from above (metres).
 const WATER_REACH: f32 = 8000.0;
@@ -64,6 +76,7 @@ impl Instance {
             kind: 0,
             tint: 0,
             indoors: false,
+            room: 0,
         }
     }
 }
@@ -128,6 +141,9 @@ pub struct View3d {
     pub water: Vec<vg_content::water::Quad>,
     /// The wind trees, grass and cables sway in (`wind.rs`).
     pub wind: super::wind::Wind,
+    /// The rooms of the indoor instances (`Instance::room`), lit through
+    /// their openings.
+    pub rooms: Arc<Vec<super::gpu::RoomLight>>,
 }
 
 /// How the models are drawn: textured, in their materials' plain
@@ -438,6 +454,7 @@ impl View3d {
             daylight: super::daylight::Daylight::default(),
             water: Vec::new(),
             wind: super::wind::Wind::default(),
+            rooms: Arc::default(),
         }
     }
 
@@ -639,6 +656,8 @@ impl View3d {
             daylight,
             water: self.water_near(camera.eye),
             wind: self.wind.uniform(),
+            rooms: Arc::clone(&self.rooms),
+            wetness: daylight.map_or([0.0; 2], |c| [c.wetness, c.soak]),
             ..Frame::default()
         };
         self.seen_by = vec![0; self.palette.len().max(1)];
@@ -798,11 +817,11 @@ impl View3d {
             .collect()
     }
 
-    /// Night or day: under the timecycle its night's or day's hour.
+    /// Night or day: under the timecycle its night's or day's hour (set
+    /// also before the timecycle is read, so that a night asked for early
+    /// is still night once it is there).
     pub fn set_night(&mut self, night: bool) {
-        if self.daylight.ready() {
-            self.daylight.set_night(night);
-        }
+        self.daylight.set_night(night);
         self.night = night;
     }
 

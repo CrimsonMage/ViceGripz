@@ -16,6 +16,12 @@
 
 use super::{Cycle, Region, moon_direction, sun_direction};
 
+/// The wetness and the soak a weather's rain settles at, per unit of rain
+/// (a drizzle of 0.4 wets the surfaces through, the rain of 0.6 soaks
+/// them: a guess; the title accumulates them as it rains).
+const WET_PER_RAIN: f32 = 2.5;
+const SOAK_PER_RAIN: f32 = 1.6;
+
 /// The Rayleigh coefficient per km per unit of the files' colour.
 const RAYLEIGH_PER_UNIT: f32 = 0.0331 / 0.9131;
 /// Mie scattering and absorption per km per unit of the files' colour
@@ -195,6 +201,11 @@ pub struct Conditions {
     pub windows: f32,
     /// The sun's disc: its size over the real one, and its brightness.
     pub sun_disc: f32,
+    /// How wet the surfaces are and how soaked (0 to 1): the weather's
+    /// rain, as the wetness it settles at, within the timecycle's
+    /// `minimum_wetness` to `maximum_wetness` (and the same for soak).
+    pub wetness: f32,
+    pub soak: f32,
     pub atmosphere: Atmosphere,
     pub fog: Fog,
     pub exposure: Exposure,
@@ -252,6 +263,8 @@ impl Conditions {
             emissive: at.get("global_emissive_scale", 1.0),
             windows: at.get("window_emissive_intensity_multiplier", 1.0),
             sun_disc: at.get("sky_sun_disc_size", 2.0),
+            wetness: (cycle.rain * WET_PER_RAIN).clamp(at.get("minimum_wetness", 0.0), at.get("maximum_wetness", 1.0)),
+            soak: (cycle.rain * SOAK_PER_RAIN).clamp(at.get("minimum_soak", 0.0), at.get("maximum_soak", 1.0)),
             atmosphere: atmosphere(&at),
             fog: fog(&at),
             exposure: exposure(&at),

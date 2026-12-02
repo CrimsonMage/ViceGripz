@@ -1,8 +1,10 @@
 //! The world's lights as the maps list them for the distance: a map
 //! (`CMapData`) has a struct `DistantLODLightsSOA` of arrays, one entry
 //! per light at the same index in each: `position` (three floats, the
-//! world's coordinates), `RGB` (a u32: red in the top byte, then green,
-//! blue), `intensity` (a float; 0 for some) and `lightType` (a byte: 1
+//! world's coordinates), `RGB` (a u32: red in the low byte, then green,
+//! blue, and 255 in the top byte for nearly every light: the colours then
+//! come out the warm whites and oranges of street lamps; read with red in
+//! the top byte they came out magenta), `intensity` (a float; 0 for some) and `lightType` (a byte: 1
 //! a point light, 2 a spot, 4 a capsule). The maps that hold them have
 //! no entities: they are found by a pass over the archive's directories,
 //! not through the placements, and kept in the cache folder
@@ -32,12 +34,27 @@ pub struct Light {
     pub reach: f32,
     /// The hours it is lit (bit n for the hour from n).
     pub hours: u32,
+    /// The way a spot shines, and its cone: the cosine of its half angle
+    /// (-1: all round, not a spot).
+    pub direction: [f32; 3],
+    pub cone: f32,
 }
 
 impl Light {
-    /// A light of the distant lists (lit at every hour, its reach not given).
+    /// A light of the distant lists (lit at every hour all round, its
+    /// reach not given).
     pub fn distant(position: [f32; 3], colour: [u8; 3], intensity: f32, kind: u8) -> Light {
-        Light { position, colour, intensity, kind, reach: 0.0, hours: crate::marks::ALWAYS }
+        Light { position, colour, intensity, kind, reach: 0.0, hours: crate::marks::ALWAYS, direction: [0.0, 0.0, -1.0], cone: -1.0 }
+    }
+
+    /// The light of a model placed by `placement` (its place and its way
+    /// in the model's space).
+    pub fn placed(&self, placement: &crate::world::Placement) -> Light {
+        let turn = placement.turn();
+        let d = self.direction;
+        let way: [f32; 3] = std::array::from_fn(|r| turn[r][0] * d[0] + turn[r][1] * d[1] + turn[r][2] * d[2]);
+        let length = (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]).sqrt().max(1e-6);
+        Light { position: placement.place(self.position), direction: way.map(|v| v / length), ..*self }
     }
 }
 
@@ -50,9 +67,10 @@ pub struct Found {
 }
 
 /// Bytes of a light kept in the cache file: place, intensity, reach,
-/// hours, colour and kind, the archetype's name (0 for others).
-const RECORD: usize = 32;
-const MAGIC: &[u8; 8] = b"VGLIGHT2";
+/// hours, colour and kind, the archetype's name (0 for others), the
+/// direction and the cone.
+const RECORD: usize = 48;
+const MAGIC: &[u8; 8] = b"VGLIGHT5";
 const HEADER: usize = 48;
 
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
@@ -111,7 +129,7 @@ fn lights_at(system: &[u8], soa: &Struct, at: usize) -> Vec<Light> {
             let rgb = u32_at(system, colours.0 + 4 * i)?;
             Some(Light::distant(
                 [float(p)?, float(p + 4)?, float(p + 8)?],
-                [(rgb >> 24) as u8, (rgb >> 16) as u8, (rgb >> 8) as u8],
+                [rgb as u8, (rgb >> 8) as u8, (rgb >> 16) as u8],
                 float(intensities.0 + 4 * i)?,
                 *system.get(kinds.0 + i)?,
             ))
@@ -146,6 +164,9 @@ fn record_bytes(out: &mut Vec<u8>, l: &Light, archetype: u32) {
     out.extend_from_slice(&l.hours.to_le_bytes());
     out.extend_from_slice(&[l.colour[0], l.colour[1], l.colour[2], l.kind]);
     out.extend_from_slice(&archetype.to_le_bytes());
+    for v in l.direction.iter().chain([&l.cone]) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
 }
 
 fn to_bytes(stamp: (u64, u64), found: &Found) -> Vec<u8> {
@@ -166,7 +187,16 @@ fn to_bytes(stamp: (u64, u64), found: &Found) -> Vec<u8> {
 fn record_of(r: &[u8]) -> (u32, Light) {
     let float = |at: usize| f32::from_le_bytes(r[at..at + 4].try_into().unwrap_or_default());
     let word = |at: usize| u32::from_le_bytes(r[at..at + 4].try_into().unwrap_or_default());
-    let light = Light { position: [float(0), float(4), float(8)], intensity: float(12), reach: float(16), hours: word(20), colour: [r[24], r[25], r[26]], kind: r[27] };
+    let light = Light {
+        position: [float(0), float(4), float(8)],
+        intensity: float(12),
+        reach: float(16),
+        hours: word(20),
+        colour: [r[24], r[25], r[26]],
+        kind: r[27],
+        direction: [float(32), float(36), float(40)],
+        cone: float(44),
+    };
     (word(28), light)
 }
 
@@ -223,7 +253,7 @@ mod tests {
         }
         let floats = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
         let positions = floats(&[1.0, 2.0, 3.0, -4.0, 5.0, 6.5]);
-        let colours: Vec<u8> = [0xfff2_e1ffu32, 0x1020_30ff].iter().flat_map(|c| c.to_le_bytes()).collect();
+        let colours: Vec<u8> = [0xffe1_f2ffu32, 0xff30_2010].iter().flat_map(|c| c.to_le_bytes()).collect();
         let structs = vec![
             (hash("Map"), 0x50, vec![(hash("DistantLODLightsSOA"), 0x10, kind::STRUCT, 0, hash("Soa"))]),
             (
@@ -254,7 +284,7 @@ mod tests {
 
     #[test]
     fn kept_lights_read_back_for_the_same_file_only() {
-        let effect = Light { reach: 2.5, hours: 0x00ff_ff00, ..Light::distant([7.0, 8.0, 9.0], [9, 8, 7], 1.0, 2) };
+        let effect = Light { reach: 2.5, hours: 0x00ff_ff00, direction: [0.0, 1.0, 0.0], cone: 0.5, ..Light::distant([7.0, 8.0, 9.0], [9, 8, 7], 1.0, 2) };
         let found = Found {
             distant: vec![Light::distant([1.0, -2.0, 3.5], [255, 242, 225], 1050.0, 1), Light::distant([0.0, 0.0, 0.0], [1, 2, 3], 0.0, 4)],
             effects: Effects { placed: vec![effect], archetypes: vec![(0xabcd, effect)] },
