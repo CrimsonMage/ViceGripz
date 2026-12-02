@@ -391,6 +391,21 @@ impl Groom {
         Some(Groom { low, high, points_per_guide: head.points_per_guide, points, triangles, density, curls, twists, skin, palette })
     }
 
+    /// The area of its scalp, the triangles between its guides' roots
+    /// (square metres): where its strands grow.
+    pub fn scalp_area(&self) -> f32 {
+        let root = |g: u32| self.guide(g as usize).first().map_or([0.0; 3], |p| [p[0], p[1], p[2]]);
+        self.triangles
+            .iter()
+            .map(|t| {
+                let (a, b, c) = (root(t[0]), root(t[1]), root(t[2]));
+                let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+                let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
+            })
+            .sum()
+    }
+
     /// The points of guide `guide`, root first.
     pub fn guide(&self, guide: usize) -> &[[f32; 4]] {
         let n = self.points_per_guide;
@@ -460,6 +475,13 @@ pub(crate) mod tests {
         assert_eq!(half(0xc000), -2.0);
         assert_eq!(half(0x3800), 0.5);
         assert!((half(half_bits(0.123)) - 0.123).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_grooms_scalp_area_is_its_root_triangles() {
+        // Four roots on a 0.2 m square: two triangles, 0.04 square metres.
+        let groom = Groom::read(&image(3)).unwrap();
+        assert!((groom.scalp_area() - 0.04).abs() < 1e-3, "{}", groom.scalp_area());
     }
 
     #[test]

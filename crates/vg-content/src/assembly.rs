@@ -964,6 +964,14 @@ fn preferred(slot: Slot) -> &'static [&'static str] {
     }
 }
 
+/// Whether an animal's part is something it wears rather than its body
+/// (a harness, a collar, a costume, a hat, ...): not worn at first, a
+/// choice in its slot.
+pub fn animal_accessory(part: &str) -> bool {
+    const WORN: [&str; 15] = ["harness", "collar", "costume", "hat", "cape", "flower", "lace", "ribbon", "rope", "loop", "vest", "knife", "accessories", "tranquilizer", "bounds"];
+    part.split('_').any(|w| WORN.contains(&w))
+}
+
 /// The first variant of a drawable chosen for each slot worn at first
 /// (for an animal every part but its base, whose meshes the body
 /// repeats).
@@ -971,7 +979,7 @@ pub fn first_choice(ped: &Ped) -> Vec<Option<(usize, usize)>> {
     ped.slots
         .iter()
         .map(|s| {
-            let worn = if ped.animal { s.label != "base" } else { s.slot.worn_at_first() };
+            let worn = if ped.animal { s.label != "base" && !animal_accessory(&s.label) } else { s.slot.worn_at_first() };
             let first = preferred(s.slot).iter().find_map(|w| s.drawables.iter().position(|d| d.label.starts_with(w))).unwrap_or(0);
             (worn && !s.drawables.is_empty()).then_some((first, 0))
         })

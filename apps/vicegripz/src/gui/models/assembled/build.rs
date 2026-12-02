@@ -84,6 +84,9 @@ pub struct Built {
     /// what the one drawn as strands came to.
     pub styles: Vec<vg_content::groom::Style>,
     pub strands: Option<super::hair::Grown>,
+    /// The roots of the strands' style's guides, in the bind pose: where
+    /// the head's scalp is capped in the hair's colour.
+    pub cap_roots: Vec<[f32; 3]>,
 }
 
 /// A character's pose for its parts: the rig, each bone's move from the
@@ -472,11 +475,11 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     let images: Vec<Option<Loaded3>> = request.placed.iter().map(|p| load(data, p.model)).collect();
     let materials: Vec<&model::Material> = images.iter().flatten().filter(|_| request.kind == Kind::Vehicle).flat_map(|(_, d, _)| &d.materials).collect();
     let paint = paint_slots(&materials, data);
-    let mut built = Built { pieces: Vec::new(), gpu: Vec::new(), textures: Vec::new(), families: HashMap::new(), skeleton: None, styles: Vec::new(), strands: None };
+    let mut built = Built { pieces: Vec::new(), gpu: Vec::new(), textures: Vec::new(), families: HashMap::new(), skeleton: None, styles: Vec::new(), strands: None, cap_roots: Vec::new() };
     let whole = request.skeleton.and_then(|m| skeleton_of(data, m));
-    let posing = whole.as_ref().filter(|_| request.kind == Kind::Ped).map(|s| posing(s, request, &images));
+    let posing = whole.as_ref().filter(|_| matches!(request.kind, Kind::Ped | Kind::Animal)).map(|s| posing(s, request, &images));
     let rigid = if request.kind == Kind::Vehicle { rigid(request, &images).filter(|r| !r.is_rest()) } else { None };
-    if let Some(p) = &posing {
+    if let Some(p) = posing.as_ref().filter(|_| request.kind == Kind::Ped) {
         let hair_name = request.placed.iter().zip(&images).find(|(placed, _)| placed.role == Role::Part("hair".into())).and_then(|(_, found)| {
             let (image, drawable, _) = found.as_ref()?;
             model::drawable_name(&image.system, drawable.at)
@@ -485,6 +488,7 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
         super::hair::grow_style(data, &request.hair, &p.rig, (p.stance, &p.skins), hair_name.as_deref(), &scalp, &request.on_gpu, &mut built);
     }
     let strands_drawn = built.strands.is_some();
+    let cap_roots = std::mem::take(&mut built.cap_roots);
     let mut ids = Vec::new();
     for (n, (placed, found)) in request.placed.iter().zip(&images).enumerate() {
         let Some(found) = found else {
@@ -497,7 +501,7 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
         let slot_tint = request.slot_tints.get(n).copied().unwrap_or(tint::NONE);
         let rigid = rigid.as_ref().filter(|_| placed.role == Role::Body || is_damage(&placed.role));
         let palette_rows = request.palette_rows.get(&slot_tint).copied();
-        let shade = Shade { data, request, paint: &paint, slot_tint, palette_rows, posing: posing.as_ref(), rigid };
+        let shade = Shade { data, request, paint: &paint, slot_tint, palette_rows, posing: posing.as_ref(), rigid, cap_roots: &cap_roots };
         let piece = read_piece(&shade, placed, found, &mut built.gpu, &mut ids);
         for sub in &piece.subs {
             *built.families.entry(sub.family).or_default() += 1;
@@ -507,7 +511,8 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     // An animal's fur grows from the grooms named for its fur drawables.
     if request.kind == Kind::Animal {
         let fur: Vec<String> = built.pieces.iter().filter_map(|p| p.name.clone()).filter(|n| n.contains("_fur_")).collect();
-        super::hair::grow_fur(data, &request.hair, &fur, &request.on_gpu, &mut built);
+        let fur_posing = posing.as_ref().map(|p| (&p.rig, p.stance, p.skins.as_slice()));
+        super::hair::grow_fur(data, &request.hair, &fur, fur_posing, &request.on_gpu, &mut built);
     }
     built.skeleton = match &posing {
         Some(p) => Some(p.rig.skeleton(&p.posed)),
@@ -517,6 +522,11 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     ids.dedup();
     built.textures = textures(data, cache, ids.into_iter().filter(|id| !request.textures_on_gpu.contains(id)));
     built
+}
+
+/// The head bone's place (y, z) in the bind pose.
+fn head_place(rig: &Rig) -> Option<[f32; 2]> {
+    rig.named("SKEL_Head").map(|h| [rig.bind[h][1][3], rig.bind[h][2][3]])
 }
 
 /// The worn head's scalp in the bind pose: its finest points more than
@@ -626,6 +636,8 @@ struct Shade<'a> {
     posing: Option<&'a Posing>,
     /// A vehicle's body or damaged part posed, its hidden panels gone.
     rigid: Option<&'a Rigid>,
+    /// Where the hair grows (`Built::cap_roots`).
+    cap_roots: &'a [[f32; 3]],
 }
 
 /// A mesh as an assembly draws it: no vertex colours as occlusion (the
@@ -696,6 +708,60 @@ fn push_cards(shade: &Shade, placed: &Placed, level: usize, k: usize, cards: vg_
     }
 }
 
+/// How near a root a scalp point must lie to be capped.
+const CAP_REACH: f32 = 0.015;
+/// How far out of the skin the cap lies.
+const CAP_LIFT: f32 = 0.0012;
+
+/// The scalp's cap: the head's triangles all of whose points (in the bind
+/// pose, `bind`) lie within [`CAP_REACH`] of a root of the hair or on the
+/// scalp (over the head bone, out of the face: `head` its y and z), taken
+/// from the posed head (`posed`) and lifted a little out of the skin. The
+/// title's heads carry their scalp's colour in their colour map, which is
+/// not read; without it the skin showed bare between the strands' roots.
+fn scalp_cap(bind: &vg_content::mesh::Mesh, posed: &vg_content::mesh::Mesh, roots: &[[f32; 3]], head: Option<[f32; 2]>) -> Option<vg_content::mesh::Mesh> {
+    if roots.is_empty() {
+        return None;
+    }
+    // The scalp itself (as `scalp_of` takes it): strands of a long style
+    // pass over parts of it with no root near (a ponytail's back of head).
+    let scalp = |p: [f32; 3]| head.is_some_and(|[y, z]| p[2] > z + 0.05 && (p[1] > y - 0.05 || p[2] > z + 0.12));
+    let cell = |p: [f32; 3]| p.map(|c| (c / CAP_REACH).floor() as i32);
+    let mut grid: HashMap<[i32; 3], Vec<[f32; 3]>> = HashMap::new();
+    for &r in roots {
+        grid.entry(cell(r)).or_default().push(r);
+    }
+    let near = |p: [f32; 3]| {
+        let c = cell(p);
+        (-1..=1).any(|x| (-1..=1).any(|y| (-1..=1).any(|z| grid.get(&[c[0] + x, c[1] + y, c[2] + z]).is_some_and(|l| l.iter().any(|r| (0..3).map(|k| (r[k] - p[k]).powi(2)).sum::<f32>() <= CAP_REACH * CAP_REACH)))))
+    };
+    let capped: Vec<bool> = bind.points.iter().map(|&p| near(p) || scalp(p)).collect();
+    let triangles: Vec<[u32; 3]> = posed.triangles.iter().copied().filter(|t| t.iter().all(|&i| capped[i as usize])).collect();
+    if triangles.is_empty() {
+        return None;
+    }
+    let normals = vg_content::mesh::face_normals(&posed.points, &posed.triangles);
+    let points = posed.points.iter().zip(&normals).map(|(p, n)| std::array::from_fn(|a| p[a] + n[a] * CAP_LIFT)).collect();
+    let mut cap = vg_content::mesh::Mesh::plain(points, triangles);
+    cap.normals = normals;
+    Some(cap)
+}
+
+/// The scalp's cap as a geometry of its own, in the hair's colour (the
+/// shell of the hair family: its colour in shadow).
+fn push_cap(shade: &Shade, placed: &Placed, level: usize, k: usize, cap: vg_content::mesh::Mesh, piece: &mut Piece, gpu: &mut Vec<(u64, CpuModel)>) {
+    // Another style is another cap: the roots' count in the key.
+    let style = shade.cap_roots.len() & 0x3fff;
+    let key = posed_key(placed.model, level, 0x4_0000 | style << 2 | (k & 3), shade.posing.map(|p| p.stance));
+    let (low, high) = cap.bounds();
+    let loaded = Loaded { parts: vec![Part { mesh: cap, material: 0 }], ..Loaded::default() };
+    let look = Look { family: Family::Hair, tint: tint::HAIR, stack: 0, ..Look::default() };
+    piece.subs.push(Sub { key, material: 0, shader: 0, family: Family::Hair, triangles: loaded.triangles(), low, high });
+    if !shade.request.on_gpu.contains(&key) {
+        gpu.push((key, CpuModel::new(&loaded, &[look])));
+    }
+}
+
 /// One placed model's geometries at the level asked for: its subs, and
 /// the models and texture ids to send the GPU.
 fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3, gpu: &mut Vec<(u64, CpuModel)>, ids: &mut Vec<u64>) -> Piece {
@@ -733,7 +799,13 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
             if let Some(cards) = cards.as_mut() {
                 pose::skin_mesh(cards, &p.rig, &map, &p.skins, None);
             }
+            let bind = mesh.clone();
             pose::skin_mesh(&mut mesh, &p.rig, &map, &p.skins, under);
+            if placed.role == Role::Part("head".into())
+                && let Some(cap) = scalp_cap(&bind, &mesh, shade.cap_roots, head_place(&p.rig))
+            {
+                push_cap(shade, placed, level, k, cap, &mut piece, gpu);
+            }
         }
         if let Some(cards) = cards {
             push_cards(shade, placed, level, k, cards, &mut piece, gpu);
