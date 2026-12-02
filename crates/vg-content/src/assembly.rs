@@ -726,10 +726,12 @@ pub struct Ped {
     /// the same people (`lat`, `afr`, ...), else of its first head. The
     /// eyes sit in the shared skeleton's sockets, so they fit any head.
     pub spare_eyes: Option<u32>,
-    /// A named character's low-detail head of its own
-    /// (`cs_<name>_legacyheadcs_...`), whose colour map is a picture of
-    /// its face (`face::paint`); not worn.
-    pub face_stand_in: Option<u32>,
+    /// The low-detail heads whose colour maps are pictures of this
+    /// character's face (`face::paint`), not worn: a named character's
+    /// own (`cs_<name>_legacyheadcs_...`); for a story player, every
+    /// named character's of its body type, the one nearest its head's
+    /// shape to be taken (its cutscene self).
+    pub face_stand_ins: Vec<u32>,
 }
 
 /// The eyes a head drawable carries: its variant whose words name the
@@ -972,12 +974,16 @@ pub fn peds(entries: &[Entry]) -> Vec<Ped> {
         let heads = |slots: &[PedSlot]| slots.iter().find(|s| s.slot == Slot::Head).map(|s| s.drawables.clone()).unwrap_or_default();
         let generic_heads = generic.get(body).map(|s| heads(&ped_slots((*s).clone()))).unwrap_or_default();
         let spare_eyes = spare_eyes(&heads(&slots), &generic_heads);
-        let face_stand_in = gathered.stand_ins.get(&(owner.clone(), body.clone())).copied();
-        out.push(Ped { name, animal: false, slots, skeleton: gathered.holders.get(skeleton_name(body)).copied(), hair_shells, shells_skeleton, spare_eyes, face_stand_in });
+        let face_stand_ins: Vec<u32> = if owner.starts_with("player_story") {
+            gathered.stand_ins.iter().filter(|((_, b), _)| b == body).map(|(_, &m)| m).collect()
+        } else {
+            gathered.stand_ins.get(&(owner.clone(), body.clone())).copied().into_iter().collect()
+        };
+        out.push(Ped { name, animal: false, slots, skeleton: gathered.holders.get(skeleton_name(body)).copied(), hair_shells, shells_skeleton, spare_eyes, face_stand_ins });
     }
     for (base, parts) in gathered.animals {
         let skeleton = parts.get("base").and_then(|v| v.first()).map(|(_, m)| *m);
-        out.push(Ped { name: base, animal: true, slots: animal_slots(parts), skeleton, hair_shells: Vec::new(), shells_skeleton: None, spare_eyes: None, face_stand_in: None });
+        out.push(Ped { name: base, animal: true, slots: animal_slots(parts), skeleton, hair_shells: Vec::new(), shells_skeleton: None, spare_eyes: None, face_stand_ins: Vec::new() });
     }
     out
 }

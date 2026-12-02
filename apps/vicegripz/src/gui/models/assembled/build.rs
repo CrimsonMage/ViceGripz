@@ -457,9 +457,9 @@ pub struct Request {
     pub clip: Option<(Arc<super::clips::Clips>, super::clips::Offered)>,
     /// The skeleton a character's borrowed hair shells were made for.
     pub shells_skeleton: Option<u32>,
-    /// A named character's low-detail head, whose picture of the face is
-    /// painted onto the worn head (`vg_content::face`).
-    pub face: Option<u32>,
+    /// The low-detail heads whose pictures of the face may be painted
+    /// onto the worn head (`vg_content::face`), the nearest in shape taken.
+    pub face: Vec<u32>,
     /// The hair as strands (`super::hair`): the grooms, the style asked
     /// for, its hidden layers, the curls.
     pub hair: super::hair::HairRequest,
@@ -498,7 +498,7 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     }
     let strands_drawn = built.strands.is_some();
     let cap_roots = std::mem::take(&mut built.cap_roots);
-    let face = request.face.and_then(|stand_in| face_map(data, cache, request, &images, stand_in));
+    let face = face_map(data, cache, request, &images);
     let mut ids = Vec::new();
     for (n, (placed, found)) in request.placed.iter().zip(&images).enumerate() {
         let Some(found) = found else {
@@ -892,21 +892,28 @@ const FACE_SIDE: u32 = 1024;
 /// The parameter of a material's colour map (`diffusetex`).
 const DIFFUSE: u32 = 0xc8e8_c282;
 
-/// The worn head's colour map painted from the character's low-detail
-/// head `stand_in` (`vg_content::face::paint`), kept in the texture cache
-/// under an id of its own (the high bits `0xface`, then the two models);
-/// its id. `None` without a worn head, or where the stand-in's picture
-/// does not read.
-fn face_map(data: &Data, cache: &Mutex<TextureCache>, request: &Request, images: &[Option<Loaded3>], stand_in: u32) -> Option<u64> {
+/// The worn head's colour map painted from the low-detail head of
+/// `request.face` nearest its shape (`vg_content::face`), kept in the
+/// texture cache under an id of its own (the high bits `0xface`, then the
+/// two models); its id. `None` without a worn head or a stand-in, or
+/// where the stand-in's picture does not read.
+fn face_map(data: &Data, cache: &Mutex<TextureCache>, request: &Request, images: &[Option<Loaded3>]) -> Option<u64> {
     let at = request.placed.iter().position(|p| p.role == Role::Part("head".into()))?;
+    let (image, drawable, _) = images[at].as_ref()?;
+    let head = model::mesh(image, drawable.levels[0].first()?)?;
+    let stand_ins: Vec<(u32, vg_content::mesh::Mesh, model::Drawable)> = request
+        .face
+        .iter()
+        .filter_map(|&m| {
+            let (legacy_image, legacy, _) = load(data, m)?;
+            Some((m, model::mesh(&legacy_image, legacy.levels[0].first()?)?, legacy))
+        })
+        .collect();
+    let (stand_in, stand_in_mesh, legacy) = stand_ins.into_iter().min_by(|a, b| vg_content::face::misfit(&head, &a.1).total_cmp(&vg_content::face::misfit(&head, &b.1)))?;
     let id = 0xface_u64 << 48 | u64::from(request.placed[at].model & 0xff_ffff) << 24 | u64::from(stand_in & 0xff_ffff);
     if cache.lock().ok()?.get(id).is_some() {
         return Some(id);
     }
-    let (image, drawable, _) = images[at].as_ref()?;
-    let head = model::mesh(image, drawable.levels[0].first()?)?;
-    let (legacy_image, legacy, _) = load(data, stand_in)?;
-    let stand_in_mesh = model::mesh(&legacy_image, legacy.levels[0].first()?)?;
     let picture_id = legacy.materials.first()?.textures.iter().find(|t| t.parameter == DIFFUSE)?.id;
     let picture = data.library.as_ref()?.decode(picture_id, 512).ok()?;
     let painted = vg_content::face::paint(&head, &stand_in_mesh, &picture, FACE_SIDE)?;
