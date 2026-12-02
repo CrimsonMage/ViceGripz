@@ -2151,15 +2151,26 @@ for and said so:
   grown toward grazing by 1 / |N·V| and capped), T = exp(-absorption ·
   path); the colour texture's alpha over a divisor is how opaque it is.
   The title blends the background by T per channel (two outputs) and adds
-  the lit surface, and refracts where the index is not 1. Here one alpha
+  the lit surface, and refracts where the index is not 1. Where the
+  device blends by two sources (`DUAL_SOURCE_BLENDING`) the same is done:
+  a pass of its own (`Pass::Transmit`, `families/transmit.wgsl` in
+  `device::TRANSMIT_WGSL`) adds the light the surface sends and keeps the
+  background by what comes through, per channel. Elsewhere one alpha
   keeps the background by T's mean, the lit share and the sky's
   reflection are added, and the tint stands in as the sky from behind
-  taken by each channel's difference from the mean. Measured: a
+  taken by each channel's difference from the mean. The opacity's divisor
+  divides (the program takes 1 / max(1e-4, value), sliced from the
+  liquids' transmission program), and a global the title sets multiplies
+  the opacity after it (not read: 1). `standard_glass` and
+  `standard_glass_fp` take the same model with the values they state;
+  plain `glass` (no materials on a dump) runs generic programs that shade
+  nothing of their own (a 960-byte transmission program without a
+  texture read). Measured: a
   breakable window absorbs (6, 1.5, 2) per metre over a centimetre (a
   green edge, clear face on); a raki bottle (6, 4, 2) with an index of
   1.45 (it comes out opaque white here: its colour's alpha over the
-  divisor of 0.2 is 1 nearly everywhere; whether the divisor divides or
-  scales is worth a second look). Not drawn: refraction, the liquids'
+  divisor of 0.2 is 1 nearly everywhere; the divisor is one, so what the
+  title's global opacity scale is would settle it). Not drawn: refraction, the liquids'
   colour table and fill.
 - **Not readable**: a sign's text (`signs`, `signs_emissive`: glyphs,
   their colours and the distance-field atlases come per instance at run

@@ -512,6 +512,7 @@ fn pass_for(kind: Pass, part: &Part, points: bool, frame: &Frame) -> Option<Pass
         _ if frame.wire => Some(Pass::Wire),
         _ if frame.flat || points => Some(Pass::Flat),
         Pass::Opaque if part.look.strands => Some(Pass::Hair),
+        Pass::Blended if part.look.flora.is_some_and(|f| f.transmits()) => Some(Pass::Transmit),
         _ => Some(kind),
     }
 }
@@ -867,7 +868,7 @@ impl Gpu {
                 bound_ids = Some(d.ids);
             }
             let number = match kind {
-                Pass::Blended => 1,
+                Pass::Blended | Pass::Transmit => 1,
                 Pass::Shadow => cascade,
                 _ => 0,
             };

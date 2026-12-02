@@ -76,6 +76,10 @@ pub enum Pass {
     Shadow,
     /// Hair cards' solid pass: alpha to coverage, writing its depth.
     Hair,
+    /// Glass and liquids: the background kept by what comes through, per
+    /// channel, by a second blend source (where the device blends by two;
+    /// else as `Blended`).
+    Transmit,
 }
 
 /// The pipelines of one vertex layout (those a layout lacks are `None`).
@@ -87,6 +91,7 @@ pub struct Pipelines {
     wire: wgpu::RenderPipeline,
     shadow: Option<wgpu::RenderPipeline>,
     hair: Option<wgpu::RenderPipeline>,
+    transmit: Option<wgpu::RenderPipeline>,
 }
 
 impl Pipelines {
@@ -97,6 +102,7 @@ impl Pipelines {
             Pass::Blended => self.blended.as_ref(),
             Pass::Shadow => self.shadow.as_ref(),
             Pass::Hair => self.hair.as_ref(),
+            Pass::Transmit => self.transmit.as_ref().or(self.blended.as_ref()),
             Pass::Flat => None,
             Pass::Wire => Some(&self.wire),
         };
@@ -185,6 +191,14 @@ const FULL_ATTRIBUTES: [wgpu::VertexAttribute; 8] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x2, 9 => Float32x4, 10 => Unorm8x4, 11 => Unorm8x4];
 const POINT_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
 
+/// Glass and liquids (`families/transmit.wgsl`): what is there kept by
+/// the second source per channel (what comes through), the first added
+/// (the light the surface sends); the alpha over, as `OVER`'s.
+const TRANSMIT: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::Src1, operation: wgpu::BlendOperation::Add },
+    alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+};
+
 /// Colour and alpha blended over what is there, the alpha kept as the
 /// coverage the picture is put on the window by.
 const OVER: wgpu::BlendState = wgpu::BlendState {
@@ -195,6 +209,9 @@ const OVER: wgpu::BlendState = wgpu::BlendState {
 struct SceneProgram<'a> {
     device: &'a wgpu::Device,
     module: &'a wgpu::ShaderModule,
+    /// The program with the second blend source (`TRANSMIT_WGSL`), where
+    /// the device blends by two sources.
+    transmit: Option<&'a wgpu::ShaderModule>,
     layout: &'a wgpu::PipelineLayout,
     lines: bool,
 }
@@ -209,6 +226,7 @@ impl SceneProgram<'_> {
         let fragment_entry = match pass {
             Pass::Depth | Pass::Shadow => "fs_depth",
             Pass::Opaque | Pass::Blended | Pass::Hair => "fs_main",
+            Pass::Transmit => "fs_transmit",
             Pass::Flat => "fs_flat",
             Pass::Wire => "fs_wire",
         };
@@ -217,12 +235,18 @@ impl SceneProgram<'_> {
             Some(wgpu::VertexBufferLayout { array_stride: INSTANCE_BYTES, step_mode: wgpu::VertexStepMode::Instance, attributes: &INSTANCE_ATTRIBUTES }),
         ];
         let colour = !matches!(pass, Pass::Depth | Pass::Shadow);
-        let targets = [Some(wgpu::ColorTargetState { format: HDR, blend: (pass == Pass::Blended).then_some(OVER), write_mask: wgpu::ColorWrites::ALL })];
+        let blend = match pass {
+            Pass::Blended => Some(OVER),
+            Pass::Transmit => Some(TRANSMIT),
+            _ => None,
+        };
+        let targets = [Some(wgpu::ColorTargetState { format: HDR, blend, write_mask: wgpu::ColorWrites::ALL })];
+        let module = if pass == Pass::Transmit { self.transmit.unwrap_or(self.module) } else { self.module };
         let shadow = pass == Pass::Shadow;
         self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("scene"),
             layout: Some(self.layout),
-            vertex: wgpu::VertexState { module: self.module, entry_point: Some(vertex_entry), compilation_options: Default::default(), buffers: &buffers },
+            vertex: wgpu::VertexState { module, entry_point: Some(vertex_entry), compilation_options: Default::default(), buffers: &buffers },
             primitive: wgpu::PrimitiveState {
                 polygon_mode: if pass == Pass::Wire && self.lines { wgpu::PolygonMode::Line } else { wgpu::PolygonMode::Fill },
                 ..Default::default()
@@ -239,7 +263,7 @@ impl SceneProgram<'_> {
             }),
             multisample: wgpu::MultisampleState { count: if shadow { 1 } else { SAMPLES }, alpha_to_coverage_enabled: pass == Pass::Hair, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
-                module: self.module,
+                module,
                 entry_point: Some(fragment_entry),
                 compilation_options: Default::default(),
                 targets: if colour { &targets } else { &[] },
@@ -259,6 +283,7 @@ impl SceneProgram<'_> {
             wire: self.pipeline(points, Pass::Wire),
             shadow: full(Pass::Shadow),
             hair: full(Pass::Hair),
+            transmit: self.transmit.and_then(|_| full(Pass::Transmit)),
         }
     }
 }
@@ -269,6 +294,9 @@ impl SceneProgram<'_> {
 /// hair's (`families/hair.wgsl`) and the vehicles' and weapons'
 /// (`families/vehicle.wgsl`).
 pub const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"), include_str!("families/hair.wgsl"), include_str!("families/vehicle.wgsl"));
+/// The scene's program with glass's and liquids' second blend source
+/// (`families/transmit.wgsl`), made where the device blends by two.
+pub const TRANSMIT_WGSL: &str = concat!("enable dual_source_blending;\n", include_str!("scene.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"), include_str!("families/hair.wgsl"), include_str!("families/vehicle.wgsl"), include_str!("families/transmit.wgsl"));
 pub const COMPOSITE_WGSL: &str = include_str!("composite.wgsl");
 pub const MIPS_WGSL: &str = include_str!("mips.wgsl");
 pub const IBL_WGSL: &str = include_str!("ibl.wgsl");
@@ -276,13 +304,15 @@ pub const SSAO_WGSL: &str = include_str!("ssao.wgsl");
 
 /// The device features the views ask for when the window opens: immediate
 /// data for each part's few values, lines for the wireframe, timestamps
-/// for the GPU's time, and block-compressed textures (BC1 to BC7) to
-/// upload the title's textures as they are.
+/// for the GPU's time, block-compressed textures (BC1 to BC7) to
+/// upload the title's textures as they are, and blending by two sources
+/// (glass's per-channel transmission).
 pub fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     adapter.features()
         & (wgpu::Features::IMMEDIATES
             | wgpu::Features::POLYGON_MODE_LINE
             | wgpu::Features::TEXTURE_COMPRESSION_BC
+            | wgpu::Features::DUAL_SOURCE_BLENDING
             | super::timer::features())
 }
 
@@ -535,7 +565,8 @@ impl Shared {
             bind_group_layouts: &[Some(&frame_layout), Some(&material_layout)],
             immediate_size: PART_BYTES,
         });
-        let program = SceneProgram { device, module: &scene, layout: &layout, lines: device.features().contains(wgpu::Features::POLYGON_MODE_LINE) };
+        let transmit = device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING).then(|| module(device, "transmit", TRANSMIT_WGSL));
+        let program = SceneProgram { device, module: &scene, transmit: transmit.as_ref(), layout: &layout, lines: device.features().contains(wgpu::Features::POLYGON_MODE_LINE) };
         let composite_module = module(device, "composite", COMPOSITE_WGSL);
         let composite = fullscreen(device, "composite", &composite_module, &composite_layout, wgpu::ColorTargetState {
             format: target,
@@ -620,14 +651,14 @@ mod tests {
 
     fn validate(source: &str) {
         let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::IMMEDIATES)
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::IMMEDIATES | naga::valid::Capabilities::DUAL_SOURCE_BLENDING)
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
     }
 
     #[test]
     fn the_programs_are_valid_wgsl() {
-        for source in [SCENE_WGSL, COMPOSITE_WGSL, MIPS_WGSL, IBL_WGSL, SSAO_WGSL] {
+        for source in [SCENE_WGSL, TRANSMIT_WGSL, COMPOSITE_WGSL, MIPS_WGSL, IBL_WGSL, SSAO_WGSL] {
             validate(source);
         }
     }
