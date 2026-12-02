@@ -595,9 +595,10 @@ fn air_floats(conditions: &vg_content::timecycle::Conditions, frame: &Frame, cas
 }
 
 /// Writes the rooms' light of `frame` into `buffer` (with the timecycle's
-/// direct light for the bounce); the rooms it holds.
+/// direct light for the bounce, from the way it is set by hand if it
+/// is, as it is shaded and casts its shadows); the rooms it holds.
 fn write_rooms(queue: &wgpu::Queue, buffer: &wgpu::Buffer, frame: &Frame) -> u32 {
-    let direct = frame.daylight.as_ref().map(|c| super::air::direct(c, frame.eye[2])).map(|d| (d.toward, d.light));
+    let direct = frame.daylight.as_ref().map(|c| super::air::direct(c, frame.eye[2])).map(|d| (light_direction(frame), d.light));
     let (vectors, rooms) = super::rooms::vectors(&frame.rooms, direct, device::ROOM_VECTORS as usize);
     if !vectors.is_empty() {
         queue.write_buffer(buffer, 0, bytes_of(vectors.as_flattened()));

@@ -51,13 +51,18 @@ pub struct Light {
     pub category: u8,
     /// Of a distant list (else of a light effect).
     pub distant: bool,
+    /// The room it stands in, for an interior's light: its interior
+    /// instance (as [`crate::world::Placement::inside`]: 1 + its number,
+    /// 0 for none) and its room among the interior's (0 the outside).
+    /// Taken from the placement it is placed by; not kept in the cache.
+    pub room: (u32, u16),
 }
 
 impl Light {
     /// A light of the distant lists (lit at every hour all round, its
     /// reach not given until its LOD light gives it: `lod.rs`).
     pub fn distant(position: [f32; 3], colour: [u8; 3], intensity: f32, kind: u8) -> Light {
-        Light { position, colour, intensity, kind, reach: 0.0, hours: crate::marks::ALWAYS, direction: [0.0, 0.0, -1.0], cone: -1.0, bone: 0, corona: [0.0; 2], category: 0, distant: true }
+        Light { position, colour, intensity, kind, reach: 0.0, hours: crate::marks::ALWAYS, direction: [0.0, 0.0, -1.0], cone: -1.0, bone: 0, corona: [0.0; 2], category: 0, distant: true, room: (0, 0) }
     }
 
     /// The light of a model placed by `placement` (its place and its way
@@ -67,7 +72,8 @@ impl Light {
         let d = self.direction;
         let way: [f32; 3] = std::array::from_fn(|r| turn[r][0] * d[0] + turn[r][1] * d[1] + turn[r][2] * d[2]);
         let length = (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]).sqrt().max(1e-6);
-        Light { position: placement.place(self.position), direction: way.map(|v| v / length), ..*self }
+        let room = if placement.inside != 0 { (placement.inside, placement.room) } else { self.room };
+        Light { position: placement.place(self.position), direction: way.map(|v| v / length), room, ..*self }
     }
 }
 
@@ -206,19 +212,22 @@ fn lights_at(system: &[u8], soa: &Struct, at: usize) -> Vec<Light> {
 
 /// The lights of every directory of an archive.
 pub fn scan(bytes: &[u8], items: &[Item]) -> Found {
+    let directories = items.iter().enumerate().filter(|(_, item)| item.kind == Kind::Directory);
+    of_systems(directories.filter_map(|(n, _)| Some((n as u32, crate::image::load_system(bytes, items, n).ok()??))))
+}
+
+/// The lights of the directories `systems` give (each by its item's
+/// number and its system segment): their distant lists paired with
+/// their LOD lights, and their light effects.
+fn of_systems(systems: impl Iterator<Item = (u32, Vec<u8>)>) -> Found {
     let mut out = Found::default();
     let mut maps = Vec::new();
-    for (n, item) in items.iter().enumerate() {
-        if item.kind != Kind::Directory {
-            continue;
-        }
-        if let Ok(Some(system)) = crate::image::load_system(bytes, items, n) {
-            maps.extend(maps_of(&system));
-            let effects = effects::of_directory(&system);
-            out.effects.placed.extend(effects.placed);
-            out.effects.archetypes.extend(effects.archetypes);
-            out.effects.interior.extend(effects.interior.into_iter().map(|(_, ordinal, l)| (n as u32, ordinal, l)));
-        }
+    for (n, system) in systems {
+        maps.extend(maps_of(&system));
+        let effects = effects::of_directory(&system);
+        out.effects.placed.extend(effects.placed);
+        out.effects.archetypes.extend(effects.archetypes);
+        out.effects.interior.extend(effects.interior.into_iter().map(|(_, ordinal, l)| (n, ordinal, l)));
     }
     lod::pair(&mut maps);
     out.distant = maps.into_iter().flat_map(|m| m.distant).collect();
@@ -280,6 +289,7 @@ fn record_of(r: &[u8]) -> ((u32, u32), Light) {
         corona: [float(52), float(56)],
         category: r[60],
         distant: r[61] != 0,
+        room: (0, 0),
     };
     ((word(28), word(64)), light)
 }
@@ -301,14 +311,30 @@ fn from_bytes(bytes: &[u8], stamp: (u64, u64)) -> Option<Found> {
 
 /// The lights of the archive at `archive` (its bytes and scanned items):
 /// from the cache folder where a pass kept them for the file as it is,
-/// else by a pass, then kept.
+/// else by a pass, then kept; with those of its sealed directories where
+/// the owner's reader is set up (`crate::sealed`: an interior's fittings
+/// lie in them), kept in a file of their own.
 pub fn kept(cache: &Path, archive: &Path, bytes: &[u8], items: &[Item]) -> Result<Found, Error> {
-    let path = crate::cachekey::archive_file(cache, archive, "lights");
+    let mut found = kept_as(cache, archive, "lights", || Ok(scan(bytes, items)))?;
+    if crate::sealed::workspace().is_some() {
+        let sealed = kept_as(cache, archive, "sealed-lights", || Ok(of_systems(crate::sealed::systems(cache, archive, bytes, items, &mut |_| true)?.into_iter())))?;
+        found.distant.extend(sealed.distant);
+        found.effects.placed.extend(sealed.effects.placed);
+        found.effects.archetypes.extend(sealed.effects.archetypes);
+        found.effects.interior.extend(sealed.effects.interior);
+    }
+    Ok(found)
+}
+
+/// The lights kept for `archive` in its cache file of extension `kind`,
+/// else those `pass` finds, then kept there.
+fn kept_as(cache: &Path, archive: &Path, kind: &str, pass: impl FnOnce() -> Result<Found, Error>) -> Result<Found, Error> {
+    let path = crate::cachekey::archive_file(cache, archive, kind);
     let stamp = crate::cachekey::stamp(archive)?;
     if let Some(found) = std::fs::read(&path).ok().and_then(|b| from_bytes(&b, stamp)) {
         return Ok(found);
     }
-    let found = scan(bytes, items);
+    let found = pass()?;
     crate::ensure_outside_repo(&path).map_err(|e| Error::Unsupported(e.to_string()))?;
     std::fs::write(&path, to_bytes(stamp, &found))?;
     Ok(found)

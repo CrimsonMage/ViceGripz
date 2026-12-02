@@ -73,7 +73,7 @@ pub(super) struct Plan {
     /// drawn only while the plan's models load (`Shown::drawn`).
     underlay: Vec<Instance>,
     /// The rooms of the indoor placements (`room_light.rs`).
-    rooms: Vec<crate::gui::gpu::RoomLight>,
+    rooms: (Vec<crate::gui::gpu::RoomLight>, super::room_light::RoomNumbers),
 }
 
 /// A plan being made on a thread of its own.
@@ -279,7 +279,8 @@ impl WorldView {
         for (&model, &tree) in &self.imposter_boxes {
             super::props::give_box(&mut props, model, tree);
         }
-        self.view.rooms = std::sync::Arc::new(rooms);
+        self.view.rooms = std::sync::Arc::new(rooms.0);
+        self.view.room_numbers = std::sync::Arc::new(rooms.1);
         if instances.iter().any(|i| i.model == MARKER)
             && let Ok(mut gpu) = self.view.gpu.lock()
             && !gpu.has_or_waits(MARKER)

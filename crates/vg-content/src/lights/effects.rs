@@ -116,6 +116,7 @@ impl Layout {
             corona: self.corona.and_then(|(size, intensity)| Some([float(size)?, float(intensity)?])).unwrap_or([0.0; 2]),
             category: 0,
             distant: false,
+            room: (0, 0),
         };
         light.position.iter().all(|v| v.is_finite() && v.abs() < 1e5).then_some(light)
     }

@@ -514,10 +514,11 @@ fn lod_share(light: PointLight) -> f32 {
     return select(1.0, smoothstep(LOD_LIGHTS.x, LOD_LIGHTS.y, distance(light.place.xyz, frame.eye.xyz)), stood_in);
 }
 
-// The lights that reach a surface (those its grid cell lists), each
+// The lights that reach a surface (those its grid cell lists, of its
+// room `room` or seen from it through its portals: `rooms.wgsl`), each
 // through the same lobes as the sun, falling off as the inverse square
 // of the distance, eased to nothing at the light's reach.
-fn point_lights(s: Surface, world: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
+fn point_lights(s: Surface, world: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>, pixel: vec2<f32>, room: u32) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     let cell = grid_cell(pixel, dot(world - frame.eye.xyz, frame.forward.xyz));
     let first = light_grid[2u * cell];
@@ -529,7 +530,7 @@ fn point_lights(s: Surface, world: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>, pix
         let d2 = max(dot(to_light, to_light), 0.04);
         let reach = light.place.w;
         let window = clamp(1.0 - (d2 * d2) / (reach * reach * reach * reach), 0.0, 1.0);
-        if window <= 0.0 {
+        if window <= 0.0 || !light_reaches(light_room(light), light.place.xyz, room, world) {
             continue;
         }
         let l = to_light * inverseSqrt(d2);
@@ -578,12 +579,13 @@ fn quad_irradiance(p: vec3<f32>, n: vec3<f32>, c0: vec3<f32>, c1: vec3<f32>, c2:
 // The light of room `room` on a surface at `p` (normal `n`), as the
 // irradiance cube gives it (irradiance over pi): the surroundings seen
 // through each of its openings (blurred, in the opening's direction), and
-// the direct light bounced about it.
+// the direct light bounced about it (from its sunlit patch first:
+// `rooms.wgsl`).
 fn room_light(room: u32, p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    let header = rooms[2u * room];
+    let header = rooms[ROOM_HEADER * room];
     let first = u32(header.x);
     let count = min(u32(header.y), 16u);
-    var sum = rooms[2u * room + 1u].rgb / PI;
+    var sum = rooms[ROOM_HEADER * room + 1u].rgb / PI + patch_light(room, p, n);
     for (var k = 0u; k < count; k++) {
         let at = first + 4u * k;
         let c0 = rooms[at];
@@ -1164,7 +1166,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     let nov = clamp(abs(dot(s.normal, v)), 1e-4, 1.0);
     let lobes = sun_light(s, l, v, wrap);
     var direct = (s.albedo * lobes.diffuse + lobes.specular) * sun * shadow;
-    direct += point_lights(s, in.world, v, wrap, in.position.xy);
+    direct += point_lights(s, in.world, v, wrap, in.position.xy, surface_room(in.colour.w));
     // Leaves let the sun through from behind, and so does any material
     // that states a translucency (`part.more.w`; a garment's `more.w` is a
     // palette row, so cloth is left out): thin fabric, lampshades.

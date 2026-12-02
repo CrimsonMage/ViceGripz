@@ -27,6 +27,12 @@ const BEYOND: f32 = 500.0;
 const DISTANT_BEYOND: f32 = 3000.0;
 /// A distant list's light this near a light effect stands in for it.
 const STANDS_IN: f32 = 1.0;
+/// A light effect of at most this intensity whose distant list's
+/// stand-in lies this near it with the same reach (to `SAME_REACH`) takes
+/// the stand-in's intensity (`lend_strength`).
+const UNIT_INTENSITY: f32 = 1.0;
+const SAME_PLACE: f32 = 0.1;
+const SAME_REACH: f32 = 0.5;
 /// The lit windows this far beyond the circle are handed to the view.
 const WINDOWS_BEYOND: f32 = 1500.0;
 
@@ -73,9 +79,36 @@ fn about(all: &Read, data: &Data, [x, y]: [f32; 2], radius: f32) -> Vec<Light> {
     }
     let mut seen = std::collections::HashSet::new();
     out.retain(|l| seen.insert((l.position.map(|v| (v * 100.0).round() as i32), l.colour, l.intensity.to_bits())));
+    lend_strength(&mut out);
     drop_indoor_distant(&mut out, data, ([x, y], radius + BEYOND));
     mark_stood_in(&mut out);
     out
+}
+
+/// Gives the light effects of intensity 1 or less their distant list
+/// stand-in's intensity: a stand-in at the same place with the same
+/// reach (the title's tools write the distant lists from the effects).
+/// Many fittings' spots read 1 (a prison cell's ceiling light: 1 cd,
+/// its stand-in 2,574 cd, reach 6 m both), their strength held in a
+/// member not understood yet; as read they lit nothing.
+fn lend_strength(lights: &mut [Light]) {
+    let cell = |p: [f32; 3]| p.map(|v| (v / SAME_PLACE).floor() as i32);
+    let mut stand_ins: HashMap<[i32; 3], Vec<(f32, f32, [f32; 3])>> = HashMap::new();
+    for l in lights.iter().filter(|l| l.distant && l.intensity > UNIT_INTENSITY) {
+        stand_ins.entry(cell(l.position)).or_default().push((l.intensity, l.reach, l.position));
+    }
+    let near = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>() <= SAME_PLACE * SAME_PLACE;
+    for light in lights.iter_mut().filter(|l| !l.distant && l.intensity > 0.0 && l.intensity <= UNIT_INTENSITY) {
+        let [x, y, z] = cell(light.position);
+        let lent = (-1..=1)
+            .flat_map(|i| (-1..=1).flat_map(move |j| (-1..=1).map(move |k| [x + i, y + j, z + k])))
+            .filter_map(|c| stand_ins.get(&c))
+            .flatten()
+            .find(|(_, reach, place)| (reach - light.reach).abs() <= SAME_REACH && near(*place, light.position));
+        if let Some(&(intensity, _, _)) = lent {
+            light.intensity = intensity;
+        }
+    }
 }
 
 /// Leaves out the distant lists' lights that stand in a room of a placed
@@ -201,4 +234,21 @@ fn read(data: Arc<Data>, cache: PathBuf, ctx: egui::Context) -> Receiver<Read> {
         ctx.request_repaint();
     });
     receive
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_unit_light_takes_its_stand_ins_intensity() {
+        let spot = Light { reach: 6.0, distant: false, kind: 2, ..Light::distant([1.0, 2.0, 3.0], [255; 3], 1.0, 2) };
+        let stand_in = Light { reach: 6.0, ..Light::distant([1.0, 2.0, 3.01], [255; 3], 2574.0, 2) };
+        let far = Light { position: [1.0, 2.5, 3.0], ..spot };
+        let other_reach = Light { position: [9.0, 2.0, 3.0], reach: 2.0, ..spot };
+        let mut lights = vec![spot, stand_in, far, other_reach, Light { position: [9.0, 2.0, 3.0], ..stand_in }];
+        lend_strength(&mut lights);
+        let intensities: Vec<f32> = lights.iter().map(|l| l.intensity).collect();
+        assert_eq!(intensities, vec![2574.0, 2574.0, 1.0, 1.0, 2574.0]);
+    }
 }

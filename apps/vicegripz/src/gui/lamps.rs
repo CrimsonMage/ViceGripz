@@ -54,6 +54,13 @@ const WINDOWS_FARTHEST: f32 = 2000.0;
 /// towers' windows read as white tiles).
 const WINDOWS_LIT: f32 = 0.4;
 const WINDOW_NITS: f32 = 12.0;
+/// The room a light stands in, as the GPU takes it (`PointLight.colour.w`
+/// is its kind plus [`ROOM_STEP`] times this; `scene.wgsl`'s
+/// `light_reaches`): outside, a room of the view's (its number from 1),
+/// or a room the view has not numbered (it lights no room it knows).
+pub const OUTSIDE: u16 = 0;
+pub const UNNUMBERED: u16 = u16::MAX;
+const ROOM_STEP: f32 = 8.0;
 /// The colours of lit rooms: warm, neutral and cool white light.
 const ROOM_COLOURS: [[f32; 3]; 3] = [[1.0, 0.72, 0.45], [1.0, 0.86, 0.7], [0.85, 0.92, 1.0]];
 
@@ -88,16 +95,19 @@ fn glow_of(light: &Light) -> [f32; 4] {
 }
 
 /// A light as the GPU takes it (`PointLight`): place and reach, linear
-/// colour times candela, kind, a spot's direction and the cosine of its
-/// cone's half angle (-1 all round), and its glow ([`glow_of`]).
-pub fn gpu_light(light: &Light) -> [f32; 16] {
+/// colour times candela, kind and the room it stands in (`room`:
+/// [`OUTSIDE`], a room's number, [`UNNUMBERED`]), a spot's direction and
+/// the cosine of its cone's half angle (-1 all round), and its glow
+/// ([`glow_of`]).
+pub fn gpu_light(light: &Light, room: u16) -> [f32; 16] {
     let gain = light.intensity.max(0.0);
     let [x, y, z] = light.position;
     let [dx, dy, dz] = light.direction;
     let cone = if dz.abs() < LEVEL_SPOT { -1.0 } else { light.cone };
     let [cr, cg, cb] = light.colour.map(|c| linear(c) * gain);
     let [gr, gg, gb, glow] = glow_of(light);
-    [x, y, z, reach_of(light), cr, cg, cb, f32::from(light.kind), dx, dy, dz, cone, gr, gg, gb, glow]
+    let kind_and_room = f32::from(light.kind.min(7)) + ROOM_STEP * f32::from(room);
+    [x, y, z, reach_of(light), cr, cg, cb, kind_and_room, dx, dy, dz, cone, gr, gg, gb, glow]
 }
 
 /// How far from the eye a light is drawn at most.
@@ -114,8 +124,9 @@ fn range_of(light: &Light) -> f32 {
 /// front of the view's planes, at most [`GLOWS`], the brightest to the
 /// eye first: by intensity over distance, as a distant light's point
 /// is as bright as its intensity over its depth (`vs_glow`), so a far
-/// faint light is left out before a near or a bright one.
-pub fn near(lights: &[Light], (eye, hour): ([f32; 3], u32), in_view: impl Fn([f32; 3]) -> bool) -> Vec<[f32; 16]> {
+/// faint light is left out before a near or a bright one. `room_of`
+/// gives the room each stands in ([`gpu_light`]).
+pub fn near(lights: &[Light], (eye, hour): ([f32; 3], u32), in_view: impl Fn([f32; 3]) -> bool, room_of: impl Fn(&Light) -> u16) -> Vec<[f32; 16]> {
     let mut chosen: Vec<(f32, &Light)> = lights
         .iter()
         .filter(|l| l.intensity > 0.0 && l.hours & (1 << (hour % 24)) != 0)
@@ -130,7 +141,7 @@ pub fn near(lights: &[Light], (eye, hour): ([f32; 3], u32), in_view: impl Fn([f3
         chosen.truncate(keep);
     }
     chosen.sort_by(|a, b| a.0.total_cmp(&b.0));
-    chosen.iter().map(|(_, l)| gpu_light(l)).collect()
+    chosen.iter().map(|(_, l)| gpu_light(l, room_of(l))).collect()
 }
 
 /// A number from 0 to 1 that stands still for the place `p` (a hash of
@@ -215,12 +226,12 @@ mod tests {
     #[test]
     fn the_brightest_lit_lights_come_first() {
         let lights = [light(30.0, 10.0), light(5.0, 10.0), light(1.0, 0.0), light(5000.0, 10.0), light(10.0, 10.0)];
-        let chosen = near(&lights, ([0.0; 3], 22), |_| true);
+        let chosen = near(&lights, ([0.0; 3], 22), |_| true, |_| OUTSIDE);
         let xs: Vec<f32> = chosen.iter().map(|l| l[0]).collect();
         assert_eq!(xs, vec![5.0, 10.0, 30.0]);
         // A bright light far off before a faint one near.
         let lights = [light(10.0, 1.0), light(100.0, 100.0)];
-        assert_eq!(near(&lights, ([0.0; 3], 22), |_| true)[0][0], 100.0);
+        assert_eq!(near(&lights, ([0.0; 3], 22), |_| true, |_| OUTSIDE)[0][0], 100.0);
         assert!((chosen[0][4] - 10.0).abs() < 1e-6);
         assert!(chosen[0][3] >= 3.0);
     }
@@ -228,18 +239,21 @@ mod tests {
     #[test]
     fn distant_lights_glow_as_points_and_effects_by_their_corona() {
         let distant = Light { category: 2, ..Light::distant([0.0; 3], [255, 51, 0], 100.0, 1) };
-        let glow = gpu_light(&distant);
+        let glow = gpu_light(&distant, OUTSIDE);
         assert!((glow[12] - 100.0).abs() < 1e-4 && (glow[13] - 20.0).abs() < 1e-4 && glow[15] == 2.0);
         let effect = Light { reach: 10.0, corona: [1.5, 20.0], distant: false, ..distant };
-        let corona = gpu_light(&effect);
+        let corona = gpu_light(&effect, OUTSIDE);
         assert!((corona[12] - 20.0).abs() < 1e-4 && corona[15] == CORONA + 1.5);
         let stood_in = Light { category: 1 | STOOD_IN, ..distant };
-        assert_eq!(gpu_light(&stood_in)[15], 1.0 + STOOD_IN_GLOW);
+        assert_eq!(gpu_light(&stood_in, OUTSIDE)[15], 1.0 + STOOD_IN_GLOW);
         let plain = Light { corona: [0.0, 1.0], ..effect };
-        assert_eq!(gpu_light(&plain)[15], NO_GLOW);
+        assert_eq!(gpu_light(&plain, OUTSIDE)[15], NO_GLOW);
+        // Its kind and its room share a float.
+        assert_eq!(gpu_light(&plain, 3)[7], 1.0 + 3.0 * ROOM_STEP);
+        assert_eq!(gpu_light(&plain, UNNUMBERED)[7], 1.0 + 65535.0 * ROOM_STEP);
         // An effect without a corona is not drawn as far as one with.
         let far = [Light { position: [200.0, 0.0, 0.0], ..plain }, Light { position: [200.0, 0.0, 0.0], ..effect }];
-        assert_eq!(near(&far, ([0.0; 3], 22), |_| true).len(), 1);
+        assert_eq!(near(&far, ([0.0; 3], 22), |_| true, |_| OUTSIDE).len(), 1);
     }
 
     #[test]

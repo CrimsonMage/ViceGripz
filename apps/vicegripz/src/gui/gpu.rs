@@ -380,11 +380,18 @@ pub struct Frame {
 
 /// A room's openings onto the world (their corners in the world and a
 /// weight: 1 for its own windows and doors, less for a neighbour's) and
-/// the area of its faces, for the light that comes in (`gpu/rooms.rs`).
+/// the area of its faces, for the light that comes in (`gpu/rooms.rs`),
+/// and its gates: its portals (corners in the world) and the room each
+/// leads to (`lamps::OUTSIDE`, a room's number from 1, or
+/// `lamps::UNNUMBERED`), through which alone a light of another room
+/// lights it; and its box in the world (its middle and half axes),
+/// where the sun that comes in lands (`gpu/rooms.rs`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RoomLight {
     pub openings: Vec<([[f32; 3]; 4], f32)>,
     pub surface: f32,
+    pub gates: Vec<([[f32; 3]; 4], u16)>,
+    pub space: Option<([f32; 3], [[f32; 3]; 3])>,
 }
 
 /// Bytes uploaded in one frame at most, and the time spent uploading
