@@ -265,7 +265,7 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 // | 22 | a standard-like material's surface terms | 16-17 | renderer |
 // | 23 | the four layers' parallax (four-layer parts only) | 14-15 | renderer |
 // | 24 | a batched prop's lowest level | 13 (unused by non-layered parts) | xlate (translated families) |
-// | 25-28, 29 | a plant, cable or emissive-layer program (`look::flora`) and its wind; the extras are off for it | 0-6 | flora |
+// | 25-28, 29 | a plant, cable, emissive-layer, glass or liquid program (`look::flora`) and its wind; the extras are off for it | 0-6 | flora |
 // | 31 | a vehicle's or weapon's material (`families/vehicle.wgsl`; its kind a sub-mode in row 0) | 0-2 (bits 12 and 14 cleared for it) | veh |
 //
 // The hair's lighting (`families/hair.wgsl`, peds) takes no bit or row:

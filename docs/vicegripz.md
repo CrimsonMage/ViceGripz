@@ -2078,6 +2078,16 @@ for and said so:
   the leaves' cavity). The colour stream is the wind's (red a branch,
   green a seed, blue the flutter), not an occlusion. Not drawn: the tint
   toward a per-instance colour, the term against the normal's aliasing.
+- **Coverage for the screen doors**: the leaves', grass's and cables'
+  screen doors are averaged by the title's temporal filter; a still
+  picture without one showed speckle. Their share is covered with the
+  pixel's four samples instead (as many as the share asks, an ordered
+  threshold per pixel rounding between counts, the samples turned per
+  pixel and per surface, as the title offsets its noise by the leaf's
+  coordinates: one pattern for every layer left the same holes in all of
+  them and a distant canopy thin; the fragment programs return it as
+  their sample mask, the depth and colour passes alike), so a canopy
+  resolves to the share the filter would give.
 - **Wind** (off by default; the ♒ switch beside Night, smoke steps
   `wind`, `calm`, `windat:<seconds>`; `FrameUniforms::wind`, a steady wind
   of 4 m/s along x): the leaves of the wind shaders flutter as their mesh
@@ -2120,7 +2130,9 @@ for and said so:
   and gloss of its last value.
 - **Emissive layers** (`standard_emissive_layer*`, `_animated*`;
   `PS_DeferredTextured`): the emissive map, read by the set and turn the
-  material states, times the first colour stream and a tint, raised to a
+  material states, times the vertex colour (the second colour stream:
+  white on the neon signs measured; the first stream's blue is the tint
+  palette's column, near 0, and took the glow's blue away) and a tint, raised to a
   power per channel, times `emissivemultiplier` (by night a second
   multiplier where one is stated), faded as the surface turns from the eye
   (a power), tinted by the albedo by a share. The title then multiplies
@@ -2131,11 +2143,28 @@ for and said so:
   `_bucket`, ...): their own programs only place the mesh; the title
   shades them with its water surface (its resolve), so they take the
   water family now.
+- **Glass and liquids** (`standard_glass_breakable*`; `PS_BreakableGlassNoCrack`,
+  `PS_BreakableGlassAlphaTransmission`; `standard_alpha_liquid*`, their
+  `PS_AlphaTransmission`; one model and one block of values, 0x20
+  apart): light through is absorbed per channel along a path (the least
+  thickness, or the formula's mixed in by the colour stream's alpha,
+  grown toward grazing by 1 / |N·V| and capped), T = exp(-absorption ·
+  path); the colour texture's alpha over a divisor is how opaque it is.
+  The title blends the background by T per channel (two outputs) and adds
+  the lit surface, and refracts where the index is not 1. Here one alpha
+  keeps the background by T's mean, the lit share and the sky's
+  reflection are added, and the tint stands in as the sky from behind
+  taken by each channel's difference from the mean. Measured: a
+  breakable window absorbs (6, 1.5, 2) per metre over a centimetre (a
+  green edge, clear face on); a raki bottle (6, 4, 2) with an index of
+  1.45 (it comes out opaque white here: its colour's alpha over the
+  divisor of 0.2 is 1 nearly everywhere; whether the divisor divides or
+  scales is worth a second look). Not drawn: refraction, the liquids'
+  colour table and fill.
 - **Not readable**: a sign's text (`signs`, `signs_emissive`: glyphs,
   their colours and the distance-field atlases come per instance at run
-  time; the material holds a background mask only), and glass (`glass`,
-  `standard_glass_breakable*`: their programs read no material values; the
-  title's transparency system shades them, not traced).
+  time; the material holds a background mask only), and plain `glass`
+  (its generic programs; not traced).
 
 The families:
 

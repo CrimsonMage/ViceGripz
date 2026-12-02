@@ -23,6 +23,8 @@ const FLORA_TRUNK: u32 = 2u;
 const FLORA_GRASS: u32 = 3u;
 const FLORA_CABLE: u32 = 4u;
 const FLORA_EMISSIVE: u32 = 5u;
+const FLORA_GLASS: u32 = 6u;
+const FLORA_LIQUID: u32 = 7u;
 
 const FLORA_TAU: f32 = 6.2831853;
 // Cells of the value noise across the unit square the title's noise
@@ -93,9 +95,61 @@ fn flora_noise3(p: vec2<f32>) -> vec3<f32> {
     return n * 2.0 - 1.0;
 }
 
-// The interleaved gradient noise of the title's screen-door tests.
-fn flora_gradient_noise(pixel: vec2<f32>) -> f32 {
-    return fract(52.98292 * fract(0.0671106 * pixel.x + 0.0058372 * pixel.y));
+// ---- Coverage in place of the title's screen door ----
+//
+// The title's leaves, grass and cables keep a share of their pixels by a
+// screen door (interleaved gradient noise, moved every frame) that its
+// temporal filter averages into a soft edge. Without that filter a still
+// picture shows the door as speckle, so the share is covered here with
+// the pixel's samples instead: of its four, as many as the share asks
+// (an ordered threshold per pixel rounding between counts), which ones
+// turned per pixel and per surface (the title offsets its noise by the
+// leaf's coordinates, so leaves one behind another fill each other's
+// holes; one pattern for all would leave the same holes in every layer). The resolved pixel then holds the share the title's
+// filter would give, alike in the depth and colour passes and from frame
+// to frame (in a shadow cascade, one sample: a stable door).
+
+// The samples of a pixel the colour and depth targets hold
+// (`device::SAMPLES`).
+const PIXEL_SAMPLES: u32 = 4u;
+
+// The samples the current fragment covers (all unless a program of these
+// families covers a share: `flora_cut`); the scene's fragment entry
+// points return it as their sample mask.
+var<private> flora_coverage: u32 = 0xffffffffu;
+
+// Bayer's ordered threshold of a pixel, in 0 to 1.
+fn ordered_threshold(pixel: vec2<f32>) -> f32 {
+    let p = vec2<u32>(pixel) & vec2<u32>(3u);
+    let bayer = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
+    return (f32(bayer[p.y * 4u + p.x]) + 0.5) / 16.0;
+}
+
+// The sample mask covering the share `share` of the pixel at `pixel`, for
+// the surface numbered `surface` (any number that differs between
+// surfaces one behind another).
+fn coverage_mask(share: f32, pixel: vec2<f32>, surface: u32) -> u32 {
+    let shift = vec2<f32>(f32(surface % 4u), f32((surface / 4u) % 4u));
+    let count = u32(clamp(floor(clamp(share, 0.0, 1.0) * f32(PIXEL_SAMPLES) + ordered_threshold(pixel + shift)), 0.0, f32(PIXEL_SAMPLES)));
+    let run = (1u << count) - 1u;
+    let p = vec2<u32>(pixel);
+    let turn = (p.x + 3u * p.y + surface) % PIXEL_SAMPLES;
+    let all = (1u << PIXEL_SAMPLES) - 1u;
+    return ((run << turn) | (run >> (PIXEL_SAMPLES - turn))) & all;
+}
+
+// The number of the surface a fragment is on, as the title offsets its
+// screen door's noise: by its coordinates' v in tenths (here u too, and
+// the instance's palette row).
+fn surface_number(in: Varyings) -> u32 {
+    let v = u32(i32(floor(10.0 * in.uv.y)) & 63);
+    let u = u32(i32(floor(10.0 * in.uv.x)) & 63);
+    return v * 7u + u * 3u + u32(max(in.colour.w, 0.0)) * 13u;
+}
+
+// Covers the share `share` of the pixel (the title's screen door).
+fn cover_share(share: f32, in: Varyings) {
+    flora_coverage &= coverage_mask(share, in.position.xy, surface_number(in));
 }
 
 // A random number per instance, from where it stands.
@@ -338,8 +392,7 @@ fn colour_level(uv: vec2<f32>) -> f32 {
 // the leaf is seen edge on the alpha must stand above a threshold that
 // rises toward the edge (its base, the power of the facing, a cap; not
 // tested where base and power are 0), then a screen door keeps the
-// alpha times its scale, its noise offset by the coordinates (the title
-// moves it each frame too).
+// alpha times its scale (here the pixel's samples: `cover_share`).
 fn leaves_cut(alpha: f32, in: Varyings) {
     let values = flora_row(0u);
     let a = clamp(alpha, 0.0, 1.0);
@@ -351,10 +404,7 @@ fn leaves_cut(alpha: f32, in: Varyings) {
             discard;
         }
     }
-    let k = f32(((i32(10.0 * in.uv.y) << 4u) | 9) & 63);
-    if flora_gradient_noise(in.position.xy + 5.588238 * k) > clamp(a * values.w, 0.0, 1.0) {
-        discard;
-    }
+    cover_share(a * values.w, in);
 }
 
 // Grass's holes (`PS_DeferredTexturedStdNC`, traced): where the texture
@@ -362,9 +412,7 @@ fn leaves_cut(alpha: f32, in: Varyings) {
 // hard test at the title's global threshold (not read: one half).
 fn grass_cut(alpha: f32, in: Varyings) {
     if colour_level(in.uv) <= 0.0 {
-        if flora_gradient_noise(in.position.xy) > clamp(alpha * flora_row(0u).x, 0.0, 1.0) {
-            discard;
-        }
+        cover_share(alpha * flora_row(0u).x, in);
     } else if alpha < 0.5 {
         discard;
     }
@@ -383,9 +431,7 @@ fn flora_cut(alpha: f32, in: Varyings) {
         case FLORA_CABLE: {
             // The cable's screen door: its coverage and fade (the vertex
             // stage's alpha).
-            if flora_gradient_noise(in.position.xy) > in.uv2.y {
-                discard;
-            }
+            cover_share(in.uv2.y, in);
         }
         default: {}
     }
@@ -404,9 +450,20 @@ struct FloraSurface {
     occlusion: f32,
 }
 
+// The colour a vertex gives the emissive layer: the second colour stream
+// (white on the neon signs measured; the first stream's blue is the tint
+// palette's column, near 0, and would take the glow's blue away), white
+// where the mesh has none.
+fn emissive_vertex_colour(in: Varyings) -> vec3<f32> {
+    if dot(in.second, in.second) == 0.0 {
+        return vec3<f32>(1.0);
+    }
+    return in.second.rgb;
+}
+
 // The emissive layer's glow (`PS_DeferredTextured` of
-// `standard_emissive_layer`, traced): the emissive map times the first
-// colour stream and the tint, raised to the exponent per channel, times
+// `standard_emissive_layer`, traced): the emissive map times the vertex
+// colour (`emissive_vertex_colour`) and the tint, raised to the exponent per channel, times
 // the day's multiplier (by night the night's, where it states one at 0 or
 // more), faded as the surface turns from the eye (a power, where it
 // states one), and tinted by the albedo by its share. The title then
@@ -418,13 +475,14 @@ fn emissive_layer(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> ve
     let values = flora_row(0u);
     let tint = flora_row(1u).rgb;
     let exponent = flora_row(2u).rgb;
-    var glow = pow(max(t.emissive.rgb * in.stream.rgb * tint, vec3<f32>(0.0)), exponent);
+    let vertex = emissive_vertex_colour(in);
+    var glow = pow(max(t.emissive.rgb * vertex * tint, vec3<f32>(0.0)), exponent);
     let night = values.y >= 0.0 && frame.hour.x > 0.5;
     glow *= select(values.x, values.y, night);
     if values.w > 0.0 {
         glow *= pow(clamp(dot(v, normalize(in.normal)), 0.0, 1.0), values.w);
     }
-    glow *= mix(vec3<f32>(1.0), s.albedo * in.stream.rgb, values.z);
+    glow *= mix(vec3<f32>(1.0), s.albedo * vertex, values.z);
     return glow * EMISSIVE_PER_MULTIPLIER * frame.switches.y;
 }
 
@@ -507,7 +565,65 @@ fn flora_surface(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> Flo
         case FLORA_EMISSIVE: {
             out.emissive = emissive_layer(s, t, in, v);
         }
+        case FLORA_GLASS, FLORA_LIQUID: {
+            // The colour texture is what the forward pass lights (glass's
+            // family stands a dark colour in for it).
+            if has(0u) {
+                out.albedo = t.colour.rgb;
+            }
+            out.metal = 0.0;
+        }
         default: {}
     }
     return out;
+}
+
+// ---- Glass and liquids ----
+
+// Whether the part is glass or a liquid (`flora_blend` makes its alpha).
+fn flora_transmits() -> bool {
+    let program = flora_program();
+    return program == FLORA_GLASS || program == FLORA_LIQUID;
+}
+
+// What light comes through glass or a liquid
+// (`PS_BreakableGlassNoCrack`, `PS_BreakableGlassAlphaTransmission`, the
+// liquids' `PS_AlphaTransmission`; traced): absorbed per channel along a
+// path, the thickness (the least, or where it is below 0 the formula's,
+// the least mixed toward it by the colour stream's alpha) grown toward
+// grazing by 1 / |N·V| by its share and capped; T = exp(-absorption ·
+// path). How opaque it is: the colour texture's alpha (times the colour
+// stream's where the least thickness is below 0) over a divisor.
+// The title blends the background by T per channel and adds the lit
+// surface (reflection, and the opaque share lit); refraction is on where
+// the index is not 1. Here, with one alpha and no copy of the scene: the
+// background is kept by the mean of what comes through, the lit share and
+// the sky's reflection are added, and the tint stands in as the light
+// behind the surface (the sky's irradiance from behind) taken by the
+// difference of each channel from the mean. Not drawn: refraction, the
+// liquids' colour table. `lit` the surface lit as opaque; the colour and
+// alpha to blend with.
+fn flora_blend(lit: vec3<f32>, s: Surface, colour: vec4<f32>, in: Varyings, v: vec3<f32>) -> vec4<f32> {
+    let values = flora_row(0u);
+    let path_values = flora_row(1u);
+    let absorption = values.rgb;
+    let least = values.w;
+    let formula = max(0.0, path_values.x);
+    let base = select(mix(least, formula, in.stream.a), formula, least < 0.0);
+    let nov = max(abs(dot(s.normal, v)), 1e-4);
+    let grown = select(base, base / nov, path_values.y > 0.0);
+    let path = mix(base, min(path_values.z, grown), abs(path_values.y));
+    let through = exp(-absorption * max(path, 0.0));
+    let texture_alpha = select(1.0, colour.a, has(0u));
+    let opacity = clamp(texture_alpha * select(1.0, in.stream.a, least < 0.0) / max(path_values.w, 1e-4), 0.0, 1.0);
+    let kept = (1.0 - opacity) * through;
+    let kept_mean = (kept.r + kept.g + kept.b) / 3.0;
+    let sky = frame.sun_colour.a;
+    let fresnel = f_schlick(s.f0, f90_of(s.f0), nov);
+    let reflection = sky_specular(reflect(-v, s.normal), s.roughness) * fresnel * sky;
+    let behind = textureSampleLevel(irradiance, linear_clamp, -v, 0.0).rgb * sky;
+    let tint = (kept - vec3<f32>(kept_mean)) * behind;
+    let alpha = clamp(1.0 - kept_mean, 0.02, 1.0);
+    let radiance = lit * opacity + reflection + tint;
+    return vec4<f32>(max(radiance, vec3<f32>(0.0)) / alpha, alpha);
 }

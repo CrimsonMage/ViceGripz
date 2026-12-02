@@ -54,6 +54,20 @@ pub enum Program {
     /// 1 the first colour (rgb) and the metalness; 2 the second colour
     /// (rgb, blended in by the colour stream's alpha) and the gloss.
     Cable = 4,
+    /// Breakable glass (`standard_glass_breakable*`; traced in
+    /// `PS_BreakableGlassNoCrack` and `PS_BreakableGlassAlphaTransmission`):
+    /// what light comes through it is absorbed per channel along its
+    /// thickness (longer toward grazing), and its colour texture's alpha
+    /// over a divisor is how opaque it is. Rows: 0 the absorption per
+    /// metre (rgb) and the least thickness (below 0: the formula's alone,
+    /// and the alpha takes the colour stream's); 1 the formula's thickness,
+    /// how much the path grows toward grazing (above 0: by 1 / |N·V|), the
+    /// path's cap, the opacity's divisor; 2 the index of refraction.
+    Glass = 6,
+    /// Liquids in their vessels (`standard_alpha_liquid*`; traced in their
+    /// `PS_AlphaTransmission`): glass's model with the liquid's values (the
+    /// same rows; the liquid's own colour table is not drawn).
+    Liquid = 7,
     /// The emissive layer over a standard surface
     /// (`standard_emissive_layer*`, `standard_emissive_animated*`; traced
     /// in `PS_DeferredTextured`). Rows: 0 the day and night multipliers,
@@ -153,6 +167,22 @@ mod grass {
 }
 
 /// A cable's values whose names are not known, by their names' hashes.
+/// Glass's and liquids' transmission values, by their names' hashes (the
+/// same in both, at offsets 0x20 apart).
+mod transmission {
+    /// The absorption per metre (three floats).
+    pub const ABSORPTION: u32 = 0x1c25_0a16;
+    /// The least thickness; the formula's thickness; how the path grows
+    /// toward grazing; the path's cap; the opacity's divisor; the index of
+    /// refraction.
+    pub const LEAST_THICKNESS: u32 = 0x4fbc_8325;
+    pub const THICKNESS: u32 = 0x0f2e_7960;
+    pub const PATH_GROWTH: u32 = 0x4c84_4830;
+    pub const PATH_CAP: u32 = 0x5775_351a;
+    pub const OPACITY_DIVISOR: u32 = 0x368c_c2a5;
+    pub const REFRACTION: u32 = 0xfdb5_d5a7;
+}
+
 mod cable {
     /// The coordinates' scale along the cable.
     pub const ALONG: u32 = 0x7cbf_8479;
@@ -171,6 +201,7 @@ pub fn of(shader: &str, material: &Material) -> Option<Flora> {
         Program::Grass => grass_values(material),
         Program::Cable => cable_values(material),
         Program::Emissive => emissive_values(shader, material),
+        Program::Glass | Program::Liquid => transmission_values(material),
     };
     let mut values = FloraValues::default();
     for (row, floats) in values.iter_mut().zip(rows) {
@@ -197,7 +228,28 @@ fn program_of(shader: &str) -> Option<Program> {
     if shader.starts_with("grass_batch") && !shader.contains("decal") {
         return Some(Program::Grass);
     }
+    if shader.starts_with("standard_glass_breakable") {
+        return Some(Program::Glass);
+    }
+    if shader.starts_with("standard_alpha_liquid") {
+        return Some(Program::Liquid);
+    }
     (shader == "cable").then_some(Program::Cable)
+}
+
+/// Glass's and liquids' values ([`Program::Glass`], [`Program::Liquid`]).
+fn transmission_values(material: &Material) -> [[f32; 4]; FLORA_ROWS] {
+    use transmission::*;
+    let absorption = three(material, ABSORPTION, [0.0; 3]);
+    [
+        [absorption[0], absorption[1], absorption[2], one(material, LEAST_THICKNESS, 0.01)],
+        [one(material, THICKNESS, 0.0), one(material, PATH_GROWTH, 0.0), one(material, PATH_CAP, 1.0), one(material, OPACITY_DIVISOR, 1.0)],
+        [one(material, REFRACTION, 1.0), 0.0, 0.0, 0.0],
+        [0.0; 4],
+        [0.0; 4],
+        [0.0; 4],
+        [0.0; 4],
+    ]
 }
 
 /// Two floats of a value, or `default`.
@@ -387,6 +439,30 @@ mod tests {
         assert_eq!(f[1], [0.1, 0.2, 0.3, 1.0]);
         // The second colour defaults to the first.
         assert_eq!(f[2], [0.1, 0.2, 0.3, 0.6]);
+    }
+
+    #[test]
+    fn glass_and_liquids_read_their_absorption_thickness_and_opacity() {
+        // A breakable window as measured: green, a centimetre thick.
+        let material = Material {
+            values: vec![
+                value(transmission::ABSORPTION, 0x90, &[6.0, 1.5, 2.0]),
+                value(transmission::LEAST_THICKNESS, 0xc0, &[-0.1]),
+                value(transmission::THICKNESS, 0xa0, &[0.01]),
+                value(transmission::PATH_GROWTH, 0xb4, &[0.5]),
+                value(transmission::PATH_CAP, 0xb0, &[0.2]),
+                value(transmission::OPACITY_DIVISOR, 0xb8, &[0.2]),
+            ],
+            ..Material::default()
+        };
+        let glass = of("standard_glass_breakable", &material).unwrap();
+        assert_eq!((glass.program, glass.cuts()), (Program::Glass, false));
+        let f = glass.floats();
+        assert_eq!(f[0], [6.0, 1.5, 2.0, -0.1]);
+        assert_eq!(f[1], [0.01, 0.5, 0.2, 0.2]);
+        assert_eq!(f[2], [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(of("standard_alpha_liquid_open_vessel", &Material::default()).map(|f| f.program), Some(Program::Liquid));
+        assert_eq!(of("standard_vehicle_glass", &Material::default()), None);
     }
 
     #[test]

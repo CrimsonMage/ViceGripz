@@ -672,7 +672,7 @@ fn strand_cover(uv: vec2<f32>) -> vec2<f32> {
 
 // Depth only (the depth pass and the shadows): holes are cut.
 @fragment
-fn fs_depth(in: Varyings) {
+fn fs_depth(in: Varyings) -> @builtin(sample_mask) u32 {
     let c = textureSample(t_colour, linear_repeat, in.uv);
     let f = part.family;
     if has(0u) && f != DECAL && f != GLASS && cut_away(f, c.a, in.uv, in.position.xy) {
@@ -682,6 +682,7 @@ fn fs_depth(in: Varyings) {
         discard;
     }
     flora_cut(c.a, in);
+    return flora_coverage;
 }
 
 // The face's own normal, turned toward the eye, and a fixed sun.
@@ -710,8 +711,21 @@ fn plain_path(colour: vec3<f32>, in: Varyings) -> vec4<f32> {
     return vec4<f32>(untonemapped(to_linear(colour * light)), 1.0);
 }
 
+// The colour pass: the surface's colour and the samples of the pixel it
+// covers (all but where a plant's or cable's program covers a share:
+// `flora_coverage`).
+struct Covered {
+    @location(0) colour: vec4<f32>,
+    @builtin(sample_mask) samples: u32,
+}
+
 @fragment
-fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> Covered {
+    let colour = shade(in, front);
+    return Covered(colour, flora_coverage);
+}
+
+fn shade(in: Varyings, front: bool) -> vec4<f32> {
     let studio = frame.switches.x > 0.5;
     let f = part.family;
     // Every texture is read up front, where the flow is uniform (the
@@ -1055,7 +1069,12 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     }
 
     var alpha = 1.0;
-    if f == WATER {
+    if flora_transmits() {
+        // Glass's and liquids' transmission (`families/flora.wgsl`).
+        let blended = flora_blend(lit, s, colour, in, v);
+        lit = blended.rgb;
+        alpha = blended.a;
+    } else if f == WATER {
         let fv = 0.02 + 0.98 * pow(1.0 - nov, 5.0);
         alpha = clamp(0.75 + fv, 0.0, 1.0);
     } else if f == GLASS || f == LENS {
