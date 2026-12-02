@@ -44,7 +44,7 @@ mod grow;
 pub mod named;
 mod style;
 
-pub use grow::{Growth, Strand, ribbons, strand_skins, strands};
+pub use grow::{Growth, Strand, ribbons, strand_points, strand_skins, strands};
 pub use style::{Style, Wanted, curly, default_style, face_grooms, is_tail, length_class, preferred_styles, scalp_coverage, styles};
 
 /// The word at +0x1c of a groom's root.

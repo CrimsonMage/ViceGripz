@@ -106,13 +106,27 @@ pub fn strand_skins(groom: &Groom, growth: &Growth) -> Vec<Vec<(usize, f32)>> {
     roots(groom, growth).into_iter().map(|(tri, seed)| blended_skin(groom, &tri, root_blend(seed))).collect()
 }
 
+/// The most points a styled strand is cut into to follow its curl.
+const CURL_POINTS: usize = 96;
+
+/// The points each strand of `groom` is grown with: its guides' points,
+/// and where it is styled at least [`Growth::styled_points`] and half its
+/// curls' samples (up to [`CURL_POINTS`]): a ponytail's wave is a curl of
+/// 182 samples, which 30 points along the strand sampled away.
+pub fn strand_points(groom: &Groom, growth: &Growth) -> usize {
+    if !growth.styling || groom.curls.is_empty() {
+        return groom.points_per_guide;
+    }
+    let curl = groom.curls.iter().map(|c| c.samples.len() / 2).max().unwrap_or(0).min(CURL_POINTS);
+    groom.points_per_guide.max(growth.styled_points).max(curl)
+}
+
 /// Where the strands grow: per strand its scalp triangle and the seed
 /// that places its root, spread over the triangles by area and density.
 fn roots(groom: &Groom, growth: &Growth) -> Vec<([u32; 3], u32)> {
     let weights: Vec<f32> = groom.triangles.iter().map(|t| triangle_weight(groom, t)).collect();
     let total: f32 = weights.iter().sum();
-    let styled = growth.styling && !groom.curls.is_empty();
-    let points = if styled { groom.points_per_guide.max(growth.styled_points) } else { groom.points_per_guide };
+    let points = strand_points(groom, growth);
     let wanted = (growth.segments / points.saturating_sub(1).max(1)).min(growth.most);
     if total <= 0.0 || wanted == 0 {
         return Vec::new();
@@ -183,7 +197,7 @@ fn grow(groom: &Groom, tri: &[u32; 3], seed: u32, growth: &Growth) -> Strand {
     let dominant = tri[(0..3).max_by(|&a, &b| blend[a].total_cmp(&blend[b])).unwrap_or(0)] as usize;
     let twist = groom.twists.get(dominant).copied();
     let across = random_across(seed);
-    styled(&points, &widths, curl, mirrored, twist, across, groom.points_per_guide.max(growth.styled_points))
+    styled(&points, &widths, curl, mirrored, twist, across, strand_points(groom, growth))
 }
 
 /// The blend of `tri`'s three guides by `blend`, point by point, and its
@@ -323,6 +337,17 @@ pub fn ribbons(strands: &[Strand], middle: [f32; 3], width: f32) -> Mesh {
 mod tests {
     use super::super::tests::image;
     use super::*;
+
+    #[test]
+    fn a_long_curl_is_followed_by_more_points() {
+        let mut groom = Groom { points_per_guide: 8, ..Groom::default() };
+        let growth = Growth::default();
+        assert_eq!(strand_points(&groom, &growth), 8, "unstyled: the guides' points");
+        groom.curls = vec![Curl { samples: vec![[0; 3]; 182], ..Curl::default() }];
+        assert_eq!(strand_points(&groom, &growth), 91);
+        groom.curls[0].samples.truncate(10);
+        assert_eq!(strand_points(&groom, &growth), growth.styled_points);
+    }
 
     #[test]
     fn a_strands_skin_is_its_guides_blended() {

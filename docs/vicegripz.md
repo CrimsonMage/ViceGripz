@@ -1652,6 +1652,10 @@ What the data gives and does not, for the characters:
   `ear(s)`, `legs`, `arms`, `feet`, `mane`, `hands`, `beard`, `wings`,
   `rear`, and an animal now wears them (grown as stored: animals are not
   posed).
+  **Curls followed**: a styled strand is cut into at least half its
+  curl's samples (up to 96 points): a ponytail's wave is one curl of 182
+  samples (hairponytail 013's tail: ±8 mm across, its twists neutral),
+  which the 30 points of its guides sampled away.
   **Each layer's own budget**: a style's layers grow as many strands as
   their scalps' areas hold (300,000 a square metre: some 30,000 on a
   head), or 40 about each guide where that is more (a ponytail's tail,
