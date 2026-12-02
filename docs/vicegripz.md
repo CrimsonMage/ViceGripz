@@ -2312,13 +2312,44 @@ ends on one bone), each pixel takes its light by where it stands along
 the vehicle: headlights in the front fifth, tail lights in the back
 fifth, the rest other (the vehicle's long axis and the way it faces from
 its `bumper_f`/`bumper_r`, `bonnet`/`boot` or light bones). Tail and
-brake lights glow red, indicators amber, the rest white: the lamps'
-emissive colour multiplier is white and their emissive maps are
-stand-ins, so the colour (from the lens or per-light data, not traced)
-is a guess by the light; the multiplier (1 to 30) is held to 4, past
+brake lights glow red, indicators amber, the rest white, a guess by the
+light, as the programs' drafts (`xharness drafts`, sliced back from the
+emissive target) put the game's colour in data the dump does not hold:
+a lamp's bowl (`standard_vehicle_2lyr_reflector`, the vehicle variation
+program) glows in its part's paint record's colour (three bytes of the
+per-part records), gated by two bits of the part's flags (28 and 29)
+the game sets as the lights switch; an emissive layer
+(`standard_vehicle_emissive_layer`, the dashboard's gauges on the
+`akane`) glows as its emissive map times a vertex colour times
+`emissivecolormultiplier`, raised per channel to a material value
+(`5fcb8723`), times `emissivemultiplier` moved toward a night value
+(`823d5749`) by a global night factor; a lens (`standard_vehicle_alpha`)
+passes what is behind it by a grey transmittance (its transmission
+program writes one value to all channels), so it tints nothing; the multiplier (1 to 30) is held to 4, past
 which the tone curve washes a coloured light out to white. The assembled view's self-test has
 `night`, `lamps:<head+tail+brake+indicator+reverse+other|all|none>`
 and, for weapons, `finish:<rrggbb>`.
+
+Every texture the `akane`'s lamps and lenses name was looked up: the
+real ones are found in the vehicles' texture database (the lens and the
+lamp bowls share one normal map, a 1024² atlas of lamp patterns; the
+lens's colour map is flat olive with its pattern in the alpha, 88 to 230
+of 255; the bowls' paint-layer colour and `materiala` slots, the
+`materialb`, dirt and some normal slots name ids that are the engine's
+constants for absent maps, unresolved by design). The bowl's glow is
+flat per part in its program, so the pattern the title shows comes from
+its lighting of the bowl and lens normal maps; drawn here, the glow is
+fuller on the facets of the normal map turned toward the eye (a stand-in),
+and an untextured bowl takes its light's colour by day too (its part's
+paint record carries it in the title).
+
+A vehicle's glass passes light by a grey transmittance too (its
+transmission program), so its tint is no colour; its material's
+absorption values (`1c250a16`, `2054b735`: 1500 and 500 a metre, their
+fourth the share, 0 on the glass read) switch absorption off, so the
+window tint a vehicle shows is the game's per-vehicle data; the cracks
+are a global crack texture (`vehglassCrackTextureSampler`) placed by
+damage data the dump does not hold. Neither is drawn.
 
 Where a vehicle's colours would be: each vehicle's archive (in
 `levels.rpf`, one nested archive a vehicle) holds a few `#mt`

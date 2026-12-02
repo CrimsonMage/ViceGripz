@@ -101,10 +101,11 @@ fn weapon_region(region: u32, finish: vec3<f32>) -> vec4<f32> {
 }
 
 // A light's colour (`look::vehicle::LampGroup` in `uber.uv_set.z`): tail
-// and brake lights red, indicators amber, the rest white. The title's
-// emissive colour multiplier is white on the lamps read and their
-// emissive maps are stand-ins; the colour comes from the lens or per-light
-// data not traced, so this is a guess by the light.
+// and brake lights red, indicators amber, the rest white, a guess by the
+// light. Traced in the programs' drafts: a lamp's bowl glows in its part's
+// paint record's colour, gated by part flags the game sets as the lights
+// switch (neither in the dump); a lens passes light by a grey
+// transmittance and tints nothing.
 fn lamp_colour(group: f32) -> vec3<f32> {
     switch u32(group + 0.5) {
         case 1u, 2u: { return vec3<f32>(1.0, 0.03, 0.02); }
@@ -186,13 +187,25 @@ fn vehicle_surface(t: Sampled, base: vec3<f32>, tint: vec3<f32>, tinted: bool, t
         out.alpha = clamp(opacity, 0.0, 0.95);
     } else if kind == VEHICLE_LAMP {
         out.roughness = select(0.2, out.roughness, mapped);
+        // An untextured bowl takes its part's paint record's colour in the
+        // title (the record is not read): the light's colour, by day too.
+        let group = lamp_group_at(world);
+        if !textured {
+            out.albedo = base * lamp_colour(f32(group));
+        }
         if frame.switches.y > 0.0 {
-            let group = lamp_group_at(world);
             let lit = select(1.0, f32((u32(part.more.y) >> group) & 1u), uber.uv_set.z > 5.5);
             let glow = select(base, to_linear(t.emissive.rgb), has(5u)) * lamp_colour(f32(group)) * lit;
             // The multiplier (1 to 30 on the lamps read) is held to 4: past
             // that the tone curve washes a red or amber light out to white.
-            out.emissive = glow * clamp(part.more.x, 0.0, 4.0) * frame.switches.y;
+            // The bowl's normal map (the shared lamp pattern atlas) shows in
+            // its glow: the facets turned toward the eye glow fuller (the
+            // program's emission is flat per part; the pattern the title
+            // shows comes from its lighting of the bowl and lens normal
+            // maps, not traced, so this stands in for it).
+            let facing = clamp(dot(n, normalize(frame.eye.xyz - world)), 0.0, 1.0);
+            let facets = select(1.0, 0.3 + 0.7 * facing * facing, has(3u));
+            out.emissive = glow * facets * clamp(part.more.x, 0.0, 4.0) * frame.switches.y;
         }
     } else if kind == WEAPON_REGIONS {
         // The region id in the specular map's red; the finish's colour.
