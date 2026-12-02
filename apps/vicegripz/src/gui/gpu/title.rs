@@ -1,0 +1,33 @@
+//! The title-shader test path: the world drawn by **the title's own
+//! programs**, decompiled into naga IR by 6StarWarrant's shader lab, read
+//! at run time from the lab's snapshot (`VG_TITLE_PACK`, never part of
+//! this repository), instead of by our WGSL families. Experimental and
+//! apart from the WGSL renderer, which it does not touch: a pair of a
+//! mesh program and a G-buffer pixel program per material shader, the
+//! title's root signature and tables emulated binding by binding, the
+//! G-buffer in the title's formats. What is not translated is skipped and
+//! counted, never drawn another way.
+//!
+//! - `pack.rs`, `index.rs`: the lab's IR pack and its record of each
+//!   program's bindings;
+//! - `programs.rs`: a material shader's G-buffer pair;
+//! - `interface.rs`: the packed interpolants split so the pair meets;
+//! - `bindings.rs`, `emulate.rs`, `resources.rs`, `camera.rs`: what each
+//!   binding is and is fed;
+//! - `pipeline.rs`, `upload.rs`, `draw.rs`, `device.rs`: the pipelines,
+//!   what is uploaded, the draws, the device;
+//! - `command.rs`: `vicegripz title-render`.
+
+mod bindings;
+mod camera;
+pub mod command;
+mod device;
+mod draw;
+mod emulate;
+mod index;
+mod interface;
+mod pack;
+mod pipeline;
+mod programs;
+mod resources;
+mod upload;

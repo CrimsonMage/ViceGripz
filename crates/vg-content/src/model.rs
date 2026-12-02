@@ -109,6 +109,9 @@ pub struct Material {
     pub shader: u32,
     /// Its texture parameters that have a texture, in parameter order.
     pub textures: Vec<TextureRef>,
+    /// Each of `textures`' place in the material's table of textures (the
+    /// parameter's word over four): where the title's programs find it.
+    pub places: Vec<u8>,
     /// Its value parameters, in parameter order.
     pub values: Vec<Value>,
     /// The first bytes of its second block of constants, where it has
@@ -261,6 +264,7 @@ const SECOND_BYTES: usize = 0x1b0;
 fn material(bytes: &[u8], at: usize) -> Option<Material> {
     let shader = u32_at(bytes, at)?;
     let mut textures = Vec::new();
+    let mut places = Vec::new();
     let mut values = Vec::new();
     let mut second = Vec::new();
     if let (Some(table), Some(parameters)) = (pointer(bytes, at + 0x10), pointer(bytes, at + 0x20))
@@ -275,7 +279,10 @@ fn material(bytes: &[u8], at: usize) -> Option<Material> {
             let reference = pointer(bytes, table + place as usize * 2)
                 .and_then(|texture| pointer(bytes, texture + 0x30))
                 .and_then(|named| texture_ref(bytes, named, parameter));
-            textures.extend(reference);
+            if let Some(reference) = reference {
+                textures.push(reference);
+                places.push((place / 4) as u8);
+            }
         }
         if let Some(constants) = pointer(bytes, at + 8).and_then(|p| pointer(bytes, p)) {
             values = value_parameters(bytes, parameters + 8 + 8 * count, constants);
@@ -286,7 +293,7 @@ fn material(bytes: &[u8], at: usize) -> Option<Material> {
             .unwrap_or_default();
     }
     let bucket = bytes.get(at + 0x39).copied().unwrap_or(0);
-    Some(Material { shader, textures, values, second, bucket })
+    Some(Material { shader, textures, places, values, second, bucket })
 }
 
 /// The texture the name record at `named` names, for `parameter`; `None`
@@ -754,6 +761,8 @@ mod tests {
                 TextureRef { parameter: 0xBBBB, id: 7, name_hash: Some(0x5150_4E44) }
             ]
         );
+        // Each texture's place in the material's table.
+        assert_eq!(drawable.materials[1].places, [0, 1]);
         // The values: a float and a vector, packed sixteen bytes apart.
         let values = &drawable.materials[1].values;
         assert_eq!(values.len(), 2);

@@ -370,6 +370,40 @@ enum Command {
         #[arg(long)]
         clip: Option<String>,
     },
+    /// Draw a region offscreen with the title's own programs (decompiled
+    /// into naga IR by 6StarWarrant's shader lab), into the title's
+    /// G-buffer: an experiment apart from the WGSL renderer. Parts whose
+    /// programs are not translated are skipped and counted.
+    #[cfg(feature = "gui")]
+    TitleRender {
+        /// The dump's folder (its scanned archives, `shaders.rpf`).
+        dir: PathBuf,
+        /// The middle: x,y or x,y,z in the world's units.
+        #[arg(long, allow_hyphen_values = true)]
+        center: String,
+        #[arg(long, default_value_t = 40.0)]
+        radius: f32,
+        /// Where to look from: turn,tilt in degrees (default 30,20).
+        #[arg(long, allow_hyphen_values = true)]
+        view: Option<String>,
+        /// The colour target's picture (PNG, outside the repository); the
+        /// G-buffer's targets go beside it.
+        #[arg(long)]
+        out: PathBuf,
+        /// The picture's height in pixels (its width half as much again).
+        #[arg(long, default_value_t = 720)]
+        size: u32,
+        /// The shader lab's snapshot folder (`ir.pack`, `index.jsonl`);
+        /// default `$VG_TITLE_PACK`.
+        #[arg(long)]
+        pack: Option<PathBuf>,
+        /// Only these material shaders (comma-separated names).
+        #[arg(long)]
+        only: Option<String>,
+        /// Textures at most this many texels a side.
+        #[arg(long, default_value_t = 512)]
+        texture_side: u32,
+    },
     /// Browse a dump in a window: its files, textures and shader records.
     #[cfg(feature = "gui")]
     Gui {
@@ -665,6 +699,22 @@ fn main() -> Result<()> {
         }
         Command::Clips { file, filter, clip } => clips::run(&file, &cache()?, filter.as_deref(), clip.as_deref()),
         Command::Check { path, every } => check::run(&path, every, &cache()?),
+        #[cfg(feature = "gui")]
+        Command::TitleRender { dir, center, radius, view, out, size, pack, only, texture_side } => {
+            let pack = pack.or_else(|| std::env::var_os("VG_TITLE_PACK").map(PathBuf::from)).ok_or_else(|| anyhow::anyhow!("name the shader lab's snapshot with --pack or VG_TITLE_PACK"))?;
+            gui::title_render::run(&gui::title_render::Options {
+                dump: &dir,
+                cache: &cache()?,
+                centre: &center,
+                radius,
+                view: view.as_deref(),
+                out: &out,
+                size,
+                pack: &pack,
+                only: only.map(|o| o.split(',').map(|s| s.trim().to_owned()).collect()),
+                texture_side,
+            })
+        }
         #[cfg(feature = "gui")]
         Command::Gui {
             dir,

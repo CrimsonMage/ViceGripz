@@ -31,6 +31,15 @@ zopfli = { version = "0.8.3", default-features = false, features = ["std", "zlib
 # without it.
 eframe = { version = "0.38.0", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts"], optional = true }
 
+# Shader modules from naga's IR, packed by the build script, instead of
+# WGSL text (`gui/gpu/program_cache`): wgpu's `naga-ir` (the same wgpu
+# eframe uses), naga with its serde support (MIT/Apache-2.0, pure Rust)
+# pinned with wgpu, and bincode (MIT, pure Rust) for the IR. All build on
+# Linux, Windows and macOS. Behind `gui`.
+wgpu = { version = "30.0.2", default-features = false, features = ["naga-ir"], optional = true }
+naga = { version = "=30.0.2", features = ["deserialize"], optional = true }
+bincode = { version = "1.3.3", optional = true }
+
 # Sound output for the window's player (Apache-2.0, pure Rust over the
 # system's audio: ALSA, and PipeWire through it). Behind `gui` too.
 cpal = { version = "0.18.2", optional = true }
@@ -40,12 +49,21 @@ cpal = { version = "0.18.2", optional = true }
 # only module that names it.
 rapier3d = "0.36.1"
 
+[build-dependencies]
+# The build script parses and validates the WGSL programs and writes their
+# IR (`build.rs`); behind `gui` as at run time.
+naga = { version = "=30.0.2", features = ["wgsl-in", "serialize"], optional = true }
+bincode = { version = "1.3.3", optional = true }
+
 [dev-dependencies]
 vg-content = { workspace = true, features = ["synthetic"] }
+# The title-shader path's tests make small mesh and pixel programs from
+# WGSL of their own to check the IR rewrites (tests only).
+naga = { version = "=30.0.2", features = ["wgsl-in"] }
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe", "dep:cpal"]
+gui = ["dep:eframe", "dep:cpal", "dep:wgpu", "dep:naga", "dep:bincode"]
 
 [lints]
 workspace = true

@@ -43,6 +43,7 @@ mod materials;
 mod shadow;
 mod stream;
 mod timer;
+pub mod title;
 pub mod upload;
 mod uses;
 

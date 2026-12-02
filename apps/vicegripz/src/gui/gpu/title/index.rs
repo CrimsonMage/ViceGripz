@@ -1,0 +1,156 @@
+//! What the shader lab records of each translated program
+//! (`index.jsonl` beside the IR pack, one JSON line per program): its
+//! name and stage, whether it translated, the approximations it makes,
+//! and its **bindings**: each WGSL binding's D3D class (`t`/`u`/`b`/`s`,
+//! `c` the root constants, `h` a descriptor heap, `r` a root view),
+//! register and space where the program states them, kind, stride, and
+//! **where the value arrives on the console** (`key`): the root
+//! constants, a root view by user-data register, or a descriptor table by
+//! the user-data register holding its pointer and the byte offset into
+//! it. The lab's README ("Cache format") is the reference.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::BufRead as _;
+use std::path::Path;
+
+/// Where a binding's value arrives on the console (the lab's `key`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// The root constants, as user-data registers (`user_data[i]`).
+    UserData,
+    /// A view in the descriptor table whose pointer is in user-data
+    /// register `ud`, `offset` bytes in (32 bytes a descriptor).
+    Table { ud: u32, offset: u32 },
+    /// A root view: its address in user-data register `ud`.
+    Root { ud: u32 },
+    /// A descriptor heap indexed at run time, its base in register `ud`.
+    Heap { ud: u32 },
+    /// A sampler whose four descriptor words are in the program.
+    Sampler { words: [u32; 4] },
+    /// Anything the reader does not take apart (kept as the lab wrote it).
+    Other(String),
+}
+
+impl Source {
+    /// The lab's text for a key: `UserData`, `Table { ud: 9, offset: 96 }`,
+    /// `Root { ud: 11 }`, `Heap { ud: 15, kind: ... }`,
+    /// `Sampler { words: [182, 0, 0, 0] }`.
+    pub fn parse(text: &str) -> Source {
+        let numbers = |text: &str| -> Vec<u32> {
+            text.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).filter_map(|s| s.parse().ok()).collect()
+        };
+        let head = text.split_whitespace().next().unwrap_or("");
+        // A heap's key ends with its kind, whose words hold no numbers
+        // before the register.
+        let first = |text: &str| numbers(text.split(',').next().unwrap_or("")).first().copied();
+        match (head, numbers(text).as_slice()) {
+            ("UserData", _) => Source::UserData,
+            ("Table", [ud, offset]) => Source::Table { ud: *ud, offset: *offset },
+            ("Root", [ud]) => Source::Root { ud: *ud },
+            ("Heap", _) if first(text).is_some() => Source::Heap { ud: first(text).unwrap_or(0) },
+            ("Sampler", [a, b, c, d]) => Source::Sampler { words: [*a, *b, *c, *d] },
+            _ => Source::Other(text.to_owned()),
+        }
+    }
+}
+
+/// One binding of a program, as the lab lists it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Binding {
+    /// The WGSL binding number (its group follows from the kind: the
+    /// heaps in group 2, the views' strides in group 1, the rest 0).
+    pub binding: u32,
+    pub class: String,
+    pub register: Option<u32>,
+    pub space: Option<u32>,
+    pub kind: String,
+    pub stride: u32,
+    pub written: bool,
+    #[serde(rename = "key")]
+    pub key_text: String,
+}
+
+impl Binding {
+    /// Where its value arrives on the console.
+    pub fn source(&self) -> Source {
+        Source::parse(&self.key_text)
+    }
+}
+
+/// One program's record.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct Program {
+    #[serde(rename = "key")]
+    pub key_hex: String,
+    pub program: u32,
+    pub name: String,
+    pub stage: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub approximations: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub bindings: Vec<Binding>,
+}
+
+impl Program {
+    /// The binding numbered `binding`.
+    pub fn binding(&self, binding: u32) -> Option<&Binding> {
+        self.bindings.iter().find(|b| b.binding == binding)
+    }
+}
+
+/// The key a line is about, from its start (`{"key":"<16 hex>"`), without
+/// parsing the rest of it.
+fn line_key(line: &str) -> Option<u64> {
+    let hex = line.strip_prefix("{\"key\":\"")?.get(..16)?;
+    u64::from_str_radix(hex, 16).ok()
+}
+
+/// The records of the programs of `keys` (every native program of each
+/// container), read from the index at `path`; lines of other keys are
+/// skipped unparsed.
+pub fn read(path: &Path, keys: &HashSet<u64>) -> Result<HashMap<(u64, u32), Program>, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out = HashMap::new();
+    for line in std::io::BufReader::new(file).lines() {
+        let line = line.map_err(|e| format!("{}: {e}", path.display()))?;
+        if !line_key(&line).is_some_and(|k| keys.contains(&k)) {
+            continue;
+        }
+        let program: Program = serde_json::from_str(&line).map_err(|e| format!("{}: {e}", path.display()))?;
+        let key = u64::from_str_radix(&program.key_hex, 16).map_err(|e| e.to_string())?;
+        out.insert((key, program.program), program);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_taken_apart() {
+        assert_eq!(Source::parse("UserData"), Source::UserData);
+        assert_eq!(Source::parse("Table { ud: 9, offset: 96 }"), Source::Table { ud: 9, offset: 96 });
+        assert_eq!(Source::parse("Root { ud: 11 }"), Source::Root { ud: 11 });
+        assert_eq!(Source::parse("Heap { ud: 15, kind: \"Texture { dim: \\\"2d\\\", array: false, ms: false }\" }"), Source::Heap { ud: 15 });
+        assert_eq!(Source::parse("Sampler { words: [182, 12582912, 407896064, 2147483648] }"), Source::Sampler { words: [182, 12582912, 407896064, 2147483648] });
+        assert!(matches!(Source::parse("Choice { a, b }"), Source::Other(_)));
+    }
+
+    #[test]
+    fn a_line_is_read_only_for_a_wanted_key() {
+        let line = r#"{"key":"00000000000000ab","program":0,"name":"PS_x","stage":"Ps","ok":true,"approximations":{"a":2},"bindings":[{"binding":0,"class":"c","register":null,"space":null,"kind":"Buffer","stride":0,"written":false,"atomic":false,"key":"UserData"}]}"#;
+        assert_eq!(line_key(line), Some(0xab));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.jsonl");
+        std::fs::write(&path, format!("{line}\n{}\n", line.replace("ab\"", "cd\""))).unwrap();
+        let read = read(&path, &HashSet::from([0xab])).unwrap();
+        assert_eq!(read.len(), 1);
+        let program = &read[&(0xab, 0)];
+        assert_eq!((program.name.as_str(), program.ok), ("PS_x", true));
+        assert_eq!(program.binding(0).map(Binding::source), Some(Source::UserData));
+    }
+}
