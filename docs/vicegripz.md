@@ -2363,6 +2363,12 @@ The families:
 | lamp | `*emissive*`, `*reflector*`, `signs_emissive` | the emissive layers by their program (above); others the emissive map times `emissivemultiplier`; lit with the lights switch or at night | `standard_emissive_layer*`: traced and ported |
 | decal | `*decal*`, `*licenseplate*`, `*advert*`, `*_alpha` | blended by its alpha | guessed |
 | skin, eye, hair, cloth | the characters' shaders | skin: the picked tone mottled a few per cent over the texture coordinates, pores from a fine noise where there is no normal map (a head's; faded where finer than a pixel), lit by the title's skin lobes (below); teeth plain (their colour or off-white); a garment's second packed map's blue a brightness offset weighted by its green, a sheen (below) | `ped_standard_muv`, `ped_standard_skin`, `ped_standard_head` slots partly traced (the garment's red is a per-character tint mask, not occlusion); the skin's and the garments' lobes traced, their per-material values stand-ins |
+| jewel | `*iridescence*`, `*sheen*`, `*diffraction*` | bright metal | guessed |
+| gun | `weapon*` | `weapon_standard` as `standard`; `weapon`: its specular map's red a region id (`min(7, 63 r)`), region 0 in the picked finish, the others in fixed finishes | `weapon`'s deferred pixel program traced: per-region records (colours, finish patterns from a texture array, coordinate transforms) are per weapon and not read |
+| foliage | `trees*`, `*grass*` (not `terrain_*`), `*leaves*`, `*foliage*` | leaves and grass by their programs (above), two-sided, the sun through from behind | the leaves' and grass's alpha tests, roughness, wind (traced; the branches' bend a stand-in); the light through (guessed) |
+| coat | `*clearcoat*` | colour under a clear coat | the ray-traced path ignores the coat (guessed) |
+| prop | `prop_batch_slod*` (the batched props' lowest level) | the tint palette's colour, the level's own metalness and roughness | traced in its pixel program's translation (above) |
+| water | the level's water quads (`vg_content::water`); without them or the timecycle the sea; the water shaders' meshes (`water_*`) | under the timecycle each quad's surface, shaded after the colour pass over what lies under it (*Time of day, weather and the atmosphere*); else a plane at sea level under the eye | the title's water is its own system (ocean simulation, tessellation programs) from data not read: a stand-in |
 
 **The characters' skin and garments** (`gpu/families/peds.wgsl`, by
 the family; the hook `peds_light` at the end of the scene's BRDF).
@@ -2392,29 +2398,29 @@ Traced in the title's tiled lighting program for skin
   `0.17182 (0.75 (1.25 + L·V)^(-3/2) + 2)` (a Henyey-Greenstein phase of
   g = 0.5 over a floor), added to the diffuse; the thickness here is the
   curvature sphere's diameter and the sun's shadow is taken where the
-  light enters, on the far side.
+  light enters, on the far side. Its falloff is the title's falloff
+  table's (`t77`, made by `PS_AreaLightIlluminance`, traced): the
+  illuminance of a spherical light cut by the horizon, normalised to N·L,
+  at the signed root of N·L and the light's size; skin reads the row of
+  the smallest light, so its diffuse falls off as N·L and its
+  transmission as the far side's illuminance under a light of sin²
+  100^(-2/3).
 - **Garments' sheen** (`TL_PS_PBR_MATERIAL_SHEEN_ANISOTROPY_SSS`):
   Estevez and Kulla's "Charlie" distribution with their fitted
   shadowing, whose five terms the program moves between their two
   roughness ends by `1 - (1 - a)^2`. The world's fabrics (the cloth
   family) take it too.
-- **Stand-ins** for runtime data the dump does not hold: the profile
-  table (scattering distances 1.0, 0.35 and 0.2 mm, the thickness
-  range), the lobes' roughnesses (0.5 and 0.3) and mix (0.15) (the
-  skin's specular maps and a material table give them), the lighting's
-  falloff table (read at the signed root of N·L and a second coordinate
-  skin always sets to 1: here the diffusion's sphere is held to at most
-  1 cm, the table's tightest curve as read, and `(1 - N·L) / 2` for the
-  transmission), the garments' sheen (roughness
-  0.5, a half of the albedo's root: the fabric library's records). The
-  title's pores are a hex-tiled detail normal map from a per-character
-  descriptor (not identified); here they stay a noise.
-| jewel | `*iridescence*`, `*sheen*`, `*diffraction*` | bright metal | guessed |
-| gun | `weapon*` | `weapon_standard` as `standard`; `weapon`: its specular map's red a region id (`min(7, 63 r)`), region 0 in the picked finish, the others in fixed finishes | `weapon`'s deferred pixel program traced: per-region records (colours, finish patterns from a texture array, coordinate transforms) are per weapon and not read |
-| foliage | `trees*`, `*grass*` (not `terrain_*`), `*leaves*`, `*foliage*` | leaves and grass by their programs (above), two-sided, the sun through from behind | the leaves' and grass's alpha tests, roughness, wind (traced; the branches' bend a stand-in); the light through (guessed) |
-| coat | `*clearcoat*` | colour under a clear coat | the ray-traced path ignores the coat (guessed) |
-| prop | `prop_batch_slod*` (the batched props' lowest level) | the tint palette's colour, the level's own metalness and roughness | traced in its pixel program's translation (above) |
-| water | the level's water quads (`vg_content::water`); without them or the timecycle the sea; the water shaders' meshes (`water_*`) | under the timecycle each quad's surface, shaded after the colour pass over what lies under it (*Time of day, weather and the atmosphere*); else a plane at sea level under the eye | the title's water is its own system (ocean simulation, tessellation programs) from data not read: a stand-in |
+- **Untraced** (runtime data not found in the dump; stand-ins until
+  found): the profile table `t93` (scattering distances 1.0, 0.35 and
+  0.2 mm and the thickness range: a buffer the engine fills; no program
+  of the shader archive writes it and no data file was found), the
+  lobes' roughnesses (0.5 and 0.3) and mix (0.15) (the skin's specular
+  maps and a material table give them), the garments' sheen (roughness
+  0.5, a half of the albedo's root: the fabric library's records), the
+  iris depth. The title's pores are a hex-tiled detail normal map from
+  a per-character descriptor (not identified; the names `ped.detailskin`
+  and `hair_brdf_lut` occur among the dump's names but in no texture
+  database or archive entry); here they stay a noise.
 
 A vehicle's or weapon's material is shaded by its shader's program
 where that was read (`look::vehicle`, `gpu/families/vehicle.wgsl`;
