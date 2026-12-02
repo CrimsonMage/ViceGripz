@@ -644,14 +644,15 @@ impl View3d {
         if self.speed > 0.0 {
             let mut factor = (scroll * 0.003).exp();
             factor *= if faster { 1.5 } else { 1.0 } / if slower { 1.5 } else { 1.0 };
-            self.speed = (self.speed * factor).clamp(1.0, 5000.0);
+            self.speed = (self.speed * factor).clamp(0.1, 5000.0);
         }
         let [right, _, forward] = self.camera().axes();
-        let (seconds, fast, keys) = ui.input(|i| {
+        let (seconds, fast, slow, keys) = ui.input(|i| {
             let down = |k: egui::Key| f32::from(u8::from(i.key_down(k)));
             (
                 i.stable_dt.min(0.1),
                 i.modifiers.shift,
+                i.modifiers.ctrl,
                 [
                     down(egui::Key::W) - down(egui::Key::S),
                     down(egui::Key::D) - down(egui::Key::A),
@@ -662,9 +663,11 @@ impl View3d {
         if keys == [0.0; 3] {
             return;
         }
-        // The speed set, or else the orbit's distance: far out, fast.
+        // The speed set, or else the orbit's distance: far out, fast. Shift
+        // goes four times as fast, Ctrl a quarter as fast.
         let base = if self.speed > 0.0 { self.speed } else { self.distance.max(2.0) * 0.6 };
-        let speed = base * if fast { 4.0 } else { 1.0 } * seconds;
+        let gear = if fast { 4.0 } else if slow { 0.25 } else { 1.0 };
+        let speed = base * gear * seconds;
         for i in 0..3 {
             self.eye[i] += (forward[i] * keys[0] + right[i] * keys[1]) * speed;
         }

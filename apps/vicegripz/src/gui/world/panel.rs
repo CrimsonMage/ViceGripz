@@ -232,9 +232,9 @@ impl WorldView {
             ui.label(egui::RichText::new(format!("{:.0}, {:.0}, {:.0}", eye[0], eye[1], eye[2])).monospace());
             ui.add_space(kit::GAP);
             kit::label(ui, "Speed");
-            ui.add(egui::DragValue::new(&mut self.view.speed).range(0.0..=5000.0).suffix(" m/s")).on_hover_text("Metres a second; wheel or + and - while flying (0 follows the orbit's distance)");
+            ui.add(egui::DragValue::new(&mut self.view.speed).range(0.0..=5000.0).suffix(" m/s")).on_hover_text("Metres a second; wheel or + and - while flying, down to 0.1 (0 follows the orbit's distance). Hold Shift for four times as fast, Ctrl for a quarter");
         });
-        kit::note(ui, "W A S D, Q E down and up, Shift four times as fast; drag to look. M the minimap; Ctrl+B the files, Ctrl+Shift+B this panel.");
+        kit::note(ui, "W A S D, Q E down and up, Shift four times as fast, Ctrl a quarter, wheel or + and - the speed; drag to look. M the minimap; Ctrl+B the files, Ctrl+Shift+B this panel.");
     }
 
     /// What is picked: a scenario point, or a placement with its edit.
