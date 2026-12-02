@@ -205,7 +205,7 @@ const STRANDS_PER_GUIDE: usize = 40;
 /// a long tail's many points took the budget and left the crown's layer
 /// a few strands: a bare patch.)
 fn layer_budgets<'a>(layers: &'a [(groom::Entry, groom::Groom)], growth: &Growth) -> Vec<(&'a (groom::Entry, groom::Groom), Growth)> {
-    let points = |g: &groom::Groom| if growth.styling && !g.curls.is_empty() { g.points_per_guide.max(growth.styled_points) } else { g.points_per_guide };
+    let points = |g: &groom::Groom| groom::strand_points(g, growth);
     // A layer rooted on a small scalp but of many guides (a ponytail's
     // tail, rooted in the tie) grows a few strands about each guide.
     let strands: Vec<f32> = layers
