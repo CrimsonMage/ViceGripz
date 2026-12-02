@@ -524,6 +524,11 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     built
 }
 
+/// The head bone's place (y, z) in the bind pose.
+fn head_place(rig: &Rig) -> Option<[f32; 2]> {
+    rig.named("SKEL_Head").map(|h| [rig.bind[h][1][3], rig.bind[h][2][3]])
+}
+
 /// The worn head's scalp in the bind pose: its finest points more than
 /// 5 cm over the head bone, the face left out (in front of the bone and
 /// under 12 cm over it): where a hairstyle should grow.
@@ -709,14 +714,18 @@ const CAP_REACH: f32 = 0.015;
 const CAP_LIFT: f32 = 0.0012;
 
 /// The scalp's cap: the head's triangles all of whose points (in the bind
-/// pose, `bind`) lie within [`CAP_REACH`] of a root of the hair, taken
+/// pose, `bind`) lie within [`CAP_REACH`] of a root of the hair or on the
+/// scalp (over the head bone, out of the face: `head` its y and z), taken
 /// from the posed head (`posed`) and lifted a little out of the skin. The
 /// title's heads carry their scalp's colour in their colour map, which is
 /// not read; without it the skin showed bare between the strands' roots.
-fn scalp_cap(bind: &vg_content::mesh::Mesh, posed: &vg_content::mesh::Mesh, roots: &[[f32; 3]]) -> Option<vg_content::mesh::Mesh> {
+fn scalp_cap(bind: &vg_content::mesh::Mesh, posed: &vg_content::mesh::Mesh, roots: &[[f32; 3]], head: Option<[f32; 2]>) -> Option<vg_content::mesh::Mesh> {
     if roots.is_empty() {
         return None;
     }
+    // The scalp itself (as `scalp_of` takes it): strands of a long style
+    // pass over parts of it with no root near (a ponytail's back of head).
+    let scalp = |p: [f32; 3]| head.is_some_and(|[y, z]| p[2] > z + 0.05 && (p[1] > y - 0.05 || p[2] > z + 0.12));
     let cell = |p: [f32; 3]| p.map(|c| (c / CAP_REACH).floor() as i32);
     let mut grid: HashMap<[i32; 3], Vec<[f32; 3]>> = HashMap::new();
     for &r in roots {
@@ -726,7 +735,7 @@ fn scalp_cap(bind: &vg_content::mesh::Mesh, posed: &vg_content::mesh::Mesh, root
         let c = cell(p);
         (-1..=1).any(|x| (-1..=1).any(|y| (-1..=1).any(|z| grid.get(&[c[0] + x, c[1] + y, c[2] + z]).is_some_and(|l| l.iter().any(|r| (0..3).map(|k| (r[k] - p[k]).powi(2)).sum::<f32>() <= CAP_REACH * CAP_REACH)))))
     };
-    let capped: Vec<bool> = bind.points.iter().map(|&p| near(p)).collect();
+    let capped: Vec<bool> = bind.points.iter().map(|&p| near(p) || scalp(p)).collect();
     let triangles: Vec<[u32; 3]> = posed.triangles.iter().copied().filter(|t| t.iter().all(|&i| capped[i as usize])).collect();
     if triangles.is_empty() {
         return None;
@@ -793,7 +802,7 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
             let bind = mesh.clone();
             pose::skin_mesh(&mut mesh, &p.rig, &map, &p.skins, under);
             if placed.role == Role::Part("head".into())
-                && let Some(cap) = scalp_cap(&bind, &mesh, shade.cap_roots)
+                && let Some(cap) = scalp_cap(&bind, &mesh, shade.cap_roots, head_place(&p.rig))
             {
                 push_cap(shade, placed, level, k, cap, &mut piece, gpu);
             }
