@@ -178,13 +178,13 @@ impl WorldView {
             Some((rooms, world, outside)) => {
                 let props: &[Instance] = if outside { &shown.props } else { &[] };
                 let started = std::time::Instant::now();
-                let response = self.view.show_layers(ui, &[&rooms, &world, props]);
+                let response = self.view.show_layers(ui, &[&rooms, &world, props, self.traffic.instances()]);
                 crate::gui::gpu::phases::ui_part(crate::gui::gpu::phases::UiPart::View, started);
                 response
             }
             None => {
                 let started = std::time::Instant::now();
-                let response = self.view.show_layers(ui, &[&shown.drawn(), &shown.props]);
+                let response = self.view.show_layers(ui, &[&shown.drawn(), &shown.props, self.traffic.instances()]);
                 crate::gui::gpu::phases::ui_part(crate::gui::gpu::phases::UiPart::View, started);
                 response
             }

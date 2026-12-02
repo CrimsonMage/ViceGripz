@@ -188,6 +188,7 @@ impl WorldView {
             }
             "waitnames" => {}
             "tab:map" => self.tab = Tab::Map,
+            other if self.traffic_smoke_step(other) => {}
             other if self.smoke_room_step(other) => {}
             other if self.physics_smoke_step(other) => {}
             other if other.starts_with("minimap") || other.starts_with("compass") => self.smoke_overlay_step(ctx, rect, other),

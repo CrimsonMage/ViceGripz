@@ -44,6 +44,7 @@ mod props;
 mod shown;
 mod smoke;
 mod tiles;
+mod traffic;
 
 use edits::*;
 use loading::*;
@@ -195,6 +196,8 @@ pub struct WorldView {
     /// The simulation, the collision about the eye, walking
     /// (`physics.rs`).
     physics: physics::WorldPhysics,
+    /// Parked vehicles, traffic, spawn markers (`traffic.rs`).
+    traffic: traffic::Traffic,
 }
 
 /// The product of two turns (x, y, z, w).
@@ -291,6 +294,7 @@ impl WorldView {
             motion: None,
             velocity: [0.0; 3],
             physics: physics::WorldPhysics::default(),
+            traffic: traffic::Traffic::default(),
         }
     }
 
@@ -470,6 +474,8 @@ impl WorldView {
         let started = std::time::Instant::now();
         self.minimap(ui, rect);
         super::gpu::phases::ui_part(super::gpu::phases::UiPart::Minimap, started);
+        self.traffic_overlay(ui, rect);
+        self.traffic_frame(&ui.ctx().clone());
         self.cruise(ui.ctx());
         self.physics_frame(&ui.ctx().clone());
         self.smoke_steps(&ui.ctx().clone(), response.rect);
