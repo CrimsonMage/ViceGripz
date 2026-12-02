@@ -12,6 +12,10 @@ mod gltf;
 mod gui;
 mod items;
 mod names;
+// The World view, the vehicles and the collision report use it; until
+// they land much of its interface waits for its callers.
+#[allow(dead_code)]
+mod physics;
 mod rpf9;
 mod show;
 mod texture_cache;

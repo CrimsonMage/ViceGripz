@@ -35,6 +35,11 @@ eframe = { version = "0.38.0", default-features = false, features = ["wgpu", "wa
 # system's audio: ALSA, and PipeWire through it). Behind `gui` too.
 cpal = { version = "0.18.2", optional = true }
 
+# Rigid-body physics for the World view (Apache-2.0, pure Rust; builds on
+# Linux, Windows and macOS): the solver behind `physics`, which is the
+# only module that names it.
+rapier3d = "0.36.1"
+
 [dev-dependencies]
 vg-content = { workspace = true, features = ["synthetic"] }
 
