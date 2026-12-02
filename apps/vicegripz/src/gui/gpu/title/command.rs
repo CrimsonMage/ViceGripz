@@ -175,8 +175,12 @@ pub fn run(options: &Options) -> Result<()> {
     let camera = parse_camera(options, &world)?;
     let region = scene::region(&world, camera.target, options.radius, scene::Rule::Levels(&vg_content::world::FINEST));
     let library = Library::open(options.dump).with_context(|| options.dump.display().to_string())?.0.with_cache(options.cache);
-    let pack = Pack::open(&options.pack.join("ir.pack")).map_err(|e| anyhow!(e))?;
+    // The snapshot named (a link to one): said in the report, so that a
+    // picture can be told which snapshot made it.
+    let snapshot = std::fs::canonicalize(options.pack).unwrap_or_else(|_| options.pack.to_path_buf());
+    let pack = Pack::open(&snapshot.join("ir.pack")).map_err(|e| anyhow!(e))?;
     let mut shaders = Shaders::open(options.dump)?;
+    println!("snapshot: {}", snapshot.display());
     println!("pack: {} programs; shader file: {} records, {} material shaders; world opened in {:.1} s", pack.len(), shaders.programs.len(), shaders.by_hash.len(), started.elapsed().as_secs_f32());
 
     // The models and the parts to draw.
@@ -210,8 +214,11 @@ pub fn run(options: &Options) -> Result<()> {
     let pairs_wanted: HashSet<PairKey> = chosen.iter().map(|(c, _)| c.pair).collect();
     let keys: HashSet<u64> = pairs_wanted.iter().flat_map(|p| [p.mesh.0, p.pixel.0]).collect();
     let t = Instant::now();
-    let records = index::read(&options.pack.join("index.jsonl"), &keys).map_err(|e| anyhow!(e))?;
-    println!("index: {} records read in {:.2} s", records.len(), t.elapsed().as_secs_f32());
+    // The IR run's own record of its bindings where the snapshot has one,
+    // else the index.
+    let meta = ["meta.jsonl", "index.jsonl"].iter().map(|f| snapshot.join(f)).find(|p| p.exists()).unwrap_or_else(|| snapshot.join("index.jsonl"));
+    let records = index::read(&meta, &keys).map_err(|e| anyhow!(e))?;
+    println!("records: {} read from {} in {:.2} s", records.len(), meta.display(), t.elapsed().as_secs_f32());
     let (_adapter, device, queue) = super::device::offscreen().map_err(|e| anyhow!(e))?;
     let mut shared = Shared::new(&device, &queue);
     let (pairs, failed) = make_pipelines(&device, &pack, &records, &pairs_wanted, &mut shared);
