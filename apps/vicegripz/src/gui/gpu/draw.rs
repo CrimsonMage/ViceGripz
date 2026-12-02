@@ -33,10 +33,11 @@ struct Daylight {
 
 const DAY: Daylight = Daylight { sun: 3.2, colour: [1.0, 0.95, 0.88], sky: 1.0, exposure: 0.9 };
 const NIGHT: Daylight = Daylight { sun: 0.12, colour: [0.55, 0.65, 1.0], sky: 0.035, exposure: 3.0 };
-/// Under the timecycle: candela per unit of a light's colour, and
-/// cd/m² per unit of an emissive material's (`light_scale`,
-/// `emissive_scale`).
-const LIGHT_CANDELA: f32 = 120.0;
+/// What the lights' colours (`lamps.rs`: candela) are multiplied by
+/// under the fixed day and night, whose light is not in physical units;
+/// and under the timecycle cd/m² per unit of an emissive material's
+/// colour (`light_scale`, `emissive_scale`).
+const FIXED_LIGHT_SCALE: f32 = 0.02;
 const EMISSIVE_NITS: f32 = 25.0;
 /// Under the timecycle, the share of the sky's light that reaches what
 /// stands indoors (the rest is cut off by the walls the title's probes
@@ -100,8 +101,10 @@ pub struct ViewTargets {
     occlusion_bind: wgpu::BindGroup,
     blur_bind: wgpu::BindGroup,
     instances: wgpu::Buffer,
-    /// The lights near the eye (`Frame::lights`).
+    /// The lights near the eye (`Frame::lights`), and which reach which
+    /// part of the view (`light_grid.rs`).
     lights: wgpu::Buffer,
+    light_grid: wgpu::Buffer,
     /// The rooms' light (`Frame::rooms`, `rooms_bytes`).
     rooms: wgpu::Buffer,
     frames: u32,
@@ -129,11 +132,20 @@ fn instance_buffer(device: &wgpu::Device, bytes: u64) -> wgpu::Buffer {
     })
 }
 
+/// The buffers a frame's bind group binds besides its textures.
+struct FrameBuffers<'a> {
+    frame: &'a wgpu::Buffer,
+    lights: &'a wgpu::Buffer,
+    grid: &'a wgpu::Buffer,
+    rooms: &'a wgpu::Buffer,
+}
+
 fn uniform(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
 }
 
-fn frame_bind(device: &wgpu::Device, shared: &Shared, sky: &Sky, (frame, lights, rooms): (&wgpu::Buffer, &wgpu::Buffer, &wgpu::Buffer), shadow: &wgpu::TextureView, occlusion: &wgpu::TextureView) -> wgpu::BindGroup {
+fn frame_bind(device: &wgpu::Device, shared: &Shared, sky: &Sky, buffers: &FrameBuffers, shadow: &wgpu::TextureView, occlusion: &wgpu::TextureView) -> wgpu::BindGroup {
+    let FrameBuffers { frame, lights, grid, rooms } = buffers;
     use wgpu::BindingResource as R;
     let entries = [
         wgpu::BindGroupEntry { binding: 0, resource: frame.as_entire_binding() },
@@ -147,6 +159,7 @@ fn frame_bind(device: &wgpu::Device, shared: &Shared, sky: &Sky, (frame, lights,
         wgpu::BindGroupEntry { binding: 8, resource: R::TextureView(occlusion) },
         wgpu::BindGroupEntry { binding: 9, resource: lights.as_entire_binding() },
         wgpu::BindGroupEntry { binding: 10, resource: rooms.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 11, resource: grid.as_entire_binding() },
     ];
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("frame"), layout: &shared.frame_layout, entries: &entries })
 }
@@ -214,12 +227,20 @@ impl ViewTargets {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let light_grid = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("light grid"),
+            size: 4 * super::light_grid::WORDS as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let buffers = FrameBuffers { frame: &frame, lights: &lights, grid: &light_grid, rooms: &rooms };
         ViewTargets {
-            frame_bind: frame_bind(device, shared, sky, (&frame, &lights, &rooms), &shadow_all, &ao),
-            frame_bare: frame_bind(device, shared, sky, (&frame, &lights, &rooms), &shared.no_shadow, &shared.no_occlusion),
+            frame_bind: frame_bind(device, shared, sky, &buffers, &shadow_all, &ao),
+            frame_bare: frame_bind(device, shared, sky, &buffers, &shared.no_shadow, &shared.no_occlusion),
             shadow_all,
             timecycle_sky: timecycle_sky.is_some(),
             lights,
+            light_grid,
             rooms,
             size,
             colour,
@@ -473,11 +494,11 @@ fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], (size, r
     bytes_of(&floats).to_vec()
 }
 
-/// What the lights' colours (`lamps.rs`: light at a metre in the fixed
-/// day's units) are multiplied by: 1, or under the timecycle candela per
-/// unit (a street lamp of the maps' middle intensity some 110 cd).
+/// What the lights' colours (`lamps.rs`: candela) are multiplied by: 1
+/// under the timecycle (its light is in lux and cd/m²), else
+/// [`FIXED_LIGHT_SCALE`].
 fn light_scale(frame: &Frame) -> f32 {
-    if frame.daylight.is_some() { LIGHT_CANDELA } else { 1.0 }
+    if frame.daylight.is_some() { 1.0 } else { FIXED_LIGHT_SCALE }
 }
 
 /// The emissive materials' scale: lit or not under the fixed day and
@@ -1050,6 +1071,8 @@ impl Gpu {
         if !lights.is_empty() {
             queue.write_buffer(&view.lights, 0, bytes_of(lights.as_flattened()));
         }
+        let seen_by = super::light_grid::View { eye: frame.eye, axes: frame.axes, tan_half: frame.tan_half, aspect: frame.aspect, near: frame.near };
+        queue.write_buffer(&view.light_grid, 0, bytes_of(&super::light_grid::grid(lights, &seen_by)));
         let Some(view) = &self.view else {
             return (0, 0);
         };

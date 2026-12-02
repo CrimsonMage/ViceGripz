@@ -11,10 +11,13 @@
 //! (degrees), `lightType` (1 a point, 2 a spot, 4 a capsule; 1 in the
 //! samples).
 //!
-//! A light whose place is within [`AT_ORIGIN`] of its model's origin is
-//! left out: such lights (most of a street lamp's) stand on a bone of the
-//! model (the lamp's head), whose place is not read here, and drawn at
-//! the origin they lit the foot of the pole.
+//! A light may hang on a bone of its model (`boneId`: the hash of the
+//! bone's name in lower case; most of a street lamp's lights hang on its
+//! head): its place is then in the bone's space, and an archetype's are
+//! moved to the bone by `lights::on_bones` once the model's skeleton is
+//! read. An entity's lights on a bone are left out (its skeleton is not
+//! read here). A light on no bone within [`AT_ORIGIN`] of its model's
+//! origin is left out too: drawn there it lit the foot of a pole.
 //!
 //! An entity's lights are placed by its record (position and turn) when
 //! its directory is a map's (it has a `CMapData`); an archetype's are
@@ -25,7 +28,8 @@ use crate::world::Fields;
 
 use super::Light;
 
-/// Lights nearer than this to their model's origin are on a bone (metres).
+/// Lights on no bone nearer than this to their model's origin are left
+/// out (metres).
 const AT_ORIGIN: f32 = 0.25;
 /// The type of a spot light.
 const SPOT: u8 = 2;
@@ -51,6 +55,8 @@ struct Layout {
     hours: Option<usize>,
     direction: Option<usize>,
     cone: Option<usize>,
+    bone: Option<usize>,
+    corona: Option<(usize, usize)>,
 }
 
 fn offset_of(s: &Struct, name: u32) -> Option<usize> {
@@ -69,6 +75,8 @@ impl Layout {
             hours: offset_of(s, schema::hash("timeFlags")),
             direction: offset_of(s, schema::hash("direction")),
             cone: offset_of(s, schema::hash("coneOuterAngle")),
+            bone: offset_of(s, schema::hash("boneId")),
+            corona: offset_of(s, schema::hash("coronaSize")).zip(offset_of(s, schema::hash("coronaIntensity"))),
         })
     }
 
@@ -77,7 +85,8 @@ impl Layout {
         let record = system.get(at..at + self.size)?;
         let float = |at: usize| Some(f32::from_le_bytes(record.get(at..at + 4)?.try_into().ok()?));
         let local = [float(self.position)?, float(self.position + 4)?, float(self.position + 8)?];
-        if local.iter().map(|v| v * v).sum::<f32>() < AT_ORIGIN * AT_ORIGIN {
+        let bone = self.bone.and_then(|b| Some(u32::from_le_bytes(record.get(b..b + 4)?.try_into().ok()?))).unwrap_or(0);
+        if bone == 0 && local.iter().map(|v| v * v).sum::<f32>() < AT_ORIGIN * AT_ORIGIN {
             return None;
         }
         let position = [local[0] + offset[0], local[1] + offset[1], local[2] + offset[2]];
@@ -96,6 +105,10 @@ impl Layout {
             hours: hours.map_or(crate::marks::ALWAYS, |h| h & crate::marks::ALWAYS),
             direction,
             cone,
+            bone,
+            corona: self.corona.and_then(|(size, intensity)| Some([float(size)?, float(intensity)?])).unwrap_or([0.0; 2]),
+            category: 0,
+            distant: false,
         };
         light.position.iter().all(|v| v.is_finite() && v.abs() < 1e5).then_some(light)
     }
@@ -151,7 +164,7 @@ impl Directory<'_> {
             let Some(placement) = self.system.get(at..at + entity.size).and_then(|r| entity.read(r, 0)) else {
                 continue;
             };
-            for light in lights_of(self.system, at + extensions, self.effect, &self.layout) {
+            for light in lights_of(self.system, at + extensions, self.effect, &self.layout).into_iter().filter(|l| l.bone == 0) {
                 out.push(Light { position: placement.place(light.position), ..light });
             }
         }
@@ -216,6 +229,11 @@ mod tests {
 
     /// A light record of `CLightAttrDef`'s made-up layout below.
     fn light(posn: [f32; 3], kind_of: u32, colour: [u8; 3]) -> Vec<u8> {
+        light_on(posn, kind_of, colour, 0)
+    }
+
+    /// As [`light`], hanging on the bone `bone`.
+    fn light_on(posn: [f32; 3], kind_of: u32, colour: [u8; 3], bone: u32) -> Vec<u8> {
         let mut out = floats(&posn);
         out.extend(floats(&[1.0, 2.5]));
         out.extend_from_slice(&0x00ff_ff00u32.to_le_bytes());
@@ -223,7 +241,7 @@ mod tests {
         out.extend_from_slice(&colour);
         out.push(0);
         out.extend(floats(&[0.0, 1.0, 0.0, 60.0]));
-        out.resize(0x30, 0);
+        out.extend_from_slice(&bone.to_le_bytes());
         out
     }
 
@@ -246,7 +264,7 @@ mod tests {
             (hash("CExtensionDefLightEffect"), 0x20, vec![(hash("offsetPosition"), 0x00, kind::VEC3, 0, 0), (0x100, 0, kind::STRUCT, 0, attr), (hash("instances"), 0x10, kind::ARRAY, 1, 0)]),
             (
                 attr,
-                0x30,
+                0x34,
                 vec![
                     (hash("posn"), 0x00, 0x50, 0, 0),
                     (hash("intensity"), 0x0c, kind::F32, 0, 0),
@@ -256,6 +274,7 @@ mod tests {
                     (hash("colour"), 0x1c, 0x50, 0, 0),
                     (hash("direction"), 0x20, 0x50, 0, 0),
                     (hash("coneOuterAngle"), 0x2c, kind::F32, 0, 0),
+                    (hash("boneId"), 0x30, kind::U32, 0, 0),
                 ],
             ),
             (hash("CBaseArchetypeDef"), 0x20, vec![(hash("name"), 0x00, kind::NAME, 0, 0), (0x100, 0, kind::POINTER, 0, 0), (hash("extensions"), 0x10, kind::ARRAY, 1, 0)]),
@@ -264,11 +283,13 @@ mod tests {
         entity.extend_from_slice(&0x1234u32.to_le_bytes());
         entity.extend(array_bytes(3, 1));
         let mut effect = floats(&[1.0, 2.0, 3.0, 0.0]);
-        effect.extend(array_bytes(5, 2));
+        effect.extend(array_bytes(5, 4));
         let mut archetype = 0x5678u32.to_le_bytes().to_vec();
         archetype.resize(0x10, 0);
         archetype.extend(array_bytes(7, 1));
-        let lights = [light([0.5, 0.0, 1.0], 1, [255, 200, 100]), light([0.0, 0.0, 2.0], 2, [10, 20, 30])].concat();
+        // Two lights, one on a bone at the bone's origin, and one at the
+        // model's origin on no bone (left out).
+        let lights = [light([0.5, 0.0, 1.0], 1, [255, 200, 100]), light([0.0, 0.0, 2.0], 2, [10, 20, 30]), light_on([0.0; 3], 1, [1, 2, 3], 0xb0e), light([0.0; 3], 1, [1, 2, 3])].concat();
         let blocks = [
             (hash("CEntityDef"), entity),
             (hash("CMapData"), vec![0; 16]),
@@ -279,13 +300,15 @@ mod tests {
             (0x07, 4u64.to_le_bytes().to_vec()),
         ];
         let found = of_directory(&synthetic_directory_of(&structs, &blocks));
+        // The entity's light on a bone is left out (its skeleton is not read).
         assert_eq!(found.placed.len(), 2);
         let first = found.placed[0];
         assert_eq!(first.position, [101.5, 202.0, 14.0]);
         assert_eq!((first.colour, first.kind, first.intensity, first.reach, first.hours), ([255, 200, 100], 1, 1.0, 2.5, 0x00ff_ff00));
         assert_eq!(found.placed[1].position, [101.0, 202.0, 15.0]);
         // The archetype's are in its own space, with its name.
-        assert_eq!(found.archetypes.len(), 2);
+        assert_eq!(found.archetypes.len(), 3);
+        assert_eq!((found.archetypes[2].1.bone, found.archetypes[2].1.position), (0xb0e, [1.0, 2.0, 3.0]));
         assert_eq!(found.archetypes[0].0, 0x5678);
         assert_eq!(found.archetypes[1].1.position, [1.0, 2.0, 5.0]);
         assert_eq!(found.archetypes[1].1.kind, 2);

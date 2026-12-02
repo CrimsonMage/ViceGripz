@@ -136,6 +136,9 @@ pub struct View3d {
     /// The timecycle's hour and weather the view is lit by, once read
     /// (`daylight.rs`).
     pub daylight: super::daylight::Daylight,
+    /// Frames drawn since the light last changed: the exposure adapts
+    /// over some frames after (`steady`).
+    pub steadiness: Steadiness,
     /// The level's visible water quads (`vg_content::water`), shaded under
     /// the timecycle in place of the flat sea.
     pub water: Vec<vg_content::water::Quad>,
@@ -225,6 +228,18 @@ impl Gizmo {
         }
     }
 }
+
+/// The frames drawn since the light last changed, and what it was (night,
+/// hour, weather, the world's lights).
+#[derive(Default)]
+pub struct Steadiness {
+    frames: u32,
+    look: (bool, u32, String, usize),
+}
+
+/// Frames the timecycle's exposure takes to adapt to a change of light
+/// (it moves 8 % of the way a frame: `exposure.wgsl`).
+const ADAPT_FRAMES: u32 = 60;
 
 /// The six planes of what a camera sees, each as (a, b, c, d) with
 /// a x + b y + c z + d >= 0 inside.
@@ -452,6 +467,7 @@ impl View3d {
             sea: false,
             lights: Vec::new(),
             daylight: super::daylight::Daylight::default(),
+            steadiness: Steadiness::default(),
             water: Vec::new(),
             wind: super::wind::Wind::default(),
             rooms: Arc::default(),
@@ -629,8 +645,27 @@ impl View3d {
         self.daylight.conditions()
     }
 
+    /// Whether the light has not changed for long enough that the
+    /// exposure has adapted to it (a picture of the view waits for it).
+    pub fn steady(&self) -> bool {
+        self.steadiness.frames >= ADAPT_FRAMES
+    }
+
+    /// Counts the frames since the light last changed.
+    fn count_steady(&mut self) {
+        let look = (self.night, (self.daylight.hour * 100.0) as u32, self.daylight.weather.clone(), self.lights.len());
+        let steadiness = &mut self.steadiness;
+        if look == steadiness.look {
+            steadiness.frames = steadiness.frames.saturating_add(1);
+        } else {
+            steadiness.look = look;
+            steadiness.frames = 0;
+        }
+    }
+
     fn frame(&mut self, layers: &[&[Instance]], aspect: f32) -> Frame {
         let daylight = self.daylight();
+        self.count_steady();
         let camera = self.camera();
         let clip = camera.clip_matrix(aspect);
         let planes = planes(&clip);

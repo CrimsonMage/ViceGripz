@@ -24,12 +24,12 @@ const LOG_HIGH: f32 = 18.0;
 // sunlit street, some 2^11 cd/m², gets close to three stops more light
 // and a room by day two).
 const CURVE_OFFSET: f32 = 13.0;
-// The compensation never darkens a scene below the key alone (this many
-// stops of correction at most): the curve's dark end (four stops less
-// for the darkest scenes) put a moonlit street into the tone curve's toe,
-// black, where the title's nights (lit by far more lamps and its probes'
-// bounced light) are seen.
-const COMPENSATION_CEILING: f32 = 0.0;
+// The compensation darkens a dark scene by as much as the curve says
+// (its dark end, four stops): a night street lit by its lamps keeps a
+// dark sky and dark corners with the lamps' pools and points bright, as
+// the title's nights are seen. (Before the world's lamps were drawn at
+// night this was held at 0, as a moonlit street alone went black.)
+const COMPENSATION_CEILING: f32 = 4.0;
 // Nor brightens one beyond this many stops: the curve's bright end (four
 // stops more) whitened a view into a hazy morning sky.
 const COMPENSATION_FLOOR: f32 = -2.2;
