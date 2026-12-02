@@ -232,7 +232,11 @@ struct Varyings {
     @location(2) uv2: vec2<f32>,
     @location(3) shade: vec2<f32>,
     @location(4) world: vec3<f32>,
-    @location(5) colour: vec4<f32>,
+    // The instance's colour, its fourth the palette row plus `INDOORS`
+    // times one more than its room: not interpolated, as interpolated a
+    // constant comes out a hair off (1535.9998 for room 5's row 0, whose
+    // `% INDOORS` is the last row), row and room flickering pixel by pixel.
+    @location(5) @interpolate(flat) colour: vec4<f32>,
     @location(6) tangent: vec4<f32>,
     @location(7) stream: vec4<f32>,
     @location(8) second: vec4<f32>,
