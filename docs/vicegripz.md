@@ -610,8 +610,13 @@ database or dictionary: the model's image holds it itself. The
 drawable's materials' group lists such textures at +0x30 (each of a
 dictionary texture's form, its name record holding the id the materials
 name it by), and a palette's texels lie as they are in the graphics
-segment, not tiled (`dictionary::own_textures`, `scene::Loaded::in_image`;
-the library finds them by id once a model has been read). Over eight
+segment, not tiled (`dictionary::own_textures`, `scene::Loaded::in_image`).
+Models' held textures can share an id, and the names materials give a
+reference are not the held texture's own (a model's one palette is named
+many ways, other models' by the same names), so `scene::drawable_level`
+gives each held texture, and its own materials' references to it, an id
+of that model's (`sources::held_id`: the id mixed with the hash of the
+model's name, bit 62 set). Over eight
 regions this resolved 30,421 references that were missing. A palette is a
 single row of sRGB texels whose width tells its own shape: its low three bits k, a
 row of 256 >> k entries, and the rows the width over that (37 is 4 rows
@@ -621,18 +626,58 @@ program `MS_VS_Transform` reads it so (traced in its native code: the
 width taken from the palette's descriptor, the row from the instance's
 entry of a table, clamped to the last row, a default where it is below
 0; the column the colour stream's blue times 255 rounded; a load of
-that texel of the one-row image), and passes the colour to the pixel
+that texel of the one-row image, nothing past the strip's end: an index
+there tints nothing), and passes the colour to the pixel
 stage in its first interpolant's second half; an earlier reading had
 looked only at the mesh programs whose names end in D, which do not.
 The instance's row is the placement's `tintValue` (a member of the
 entity's record, kept in byte 72 of the world index's record: indexes
 written before it was read hold 0 there, the first row, until the
-world index is built again). How the pixel stage applies the colour is
-not traced: here it multiplies the albedo. The characters' `_Tint`
+world index is built again). The pixel stage (traced in `standard`,
+`standard_dirt`, `standard_fabric` and `standard_fabric_dirt`) takes
+the colour as `1 + k (tint - 1)` times the albedo, `k` from the second
+packed map's alpha. The characters' `_Tint`
 programs have a palette of their own: the base map's green picks the
 column of a palette bound per draw, three rows from a per-draw constant
 (red and blue blend in the second and third); that palette and its rows
 are per character and not among the plain payloads.
+
+**Still untraced in the world's families** (`gpu/families/world.wgsl`,
+`gpu/families/interior.wgsl`, the plain path of `gpu/scene.wgsl`), each
+with what would trace it:
+
+- the microdetail's anti-tiling noise: the title reads a global noise
+  texture (`global_t55` in `standard`'s program) in none of the texture
+  databases; a value noise stands in (find the texture among the shader
+  archive's global resources or the platform texture dictionaries);
+- parallax (`pxm`): the step count, the fade from 3 to 18 metres and the
+  use of the bias (the loop's bounds and the fade's constants in the
+  `pxm` pixel programs and the frame constants they read);
+- the alpha test's noise: an interleaved gradient noise that stays put,
+  where the title's moves each frame (the `AlphaClip` programs' noise and
+  its frame input);
+- an interior room's daylight share (0.5), share of lit rooms (0.7) and
+  glow scale (0.003), ours (`standard_interior`'s probe and ambient
+  inputs, the lit rooms' choice, the emissive exposure);
+- the dirt's per-instance colour ramp and level (`t147`/`t148`, `t4`
+  bits 16 to 23 in the dirt programs): not among a placement's members
+  (a prison map's entity records hold nothing dirt-like), so run-time or
+  archetype state; the material's `dirtfactor` or `dirtintensity` and
+  the dirt map's own colour are used;
+- a two-layer grime's coordinates: the title reads the second set; ours
+  rescales the second layer's, wrong where that layer is read by the
+  first set (carry the raw second set, packed);
+- the two-layer variants' grime (`prop_batch_2lyr*`, `standard_3lyr`,
+  the `_decal`, `_pxm` and `_ground` kinds): taken to be
+  `standard_2lyr`'s until each program is traced;
+- an alpha grime sheet's coverage (`standard_dirt_alpha`, a window's
+  grime with its grille in the dirt map's alpha): drawn as a decal's,
+  the colour's alpha alone (its shadow program raises it by the dirt
+  past a floor; its main program is to be checked).
+
+Viewer defaults, not the title's: the untextured colour (0.78 grey or
+the part's tint) and the plain path's roughness 0.6 where a texture is
+missing.
 
 ## Placements, and the world
 
