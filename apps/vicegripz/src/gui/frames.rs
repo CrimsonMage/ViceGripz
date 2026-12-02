@@ -64,6 +64,24 @@ pub struct Record {
     pub gpu_us: u64,
     pub uploaded: u64,
     pub cruising: bool,
+    /// The window thread's CPU time from the start of the frame before:
+    /// its work, not its waits, so it compares builds even while other
+    /// processes slow the machine.
+    pub cpu_us: u64,
+}
+
+/// The calling thread's CPU time, in microseconds (0 where the system
+/// does not tell).
+fn thread_cpu_us() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+        t.tv_sec as u64 * 1_000_000 + t.tv_nsec as u64 / 1000
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        0
+    }
 }
 
 /// Frames kept for the readout.
@@ -73,6 +91,10 @@ const KEPT: usize = 240;
 pub struct Frames {
     last_start: Option<Instant>,
     started: Option<Instant>,
+    /// The window thread's CPU time at the start of this frame and the
+    /// one before.
+    cpu_started: u64,
+    cpu_last: Option<u64>,
     recent: std::collections::VecDeque<Record>,
     /// Every frame, if a log was asked for.
     all: Option<Vec<Record>>,
@@ -88,6 +110,8 @@ impl Frames {
         let now = Instant::now();
         self.started = Some(now);
         self.last_start = self.last_start.or(Some(now));
+        self.cpu_started = thread_cpu_us();
+        self.cpu_last = self.cpu_last.or(Some(self.cpu_started));
     }
 
     /// At the end of a frame's window work.
@@ -102,8 +126,10 @@ impl Frames {
             gpu_us: GPU.swap(0, Ordering::Relaxed),
             uploaded: UPLOADED.swap(0, Ordering::Relaxed),
             cruising: CRUISING.load(Ordering::Relaxed),
+            cpu_us: self.cpu_started.saturating_sub(self.cpu_last.unwrap_or(self.cpu_started)),
         };
         self.last_start = Some(start);
+        self.cpu_last = Some(self.cpu_started);
         if self.recent.len() == KEPT {
             self.recent.pop_front();
         }
@@ -166,6 +192,12 @@ pub fn report(all: &[Record]) -> String {
         ms(p99),
         ms(max)
     );
+    let mut cpu: Vec<u64> = measured.iter().map(|r| r.cpu_us).collect();
+    if cpu.iter().any(|&t| t > 0) {
+        let mean = cpu.iter().sum::<u64>() / cpu.len().max(1) as u64;
+        let [c50, c95] = percentiles(&mut cpu, [0.5, 0.95]);
+        out += &format!("window thread CPU a frame: mean {:.2} ms, p50 {:.2} ms, p95 {:.2} ms\n", ms(mean), ms(c50), ms(c95));
+    }
     let mut gpu: Vec<u64> = measured.iter().map(|r| r.gpu_us).filter(|&t| t > 0).collect();
     if !gpu.is_empty() {
         let [g50, g95, g99, gmax] = percentiles(&mut gpu, [0.5, 0.95, 0.99, 1.0]);
@@ -188,9 +220,9 @@ pub fn report(all: &[Record]) -> String {
             r.uploaded
         );
     }
-    out += "all: interval ui choose upload draw take gpu uploaded cruising\n";
+    out += "all: interval ui choose upload draw take gpu uploaded cruising cpu\n";
     for r in all {
-        out += &format!("{} {} {} {} {} {} {} {} {}\n", r.interval_us, r.ui_us, r.parts[0], r.parts[1], r.parts[2], r.parts[3], r.gpu_us, r.uploaded, u8::from(r.cruising));
+        out += &format!("{} {} {} {} {} {} {} {} {} {}\n", r.interval_us, r.ui_us, r.parts[0], r.parts[1], r.parts[2], r.parts[3], r.gpu_us, r.uploaded, u8::from(r.cruising), r.cpu_us);
     }
     out
 }
