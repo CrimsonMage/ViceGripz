@@ -5,12 +5,16 @@
 //!
 //! - `PSIN`: a table of blocks, 16 bytes each (the hash of the block's
 //!   struct type, its size in bytes, 8 bytes `aa`), then filler bytes
-//!   `70`, then the blocks one after another, each at a multiple of 8;
+//!   `70`, then the blocks one after another (below);
 //! - `LSCH`: the struct types, 32 bytes each (the hash of the type's
 //!   name, a second hash, flags, 8 bytes `aa`, the size at +24, the
 //!   number of members at +30), then their members in that order, 16
 //!   bytes each (the hash of the name, the offset, the type byte, ...);
 //! - `LENM`, `LSNS`, `LGID`, `LRSC` (a page directory), `CHKS`: not read.
+//!
+//! Blocks start at multiples of 16 bytes from the payload's start (its
+//! `PSIN` body starts 8 bytes in); a list longer than a block (about a
+//! MiB) goes on in the next block of its type, which starts at a record.
 //!
 //! Hashes are the one-at-a-time hash of the names as written
 //! (`schema::hash`), stored little-endian.
@@ -86,6 +90,11 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
+/// Where a section's body starts after its tag and size, and what the
+/// payload's blocks are aligned to.
+const SECTION_HEAD: usize = 8;
+const BLOCK_ALIGN: usize = 16;
+
 /// The blocks of a `PSIN` section's body.
 fn blocks(body: &[u8]) -> Option<Vec<(u32, &[u8])>> {
     let mut table = Vec::new();
@@ -99,7 +108,8 @@ fn blocks(body: &[u8]) -> Option<Vec<(u32, &[u8])>> {
     }
     let mut out = Vec::with_capacity(table.len());
     for (kind, size) in table {
-        at = at.next_multiple_of(8);
+        // 16-aligned in the payload, whose body starts 8 bytes in.
+        at = (at + SECTION_HEAD).next_multiple_of(BLOCK_ALIGN) - SECTION_HEAD;
         out.push((kind, body.get(at..at + size)?));
         at += size;
     }
@@ -152,7 +162,8 @@ pub(crate) fn synthetic(structs: &[(&str, u32, &[(&str, u32, u8)])], blocks: &[(
     }
     data.extend_from_slice(&[0x70; 8]);
     for (_, bytes) in blocks {
-        data.resize(data.len().next_multiple_of(8), 0);
+        // 16-aligned in the payload: the body starts 8 bytes in.
+        data.resize((data.len() + 8).next_multiple_of(16) - 8, 0);
         data.extend_from_slice(bytes);
     }
     let mut schema = Vec::new();
@@ -190,5 +201,16 @@ mod tests {
         assert_eq!(pso.blocks_of("Thing").collect::<Vec<_>>(), [&[1u8; 12][..]]);
         assert_eq!(pso.blocks_of("Other").next(), Some(&[2u8; 5][..]));
         assert!(Pso::read(b"not one").is_none());
+    }
+
+    #[test]
+    fn a_block_starts_at_a_multiple_of_16_in_the_payload_not_of_8() {
+        // After a block of 12 bytes the next would start 8-aligned 4 bytes
+        // later; it starts 16-aligned, 12 bytes later (a list of 12-byte
+        // records read 8 bytes early reads its names as the values before).
+        let bytes = synthetic(&[], &[("First", vec![1; 12]), ("Second", vec![2; 24]), ("Third", vec![3; 4])]);
+        let pso = Pso::read(&bytes).unwrap();
+        assert_eq!(pso.blocks_of("Second").next(), Some(&[2u8; 24][..]));
+        assert_eq!(pso.blocks_of("Third").next(), Some(&[3u8; 4][..]));
     }
 }
