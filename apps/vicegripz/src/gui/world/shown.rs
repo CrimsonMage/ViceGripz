@@ -25,17 +25,22 @@ pub(super) struct Shown {
     pub(super) outgoing: Vec<Instance>,
     /// The props of instance lists, a layer of their own (`props.rs`).
     pub(super) props: Vec<Instance>,
+    /// The ground's underlay: drawn while the plan's models load.
+    pub(super) underlay: Vec<Instance>,
 }
 
 impl Shown {
     /// The instances to draw now: the plan's, and while its models load
-    /// what the plan before drew in their place.
+    /// what the plan before drew in their place and the ground's
+    /// underlay.
     pub(super) fn drawn(&self) -> std::borrow::Cow<'_, [Instance]> {
-        if self.outgoing.is_empty() || self.loading.running.load(Ordering::Acquire) == 0 {
+        let loading = self.loading.running.load(Ordering::Acquire) > 0;
+        if !loading || (self.outgoing.is_empty() && self.underlay.is_empty()) {
             return std::borrow::Cow::Borrowed(&self.instances);
         }
         let mut all = self.instances.clone();
         all.extend_from_slice(&self.outgoing);
+        all.extend_from_slice(&self.underlay);
         std::borrow::Cow::Owned(all)
     }
 }
