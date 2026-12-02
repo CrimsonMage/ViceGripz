@@ -121,7 +121,9 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
         // layer's `materiala` (red the metalness, green the roughness).
         specular: by_name(material, library, own, &["speculartex", "lyr0materialatex"]),
         uber: families.name(material.shader).and_then(|name| Uber::of(name, material, library, own)),
-        cutout: families.name(material.shader).is_some_and(|name| name.contains("cutout")),
+        // A cut-out shader, or a material drawn in the alpha-tested bucket
+        // (a `standard` material can be, a grille).
+        cutout: families.name(material.shader).is_some_and(|name| name.contains("cutout")) || material.bucket == crate::model::CUTOUT_BUCKET,
         parallax: families.name(material.shader).filter(|name| name.contains("pxm") && !name.contains("uber")).and_then(|_| {
             let get = |name: &str| material.value(hash(name)).map(|v| v.value[0]);
             Some([get("heightscale")?, get("heightbias").unwrap_or(0.0)].map(f32::to_bits))
@@ -474,7 +476,8 @@ pub struct Look {
     /// A four-layer material (`standard_uber_4lyr_*`): its layers'
     /// textures and values (`Uber`).
     pub uber: Option<Uber>,
-    /// Its shader cuts holes by the colour's alpha (a `cutout` shader:
+    /// It cuts holes by the colour's alpha: a `cutout` shader, or a
+    /// material in the alpha-tested draw bucket (`model::CUTOUT_BUCKET`;
     /// the title runs the alpha test only for these).
     pub cutout: bool,
     /// A parallax shader's (`*_pxm*`, not the four-layer ones) height

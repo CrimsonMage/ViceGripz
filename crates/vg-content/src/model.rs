@@ -105,7 +105,15 @@ pub struct Material {
     /// one (the layered shaders keep their layers' values there; the
     /// material lists no names for them).
     pub second: Vec<u8>,
+    /// The bucket it is drawn in (+0x39; +0x3c holds one bit of it, a
+    /// mask): 0 the solid, 2 the decals, 3 the alpha-tested (cut-out)
+    /// ones, as measured on an interior's materials (a window's grille, a
+    /// `standard` material with an alpha of holes, is in 3).
+    pub bucket: u8,
 }
+
+/// The draw bucket of the alpha-tested materials ([`Material::bucket`]).
+pub const CUTOUT_BUCKET: u8 = 3;
 
 impl Material {
     /// The value of the parameter whose name hashes to `parameter`.
@@ -256,7 +264,8 @@ fn material(bytes: &[u8], at: usize) -> Option<Material> {
             .map(|block| bytes[block..(block + SECOND_BYTES).min(bytes.len())].to_vec())
             .unwrap_or_default();
     }
-    Some(Material { shader, textures, values, second })
+    let bucket = bytes.get(at + 0x39).copied().unwrap_or(0);
+    Some(Material { shader, textures, values, second, bucket })
 }
 
 /// The texture the name record at `named` names, for `parameter`; `None`
