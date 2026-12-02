@@ -82,23 +82,46 @@ struct Air {
     exposure_points: array<vec4<f32>, 4>,
     // The title's sky composite (`atmosphere.wgsl`): x the second
     // multiple-scattering sample's weight, y its shift along the table,
-    // z the sun disc's brightness over the sun's light, w the fill's
-    // strength toward the sun.
+    // z the sun disc's brightness over the sun's light, w its limb's
+    // darkening.
     sky_look: vec4<f32>,
     // rgb the sun-lit sky's tint, w the sun disc's angular radius.
     sky_tint: vec4<f32>,
     // rgb the moon disc's colour and brightness (cd/m²), w its angular
     // radius.
     moon_look: vec4<f32>,
-    // rgb the air's glow, its textured part (cd/m²); w the stars'
-    // brightness (cd/m²).
-    air_glow: vec4<f32>,
-    // rgb the air glow's even base (cd/m²), w the hour (the stars turn
-    // with it).
+    // rgb the air glow's even base (cd/m²), w the hour.
     air_glow_base: vec4<f32>,
-    // The milky way's, the dense and the sparse stars' shares of the
-    // stars' brightness; w the latitude (radians) the sky turns about.
-    stars: vec4<f32>,
+    // The milky way's glow, the dense and the sparse stars: rgb their
+    // colour and brightness (cd/m²), w how sharply they keep to the
+    // galaxy's band.
+    star_cloud: vec4<f32>,
+    star_dense: vec4<f32>,
+    star_sparse: vec4<f32>,
+    // The dense and the sparse stars' tiling, one over the heights the
+    // stars fade in over and stop twinkling by (20,000 times the sine).
+    star_shape: vec4<f32>,
+    // The twinkle's gain and bias, its phase, the sky's turn (radians).
+    star_twinkle: vec4<f32>,
+    // The galaxy's and the north pole's axes (xyz) and angles (w).
+    galaxy_axis: vec4<f32>,
+    north_axis: vec4<f32>,
+    // The metered part of the screen: its corners, 0 to 1 across and down.
+    spot: vec4<f32>,
+    // The distances (m) the pixels' weights are given at, w 1 when the
+    // pixels are weighted by distance; then the weights there.
+    depth_weights: vec4<f32>,
+    depth_weight_values: vec4<f32>,
+    // The local exposure: x 1 when on, its shadows', highlights' and
+    // detail's contrast; then the blurred brightness's share in it.
+    local_exposure: vec4<f32>,
+    local_more: vec4<f32>,
+    // The title's exposure curves (`exposure.wgsl`): their scale, vertical
+    // and horizontal offsets and bending; x the second's blend, y 1 in the
+    // key value's mode instead.
+    exposure_curve_a: vec4<f32>,
+    exposure_curve_b: vec4<f32>,
+    exposure_mode: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> air: Air;
@@ -224,8 +247,7 @@ fn zenith_to_horizon(r: f32) -> f32 {
 
 // The tables' down coordinate of a direction `view_zenith` radians from
 // the zenith seen from `r`: squeezed toward the horizon, where the sky
-// changes most (held at the horizon below it: what lies below is drawn,
-// or the viewer shows the horizon's sky there).
+// changes most.
 fn sky_view_v(view_zenith: f32, r: f32) -> f32 {
     return 1.0 - sqrt(max(1.0 - view_zenith / zenith_to_horizon(r), 0.0));
 }
@@ -267,9 +289,13 @@ fn sky_view_read(table: texture_2d<f32>, uv: vec2<f32>) -> vec3<f32> {
 
 // The sky toward world direction `d` from the eye (cd/m²): the sun-lit
 // table times the sun's light and the sky's tint, the moon-lit one times
-// the moon's, by the sky's intensity (the title's `CS_SkyMain`).
+// the moon's, by the sky's intensity (the title's `CS_SkyMain`); none
+// where the view meets the ground (the title draws the ground there).
 fn sky_radiance(d: vec3<f32>) -> vec3<f32> {
     let r = eye_radius();
+    if meets_ground(r, d.z, air.planet.x) {
+        return vec3<f32>(0.0);
+    }
     let v = sky_view_v(acos(clamp(d.z, -1.0, 1.0)), r);
     let sun = sky_view_read(sky_sun_table, vec2<f32>(sky_view_u(d, air.sun.xyz), v));
     let moon = sky_view_read(sky_moon_table, vec2<f32>(sky_view_u(d, air.moon.xyz), v));

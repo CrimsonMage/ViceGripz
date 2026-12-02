@@ -38,11 +38,13 @@ pub struct Daylight {
     /// A modifier applied over that one as the title's scripts apply
     /// theirs (`modifier:<name>`; 0 for none).
     script: u32,
+    /// The title's visual settings (its stars, its exposure curve).
+    settings: Arc<vg_content::timecycle::VisualSettings>,
 }
 
 impl Default for Daylight {
     fn default() -> Daylight {
-        Daylight { cycles: Arc::default(), hour: FIRST_HOUR, weather: FIRST_WEATHER.to_string(), off: false, made: None, modifiers: Arc::default(), modifier: 0, script: 0 }
+        Daylight { cycles: Arc::default(), hour: FIRST_HOUR, weather: FIRST_WEATHER.to_string(), off: false, made: None, modifiers: Arc::default(), modifier: 0, script: 0, settings: Arc::default() }
     }
 }
 
@@ -56,6 +58,12 @@ impl Daylight {
     /// Takes the timecycle's modifiers read from the dump.
     pub fn set_modifiers(&mut self, modifiers: Arc<vg_content::timecycle::Modifiers>) {
         self.modifiers = modifiers;
+    }
+
+    /// Takes the visual settings read from the dump.
+    pub fn set_settings(&mut self, settings: Arc<vg_content::timecycle::VisualSettings>) {
+        self.settings = settings;
+        self.made = None;
     }
 
     /// Whether the timecycle is there to light the view.
@@ -84,7 +92,7 @@ impl Daylight {
         }
         let mut values = self.modifiers.values(self.modifier);
         values.extend(self.modifiers.values(self.script));
-        let mut conditions = Conditions::modified(self.cycle()?, "GLOBAL", self.hour, SUMMER_DAY, LATITUDE, &values);
+        let mut conditions = Conditions::modified(self.cycle()?, "GLOBAL", (self.hour, SUMMER_DAY, LATITUDE), &values, &self.settings);
         conditions.exposure.curve = self.modifiers.exposure_curve(self.script).or_else(|| self.modifiers.exposure_curve(self.modifier));
         self.made = Some((self.weather.clone(), key, applied, conditions));
         Some(conditions)

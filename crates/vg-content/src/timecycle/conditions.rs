@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use super::{Cycle, Region, moon_direction, sun_direction};
+use super::{Cycle, Region, VisualSettings, moon_direction, sun_direction};
 
 /// The wetness and the soak a weather's rain settles at, per unit of rain
 /// (a drizzle of 0.4 wets the surfaces through, the rain of 0.6 soaks
@@ -106,18 +106,43 @@ pub struct SkyLook {
     /// `sky_moon_iten`, cd/m²) and its size over the real one.
     pub moon: [f32; 3],
     pub moon_disc_size: f32,
-    /// The stars' brightness (`sky_stars_iten`) and its share for the
-    /// milky way's glow, the dense and the sparse stars
-    /// (`sky_stars_cloud/dense/sparse_intensity_mult`).
-    pub stars: f32,
-    pub star_layers: [f32; 3],
-    /// The air's glow at night: a textured part and an even base
-    /// (`sky_air_glow_color` times `_intensity`, `sky_air_glow_base_color`
-    /// times `_base_intensity`).
-    pub air_glow: [f32; 3],
+    /// The night sky's stars (`stars.*` of the visual settings, scaled by
+    /// the timecycle's `sky_stars_iten` and `sky_stars_*_intensity_mult`).
+    pub stars: Stars,
+    /// The air glow's even base (`sky_air_glow_base_color` times
+    /// `_base_intensity`, cd/m²); its textured part is not drawn (the
+    /// texture is not found).
     pub air_glow_base: [f32; 3],
-    /// The fill toward the sun's side (`sky_scattering_fill_intensity_multiplier`).
-    pub fill: f32,
+    /// The sun disc's limb darkening: the title's program darkens toward
+    /// the limb by a strength its code fills; `sky_scattering_disk_radius`,
+    /// the one sun-disc variable left over, is taken for it (untraced).
+    pub sun_limb: f32,
+}
+
+/// The title's star layers (its stars texture's milky way, dense and
+/// sparse stars) and how its sky turns them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stars {
+    /// The milky way's glow, the dense and the sparse stars: colour times
+    /// brightness (cd/m²) and how sharply each keeps to the galaxy's band
+    /// (`axisBlend`).
+    pub colours: [[f32; 3]; 3],
+    pub bands: [f32; 3],
+    /// The dense and the sparse stars' tiling across a cube face.
+    pub tiling: [f32; 2],
+    /// The heights (as the title's composite measures them: 20,000 times
+    /// the sine of the height above the horizon) over which the stars
+    /// fade in and stop twinkling.
+    pub fade_height: f32,
+    pub twinkle_height: f32,
+    /// The twinkle's gain and bias, and how often it changes.
+    pub blink: [f32; 2],
+    pub frequency: f32,
+    /// The galaxy's and the north pole's axes and angles, and how fast the
+    /// sky turns.
+    pub galaxy_axis: [f32; 4],
+    pub north_axis: [f32; 4],
+    pub rotation_rate: f32,
 }
 
 /// The automatic exposure (`postfx_exposure_*`): the scene's mean
@@ -128,7 +153,8 @@ pub struct Exposure {
     pub key: f32,
     pub low_share: f32,
     pub high_share: f32,
-    /// The exposure's limits in stops.
+    /// The exposure's limits, as the log2 of what the light is multiplied
+    /// by (the title clamps its exposure so; equal, they fix it).
     pub ev_min: f32,
     pub ev_max: f32,
     /// The correction: `compensation.0` stops at a scene of
@@ -144,6 +170,60 @@ pub struct Exposure {
     /// A modifier's compensation curve, in place of the power curve
     /// above where one applies (`modifiers.rs`: an interior room's).
     pub curve: Option<[[f32; 2]; super::modifiers::CURVE_POINTS]>,
+    /// The part of the screen metered (`postfx_exposure_spot_meter_*`):
+    /// its middle and size in the screen's -1 to 1 coordinates.
+    pub spot: [f32; 4],
+    /// How much the pixels count by their distance
+    /// (`postfx_exposure_luminance_depth_weight_*`): whether at all, the
+    /// distances (m) the weight is `weights.0` at, `weights.1` at and
+    /// `weights.2` from on, smoothly between.
+    pub depth_weighted: bool,
+    pub weight_distances: (f32, f32, f32),
+    pub weights: (f32, f32, f32),
+    pub local: LocalExposure,
+    /// The title's exposure curve (its `CalculateExposure` when the
+    /// timecycle's `postfx_exposure_use_key_value_mode` is 0): the log2
+    /// exposure `scale * ln(L + horizontal) + bending * L + vertical - 10`
+    /// of the scene's mean luminance `L`, a second such curve blended in
+    /// by `blend` (`postfx_exposure_blend_curve_weight`); the numbers are
+    /// the visual settings' `Exposure.curve.*` and `Exposure.curve.blend.*`.
+    pub curves: [ExposureCurve; 2],
+    pub blend: f32,
+    pub key_mode: bool,
+}
+
+/// One of the title's exposure curves (`Exposure.curve.*`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ExposureCurve {
+    pub scale: f32,
+    pub vertical: f32,
+    pub horizontal: f32,
+    pub bending: f32,
+}
+
+impl ExposureCurve {
+    fn of(settings: &VisualSettings, prefix: &str) -> ExposureCurve {
+        let get = |name: &str| settings.get(&format!("{prefix}.{name}"), 0.0);
+        ExposureCurve { scale: get("scale"), vertical: get("verticalOffset"), horizontal: get("horizontalOffset"), bending: get("bending") }
+    }
+
+    /// The log2 exposure for a scene of mean luminance `luminance`.
+    pub fn at(&self, luminance: f32) -> f32 {
+        self.scale * (luminance + self.horizontal).max(1e-8).ln() + self.bending * luminance + self.vertical - 10.0
+    }
+}
+
+/// The local exposure (`postfx_local_exposure_*`): each part of the
+/// picture exposed toward its own brightness, its shadows' and its
+/// highlights' contrast about a middle grey, its detail's, and how much
+/// the blurred brightness stands for the bilateral grid's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalExposure {
+    pub enabled: bool,
+    pub shadows: f32,
+    pub highlights: f32,
+    pub detail: f32,
+    pub blur: f32,
 }
 
 impl Atmosphere {
@@ -300,12 +380,13 @@ impl Conditions {
     /// The weather `cycle` (its region `region`, else its first) at the
     /// clock's `hour` on `day` of the year at `latitude` degrees north.
     pub fn new(cycle: &Cycle, region: &str, hour: f32, day: f32, latitude: f32) -> Conditions {
-        Conditions::modified(cycle, region, hour, day, latitude, &HashMap::new())
+        Conditions::modified(cycle, region, (hour, day, latitude), &HashMap::new(), &VisualSettings::default())
     }
 
-    /// As [`Conditions::new`] with a modifier's values (`Modifiers::values`)
-    /// in place of the cycle's where it sets them.
-    pub fn modified(cycle: &Cycle, region: &str, hour: f32, day: f32, latitude: f32, overrides: &HashMap<String, f32>) -> Conditions {
+    /// As [`Conditions::new`] (`when`: the hour, the day and the latitude)
+    /// with a modifier's values (`Modifiers::values`) in place of the
+    /// cycle's where it sets them, and the title's visual settings.
+    pub fn modified(cycle: &Cycle, region: &str, (hour, day, latitude): (f32, f32, f32), overrides: &HashMap<String, f32>, settings: &VisualSettings) -> Conditions {
         let empty = Region::default();
         let at = At { region: cycle.region(region).unwrap_or(&empty), hour, overrides };
         let sun = overridden_sun(&at).unwrap_or_else(|| sun_direction(hour, day, latitude));
@@ -328,9 +409,9 @@ impl Conditions {
             wetness: (cycle.rain * WET_PER_RAIN).clamp(at.get("minimum_wetness", 0.0), at.get("maximum_wetness", 1.0)),
             soak: (cycle.rain * SOAK_PER_RAIN).clamp(at.get("minimum_soak", 0.0), at.get("maximum_soak", 1.0)),
             atmosphere: atmosphere(&at),
-            sky: sky_look(&at),
+            sky: sky_look(&at, settings),
             fog: fog(&at),
-            exposure: exposure(&at),
+            exposure: exposure(&at, settings),
             tonemap: Tonemap {
                 a: at.get("postfx_tonemap_filmic_a", 0.15),
                 b: at.get("postfx_tonemap_filmic_b", 0.5),
@@ -383,7 +464,7 @@ fn atmosphere(at: &At) -> Atmosphere {
     }
 }
 
-fn sky_look(at: &At) -> SkyLook {
+fn sky_look(at: &At, settings: &VisualSettings) -> SkyLook {
     SkyLook {
         multiscattering_boost: at.get("sky_new_multiscattering_extra_boost", 0.0),
         multiscattering_angle: at.get("sky_new_multiscattering_angle_offset", 0.0),
@@ -392,15 +473,35 @@ fn sky_look(at: &At) -> SkyLook {
         sun_disc_size: at.get("sky_sun_disc_size", 2.0) * at.get("sky_new_direct_light_disk_size_mult", 1.0),
         moon: scaled(at.rgb("sky_moon_col", 1.0), at.get("sky_moon_iten", 10.0)),
         moon_disc_size: at.get("sky_moon_disc_size", 2.0),
-        stars: at.get("sky_stars_iten", 0.01),
-        star_layers: [
-            at.get("sky_stars_cloud_intensity_mult", 0.2),
-            at.get("sky_stars_dense_intensity_mult", 0.2),
-            at.get("sky_stars_sparse_intensity_mult", 0.2),
-        ],
-        air_glow: scaled(at.rgb("sky_air_glow_color", 0.0), at.get("sky_air_glow_intensity", 0.0)),
+        stars: stars(at, settings),
         air_glow_base: scaled(at.rgb("sky_air_glow_base_color", 0.0), at.get("sky_air_glow_base_intensity", 0.0)),
-        fill: at.get("sky_scattering_fill_intensity_multiplier", 0.0),
+        sun_limb: at.get("sky_scattering_disk_radius", 0.0),
+    }
+}
+
+fn stars(at: &At, settings: &VisualSettings) -> Stars {
+    let brightness = at.get("sky_stars_iten", 0.01);
+    let rgb = ["red", "green", "blue"];
+    let layer = |name: &str, timecycle: &str| {
+        let colour = settings.triple(&format!("stars.{name}.color"), rgb, [1.0; 3]);
+        let k = settings.get(&format!("stars.{name}.intensity"), 1.0) * at.get(timecycle, 1.0) * brightness;
+        colour.map(|c| c * k)
+    };
+    let axis = |name: &str, default: [f32; 3]| {
+        let [x, y, z] = settings.triple(&format!("stars.{name}"), ["x", "y", "z"], default);
+        [x, y, z, settings.get(&format!("stars.{name}Angle"), 0.0)]
+    };
+    Stars {
+        colours: [layer("cloud", "sky_stars_cloud_intensity_mult"), layer("dense", "sky_stars_dense_intensity_mult"), layer("sparse", "sky_stars_sparse_intensity_mult")],
+        bands: [settings.get("stars.cloud.axisBlend", 1.0), settings.get("stars.dense.axisBlend", 1.0), settings.get("stars.sparse.axisBlend", 1.0)],
+        tiling: [settings.get("stars.dense.tiling", 1.0), settings.get("stars.sparse.tiling", 1.0)],
+        fade_height: settings.get("stars.heightBlend", 1.0).max(1.0) / at.get("sky_stars_height_blend_mult", 1.0).max(1e-3),
+        twinkle_height: settings.get("stars.blinkHeightBlend", 1.0).max(1.0) / at.get("sky_stars_blink_height_blend_mult", 1.0).max(1e-3),
+        blink: [settings.get("stars.blinkGain.mult", 0.0), settings.get("stars.blinkGain.bias", 1.0)],
+        frequency: settings.get("stars.frequency", 0.0) * at.get("sky_stars_frequency_mult", 1.0),
+        galaxy_axis: axis("galaxyAxis", [0.0, 0.0, 1.0]),
+        north_axis: axis("northAxis", [0.0, 0.0, 1.0]),
+        rotation_rate: settings.get("stars.rotationRate", 0.0),
     }
 }
 
@@ -420,8 +521,11 @@ fn fog(at: &At) -> Fog {
     }
 }
 
-fn exposure(at: &At) -> Exposure {
+fn exposure(at: &At, settings: &VisualSettings) -> Exposure {
     Exposure {
+        curves: [ExposureCurve::of(settings, "Exposure.curve"), ExposureCurve::of(settings, "Exposure.curve.blend")],
+        blend: at.get("postfx_exposure_blend_curve_weight", 0.0),
+        key_mode: at.get("postfx_exposure_use_key_value_mode", settings.get("Exposure.KeyValueMode.Enabled", 1.0)) > 0.5,
         key: at.get("postfx_exposure_key_value", 0.18),
         low_share: at.get("postfx_exposure_lowlights_percent", 0.3),
         high_share: at.get("postfx_exposure_highlights_percent", 0.2),
@@ -433,6 +537,30 @@ fn exposure(at: &At) -> Exposure {
         shift: at.get("postfx_exposure", 0.0) + at.get("postfx_exposure_tweak", 0.0),
         adaptation: at.get("postfx_exposure_adaption_step_mult", 0.65),
         curve: None,
+        spot: [
+            at.get("postfx_exposure_spot_meter_x", 0.0),
+            at.get("postfx_exposure_spot_meter_y", 0.0),
+            at.get("postfx_exposure_spot_meter_width", 2.0),
+            at.get("postfx_exposure_spot_meter_height", 2.0),
+        ],
+        depth_weighted: at.get("postfx_exposure_luminance_depth_weight_enabled", 0.0) > 0.5,
+        weight_distances: (
+            at.get("postfx_exposure_luminance_depth_weight_start_distance", 0.0),
+            at.get("postfx_exposure_luminance_depth_weight_mid_distance", 0.0),
+            at.get("postfx_exposure_luminance_depth_weight_end_distance", 100.0),
+        ),
+        weights: (
+            at.get("postfx_exposure_luminance_depth_weight_min", 1.0),
+            at.get("postfx_exposure_luminance_depth_weight_mid", 1.0),
+            at.get("postfx_exposure_luminance_depth_weight_max", 1.0),
+        ),
+        local: LocalExposure {
+            enabled: at.get("postfx_local_exposure_enabled", 0.0) > 0.5,
+            shadows: at.get("postfx_local_exposure_sh_contrast", 1.0),
+            highlights: at.get("postfx_local_exposure_hl_contrast", 1.0),
+            detail: at.get("postfx_local_exposure_dt_contrast", 1.0),
+            blur: at.get("postfx_local_exposure_blur_lum_amount", 0.5),
+        },
     }
 }
 

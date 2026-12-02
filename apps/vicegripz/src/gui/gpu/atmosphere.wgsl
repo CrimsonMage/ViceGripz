@@ -24,6 +24,10 @@
 @group(0) @binding(16) var air_through_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(17) var air_light: texture_2d<f32>;
 @group(0) @binding(18) var air_through: texture_2d<f32>;
+// The title's stars texture (`stars` of the shared textures: x the milky
+// way's panorama, y the sparse stars, w the dense ones), wrapping.
+@group(0) @binding(25) var stars_texture: texture_2d<f32>;
+@group(0) @binding(26) var stars_sampler: sampler;
 
 // The exposure carried from frame to frame (`exposure.wgsl`).
 struct ExposureState {
@@ -52,25 +56,7 @@ const WET_DARKENING: f32 = 0.45;
 const NEAR_STEPS: u32 = 24u;
 const FAR_STEPS: u32 = 8u;
 
-// Stand-ins for what the title's sky composite takes from its own data
-// (its constants are filled by the title's code, not read here, and its
-// stars and air-glow textures are not found): how much darker the sun's
-// limb is, the cells of the dense and the sparse stars across a cube
-// face, how high above the horizon the stars twinkle (by the sine of
-// their height) and fade in, the milky way's and the stars' bands'
-// sharpness, the twinkle's blink scale and bias, the tilt of the milky
-// way's plane, and the mean of the air glow's texture.
-const SUN_LIMB: f32 = 0.6;
-const DENSE_CELLS: f32 = 384.0;
-const SPARSE_CELLS: f32 = 96.0;
-const TWINKLE_HEIGHT: f32 = 0.5;
-const STARS_FADE_HEIGHT: f32 = 0.1;
-const MILKY_WAY_BAND: f32 = 1.2;
-const DENSE_BAND: f32 = 1.0;
-const BLINK_SCALE: f32 = 0.5;
-const BLINK_BIAS: f32 = 0.5;
-const GALACTIC_TILT: f32 = 1.05;
-const AIR_GLOW_TEXTURE: f32 = 0.5;
+
 
 fn world_at(p: vec2<f32>, d: f32) -> vec3<f32> {
     let ndc = vec2<f32>(p.x * air.screen.z * 2.0 - 1.0, 1.0 - p.y * air.screen.w * 2.0);
@@ -213,14 +199,15 @@ fn turned(v: vec3<f32>, axis: vec3<f32>, angle: f32) -> vec3<f32> {
     return v * c + cross(axis, v) * s + axis * dot(axis, v) * (1.0 - c);
 }
 
-// A world direction among the stars: turned with the hour about the
-// celestial pole (north up at the timecycle's latitude), the milky way's
-// plane tilted from the pole's.
+// A world direction among the stars: turned about the north pole's axis
+// by its angle and the sky's turn with the clock, then about the galaxy's
+// axis by its angle (the visual settings' axes and angles; the title's
+// code builds its rotation from them, the order is not traced).
 fn among_the_stars(d: vec3<f32>) -> vec3<f32> {
-    let latitude = air.stars.w;
-    let pole = vec3<f32>(0.0, cos(latitude), sin(latitude));
-    let turning = turned(d, pole, air.air_glow_base.w / 24.0 * 2.0 * PI);
-    return normalize(turned(turning, vec3<f32>(1.0, 0.0, 0.0), GALACTIC_TILT));
+    let north = air.north_axis;
+    let galaxy = air.galaxy_axis;
+    let turning = turned(d, normalize(north.xyz), north.w + air.star_twinkle.w);
+    return normalize(turned(turning, normalize(galaxy.xyz), galaxy.w));
 }
 
 // The title's cube-face coordinates of `s` (the face itself left out: one
@@ -239,65 +226,48 @@ fn cube_face_uv(s: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(0.5 + inv * select(-s.z, s.z, s.x < 0.0), 0.5 - inv * s.y);
 }
 
-// A stand-in for a layer of the title's stars texture: in each cell of
-// `cells` across, one star at a place and of a brightness of its own,
-// most of them faint.
-fn star_layer(uv: vec2<f32>, cells: f32, seed: f32) -> f32 {
-    let p = uv * cells;
-    let cell = floor(p);
-    let place = vec2<f32>(hash(cell + seed), hash(cell + seed + 17.0)) * 0.7 + 0.15;
-    let brightness = pow(hash(cell + seed + 31.0), 12.0);
-    return brightness * clamp(1.0 - length(p - cell - place) / 0.2, 0.0, 1.0);
-}
-
-// A stand-in for the milky way's panorama: soft value noise across it.
-fn milky_way_texture(s: vec3<f32>) -> f32 {
-    let p = vec2<f32>(atan2(s.x, s.y) / PI + 0.5, 0.5 * s.z + 0.5) * vec2<f32>(24.0, 12.0);
-    let cell = floor(p);
-    let f = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), p - cell);
-    let a = hash(cell);
-    let b = hash(cell + vec2<f32>(1.0, 0.0));
-    let c = hash(cell + vec2<f32>(0.0, 1.0));
-    let d = hash(cell + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+fn stars_at(uv: vec2<f32>) -> vec4<f32> {
+    return textureSampleLevel(stars_texture, stars_sampler, uv, 0.0);
 }
 
 // The title's night layer toward `view` (cd/m²): the milky way's glow,
-// the dense stars in it and the sparse stars all over, twinkling near the
-// horizon, faded in above it, none behind the moon.
+// the dense stars in it and the sparse stars all over from its stars
+// texture, twinkling near the horizon, faded in above it, none behind
+// the moon. `screen` is the pixel's place on the screen (0 to 1).
 fn night_sky(view: vec3<f32>, screen: vec2<f32>) -> vec3<f32> {
-    let k = clamp(1.0 - view.z / TWINKLE_HEIGHT, 0.0, 1.0);
-    let twinkle = 1.0 + k * k * (abs(sin(PI * hash(screen) + air.eye.w * 0.05)) - 1.0);
+    let height = 20000.0 * view.z;
+    let k = clamp(1.0 - air.star_shape.w * height, 0.0, 1.0);
+    let twinkle = 1.0 + k * k * (abs(sin(PI * hash(screen) + air.star_twinkle.z)) - 1.0);
     let s = among_the_stars(view);
     let uv = cube_face_uv(s);
-    let dense = star_layer(uv, DENSE_CELLS, 0.0);
-    let sparse = star_layer(uv, SPARSE_CELLS, 101.0);
+    let dense = stars_at(uv * air.star_shape.x).w;
+    let sparse = stars_at(uv * air.star_shape.y).y;
+    let panorama = stars_at(vec2<f32>(atan2(s.x, s.y) / PI + 0.5, 0.5 * s.z + 0.5)).x;
     let band = 1.0 - abs(s.z);
-    let milky_way = clamp(MILKY_WAY_BAND * band, 0.0, 1.0) * milky_way_texture(s);
-    let dense_term = dense * dense * twinkle * milky_way * clamp(DENSE_BAND * band, 0.0, 1.0);
-    let sparse_term = sparse * sparse * clamp((2.0 * twinkle - 1.0) * BLINK_SCALE + BLINK_BIAS, 0.0, 1.0);
-    let layers = air.stars.xyz * air.air_glow.w;
-    let lit = layers.x * milky_way * milky_way * milky_way + layers.y * dense_term + layers.z * sparse_term;
-    let fade = clamp(view.z / STARS_FADE_HEIGHT, 0.0, 1.0);
+    let milky_way = clamp(air.star_cloud.w * band, 0.0, 1.0) * panorama;
+    let dense_term = dense * dense * twinkle * milky_way * clamp(air.star_dense.w * band, 0.0, 1.0);
+    let blink = clamp((2.0 * twinkle - 1.0) * air.star_twinkle.x + air.star_twinkle.y, 0.0, 1.0);
+    let sparse_term = sparse * sparse * blink * (1.0 + (air.star_sparse.w - 1.0) * sqrt(abs(s.z)));
+    let lit = air.star_cloud.rgb * milky_way * milky_way * milky_way + air.star_dense.rgb * dense_term + air.star_sparse.rgb * sparse_term;
+    let fade = clamp(air.star_shape.z * height, 0.0, 1.0);
     let behind_moon = dot(air.moon.xyz, view) > cos(air.moon_look.w);
-    return vec3<f32>(select(lit * fade * fade, 0.0, behind_moon));
+    return select(lit * fade * fade, vec3<f32>(0.0), behind_moon);
 }
 
 // The sun's disc toward `view` (cd/m²): the sun's light through the air
-// by the title's disc brightness, darker toward the limb.
+// by the title's disc brightness, darker toward the limb by its strength.
 fn sun_disc(view: vec3<f32>, r: f32) -> vec3<f32> {
-    let radius = air.sky_tint.w;
-    let off = acos(clamp(dot(view, air.sun.xyz), -1.0, 1.0)) / radius;
+    let off = acos(clamp(dot(view, air.sun.xyz), -1.0, 1.0)) / air.sky_tint.w;
     if off >= 1.0 {
         return vec3<f32>(0.0);
     }
-    let limb = clamp(1.0 - SUN_LIMB * (1.0 - sqrt(1.0 - off * off)), 0.0, 1.0);
+    let limb = clamp(1.0 - air.sky_look.w * (1.0 - sqrt(1.0 - off * off)), 0.0, 1.0);
     return air.sun_light.rgb * transmittance(r, air.sun.z) * air.sky_look.z * limb;
 }
 
-// The moon's disc toward `view` (cd/m²): a sphere lit by the sun (its
-// phase), its colour and brightness the timecycle's, seen through the
-// air (the title's moon texture is not found: an even grey stands in).
+// The moon's disc toward `view` (cd/m²): the title's moon, a half sphere
+// lit by the sun (its phase), its colour and brightness the timecycle's,
+// seen through the air. Its texture is not found: it counts as 1.
 fn moon_disc(view: vec3<f32>, r: f32) -> vec3<f32> {
     let m = air.moon.xyz;
     let across = (view - m * dot(view, m)) / sin(air.moon_look.w);
@@ -311,14 +281,11 @@ fn moon_disc(view: vec3<f32>, r: f32) -> vec3<f32> {
 }
 
 // The title's sky toward `view` from the eye, not exposed (cd/m²): the
-// sky tables lit by the sun and the moon, the night layer, the air's
-// glow, a fill toward the sun's side and the two discs. `screen` is the
-// pixel (the stars' twinkle).
+// sky tables lit by the sun and the moon, the night layer, the air glow's
+// base and the two discs. `screen` is the pixel's place on the screen.
 fn sky_toward(view: vec3<f32>, screen: vec2<f32>) -> vec3<f32> {
     let r = eye_radius();
-    let fill = air.fog_ambient.rgb * air.sky_look.w * clamp((1.2 + dot(air.sun.xyz, view)) / 2.2, 0.0, 1.0);
-    let glow = air.air_glow.rgb * AIR_GLOW_TEXTURE + air.air_glow_base.rgb;
-    return sky_radiance(view) + night_sky(view, screen) + glow + fill + sun_disc(view, r) + moon_disc(view, r);
+    return sky_radiance(view) + night_sky(view, screen) + air.air_glow_base.rgb + sun_disc(view, r) + moon_disc(view, r);
 }
 
 // The water's surface normal: a few waves, each faded out where it is

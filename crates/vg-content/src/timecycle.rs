@@ -26,10 +26,12 @@ use crate::scan::{self, Kind};
 
 mod conditions;
 pub mod modifiers;
+pub mod settings;
 mod sun;
 
-pub use conditions::{Atmosphere, Conditions, Exposure, Fog, SkyLook, Tonemap};
+pub use conditions::{Atmosphere, Conditions, Exposure, ExposureCurve, Fog, LocalExposure, SkyLook, Stars, Tonemap};
 pub use modifiers::Modifiers;
+pub use settings::VisualSettings;
 pub use sun::{LATITUDE, SUMMER_DAY, moon_direction, sun_direction};
 
 /// Values a variable has through the day.
@@ -179,11 +181,27 @@ const HEAD: usize = 512;
 /// Bytes of a cycle read at most.
 const LIMIT: usize = 8 << 20;
 
-/// What one XML payload holds of the timecycle: a weather's cycle, the
-/// weathers' rain, or modifiers.
-fn take_payload(bytes: &[u8], item: &scan::Item, (cycles, weathers, modifiers): (&mut Vec<Cycle>, &mut Vec<(String, f32)>, &mut Modifiers)) -> Result<(), Error> {
+/// What the timecycle's files give: the weathers' cycles, the modifiers
+/// and the visual settings.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Read {
+    pub cycles: Vec<Cycle>,
+    pub modifiers: Modifiers,
+    pub settings: VisualSettings,
+}
+
+/// What one XML or text payload holds of the timecycle: a weather's
+/// cycle, the weathers' rain, modifiers, or the visual settings.
+fn take_payload(bytes: &[u8], item: &scan::Item, (read, weathers): (&mut Read, &mut Vec<(String, f32)>)) -> Result<(), Error> {
     let head = scan::start(bytes, item, HEAD)?;
     let has = |tag: &[u8]| head.windows(tag.len()).any(|w| w == tag);
+    if item.kind == Kind::Text {
+        if has(settings::MARK) {
+            read.settings.0.extend(settings::parse(&scan::read(bytes, item, LIMIT)?).0);
+        }
+        return Ok(());
+    }
+    let (cycles, modifiers) = (&mut read.cycles, &mut read.modifiers);
     if has(b"<CContentsOfWeatherXmlFile") {
         weathers.extend(rains(&scan::read(bytes, item, LIMIT)?));
     }
@@ -203,14 +221,14 @@ fn take_payload(bytes: &[u8], item: &scan::Item, (cycles, weathers, modifiers): 
 /// Every weather's cycle in the scanned archives of `dump` (indexes
 /// under `cache`), by name; archives not scanned are passed over.
 pub fn load(cache: &Path, dump: &Path) -> Result<Vec<Cycle>, Error> {
-    load_all(cache, dump).map(|(cycles, _)| cycles)
+    load_all(cache, dump).map(|read| read.cycles)
 }
 
-/// As [`load`], with the timecycle's modifiers (`modifiers.rs`).
-pub fn load_all(cache: &Path, dump: &Path) -> Result<(Vec<Cycle>, Modifiers), Error> {
-    let mut cycles = Vec::new();
+/// As [`load`], with the timecycle's modifiers (`modifiers.rs`) and the
+/// visual settings (`settings.rs`).
+pub fn load_all(cache: &Path, dump: &Path) -> Result<Read, Error> {
+    let mut read = Read::default();
     let mut weathers = Vec::new();
-    let mut modifiers = Modifiers::default();
     for entry in std::fs::read_dir(dump)? {
         let path = entry?.path();
         if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("rpf")) {
@@ -220,16 +238,16 @@ pub fn load_all(cache: &Path, dump: &Path) -> Result<(Vec<Cycle>, Modifiers), Er
             continue;
         };
         let file = crate::map::Mapped::open(&path)?;
-        for item in index.items.iter().filter(|i| i.kind == Kind::Xml) {
-            take_payload(file.bytes(), item, (&mut cycles, &mut weathers, &mut modifiers))?;
+        for item in index.items.iter().filter(|i| matches!(i.kind, Kind::Xml | Kind::Text)) {
+            take_payload(file.bytes(), item, (&mut read, &mut weathers))?;
         }
     }
-    for cycle in &mut cycles {
+    for cycle in &mut read.cycles {
         cycle.rain = weathers.iter().find(|(n, _)| n.eq_ignore_ascii_case(&cycle.name)).map_or(0.0, |w| w.1);
     }
-    cycles.sort_by_key(|c| c.name.to_lowercase());
-    cycles.dedup_by(|a, b| a.name == b.name);
-    Ok((cycles, modifiers))
+    read.cycles.sort_by_key(|c| c.name.to_lowercase());
+    read.cycles.dedup_by(|a, b| a.name == b.name);
+    Ok(read)
 }
 
 #[cfg(test)]

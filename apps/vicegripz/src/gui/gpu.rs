@@ -441,6 +441,8 @@ pub struct Gpu {
     /// group), and one waiting to get there.
     detail: Option<wgpu::TextureView>,
     waiting_detail: Option<std::sync::Arc<DetailAtlas>>,
+    /// The title's stars texture, waiting to get to the atmosphere.
+    waiting_stars: Option<std::sync::Arc<SkyTexture>>,
     /// The tree imposters' atlases (`imposter.rs`), kept for the session.
     imposters: imposter::Imposters,
 }
@@ -453,6 +455,14 @@ pub struct DetailAtlas {
     pub height: u32,
     pub layers: u32,
     /// Per level from the largest: the layers' texels one after another.
+    pub levels: Vec<Vec<u8>>,
+}
+
+/// One of the title's sky textures (`view_textures::stars`): RGBA texels
+/// of each level from the largest.
+pub struct SkyTexture {
+    pub width: u32,
+    pub height: u32,
     pub levels: Vec<Vec<u8>>,
 }
 
@@ -510,6 +520,11 @@ impl Gpu {
         if self.detail.is_none() && self.waiting_detail.is_none() {
             self.waiting_detail = Some(atlas);
         }
+    }
+
+    /// Has the sky's stars drawn from the next frame on.
+    pub fn set_stars(&mut self, stars: std::sync::Arc<SkyTexture>) {
+        self.waiting_stars = Some(stars);
     }
 
     /// Drops every model and texture (at the next frame).

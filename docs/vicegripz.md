@@ -2502,8 +2502,11 @@ plain XML payloads of the common archive, one `timecycle_keyframe_data`
 per weather (27 in the dump: `Sunny`, `HIGHPRESSURE`, `CLOUDS`,
 `OVERCAST`, `Rain`, `Fog`, `misty`, `THUNDER`, `SandStorm`, the
 `CLOUDSCAPE_*` and others), named by a `CContentsOfWeatherXmlFile`;
-48 more payloads are its modifiers (`timecycle_modifier_data`, not
-used yet). A file holds one cycle with regions `GLOBAL` and `URBAN`, each
+48 more payloads are its modifiers (`timecycle_modifier_data`: named
+sets of variables over the cycle's; a room's modifier, named by its
+hash, and its submodifiers apply wholly where the eye is, and the
+self-test step `modifier:<name>` applies one as the title's scripts do,
+`modifier:off` none; a modifier may set the sun's direction outright). A file holds one cycle with regions `GLOBAL` and `URBAN`, each
 some 1,400 variables of 13 keyframes: the direct light's colour and
 strength (`light_dir_col_*`, `light_dir_mult`), the sky's light on
 surfaces (`ambient_sky_intensity` and its colour), a physically based
@@ -2539,11 +2542,23 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
 `exposure.wgsl`, `grade.wgsl`, `water.wgsl`). The light is physical
 (lux, cd/m²) and every target holds it multiplied by the exposure:
 
-- *The sky's tables*, made on the GPU: the transmittance from any height
-  and angle (256 by 64, made again when the air changes), the light
-  scattered more than once (32 by 32, Hillaire's approximation, a ground
-  of albedo 0.3), and each frame the sky about the eye (192 by 108, its
-  rows squeezed toward the horizon) lit by the sun and the moon.
+- *The sky's tables*, made on the GPU as the title's own `sky_scattering`
+  programs make them (traced from their machine code): the transmittance
+  from any height and angle (256 by 64 at texel corners, 32 steps at the
+  steps' middles with the first counting half, heights held 50 m above
+  the ground, the ozone's density held to 0..1; made again when the air
+  changes), the light scattered more than once (32 by 32: an 8 by 8 grid
+  of directions even in bearing and polar angle, 20 steps, 6 with the sun
+  down, the planet's shadow, no ground, one over one less the share
+  scattered again; read with the title's second sample, weighted by
+  `sky_new_multiscattering_extra_boost`, as if the sun stood
+  `sky_new_multiscattering_angle_offset` degrees higher: that angle's
+  conversion is the title's code and stood in for), and each frame the
+  sky about the eye in two tables, one per lux of the sun's light and one
+  of the moon's (192 by 108, the upper half only: across the cosine of
+  the bearing from the light, down from the zenith to the horizon
+  squeezed toward it; 24 steps, the planet's shadow a soft cylinder, the
+  Rayleigh, Mie and multiple-scattering sums phased at the end).
 - *The light on surfaces*: the sky with the lit ground below it as a
   latitude-longitude table, times the timecycle's sky light, made into
   the view's own irradiance and prefiltered cubes (as `ibl.wgsl` makes
@@ -2589,26 +2604,85 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
   shows, marched in 24 steps through the shadow cascades over the first
   400 m (the haze lit by the sun in shafts, by its Henyey-Greenstein
   phase) and 8 beyond, the air's own scattering (aerial perspective) from
-  the same tables; then the sky with the sun's and the moon's discs where
-  nothing is drawn. The air is marched on a grid of half the size (one
-  pixel of four) and taken up by distance: each pixel takes its four
-  nearest samples weighted by nearness and by how alike their distances
-  are, so it does not bleed across an edge. Water: the sky and the sun's glint reflected by
-  Fresnel off a surface of a few waves, over what lies under it seen
-  through the water (absorbed by colour on its way down and up, red the
-  most) and the water's own scattered light, the reflection fading in
-  over the first 0.3 m of depth so the shallows and the tidal flats show
-  through and the waterline is soft; the shore up to 1.5 m above the sea
-  (0.3 m) is darkened as wet.
+  the same tables; then where nothing is drawn the title's sky composite
+  (`sky_dome`'s `CS_SkyMain`): the two tables read by the title's cubic
+  B-spline taps, times the sun's light tinted by `sky_scattering_sky_col`
+  and the moon's, by `sky_new_intensity_sky` (none where the view meets
+  the ground: the title draws the ground there); the night layer from the
+  title's stars texture (`stars` in `textures.rpf`: its milky way's
+  panorama, its sparse and its dense stars, the dense ones in the milky
+  way's band), twinkling near the horizon, faded in above it, none behind
+  the moon, with the visual settings' `stars.*` (colours, intensities,
+  bands, tilings, fade and twinkle heights, the twinkle's gain and bias,
+  the galaxy's and the pole's axes) times the timecycle's `sky_stars_*`;
+  the air glow's base (`sky_air_glow_base_*`); the sun's disc (its light
+  through the air times `sky_scattering_sun_disk_intensity_multiplier`,
+  `sky_sun_disc_size` times the real size, darker toward the limb) and the
+  moon's (a half sphere lit by the sun, `sky_moon_col` times
+  `sky_moon_iten`). Untraced, flagged: the moon's texture and the air
+  glow's texture are not found (the moon counts as 1, the glow's textured
+  part is left out); the composite's fill toward the sun (its colour is
+  filled by the title's code) is left out; the limb's strength is taken
+  from `sky_scattering_disk_radius`; the discs' sizes are the real sun's
+  and moon's times the timecycle's sizes; the order in which the stars'
+  axes are turned, the twinkle's phase and the sky's turn with the clock
+  (`stars.frequency`, `stars.rotationRate`) are the title's code's; the
+  second multiple-scattering sample's shift is half the change in the
+  sine of the sun's height.
+- *The clouds* are not drawn. Traced (`scattering_transmittance_system`:
+  `CS_CloudMap`, `CS_CloudDensityField`, the multiple-scattering cache,
+  `CS_Gather`): a cloud map blended from weather textures by the cover,
+  a field of height profiles from a table, density from that field and a
+  noise volume by per-layer constants, a light march of four steps over
+  500 m, Jendersie and d'Eon's droplet phase. Found in the dump, in one
+  dictionary of `textures.rpf` that names its textures: the weather
+  textures (`cloudmap_<n>_*_a` and `_b`), a profile table
+  (`cloud_map_lut`, 128 by 128), noise volumes (`cloud_volume` 128³ of two
+  channels, `cloudnoisevolume`, `cloud_volume_max_mip3`), `cloudnoise`,
+  `clouds_high` and `weather_gradient`; the slab's heights and the cover
+  (`local_atmosphere_cloud_height`, `_height_top`, `cloud_cover`). The
+  layers' shape variables (`local_atmosphere_cloud_large_noise_*`,
+  `_horizontal_shape_*`, `_map_erosion_*`, `_type_smooth_*`, ...) are set
+  only by two cycles (`sleet`, `underwater_deep`); the other weathers take
+  the title's code's defaults. Not drawn yet: the port is the next step.
 - *The exposure*: a histogram of the frame's log luminance (every second
-  pixel each way), the mean between the timecycle's shares left out, taken
-  to its key, corrected by its compensation curve (its input's scale is
-  not known: the scene's log2 luminance less 13 is used; the correction
-  darkens a dark scene by as much as the curve's dark end, four stops, so
-  a lamp-lit night keeps a dark sky with its lamps bright, and brightens
-  by 2.2 stops at most, else a bright view whitens), within its limits read as
-  EV at ISO 100; the exposure moves 8% of the way a frame, and the next
-  frame is drawn with it (copied into the scene's uniforms on the GPU).
+  pixel each way) over the part of the screen the timecycle's spot meter
+  names (`postfx_exposure_spot_meter_*`, its middle and size taken in the
+  screen's -1 to 1 coordinates: the whole screen by default), each pixel
+  counted by its distance where `postfx_exposure_luminance_depth_weight_*`
+  turns that on (the title's smooth steps from the near weight to the
+  middle one to the far one), the mean luminance of the pixels between
+  the timecycle's shares left out (the title's `meanKept`), then the
+  title's `CalculateExposure`: with `postfx_exposure_use_key_value_mode`
+  0 (the weathers') the log2 exposure `scale ln(L + horizontal) +
+  bending L + vertical - 10` of the visual settings' `Exposure.curve.*`
+  (-1.15, 6.9, 0, 0), a second curve (`Exposure.curve.blend.*`) blended
+  in by `postfx_exposure_blend_curve_weight`; in the key value's mode the
+  log2 of the key over the mean plus the compensation curve at that
+  (the title bakes its curve into a table in its code: the timecycle's
+  power curve, or a modifier's seven points read as a Bezier curve,
+  stand in); within the limits `postfx_exposure_min` and `_max` (the log2
+  of what the light is multiplied by; equal, they fix the exposure, as a
+  script's modifier does), shifted by `postfx_exposure` and its tweak;
+  the exposure moves 8% of the way a frame (the title moves by its frame
+  time; untraced), and the next frame is drawn with it (copied into the
+  scene's uniforms on the GPU). The title's
+  metering has no portal logic in its programs: its
+  `spot_meter_portal_width_multiplier` and `cubemap_mult_close_to_portals`
+  act in its code, which is not read; they are not used. Its scene scale
+  (the "lux compression", a factor from the mean luminance through
+  thresholds set in its code) is taken as 1.
+- *The local exposure* (the title's `BilateralGrid` and composite, where
+  `postfx_local_exposure_enabled` is set: by a modifier, the weathers
+  leave it off): a bilateral grid of the frame's log luminance, cells of
+  64 pixels by 32 brightness levels between the frame's darkest and
+  brightest, each pixel split between the two levels about it; each pixel
+  is then taken toward its own base (the grid sliced at its brightness,
+  toward the blurred brightness by `blur_lum_amount`; the title's blur
+  passes are not traced, the cells' means read bilinearly stand in):
+  the base about a middle grey by `sh_contrast` below it or
+  `hl_contrast` above, the detail over it by `dt_contrast` (all 1: no
+  change).
 - *The tone curve*: the timecycle's Hable curve over the light times 0.7
   (the title's curve is a table made from these parameters and not read;
   0.7 puts a sunlit scene's mean at a middle grey).

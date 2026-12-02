@@ -81,6 +81,8 @@ pub(super) enum Loaded {
     Texture(u64, Decoded),
     /// The title's detail atlas (`view_textures::detail_atlas`).
     Detail(std::sync::Arc<crate::gui::gpu::DetailAtlas>),
+    /// The title's stars texture (`view_textures::stars`).
+    Stars(std::sync::Arc<crate::gui::gpu::SkyTexture>),
     Failed,
 }
 
@@ -181,6 +183,13 @@ impl Loading {
         if first(&0)
             && let Some(atlas) = view_textures::detail_atlas(library)
             && out.send(Loaded::Detail(atlas)).is_err()
+        {
+            return false;
+        }
+        // So do the sky's stars (1 is no texture's id either).
+        if first(&1)
+            && let Some(stars) = view_textures::stars(library)
+            && out.send(Loaded::Stars(stars)).is_err()
         {
             return false;
         }
@@ -391,6 +400,7 @@ impl WorldView {
                 }
                 Ok(Loaded::Texture(id, decoded)) => decoded.give(&mut gpu, id),
                 Ok(Loaded::Detail(atlas)) => gpu.set_detail(atlas),
+                Ok(Loaded::Stars(stars)) => gpu.set_stars(stars),
                 Ok(Loaded::Failed) => shown.failed += 1,
                 Err(_) => break,
             }
