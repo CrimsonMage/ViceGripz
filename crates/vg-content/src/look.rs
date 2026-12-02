@@ -45,6 +45,7 @@
 pub mod props;
 pub mod flora;
 pub mod vehicle;
+pub mod room;
 
 use std::path::Path;
 
@@ -111,6 +112,7 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
     // shader with a like layout (a character's, an animal's) would give
     // them values that mean something else.
     let standard_like = families.name(material.shader).is_some_and(|name| (name.starts_with("standard") || name.starts_with("prop_batch")) && !name.contains("vehicle"));
+    let room = families.name(material.shader).and_then(|name| room::Room::of(name, material, |p| by_parameter(material, library, own, p)));
     Look {
         normal: by_name(material, library, own, &["bumptex", "lyr0normaltex"]),
         // The two-layer shaders' metal and roughness map is their first
@@ -138,8 +140,16 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
         // A cable's mesh program reads its radius and sway weight from
         // the second set of coordinates.
         layer_set: if flora.is_some_and(|f| f.second_set()) { 1 } else { look.layer_set },
+        cubes: room.map_or(look.cubes, |r| r.cubes),
+        room,
         ..look
     }
+}
+
+/// The texture of `material` whose parameter's name hashes to
+/// `parameter`, if it is found: its key.
+fn by_parameter(material: &Material, library: &Library, own: Option<&Path>, parameter: u32) -> Option<u64> {
+    material.textures.iter().filter(|t| t.parameter == parameter).find_map(|t| library.key(t, own))
 }
 
 /// Textures of a four-layer material the GPU binds: each layer's colour,
@@ -517,6 +527,9 @@ pub struct Look {
     /// A vehicle's or weapon's material as its program reads it
     /// ([`vehicle::Shading`]), where the assembly says it is one.
     pub vehicle: Option<vehicle::Shading>,
+    /// An interior's room behind its windows (`room.rs`; its cubes are
+    /// also in `cubes`, its card atlas in [`ROOM_ATLAS_SLOT`]).
+    pub room: Option<room::Room>,
 }
 
 /// The GPU's texture slots of a look: the nine of every material, then a
@@ -526,6 +539,10 @@ pub const TEXTURE_SLOTS: usize = 9 + UBER_TEXTURES;
 /// The four-layer slot a height-blended decal's height texture takes (the
 /// mask's: a decal has no layers).
 pub const HEIGHT_SLOT: usize = 9 + 12;
+
+/// The four-layer slot an interior's card atlas takes (the first
+/// layer's colour: an interior has no four layers).
+pub const ROOM_ATLAS_SLOT: usize = 9;
 
 /// The four-layer slots a two-layer material's masks take ([`LayerMasks`]:
 /// the first two surface maps' and the mask's).
@@ -576,6 +593,9 @@ impl Look {
         }
         if let (None, Some(height)) = (self.uber, self.height_blend) {
             uber[HEIGHT_SLOT - 9] = Some(height.texture);
+        }
+        if let (None, Some(room)) = (self.uber, self.room) {
+            uber[ROOM_ATLAS_SLOT - 9] = room.atlas;
         }
         let plain = [self.colour, self.layer, self.dirt, self.normal, self.specular, self.emissive, self.packed, self.detail, self.palette];
         std::array::from_fn(|k| if k < plain.len() { plain[k] } else { uber[k - plain.len()] })

@@ -65,9 +65,14 @@ pub enum Decoded {
 }
 
 /// Texels a side of the largest mip of a cube read: a cube is six
-/// pictures, so it is read smaller than a flat texture (a 256 cube with
-/// its mips takes 2 MiB on the GPU) and not streamed.
-pub const CUBE_SIDE: u32 = 256;
+/// pictures read as pixels, so it is read smaller than a flat texture (a
+/// 128 cube with its mips takes half a MiB on the GPU; at 256, a region's
+/// interiors, a cube or two each, took most of the world's texture budget)
+/// and not streamed. A room seen through a window takes no more.
+pub const CUBE_SIDE: u32 = 128;
+/// The same for a cube of light (an interior's lamps, not sRGB): a soft
+/// glow, read smaller still.
+pub const LIGHT_CUBE_SIDE: u32 = 32;
 
 impl Decoded {
     /// Bytes read.
@@ -135,7 +140,9 @@ pub enum Reach {
 /// else as pixels of at most `side` texels a side.
 pub fn decode(library: &Library, id: u64, side: u32, reach: Reach) -> Option<Decoded> {
     if library.is_cube(id) {
-        return library.decode_cube(id, side.min(CUBE_SIDE)).ok().map(Decoded::Cube);
+        let light = library.info(id).is_some_and(|info| !vg_content::textures::is_srgb(info.format));
+        let most = if light { LIGHT_CUBE_SIDE } else { CUBE_SIDE };
+        return library.decode_cube(id, side.min(most)).ok().map(Decoded::Cube);
     }
     if NATIVE.load(Ordering::Relaxed)
         && let Some(plain) = decode_plain(library, id, reach)

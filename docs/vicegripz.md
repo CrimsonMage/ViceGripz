@@ -2106,6 +2106,32 @@ in the part's material uniform):
   and draw as `standard`. Not drawn: the levels' dithered cross-fade,
   per-instance overrides of the lowest level's values, the region tint of
   `_regiontint` (a colour the mesh program makes from data not read).
+- **Interiors behind windows** (`standard_interior`, `standard_2lyr*_interior`;
+  `look/room.rs` reads them, `gpu/families/interior.wgsl` draws them, part
+  bit 30 with program 1 in row 13's w): traced in `standard_interior`'s
+  deferred program and its mesh program. The eye's ray is bent by the
+  glass (its refractive index) and walked into a box behind it, in the
+  window's frame; where it leaves the box the room's cube is read (up +z,
+  the back wall -y), turned by the room's quarter turn; a card of
+  furniture from a four-quadrant atlas stands at a share of the depth. A
+  window's vertices carry the room: a third colour stream (slot 13: red's
+  low bits the quarter turn, green a fifth of the cell's width over its
+  height, blue the card, 255 none, alpha a twentieth of the rooms across)
+  and two more coordinate sets (slots 14 and 15: the place on the room
+  cell's front; the depth over the height and one less the height in
+  metres), unless the material's switch gives the size. The room is lit by
+  the window's daylight and by night by its lamps (its light cube, the
+  glow's multiplier; seven rooms in ten lit, picked by a hash of the
+  window's codes: our stand-in, the title's own rule, likely a
+  per-instance seed against a timecycle or settings value, not found
+  yet), dimmed by the grime
+  (the colour's alpha), the glass's reflectance and its Beer-Lambert
+  absorption over its thickness. A two-layer interior draws its first
+  layer alone under the room (the room takes the second layer's place in
+  the vertex). Cubes are read at 128 a side, light cubes at 32. Not drawn:
+  the cube's own metadata texel (a corner of a face that switches modes),
+  the light cube's HDR range (read clamped), the card's repeat, the
+  emissive map's turn.
 
 **Plants, cables and emissive layers** (`look/flora.rs` chooses the
 program and reads its values; `gpu/families/flora.wgsl` draws it; bits
