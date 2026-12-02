@@ -235,7 +235,8 @@ pub fn open(root: &Path, cache: &Path, archives: &[Archive], world: &World, thre
             harvest_members(&mut names, cache, &files, archives);
         }
         if let Some(workspace) = &defining {
-            names.scenario_files = crate::scenario_info::read(workspace, &files, &mut names);
+            let wanted: HashSet<u32> = world.index.points.iter().map(|p| p.scenario).collect();
+            names.scenario_files = crate::scenario_info::read(workspace, &files, &wanted, &mut names);
         }
         compose_names(&mut names, world);
         std::fs::create_dir_all(cache)?;

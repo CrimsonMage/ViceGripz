@@ -8,7 +8,8 @@
 //! names), so they are read only with the reader's workspace set. The
 //! file a type is defined in says what kind of activity it is where its
 //! own name is not known (`activity.rs`). Measured on a dump: 1,277 of
-//! the 1,638 types of the world's points, 54% of the points.
+//! the 1,638 types of the world's points defined (54% of the points),
+//! 1,599 defined or named (99.7%).
 
 use std::path::{Path, PathBuf};
 
@@ -69,9 +70,11 @@ pub fn defined(bytes: &[u8]) -> Vec<u32> {
 
 /// Which file defines each type, read from the archives `files` through
 /// the reader of `workspace`: (type, the hash of the file's stem), sorted
-/// by type (of two, one whose name tells the activity, else the first);
-/// the stems are added to the names.
-pub fn read(workspace: &Path, files: &[PathBuf], names: &mut Names) -> Vec<(u32, u32)> {
+/// by type; the stems are added to the names. A type of `wanted` a file
+/// does not define but names somewhere in its bytes (the mammals', whose
+/// definitions are smaller) counts as of that file after those that
+/// define it; of two files, one whose name tells the activity first.
+pub fn read(workspace: &Path, files: &[PathBuf], wanted: &std::collections::HashSet<u32>, names: &mut Names) -> Vec<(u32, u32)> {
     let candidates: Vec<String> = names.dictionary.lower_names().map(str::to_owned).collect();
     let Ok(reader) = Reader::open_with(workspace, None, &candidates) else {
         return Vec::new();
@@ -93,8 +96,10 @@ pub fn read(workspace: &Path, files: &[PathBuf], names: &mut Names) -> Vec<(u32,
             stems.add(&stem, Source::Member);
             let file_hash = hash_lower(&stem);
             // A file whose name tells the activity before one whose does not.
-            let telling = crate::activity::of_name(&stem).is_some();
-            out.extend(defined(&bytes).into_iter().map(|t| (t, !telling, file_hash)));
+            let telling = u8::from(crate::activity::of_name(&stem).is_none());
+            out.extend(defined(&bytes).into_iter().map(|t| (t, telling, file_hash)));
+            let named = bytes.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).filter(|w| wanted.contains(w));
+            out.extend(named.map(|t| (t, 2 + telling, file_hash)));
         }
     }
     names.dictionary.absorb(&stems.finish());
