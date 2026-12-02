@@ -1,0 +1,232 @@
+//! What each binding of a translated program is fed, and why: the
+//! emulation of the title's root signature and descriptor tables.
+//!
+//! The console hands a program its resources through user-data registers
+//! (root constants, root views, descriptor table pointers); the shader
+//! lab records for each binding where it arrives (`index.rs`, [`Source`]),
+//! its D3D class, register, space and stride. The table offsets differ
+//! from program to program (the title's root signatures differ), so a
+//! binding is recognised by what it is, in this order (each rule's
+//! evidence in the notes, `notes-title.md`):
+//!
+//! | rule | fed |
+//! | --- | --- |
+//! | the root constants (`c`) | [`Feed::UserData`]: zeros, but `user_data[14]` (the material's word table's offset) 0 and `user_data[13]` (bit 28: an instance list) 0 |
+//! | a root view (`r`) of the mesh program | [`Feed::VertexBlock`]: the archive's vertex block (6StarWarrant, `world-frame.md`) |
+//! | a mesh program's buffer whose word 0 it masks with `0x1ffff` | [`Feed::MeshletGroup`]: the archive's meshlet group (its head counts the meshlets in those bits, `mesh.rs`) |
+//! | `b0` space 1 | [`Feed::Camera`]: the 480-byte camera (6StarWarrant, `camera.md`) |
+//! | `b4` space 2 | [`Feed::Material`]: the material's constants, rebuilt from its value parameters by offset |
+//! | a view of 64-byte records in space 1 | [`Feed::Transforms`]: two row-vector matrices, this frame's and the last, model to camera-relative world (read off `MS_VS_TransformD`) |
+//! | a raw view (stride 1) in space 0 | [`Feed::WordTable`]: the material's textures' heap numbers, a word per table place (**inferred**) |
+//! | a view of 96-byte records in space 0 | [`Feed::UvTransforms`]: identity coordinate transforms (**inferred**) |
+//! | any other buffer | [`Feed::Zero`]: zeros (**untraced**) |
+//! | a texture in a table | [`Feed::BlankTexture`] (**untraced**) |
+//! | a sampler stated in the program | [`Feed::Sampler`]: its four words decoded (RDNA 2 ISA, "Image Sampler Definition") |
+//! | a heap of textures | [`Feed::MaterialTextures`]: element `k` the texture at the material's table place `k` |
+//! | a heap of samplers | [`Feed::DefaultSamplers`]: every element one trilinear, wrapping sampler (**untraced**) |
+//! | a heap of buffers | [`Feed::Zero`] in every element (**untraced**) |
+
+use naga::{BinaryOperator, Expression, Literal, Module};
+
+use super::bindings::{Shape, Slot};
+use super::index::{Binding, Source};
+
+/// Bytes of the zeros fed to an untraced buffer: past the largest
+/// constant index the translated programs read (a robust read past a
+/// buffer's end gives zero or a clamped element in any case).
+pub const ZERO_BYTES: u64 = 64 << 10;
+
+/// What a binding is fed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feed {
+    UserData,
+    VertexBlock,
+    MeshletGroup,
+    Camera,
+    Material,
+    Transforms,
+    WordTable,
+    UvTransforms,
+    ViewInfo,
+    Zero,
+    BlankTexture,
+    Sampler { words: [u32; 4] },
+    MaterialTextures,
+    DefaultSamplers,
+}
+
+impl Feed {
+    /// Whether the feed is a guess or nothing at all (listed as such in
+    /// the run's report).
+    pub fn untraced(self) -> bool {
+        matches!(self, Feed::WordTable | Feed::UvTransforms | Feed::Zero | Feed::BlankTexture | Feed::DefaultSamplers)
+    }
+}
+
+/// The stage a binding belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Mesh,
+    Pixel,
+}
+
+/// The binding numbers of the storage buffers `module` reads word 0 of
+/// and masks with `0x1ffff`: what a mesh program does with its meshlet
+/// group's head (the meshlet count is its low 17 bits).
+pub fn masked_heads(module: &Module) -> Vec<u32> {
+    let mut out = Vec::new();
+    for entry in &module.entry_points {
+        let expressions = &entry.function.expressions;
+        for (_, expression) in expressions.iter() {
+            let Expression::Binary { op: BinaryOperator::And, left, right } = *expression else { continue };
+            let (load, mask) = match (&expressions[left], &expressions[right]) {
+                (_, Expression::Literal(Literal::U32(m))) => (left, *m),
+                (Expression::Literal(Literal::U32(m)), _) => (right, *m),
+                _ => continue,
+            };
+            if mask != 0x1_ffff {
+                continue;
+            }
+            if let Some(binding) = word_zero_of(module, expressions, load) {
+                out.push(binding);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The binding whose word 0 `expression` loads, if it is such a load.
+fn word_zero_of(module: &Module, expressions: &naga::Arena<Expression>, expression: naga::Handle<Expression>) -> Option<u32> {
+    let Expression::Load { pointer } = expressions[expression] else { return None };
+    let base = match expressions[pointer] {
+        Expression::AccessIndex { base, index: 0 } => base,
+        Expression::Access { base, index } if matches!(expressions[index], Expression::Literal(Literal::U32(0) | Literal::I32(0))) => base,
+        _ => return None,
+    };
+    let Expression::GlobalVariable(global) = expressions[base] else { return None };
+    module.global_variables[global].binding.as_ref().map(|b| b.binding)
+}
+
+/// What the binding `slot` of a program of `stage` is fed, given the
+/// lab's record of it (`None` where the lab lists none: `view_info`) and
+/// the bindings that hold a meshlet group's head.
+pub fn feed(stage: Stage, slot: &Slot, recorded: Option<&Binding>, meshlet_heads: &[u32]) -> Feed {
+    if slot.count.is_some() {
+        return match slot.shape {
+            Shape::Texture { .. } => Feed::MaterialTextures,
+            Shape::Sampler { .. } => Feed::DefaultSamplers,
+            _ => Feed::Zero,
+        };
+    }
+    let Some(binding) = recorded else {
+        return if slot.group == 1 { Feed::ViewInfo } else { Feed::Zero };
+    };
+    match slot.shape {
+        Shape::Buffer { .. } => buffer_feed(stage, slot, binding, meshlet_heads),
+        Shape::Sampler { .. } => match binding.source() {
+            Source::Sampler { words } => Feed::Sampler { words },
+            _ => Feed::DefaultSamplers,
+        },
+        Shape::Texture { .. } | Shape::StorageTexture { .. } => Feed::BlankTexture,
+    }
+}
+
+fn buffer_feed(stage: Stage, slot: &Slot, binding: &Binding, meshlet_heads: &[u32]) -> Feed {
+    let space = binding.space.unwrap_or(u32::MAX);
+    match (binding.class.as_str(), binding.register, space, binding.stride) {
+        ("c", ..) => Feed::UserData,
+        ("r", ..) if stage == Stage::Mesh => Feed::VertexBlock,
+        _ if stage == Stage::Mesh && meshlet_heads.contains(&slot.binding) => Feed::MeshletGroup,
+        ("b", Some(0), 1, _) => Feed::Camera,
+        ("b", Some(4), 2, _) => Feed::Material,
+        ("t", _, 1, 64) => Feed::Transforms,
+        ("t", _, 0, 1) => Feed::WordTable,
+        ("t", _, 0, 96) => Feed::UvTransforms,
+        _ => Feed::Zero,
+    }
+}
+
+/// A sampler as the console's four sampler words state it (RDNA 2 ISA,
+/// table "Image Sampler Definition"): clamp modes in bits 0-8, the
+/// comparison in bits 12-14, the largest anisotropy in bits 9-11, the
+/// magnification, minification and mip filters in bits 84-85, 86-87 and
+/// 90-91, the border colour's type in bits 126-127.
+pub fn sampler_descriptor(words: [u32; 4], comparison: bool) -> eframe::egui_wgpu::wgpu::SamplerDescriptor<'static> {
+    use eframe::egui_wgpu::wgpu::{AddressMode, CompareFunction, FilterMode, MipmapFilterMode, SamplerBorderColor};
+    let address = |mode: u32| match mode {
+        0 => AddressMode::Repeat,
+        1 | 3 | 5 | 7 => AddressMode::MirrorRepeat,
+        6 => AddressMode::ClampToBorder,
+        _ => AddressMode::ClampToEdge,
+    };
+    let filter = |f: u32| if f == 0 || f == 2 { FilterMode::Nearest } else { FilterMode::Linear };
+    let compare = [CompareFunction::Never, CompareFunction::Less, CompareFunction::Equal, CompareFunction::LessEqual, CompareFunction::Greater, CompareFunction::NotEqual, CompareFunction::GreaterEqual, CompareFunction::Always];
+    // The ISA lists the border types as opaque black, transparent black,
+    // white, a pointer (taken in that order).
+    let border = match words[3] >> 30 {
+        0 => SamplerBorderColor::OpaqueBlack,
+        1 => SamplerBorderColor::TransparentBlack,
+        _ => SamplerBorderColor::OpaqueWhite,
+    };
+    let (mag, min, mip) = (filter((words[2] >> 20) & 3), filter((words[2] >> 22) & 3), (words[2] >> 26) & 3);
+    let linear_all = mag == FilterMode::Linear && min == FilterMode::Linear && mip == 2;
+    eframe::egui_wgpu::wgpu::SamplerDescriptor {
+        label: Some("title sampler"),
+        address_mode_u: address(words[0] & 7),
+        address_mode_v: address((words[0] >> 3) & 7),
+        address_mode_w: address((words[0] >> 6) & 7),
+        mag_filter: mag,
+        min_filter: min,
+        mipmap_filter: if mip == 2 { MipmapFilterMode::Linear } else { MipmapFilterMode::Nearest },
+        compare: comparison.then(|| compare[((words[0] >> 12) & 7) as usize]),
+        anisotropy_clamp: if linear_all { 1 << ((words[0] >> 9) & 7).min(4) } else { 1 },
+        border_color: (address(words[0] & 7) == AddressMode::ClampToBorder).then_some(border),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui_wgpu::wgpu;
+
+    fn recorded(class: &str, register: Option<u32>, space: Option<u32>, stride: u32, key: &str) -> Binding {
+        Binding { binding: 0, class: class.into(), register, space, kind: "Buffer".into(), stride, written: false, key_text: key.into() }
+    }
+
+    fn buffer(binding: u32) -> Slot {
+        Slot { group: 0, binding, shape: Shape::Buffer { writable: false }, count: None }
+    }
+
+    #[test]
+    fn bindings_are_fed_by_what_they_are() {
+        let feed_of = |stage, b: &Binding, heads: &[u32]| feed(stage, &buffer(3), Some(b), heads);
+        assert_eq!(feed_of(Stage::Mesh, &recorded("c", None, None, 0, "UserData"), &[]), Feed::UserData);
+        assert_eq!(feed_of(Stage::Mesh, &recorded("r", None, None, 0, "Root { ud: 11 }"), &[]), Feed::VertexBlock);
+        assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(73), Some(1), 1, "Table { ud: 9, offset: 64 }"), &[3]), Feed::MeshletGroup);
+        assert_eq!(feed_of(Stage::Pixel, &recorded("b", Some(0), Some(1), 0, "Table { ud: 9, offset: 160 }"), &[]), Feed::Camera);
+        assert_eq!(feed_of(Stage::Pixel, &recorded("b", Some(4), Some(2), 0, "Table { ud: 10, offset: 0 }"), &[]), Feed::Material);
+        assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(7), Some(1), 64, "Table { ud: 9, offset: 128 }"), &[]), Feed::Transforms);
+        assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(24), Some(0), 1, "Table { ud: 8, offset: 2752 }"), &[]), Feed::WordTable);
+        assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(17), Some(0), 2044, "Table { ud: 8, offset: 1600 }"), &[]), Feed::Zero);
+        // The pixel program's views are never the mesh's geometry.
+        assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(73), Some(1), 1, "Table { ud: 9, offset: 64 }"), &[3]), Feed::Zero);
+        let heap = Slot { group: 2, binding: 10, shape: Shape::Texture { dimension: wgpu::TextureViewDimension::D2, depth: false, integer: false, multisampled: false }, count: Some(256) };
+        assert_eq!(feed(Stage::Pixel, &heap, None, &[]), Feed::MaterialTextures);
+        assert_eq!(feed(Stage::Mesh, &Slot { group: 1, ..buffer(0) }, None, &[]), Feed::ViewInfo);
+    }
+
+    #[test]
+    fn sampler_words_are_decoded() {
+        // Clamp to border in x and y, clamp in z, bilinear with linear
+        // mips, a white border; the second compares less-or-equal.
+        let plain = sampler_descriptor([182, 12582912, 407896064, 2147483648], false);
+        assert_eq!((plain.address_mode_u, plain.address_mode_v, plain.address_mode_w), (wgpu::AddressMode::ClampToBorder, wgpu::AddressMode::ClampToBorder, wgpu::AddressMode::ClampToEdge));
+        assert_eq!((plain.mag_filter, plain.min_filter, plain.mipmap_filter), (wgpu::FilterMode::Linear, wgpu::FilterMode::Linear, wgpu::MipmapFilterMode::Linear));
+        assert_eq!((plain.compare, plain.border_color), (None, Some(wgpu::SamplerBorderColor::OpaqueWhite)));
+        let shadow = sampler_descriptor([12470, 12582912, 407896064, 2147483648], true);
+        assert_eq!(shadow.compare, Some(wgpu::CompareFunction::LessEqual));
+    }
+}

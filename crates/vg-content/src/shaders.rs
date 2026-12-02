@@ -191,6 +191,57 @@ pub fn names(path: &Path) -> std::collections::HashMap<u32, String> {
     out
 }
 
+/// A program a material shader lists: its record's name and number among
+/// the file's records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub name: Option<String>,
+    pub record: usize,
+}
+
+/// A material shader's programs as its description lists them
+/// (`sgd5::shader_blocks`): the vertex (and mesh) programs and the pixel
+/// programs, each by its record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShaderPrograms {
+    pub name: String,
+    pub vertex: Vec<Listed>,
+    pub pixel: Vec<Listed>,
+}
+
+impl ShaderFile {
+    /// Every material shader's programs, by the hash a material names its
+    /// shader with. A description numbers its pixel programs from the
+    /// first record whose name starts `PS_`; its vertex programs among all
+    /// records.
+    pub fn shader_programs(&self, programs: &[Program]) -> std::collections::HashMap<u32, ShaderPrograms> {
+        let first_pixel = programs.iter().position(|p| p.name.as_deref().is_some_and(|n| n.starts_with("PS_"))).unwrap_or(0);
+        let listed = |record: usize| Listed { name: programs.get(record).and_then(|p| p.name.clone()), record };
+        let mut out = std::collections::HashMap::new();
+        for block in sgd5::shader_blocks(self.file.bytes(), programs.len() as u32) {
+            let shader = ShaderPrograms {
+                name: block.name.to_owned(),
+                vertex: block.vertex.iter().map(|&v| listed(v as usize)).collect(),
+                pixel: block.pixel.iter().map(|&p| listed(first_pixel + p as usize)).collect(),
+            };
+            out.entry(crate::schema::hash(&block.name.to_lowercase())).or_insert(shader);
+        }
+        out
+    }
+
+    /// The key a program's translation is filed under: the 64-bit FNV-1a
+    /// of its unpacked shader container (the identity 6StarWarrant's
+    /// pipeline records and the shader lab's cache share).
+    pub fn key(&self, program: &Program) -> Result<u64, Error> {
+        Ok(fnv1a64(&self.container(program)?))
+    }
+}
+
+/// FNV-1a, 64 bits.
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,6 +264,37 @@ mod tests {
         out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         out.extend_from_slice(&packed);
         out
+    }
+
+    #[test]
+    fn fnv1a_matches_the_published_vectors() {
+        assert_eq!(fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a64(b"foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    #[test]
+    fn a_shader_lists_its_programs_and_their_keys() {
+        let mut bytes = sgd5::MAGIC.to_vec();
+        bytes.extend(record("MS_VS_one_00aa_Wrapped", 1, b"mesh"));
+        bytes.extend(record("PS_two_00aa_Wrapped", 1, b"pixel"));
+        bytes.push(9);
+        bytes.extend(b"standard\0");
+        // A word not known, then one vertex program (record 0) and one
+        // pixel program (the first pixel record).
+        for word in [7u32, 1, 0, 1, 0] {
+            bytes.extend(word.to_le_bytes());
+        }
+        bytes.extend([0u8; 8]);
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(&bytes).unwrap();
+        let file = ShaderFile::open(f.path()).unwrap();
+        let programs = file.programs();
+        let shaders = file.shader_programs(&programs);
+        let standard = &shaders[&crate::schema::hash("standard")];
+        assert_eq!(standard.vertex, vec![Listed { name: Some("MS_VS_one_00aa_Wrapped".into()), record: 0 }]);
+        assert_eq!(standard.pixel, vec![Listed { name: Some("PS_two_00aa_Wrapped".into()), record: 1 }]);
+        assert_eq!(file.key(&programs[1]).unwrap(), fnv1a64(b"pixel"));
     }
 
     #[test]

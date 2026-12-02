@@ -16,6 +16,9 @@ use crate::textures::Library;
 use crate::lod::StandIn;
 use crate::world::{Archive, ModelEntry, World};
 
+mod raw;
+pub use raw::{RawModel, RawPart, drawable_raw, load_raw};
+
 /// One mesh of a model with the material it is drawn with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
@@ -133,7 +136,7 @@ fn loaded_parts(image: &image::Image, drawable: &model::Drawable, level: usize, 
 
 /// Gives the textures a model's image holds, and its materials' references
 /// to them, ids of the model's own ([`crate::sources::held_id`]).
-fn scope_held(in_image: &mut [crate::dictionary::InImage], materials: &mut [model::Material], model: u32) {
+pub(crate) fn scope_held(in_image: &mut [crate::dictionary::InImage], materials: &mut [model::Material], model: u32) {
     let held: std::collections::HashSet<u64> = in_image.iter().map(|t| t.id).collect();
     for texture in in_image.iter_mut() {
         texture.id = crate::sources::held_id(texture.id, model);
@@ -145,7 +148,7 @@ fn scope_held(in_image: &mut [crate::dictionary::InImage], materials: &mut [mode
 
 /// The textures a drawable's image holds itself that its materials name,
 /// copied out, each under the id the material names it by.
-fn own_textures(image: &image::Image, drawable: &model::Drawable) -> Vec<crate::dictionary::InImage> {
+pub(crate) fn own_textures(image: &image::Image, drawable: &model::Drawable) -> Vec<crate::dictionary::InImage> {
     let Some(group) = drawable.own_textures else {
         return Vec::new();
     };
@@ -179,7 +182,12 @@ pub fn load(archives: &[Archive], entry: &ModelEntry) -> Result<Loaded, Error> {
 /// Nothing but the name tells it apart (entity flags, level, bucket and
 /// part masks are those of ordinary buildings).
 pub fn lights_only(model: &Loaded) -> bool {
-    model.name.as_deref().is_some_and(|n| n.to_ascii_lowercase().ends_with("_gi_proxy"))
+    named_lights_only(model.name.as_deref())
+}
+
+/// [`lights_only`] by the model's stated name.
+pub fn named_lights_only(name: Option<&str>) -> bool {
+    name.is_some_and(|n| n.to_ascii_lowercase().ends_with("_gi_proxy"))
 }
 
 /// Draws one model in software, at the origin of its own space.

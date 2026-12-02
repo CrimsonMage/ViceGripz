@@ -47,6 +47,7 @@ vicegripz types  <file.rpf | dump dir> [--all] [--dump <type hash>]   # the type
 vicegripz names  <file.rpf | dump dir>      # gather the dictionary of names; how much of the world it names
 vicegripz clips  <anim.rpf> [--filter text] [--clip <dictionary>/<clip>]   # clip dictionaries, a clip's animations
 vicegripz gui    [dump dir] [--patches <dir>] [--theme sunset|neon-night|ocean-dusk] [--size WxH]   # the window (the folder is remembered)
+vicegripz title-render <dump dir> --center x,y[,z] --radius r --out x.png [--only <shaders>] [--pack <dir>]   # the title's own programs (experimental)
 ```
 
 `export` and the window refuse a path inside the repository
@@ -2713,6 +2714,45 @@ Smoke steps: `parked:on|off`, `traffic:on|off`, `traffic:<cars>`,
 `waitvehicles`, `frames:<n>`, `lookcar[:<distance>]`,
 `lookparked[:<distance>]`, `drive[:<name>]` (after `waitcollision`),
 `hold:<throttle>:<steering>:<seconds>`, `stopdriving`.
+
+## The title's own programs (experimental)
+
+`title-render` draws a region offscreen with **the title's own GPU
+programs** instead of the WGSL families: 6StarWarrant's shader lab
+decompiles the console's programs into naga IR and packs them (a
+snapshot folder named by `--pack` or `VG_TITLE_PACK`, read at run time,
+never part of the repository). The WGSL renderer is not touched; this
+path has a device of its own with wgpu's experimental mesh shaders.
+
+- **The pair.** A material shader's description lists all its programs;
+  those of one pass end in the same eight hex digits. The G-buffer pair
+  is its deferred pixel program (the alpha-tested one for a cut-out
+  material) and the mesh program of the same pass. A program is found
+  in the pack by the 64-bit FNV-1a of its shader container
+  (`ShaderFile::key`).
+- **The interface.** Where the pixel program reads location L + 16, the
+  console passed L as pairs of half floats in one word; the mesh
+  program's store to L is split in the IR (low halves to L, high halves
+  to a new output at L + 16).
+- **The bindings** are fed by what they are, binding by binding
+  (`gui/gpu/title/emulate.rs`): the archive's vertex block (the mesh
+  program's root view) and meshlet group (the buffer whose first word it
+  masks with `0x1ffff`), the camera (`b0` space 1, 6StarWarrant's
+  reading), the material's constants (`b4` space 2) from its values by
+  offset, two row-vector matrices per placement (`MS_VS_TransformD`
+  reads this frame's and the last's, model to the world relative to the
+  eye), the material's textures as a heap whose element k is the texture
+  at table place k with a word table k → k (inferred: the mesh program
+  reads place 2, the tint palette, the pixel program places 0, 1, 3, 4
+  and 5, which are the colour, the second specular map, the detail
+  array, the specular map and the normal map of `standard`). Everything
+  else is zeros or a blank texture and is listed as untraced in the run's
+  report.
+- **The G-buffer** is written in the title's formats (sRGB colour, three
+  plain targets, half-float velocity); the colour target is written as
+  the picture and all targets beside it.
+- **What is not translated is skipped and counted**, by parts and by
+  triangles drawn, never drawn another way.
 
 ## Time of day, weather and the atmosphere
 

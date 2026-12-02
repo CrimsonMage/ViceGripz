@@ -29,6 +29,8 @@ mod wind;
 mod worker;
 mod world;
 
+pub use gpu::title::command as title_render;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -264,7 +264,7 @@ pub struct RegionOptions<'a> {
     pub cut: Option<f32>,
 }
 
-fn numbers<T: std::str::FromStr>(text: &str, what: &str) -> Result<Vec<T>> {
+pub(crate) fn numbers<T: std::str::FromStr>(text: &str, what: &str) -> Result<Vec<T>> {
     text.split(',')
         .map(|part| {
             part.trim()
@@ -275,7 +275,7 @@ fn numbers<T: std::str::FromStr>(text: &str, what: &str) -> Result<Vec<T>> {
 }
 
 /// The height the placements about a point stand at: the middle one's.
-fn ground(world: &World, centre: [f32; 2], radius: f32) -> f32 {
+pub(crate) fn ground(world: &World, centre: [f32; 2], radius: f32) -> f32 {
     let mut heights: Vec<f32> = world
         .within(centre, radius)
         .iter()
@@ -298,7 +298,7 @@ fn camera(options: &RegionOptions, target: [f32; 3]) -> Result<Camera> {
 }
 
 /// The world of `path` with the patches under `patches` applied.
-fn open_patched(path: &Path, cache: &Path, patches: Option<&Path>) -> Result<(Vec<world::Archive>, World)> {
+pub(crate) fn open_patched(path: &Path, cache: &Path, patches: Option<&Path>) -> Result<(Vec<world::Archive>, World)> {
     let Opened { archives, mut world, .. } = open(path, cache)?;
     if let Some(dir) = patches {
         let patches = vg_content::patch::load(dir, &archives).map_err(|e| anyhow!(e))?;
