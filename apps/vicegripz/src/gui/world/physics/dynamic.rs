@@ -60,6 +60,8 @@ struct Prop {
     pieces: Vec<Piece>,
     groups: Vec<Group>,
     material: Material,
+    /// It has moved since it was placed.
+    moved: bool,
 }
 
 /// The movable props about the eye.
@@ -183,29 +185,31 @@ impl Dynamic {
                 ..BodyDesc::dynamic(pose)
             };
             let body = physics.add_body(&desc, &parts.colliders);
-            self.props.insert(made.placement, Prop { body, scale: p.scale, parts: Vec::new(), pieces: parts.pieces, groups: parts.groups, material });
+            self.props.insert(made.placement, Prop { body, scale: p.scale, parts: Vec::new(), pieces: parts.pieces, groups: parts.groups, material, moved: false });
             added += 1;
         }
         added
     }
 
-    /// The drawn instances of the props the simulation moves: their
+    /// The drawn instances of the props the simulation has moved: their
     /// matrices set from the bodies' poses (by the placement numbers of
-    /// `numbers`, the instances' own).
-    pub(super) fn draw_moved(&self, physics: &Physics, numbers: &[u32], instances: &mut [super::super::Instance]) {
-        if self.props.is_empty() {
-            return;
+    /// `numbers`, the instances' own), every frame once a prop has moved
+    /// (a region chosen again makes its instance afresh where it was
+    /// placed).
+    pub(super) fn draw_moved(&mut self, physics: &Physics, numbers: &[u32], instances: &mut [super::super::Instance]) {
+        let moving: HashSet<BodyId> = physics.moving().map(|(b, _)| b).collect();
+        for prop in self.props.values_mut() {
+            prop.moved |= moving.contains(&prop.body);
         }
-        let moving: HashMap<BodyId, Pose> = physics.moving().collect();
-        if moving.is_empty() {
+        if !self.props.values().any(|p| p.moved) {
             return;
         }
         for (i, n) in numbers.iter().enumerate() {
-            let Some(prop) = self.props.get(n) else {
+            let Some(prop) = self.props.get(n).filter(|p| p.moved) else {
                 continue;
             };
-            if let (Some(pose), Some(instance)) = (moving.get(&prop.body), instances.get_mut(i)) {
-                instance.matrix = matrix_of(pose, prop.scale);
+            if let (Some(pose), Some(instance)) = (physics.body_pose(prop.body), instances.get_mut(i)) {
+                instance.matrix = matrix_of(&pose, prop.scale);
             }
         }
     }

@@ -467,7 +467,7 @@ impl WorldView {
 
     /// The props' instances drawn where the simulation has them.
     fn draw_props(&mut self) {
-        let (Some(dynamic), Some(shown)) = (&self.physics.dynamic, &mut self.shown) else {
+        let (Some(dynamic), Some(shown)) = (&mut self.physics.dynamic, &mut self.shown) else {
             return;
         };
         dynamic.draw_moved(&self.physics.physics, &shown.placements, &mut shown.instances);
