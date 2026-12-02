@@ -318,7 +318,9 @@ pub struct Frame {
     /// light at a metre, the kind, a spot's direction and cone, what its
     /// glow is drawn with: `lamps.rs`), each drawn as a glow; the first
     /// `lit_by` light the surfaces too.
-    pub lights: Vec<[f32; 16]>,
+    /// Shared with the view, which keeps them while it does not move (the
+    /// same `Arc` is not sent to the GPU again).
+    pub lights: std::sync::Arc<Vec<[f32; 16]>>,
     pub lit_by: u32,
     /// The timecycle's weather at an hour: the sky, the sun or the moon,
     /// the fog and the exposure are its (`atmosphere.rs`); `None` keeps

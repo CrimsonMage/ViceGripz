@@ -14,13 +14,14 @@
 //! under it.
 
 use vg_content::lights::Light;
+use vg_content::windows::Window;
 
 /// A spot whose direction lies within this of level is lit as a point:
 /// the street lamps' spots point along their arms in the files' frame
 /// (as read, their pools were cut in half), which is not understood yet.
 const LEVEL_SPOT: f32 = 0.3;
-/// Lights drawn at most, and those that light the surfaces.
-pub const GLOWS: usize = 65536;
+/// Lights drawn at most, and those that light hair (the first).
+pub const GLOWS: usize = 131_072;
 pub const LIT_BY: u32 = 64;
 /// Distant lists' lights farther than this from the eye are not drawn.
 pub const FARTHEST: f32 = 4000.0;
@@ -35,6 +36,26 @@ const EFFECT_RANGE: f32 = 150.0;
 /// a light effect's corona, [`CORONA`] plus the corona's size; nothing.
 const CORONA: f32 = 8.0;
 const NO_GLOW: f32 = -1.0;
+/// A view's mark on a distant list's light's category: it stands in for
+/// a light effect drawn here (`world/lights.rs`), so it lights only what
+/// is far (its glow's w is its category plus [`STOOD_IN_GLOW`]).
+pub const STOOD_IN: u8 = 0x80;
+const STOOD_IN_GLOW: f32 = 4.0;
+/// `PointLight.glow.w` of a lit window (`vs_glow` draws its quad).
+const WINDOW: f32 = 16.0;
+/// Windows drawn at most, the nearest first, and how far.
+pub const WINDOWS: usize = 32768;
+const WINDOWS_FARTHEST: f32 = 2000.0;
+/// The share of windows lit at night, and a lit window's light (cd/m²,
+/// before the timecycle's `window_emissive_intensity_multiplier`): the
+/// title chooses both on the GPU from data not read (a group's seed and
+/// a palette), so these are stand-ins: a room's walls of a quarter
+/// albedo lit by some 150 lux, seen through its glass (at 30 cd/m² the
+/// towers' windows read as white tiles).
+const WINDOWS_LIT: f32 = 0.4;
+const WINDOW_NITS: f32 = 12.0;
+/// The colours of lit rooms: warm, neutral and cool white light.
+const ROOM_COLOURS: [[f32; 3]; 3] = [[1.0, 0.72, 0.45], [1.0, 0.86, 0.7], [0.85, 0.92, 1.0]];
 
 fn linear(c: u8) -> f32 {
     let c = f32::from(c) / 255.0;
@@ -55,7 +76,8 @@ fn glow_of(light: &Light) -> [f32; 4] {
     if light.distant {
         let k = light.intensity.max(0.0) / 255.0;
         let [r, g, b] = light.colour.map(|c| f32::from(c) * k);
-        return [r, g, b, f32::from(light.category)];
+        let stood_in = if light.category & STOOD_IN != 0 { STOOD_IN_GLOW } else { 0.0 };
+        return [r, g, b, f32::from((light.category & !STOOD_IN).min(2)) + stood_in];
     }
     let [size, intensity] = light.corona;
     if size <= 0.0 || intensity <= 0.0 {
@@ -89,14 +111,17 @@ fn range_of(light: &Light) -> f32 {
 
 /// The lights to draw from `eye` at `hour`: those lit (an intensity above
 /// 0, the hour among theirs) within their range ([`range_of`]) and in
-/// front of the view's planes, the nearest first, at most [`GLOWS`].
+/// front of the view's planes, at most [`GLOWS`], the brightest to the
+/// eye first: by intensity over distance, as a distant light's point
+/// is as bright as its intensity over its depth (`vs_glow`), so a far
+/// faint light is left out before a near or a bright one.
 pub fn near(lights: &[Light], (eye, hour): ([f32; 3], u32), in_view: impl Fn([f32; 3]) -> bool) -> Vec<[f32; 16]> {
     let mut chosen: Vec<(f32, &Light)> = lights
         .iter()
         .filter(|l| l.intensity > 0.0 && l.hours & (1 << (hour % 24)) != 0)
         .filter_map(|l| {
-            let d: f32 = (0..3).map(|k| (l.position[k] - eye[k]).powi(2)).sum();
-            (d < range_of(l).powi(2) && in_view(l.position)).then_some((d, l))
+            let d2: f32 = (0..3).map(|k| (l.position[k] - eye[k]).powi(2)).sum();
+            (d2 < range_of(l).powi(2) && in_view(l.position)).then(|| (-l.intensity / d2.sqrt().max(1.0), l))
         })
         .collect();
     let keep = chosen.len().min(GLOWS);
@@ -108,6 +133,77 @@ pub fn near(lights: &[Light], (eye, hour): ([f32; 3], u32), in_view: impl Fn([f3
     chosen.iter().map(|(_, l)| gpu_light(l)).collect()
 }
 
+/// A number from 0 to 1 that stands still for the place `p` (a hash of
+/// its centimetres).
+fn hash01(p: [f32; 3], salt: u32) -> f32 {
+    let mut h = salt.wrapping_mul(0x9e37_79b9);
+    for v in p {
+        h ^= ((v * 100.0).round() as i32 as u32).wrapping_mul(0x85eb_ca6b);
+        h = h.rotate_left(13).wrapping_mul(0xc2b2_ae35);
+    }
+    h ^= h >> 16;
+    (h & 0x00ff_ffff) as f32 / 16_777_216.0
+}
+
+/// A window as the GPU takes it (`PointLight`): its middle (no reach),
+/// the half of its width and of its height as vectors, and its light;
+/// `None` if it is not lit (the stand-in's share).
+fn window_light(window: &Window, brightness: f32) -> Option<[f32; 16]> {
+    if hash01(window.middle, 1) >= WINDOWS_LIT {
+        return None;
+    }
+    let colour = ROOM_COLOURS[(hash01(window.middle, 2) * ROOM_COLOURS.len() as f32) as usize % ROOM_COLOURS.len()];
+    let nits = WINDOW_NITS * brightness * (0.4 + 1.2 * hash01(window.middle, 3));
+    let [x, y, z] = window.middle;
+    let [ax, ay, az] = window.across;
+    let [ux, uy, uz] = window.up;
+    Some([x, y, z, 0.0, ax, ay, az, 0.0, ux, uy, uz, 0.0, colour[0] * nits, colour[1] * nits, colour[2] * nits, WINDOW])
+}
+
+/// The lit windows to draw from `eye`, their light times `brightness`
+/// (the timecycle's): those within [`WINDOWS_FARTHEST`] in front of the
+/// view's planes, the nearest first, at most [`WINDOWS`].
+pub fn windows_near(windows: &[Window], (eye, brightness): ([f32; 3], f32), in_view: impl Fn([f32; 3]) -> bool) -> Vec<[f32; 16]> {
+    let far2 = WINDOWS_FARTHEST * WINDOWS_FARTHEST;
+    let mut chosen: Vec<(f32, [f32; 16])> = windows
+        .iter()
+        .filter_map(|w| {
+            let d: f32 = (0..3).map(|k| (w.middle[k] - eye[k]).powi(2)).sum();
+            if d >= far2 || !in_view(w.middle) {
+                return None;
+            }
+            window_light(w, brightness).map(|l| (d, l))
+        })
+        .collect();
+    let keep = chosen.len().min(WINDOWS);
+    if keep < chosen.len() {
+        chosen.select_nth_unstable_by(keep, |a, b| a.0.total_cmp(&b.0));
+        chosen.truncate(keep);
+    }
+    chosen.into_iter().map(|(_, l)| l).collect()
+}
+
+/// The lights a view chose for the last frame and what they were chosen
+/// for: a view that does not move takes them again instead of going
+/// through its hundreds of thousands of lights each frame.
+#[derive(Default)]
+pub struct Chosen {
+    key: Option<Vec<i64>>,
+    lights: std::sync::Arc<Vec<[f32; 16]>>,
+}
+
+impl Chosen {
+    /// The lights chosen for `key` (what they depend on, in whole
+    /// steps), choosing them with `choose` when it is not the last one.
+    pub fn for_key(&mut self, key: Vec<i64>, choose: impl FnOnce() -> Vec<[f32; 16]>) -> std::sync::Arc<Vec<[f32; 16]>> {
+        if self.key.as_ref() != Some(&key) {
+            self.lights = std::sync::Arc::new(choose());
+            self.key = Some(key);
+        }
+        std::sync::Arc::clone(&self.lights)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,11 +213,14 @@ mod tests {
     }
 
     #[test]
-    fn the_nearest_lit_lights_come_first() {
+    fn the_brightest_lit_lights_come_first() {
         let lights = [light(30.0, 10.0), light(5.0, 10.0), light(1.0, 0.0), light(5000.0, 10.0), light(10.0, 10.0)];
         let chosen = near(&lights, ([0.0; 3], 22), |_| true);
         let xs: Vec<f32> = chosen.iter().map(|l| l[0]).collect();
         assert_eq!(xs, vec![5.0, 10.0, 30.0]);
+        // A bright light far off before a faint one near.
+        let lights = [light(10.0, 1.0), light(100.0, 100.0)];
+        assert_eq!(near(&lights, ([0.0; 3], 22), |_| true)[0][0], 100.0);
         assert!((chosen[0][4] - 10.0).abs() < 1e-6);
         assert!(chosen[0][3] >= 3.0);
     }
@@ -134,10 +233,22 @@ mod tests {
         let effect = Light { reach: 10.0, corona: [1.5, 20.0], distant: false, ..distant };
         let corona = gpu_light(&effect);
         assert!((corona[12] - 20.0).abs() < 1e-4 && corona[15] == CORONA + 1.5);
+        let stood_in = Light { category: 1 | STOOD_IN, ..distant };
+        assert_eq!(gpu_light(&stood_in)[15], 1.0 + STOOD_IN_GLOW);
         let plain = Light { corona: [0.0, 1.0], ..effect };
         assert_eq!(gpu_light(&plain)[15], NO_GLOW);
         // An effect without a corona is not drawn as far as one with.
         let far = [Light { position: [200.0, 0.0, 0.0], ..plain }, Light { position: [200.0, 0.0, 0.0], ..effect }];
         assert_eq!(near(&far, ([0.0; 3], 22), |_| true).len(), 1);
+    }
+
+    #[test]
+    fn a_share_of_the_windows_is_lit_each_always_the_same() {
+        let windows: Vec<Window> = (0..1000).map(|i| Window { middle: [i as f32 * 1.5, 0.0, 10.0], across: [0.7, 0.0, 0.0], up: [0.0, 0.0, 0.6], group: 0, look: 0 }).collect();
+        let lit = windows_near(&windows, ([0.0; 3], 1.0), |_| true);
+        let share = lit.len() as f32 / 1000.0;
+        assert!((share - WINDOWS_LIT).abs() < 0.08, "{share}");
+        assert_eq!(lit, windows_near(&windows, ([0.0; 3], 1.0), |_| true));
+        assert!(lit.iter().all(|l| l[3] == 0.0 && l[15] == WINDOW && l[12] > 0.0));
     }
 }

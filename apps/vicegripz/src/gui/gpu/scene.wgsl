@@ -59,7 +59,9 @@ struct PointLight {
     cone: vec4<f32>,
     // What its glow is drawn with (`lamps.rs`, `vs_glow`): rgb the
     // colour, w what is drawn: a distant list's point by its category (0
-    // to 2), a corona (GLOW_CORONA plus its size), or nothing (below 0).
+    // to 2; 4 to 6 when it stands in for a light effect drawn here), a corona (GLOW_CORONA plus its size), a lit window
+    // (GLOW_WINDOW: its place, colour and cone are its middle and half
+    // extents), or nothing (below 0).
     glow: vec4<f32>,
 }
 
@@ -468,6 +470,19 @@ fn grid_cell(pixel: vec2<f32>, depth: f32) -> u32 {
     return (slice * GRID_TILES.y + tile.y) * GRID_TILES.x + tile.x;
 }
 
+// A distant list's light that stands in for a light effect drawn here
+// (a LOD light; its glow's w 4 to 6: `lamps.rs`) lights nothing nearer
+// than LOD_LIGHTS.x to the eye and all from LOD_LIGHTS.y on: near, the
+// light effect lights (a reading: the maps' entities are drawn some 100 m
+// out and more). One for which no light effect is read lights as it is.
+const LOD_LIGHTS = vec2<f32>(100.0, 150.0);
+const GLOW_STOOD_IN = 4.0;
+
+fn lod_share(light: PointLight) -> f32 {
+    let stood_in = light.glow.w >= GLOW_STOOD_IN && light.glow.w < GLOW_STOOD_IN + 3.0;
+    return select(1.0, smoothstep(LOD_LIGHTS.x, LOD_LIGHTS.y, distance(light.place.xyz, frame.eye.xyz)), stood_in);
+}
+
 // The lights that reach a surface (those its grid cell lists), each
 // through the same lobes as the sun, falling off as the inverse square
 // of the distance, eased to nothing at the light's reach.
@@ -490,7 +505,7 @@ fn point_lights(s: Surface, world: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>, pix
         // A spot lights what lies in its cone, softened over its edge.
         let spot = select(1.0, smoothstep(light.cone.w, mix(light.cone.w, 1.0, 0.2), dot(-l, light.cone.xyz)), light.cone.w > -0.99);
         let lobes = sun_light(s, l, v, wrap);
-        sum += (s.albedo * lobes.diffuse + lobes.specular) * light.colour.rgb * frame.lights.z * (window * window / d2) * spot;
+        sum += (s.albedo * lobes.diffuse + lobes.specular) * light.colour.rgb * frame.lights.z * (window * window / d2) * spot * lod_share(light);
     }
     return sum;
 }
@@ -1240,11 +1255,16 @@ const CORONA_SCREEN = 0.0085;
 const CORONA_SIZE_SCALE = 0.35;
 const CORONA_INTENSITY = 2.5 * 150.0;
 const CORONA_FADE = vec2<f32>(200.0, 300.0);
+// A lit window (`lamps.rs`): its quad, from its middle by the half of its
+// width and its height (in the light's colour and cone vectors), set
+// this far toward the eye off the glass it lies on, in its light.
+const GLOW_WINDOW = 16.0;
+const WINDOW_LIFT = 0.05;
 
 struct Glow {
     @builtin(position) clip: vec4<f32>,
     // The corner of the square (-1 to 1), the light's colour, and 1 for
-    // a distant point, 0 for a corona.
+    // a distant point, 0 for a corona, 2 for a window.
     @location(0) corner: vec2<f32>,
     @location(1) colour: vec3<f32>,
     @location(2) @interpolate(flat) point: f32,
@@ -1265,7 +1285,7 @@ fn noise2(p: vec2<f32>) -> f32 {
 // and its twinkle (the title's noise over the world, drifting with
 // time).
 fn distant_brightness(light: PointLight, distance: f32, depth: f32) -> f32 {
-    let category = u32(clamp(light.glow.w, 0.0, 2.0));
+    let category = u32(clamp(light.glow.w % GLOW_STOOD_IN, 0.0, 2.0));
     let starts = DISTANT_FADE_START;
     let ends = DISTANT_FADE_END;
     let fade = clamp((distance - starts[category]) / (ends[category] - starts[category]), 0.0, 1.0);
@@ -1275,13 +1295,28 @@ fn distant_brightness(light: PointLight, distance: f32, depth: f32) -> f32 {
     return fade * fade * DISTANT_BRIGHTNESS_PER_DEPTH / max(depth, 1e-4) * exp(-DISTANT_EXTINCTION * depth) * DISTANT_HDR_INTENSITY * twinkle;
 }
 
+// A lit window's quad on its glass, lifted toward the eye.
+fn lit_window_quad(light: PointLight, corner: vec2<f32>) -> Glow {
+    var out: Glow;
+    out.corner = corner;
+    out.point = 2.0;
+    let on_glass = light.place.xyz + corner.x * light.colour.xyz + corner.y * light.cone.xyz;
+    let lifted = on_glass + normalize(frame.eye.xyz - on_glass) * WINDOW_LIFT;
+    out.clip = frame.clip * vec4<f32>(lifted, 1.0);
+    out.colour = light.glow.rgb;
+    return out;
+}
+
 // A square about light `index`, facing the eye: a distant point of a
-// fixed share of the view, or a corona.
+// fixed share of the view, or a corona; or a lit window's quad.
 @vertex
 fn vs_glow(@builtin(vertex_index) corner_index: u32, @builtin(instance_index) index: u32) -> Glow {
     let corners = array<vec2<f32>, 6>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
     let light = lights[index];
     let corner = corners[corner_index];
+    if light.glow.w >= GLOW_WINDOW {
+        return lit_window_quad(light, corner);
+    }
     var out: Glow;
     out.corner = corner;
     let centre = frame.clip * vec4<f32>(light.place.xyz, 1.0);
@@ -1312,6 +1347,11 @@ fn vs_glow(@builtin(vertex_index) corner_index: u32, @builtin(instance_index) in
 
 @fragment
 fn fs_glow(in: Glow) -> @location(0) vec4<f32> {
+    // A window: its light over its quad, softened at its frame.
+    if in.point > 1.5 {
+        let edge = 1.0 - smoothstep(0.85, 1.0, max(abs(in.corner.x), abs(in.corner.y)));
+        return vec4<f32>(in.colour * edge * frame.eye.w, 0.0);
+    }
     let r2 = dot(in.corner, in.corner);
     if r2 >= 1.0 {
         discard;

@@ -20,8 +20,10 @@
 //! origin is left out too: drawn there it lit the foot of a pole.
 //!
 //! An entity's lights are placed by its record (position and turn) when
-//! its directory is a map's (it has a `CMapData`); an archetype's are
-//! kept in its space with its name, for its placements to take.
+//! its directory is a map's (it has a `CMapData`); an interior's entity's
+//! are kept in its space by the entity's number, for the interior's
+//! placed entities to take; an archetype's are kept in its space with its
+//! name, for its placements to take.
 
 use crate::schema::{self, Element, Struct, kind};
 use crate::world::Fields;
@@ -42,6 +44,11 @@ pub struct Effects {
     /// The lights of archetypes, in each archetype's space, by the hash of
     /// the archetype's name.
     pub archetypes: Vec<(u32, Light)>,
+    /// The lights of interiors' entities, in each entity's space, by the
+    /// item of the interior's directory and the entity's number among the
+    /// directory's entity records (as `world::Placement::item` and
+    /// `ordinal` of an interior's entity give them).
+    pub interior: Vec<(u32, u32, Light)>,
 }
 
 /// Where a `CLightAttrDef`'s members lie.
@@ -170,6 +177,15 @@ impl Directory<'_> {
         }
     }
 
+    /// The lights of the entities of struct `s` of an interior's
+    /// definition, in each entity's space, by the entity's number.
+    fn interior_entities(&self, s: &Struct, extensions: usize, out: &mut Vec<(u32, u32, Light)>) {
+        for (ordinal, at) in records(&self.blocks, s).enumerate() {
+            let lights = lights_of(self.system, at + extensions, self.effect, &self.layout);
+            out.extend(lights.into_iter().filter(|l| l.bone == 0).map(|l| (0, ordinal as u32, l)));
+        }
+    }
+
     /// The lights of the archetypes of struct `s` (their name at `name`),
     /// in their own space.
     fn archetypes(&self, s: &Struct, name: usize, extensions: usize, out: &mut Vec<(u32, Light)>) {
@@ -200,10 +216,11 @@ pub fn of_directory(system: &[u8]) -> Effects {
         let Some((extensions, _)) = s.array("extensions") else {
             continue;
         };
-        match (Fields::of(s).filter(|_| map), s.offset("name", kind::NAME)) {
-            (Some(entity), _) => directory.entities(s, &entity, extensions, &mut out.placed),
-            (None, Some(name)) => directory.archetypes(s, name, extensions, &mut out.archetypes),
-            (None, None) => {}
+        match (Fields::of(s), map, s.offset("name", kind::NAME)) {
+            (Some(entity), true, _) => directory.entities(s, &entity, extensions, &mut out.placed),
+            (Some(_), false, _) => directory.interior_entities(s, extensions, &mut out.interior),
+            (None, _, Some(name)) => directory.archetypes(s, name, extensions, &mut out.archetypes),
+            (None, _, None) => {}
         }
     }
     out
@@ -245,11 +262,13 @@ mod tests {
         out
     }
 
-    #[test]
-    fn light_effects_place_their_lights_by_entity_and_keep_them_by_archetype() {
+    /// A directory of an entity and an archetype with light effects: a
+    /// map's when `map`, else an interior's definition's.
+    fn directory(map: bool) -> Vec<u8> {
         let attr = hash("CLightAttrDef");
+        let map_type = if map { hash("CMapData") } else { hash("Other") };
         let structs = vec![
-            (hash("CMapData"), 16, vec![]),
+            (map_type, 16, vec![]),
             (
                 hash("CEntityDef"),
                 0x30,
@@ -292,14 +311,29 @@ mod tests {
         let lights = [light([0.5, 0.0, 1.0], 1, [255, 200, 100]), light([0.0, 0.0, 2.0], 2, [10, 20, 30]), light_on([0.0; 3], 1, [1, 2, 3], 0xb0e), light([0.0; 3], 1, [1, 2, 3])].concat();
         let blocks = [
             (hash("CEntityDef"), entity),
-            (hash("CMapData"), vec![0; 16]),
+            (map_type, vec![0; 16]),
             (0x07, 4u64.to_le_bytes().to_vec()),
             (hash("CExtensionDefLightEffect"), effect),
             (attr, lights),
             (hash("CBaseArchetypeDef"), archetype),
             (0x07, 4u64.to_le_bytes().to_vec()),
         ];
-        let found = of_directory(&synthetic_directory_of(&structs, &blocks));
+        synthetic_directory_of(&structs, &blocks)
+    }
+
+    #[test]
+    fn an_interiors_entities_keep_their_lights_by_number() {
+        let found = of_directory(&directory(false));
+        assert!(found.placed.is_empty());
+        assert_eq!(found.interior.len(), 2);
+        assert_eq!((found.interior[0].1, found.interior[0].2.position), (0, [1.5, 2.0, 4.0]));
+        assert_eq!(found.archetypes.len(), 3);
+    }
+
+    #[test]
+    fn light_effects_place_their_lights_by_entity_and_keep_them_by_archetype() {
+        let found = of_directory(&directory(true));
+        assert!(found.interior.is_empty());
         // The entity's light on a bone is left out (its skeleton is not read).
         assert_eq!(found.placed.len(), 2);
         let first = found.placed[0];

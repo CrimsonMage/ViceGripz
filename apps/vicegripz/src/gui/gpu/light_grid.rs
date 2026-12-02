@@ -17,8 +17,8 @@ pub const SLICES: usize = 24;
 const NEAR_SLICE: f32 = 2.0;
 const FAR_SLICE: f32 = 2000.0;
 const CELLS: usize = TILES_X * TILES_Y * SLICES;
-/// The lights the grid takes at most (the nearest), and the numbers its
-/// cells list at most.
+/// The lights the grid takes at most (the first of the frame's: the
+/// brightest to the eye), and the numbers its cells list at most.
 pub const MOST_LIGHTS: usize = 8192;
 pub const MOST_ENTRIES: usize = 1 << 20;
 /// Words the grid's buffer holds at most.
@@ -109,7 +109,8 @@ pub fn grid(lights: &[[f32; 16]], view: &View) -> Vec<u32> {
     let mut members: Vec<Vec<u32>> = vec![Vec::new(); CELLS];
     let perspective = view.tan_half > 0.0;
     for (n, light) in lights.iter().enumerate().take(MOST_LIGHTS).filter(|_| perspective) {
-        let lit = light[4] > 0.0 || light[5] > 0.0 || light[6] > 0.0;
+        // A light with a reach and a colour (a lit window has neither).
+        let lit = light[3] > 0.0 && (light[4] > 0.0 || light[5] > 0.0 || light[6] > 0.0);
         if let Some(ranges) = cells_of(view, [light[0], light[1], light[2]], light[3]).filter(|_| lit) {
             list_in(&mut members, ranges, n as u32);
         }

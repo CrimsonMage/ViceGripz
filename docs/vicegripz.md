@@ -2477,17 +2477,29 @@ degrees; a reading of the samples, not confirmed).
 At night the World view hands the view the distant lights within 3 km of
 the region's circle and the light effects within 500 m, each once (some
 maps place the same model twice at one place: its lights counted four
-and five times); each frame the nearest lit ones in view are drawn (up to
-65,536: the distant ones within 4 km, the light effects with a corona
-within 300 m and the others within 150 m). The nearest 8,192 of them
-light the surfaces, through a grid of the view (`gui/gpu/light_grid.rs`:
+and five times); the lit ones in view are chosen (up to 131,072, the brightest to the eye
+first: intensity over distance, as a distant light's point is as bright
+as its intensity over its depth; the distant ones within 4 km, the light
+effects with a corona within 300 m and the others within 150 m), again
+only when the eye or the view moved (by a quarter metre, or a thousandth
+of a view plane) or the hour or the lights changed, and sent to the GPU
+again only then: choosing them from the region's 730,000 lights and
+475,000 windows takes 9 to 12 ms (the lights 7 to 8, the windows 2 to 4,
+measured over the motorway at night), which a still view no longer pays
+each frame; the grid below takes about 1 ms a frame. The first 8,192 of
+them light the surfaces, through a grid of the view (`gui/gpu/light_grid.rs`:
 16 by 9 tiles and 24 slices along the depth, the first to 2 m and the
 others even in the logarithm of the depth to 2 km; each cell lists the
 lights whose reach meets it, made on the CPU each frame, and a surface
 takes the lights of its cell): inverse square of the distance, eased to
 nothing at the reach (a light's own, else 3 to 40 m by the fourth root
 of its intensity), spots in their cone, capsules as points. Hair takes
-the nearest 64. The intensity is
+the first 64. A distant list's light stands in for a light effect while
+that is not drawn: one that has a light effect read within a metre of it
+lights nothing nearer than 100 m to the eye and all from 150 m on, the
+light effect lighting what is near (a reading); one without (an
+interior's ceiling lights whose fittings are not placed) lights what is
+near as it is. The intensity is
 taken as candela: the distant lists' middle light 45 and one in ten 1,600,
 the light effects' middle 30 and one in ten 413 (lamps of tens and
 hundreds of candela).
@@ -2539,6 +2551,37 @@ within its `coneOuterAngle`, softened over the cone's last fifth; a spot
 whose direction lies within 0.3 of level is lit as a point (the street
 lamps' spots point along their arms as read, their pools cut in half: the
 frame of `direction` is not understood).
+
+**The lit windows** (`vg_content::windows`). The title lights its
+buildings' windows at night with programs of their own
+(`VS_DistantWindowEmissives`, `PS_DistantWindowEmissives`,
+`CS_DistanceWindowEmissivesCulling`, `visualsettings.dat`'s
+`windowemissives.*`). Their data is in the maps: a `CMapData` holds at
++1040 a struct of three lists; one is a window per 28-byte record (its
+type found by its member `groupId` at +24): the window's middle (three
+floats), the half of its width and of its height as two vectors of three
+half floats (a window some 1.4 by 1.3 m), its `groupId`, and a byte
+(0 to 255; a cell of the title's 16 by 16 atlas of window looks is a
+reading); another list holds the groups (112 bytes: a box, the
+building's key, a seed, lists). The levels' archive holds 526,152
+windows in 65 maps (35 s for the first pass, kept in the cache folder as
+`<archive>.windows`). At night the windows within 1.5 km of the region's
+circle are handed to the view and the nearest 32,768 lit ones within 2 km
+drawn in the glow pass as quads on their glass (lifted 5 cm toward the
+eye, softened at their frame). Which windows are lit and in what colour
+the title chooses on the GPU from a group's seed and a palette that are
+not read, so here a stand-in: four in ten lit, chosen by a hash of each
+window's place, in a warm, neutral or cool white at 12 cd/m² (0.4 to 1.6
+times, by the hash) times the timecycle's
+`window_emissive_intensity_multiplier`.
+
+**The interiors' lights.** The entities of an interior's definition
+(`CEntityDef` of a `CMloArchetypeDef`) carry light effects too: they are
+kept in each entity's space by the interior's directory and the entity's
+number among the directory's entity records, as an interior's placed
+entity names them (`Placement::item`, `ordinal`, with `archive`), and
+placed with it (cache `VGLIGHT8`); the archetypes' lights of the
+props inside are placed at their placements as outside.
 
 A picture the self-test asks for (`snap:`) waits until the lights and
 the timecycle are read and the view's light has not changed for 60
