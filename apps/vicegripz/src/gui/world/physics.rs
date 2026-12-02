@@ -128,8 +128,11 @@ pub(super) struct WorldPhysics {
     shove_by_click: bool,
     break_by_click: bool,
     shove_speed: f32,
-    /// The longest a frame's stepping took lately, seconds (for `where`).
+    /// The longest a frame's stepping took, seconds (for `where`).
     step_seconds: f32,
+    /// The whole of the physics' share of each frame (streaming, walking,
+    /// props, stepping), seconds: its sum, the largest, the frames.
+    frame_seconds: (f64, f32, u64),
 }
 
 impl Default for WorldPhysics {
@@ -153,6 +156,7 @@ impl Default for WorldPhysics {
             break_by_click: false,
             shove_speed: 3.0,
             step_seconds: 0.0,
+            frame_seconds: (0.0, 0.0, 0),
         }
     }
 }
@@ -220,6 +224,9 @@ impl WorldView {
         let stepped = self.physics.physics.advance(dt, &mut |_, _| {});
         self.physics.step_seconds = self.physics.step_seconds.max(start.elapsed().as_secs_f32());
         self.draw_props();
+        let spent = now.elapsed().as_secs_f32();
+        let (sum, most, frames) = &mut self.physics.frame_seconds;
+        (*sum, *most, *frames) = (*sum + f64::from(spent), most.max(spent), *frames + 1);
         if stepped > 0 || self.physics.walking.is_some() || self.physics.streaming.as_ref().is_some_and(|s| !s.pending.is_empty()) {
             ctx.request_repaint();
         }
@@ -566,11 +573,14 @@ impl WorldView {
         let walking = self.physics.walking.as_ref().map(|w| (w.feet, w.fall));
         let props = self.physics.dynamic.as_ref().map(dynamic::Dynamic::counts);
         eprintln!(
-            "physics: eye {:?}, walking {walking:?}, frozen {}, {} steps, {bodies} bodies, {colliders} colliders, props (and parts) {props:?}, longest stepping in a frame {:.2} ms, quarantined {:?}",
+            "physics: eye {:?}, walking {walking:?}, frozen {}, {} steps, {bodies} bodies, {colliders} colliders, props (and parts) {props:?}, longest stepping in a frame {:.2} ms, physics a frame {:.3} ms on average and {:.2} ms at most over {} frames, quarantined {:?}",
             self.view.eye,
             self.physics.physics.frozen(),
             self.physics.physics.steps(),
             self.physics.step_seconds * 1000.0,
+            self.physics.frame_seconds.0 * 1000.0 / self.physics.frame_seconds.2.max(1) as f64,
+            self.physics.frame_seconds.1 * 1000.0,
+            self.physics.frame_seconds.2,
             self.physics.physics.quarantined()
         );
     }

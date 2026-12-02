@@ -7,8 +7,9 @@
 //! a break parts it into its groups of pieces.
 //!
 //! Which fragments the title keeps fixed is not traced: every fragment
-//! placed is movable here. Breaking happens by hand only: the groups'
-//! strengths are not read. A broken prop's model is drawn whole with its
+//! placed is movable here. A shove breaks off the groups no stronger than
+//! it (the groups' strengths are the fragment's; their units are not
+//! traced: taken as newton seconds). A broken prop's model is drawn whole with its
 //! heaviest part (the parts' own drawing needs the renderer's per-part
 //! transforms).
 
@@ -16,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use vg_content::fragment::{self, Piece};
+use vg_content::fragment::{self, Group, Piece};
 use vg_content::model::Root;
 use vg_content::world::ModelEntry;
 
@@ -46,6 +47,7 @@ struct BodyParts {
     angular_damping: f32,
     gravity_factor: f32,
     pieces: Vec<Piece>,
+    groups: Vec<Group>,
 }
 
 /// A prop in the simulation.
@@ -56,6 +58,7 @@ struct Prop {
     /// The parts it broke into (beside `body`, which is drawn).
     parts: Vec<BodyId>,
     pieces: Vec<Piece>,
+    groups: Vec<Group>,
     material: Material,
 }
 
@@ -100,6 +103,7 @@ fn body_parts(system: &[u8], material: Material) -> Option<BodyParts> {
         angular_damping,
         gravity_factor: physics.gravity_factor,
         pieces: physics.pieces,
+        groups: physics.groups,
     })
 }
 
@@ -179,7 +183,7 @@ impl Dynamic {
                 ..BodyDesc::dynamic(pose)
             };
             let body = physics.add_body(&desc, &parts.colliders);
-            self.props.insert(made.placement, Prop { body, scale: p.scale, parts: Vec::new(), pieces: parts.pieces, material });
+            self.props.insert(made.placement, Prop { body, scale: p.scale, parts: Vec::new(), pieces: parts.pieces, groups: parts.groups, material });
             added += 1;
         }
         added
@@ -213,17 +217,28 @@ impl Dynamic {
 
     /// Gives the prop hit by the ray from `origin` along `direction` a push
     /// changing its speed by `speed` metres a second along the ray, at the
-    /// point hit. Whether something was pushed.
-    pub(super) fn shove(&self, physics: &mut Physics, origin: [f32; 3], direction: [f32; 3], speed: f32) -> bool {
+    /// point hit; groups that hang on another and are not stronger than
+    /// the push (the title's strengths, taken as newton seconds: their
+    /// units are not traced) break off. Whether something was pushed.
+    pub(super) fn shove(&mut self, physics: &mut Physics, origin: [f32; 3], direction: [f32; 3], speed: f32) -> bool {
         let Some(hit) = physics.cast_ray(origin, direction, 100.0, groups::PROP, None) else {
             return false;
         };
-        let Some(body) = hit.body.filter(|b| self.prop_of(*b).is_some()) else {
+        let Some((body, n)) = hit.body.and_then(|b| Some((b, self.prop_of(b)?))) else {
             return false;
         };
         let mass = physics.mass(body).unwrap_or(0.0);
         let length = (direction.iter().map(|v| v * v).sum::<f32>()).sqrt().max(1e-6);
-        physics.apply_impulse(body, direction.map(|v| v / length * speed * mass), hit.point);
+        let push = speed * mass;
+        physics.apply_impulse(body, direction.map(|v| v / length * push), hit.point);
+        let Some(prop) = self.props.get(&n).filter(|p| p.parts.is_empty()) else {
+            return true;
+        };
+        let breaking: Vec<bool> = prop.groups.iter().map(|g| g.parent.is_some() && g.strength >= 0.0 && push >= g.strength).collect();
+        if breaking.contains(&true) {
+            let groups = prop.groups.clone();
+            self.split(physics, n, &|piece| breaking_ancestor(&groups, &breaking, piece.group));
+        }
         true
     }
 
@@ -234,17 +249,23 @@ impl Dynamic {
         let Some(n) = physics.cast_ray(origin, direction, 100.0, groups::PROP, None).and_then(|hit| hit.body).and_then(|b| self.prop_of(b)) else {
             return false;
         };
+        self.split(physics, n, &|piece| piece.group)
+    }
+
+    /// Parts prop `n` by `key` of its pieces: one body per key, moving as
+    /// the whole did; the heaviest is drawn. Whether it parted.
+    fn split(&mut self, physics: &mut Physics, n: u32, key: &dyn Fn(&Piece) -> u16) -> bool {
         let Some(prop) = self.props.get_mut(&n) else {
             return false;
         };
-        let groups_of: std::collections::BTreeSet<u16> = prop.pieces.iter().map(|p| p.group).collect();
-        let Some(pose) = physics.body_pose(prop.body).filter(|_| groups_of.len() > 1 && prop.parts.is_empty()) else {
+        let keys: std::collections::BTreeSet<u16> = prop.pieces.iter().map(key).collect();
+        let Some(pose) = physics.body_pose(prop.body).filter(|_| keys.len() > 1 && prop.parts.is_empty()) else {
             return false;
         };
         let velocity = physics.velocity(prop.body).unwrap_or_default();
         let mut bodies: Vec<(f32, BodyId)> = Vec::new();
-        for group in groups_of {
-            let pieces: Vec<&Piece> = prop.pieces.iter().filter(|p| p.group == group).collect();
+        for k in keys {
+            let pieces: Vec<&Piece> = prop.pieces.iter().filter(|p| key(p) == k).collect();
             if let Some(body) = group_body(physics, &pieces, pose, prop.material) {
                 physics.set_velocity(body, velocity.0, velocity.1);
                 bodies.push((pieces.iter().map(|p| p.mass).sum(), body));
@@ -269,6 +290,23 @@ impl Dynamic {
     pub(super) fn counts(&self) -> (usize, usize) {
         (self.props.len(), self.props.values().map(|p| p.parts.len()).sum())
     }
+}
+
+/// The nearest group from `group` up its parents that breaks off
+/// (`breaking`, by group); `u16::MAX` where none does (it stays with the
+/// root).
+fn breaking_ancestor(groups: &[Group], breaking: &[bool], group: u16) -> u16 {
+    let mut at = Some(group);
+    for _ in 0..groups.len() {
+        let Some(g) = at else {
+            break;
+        };
+        if breaking.get(usize::from(g)).copied().unwrap_or(false) {
+            return g;
+        }
+        at = groups.get(usize::from(g)).and_then(|x| x.parent);
+    }
+    u16::MAX
 }
 
 /// One group's pieces as a body at the whole prop's `pose`.
@@ -320,6 +358,17 @@ mod tests {
         // x goes to y (scaled by 2), the position last.
         assert!((m[1][0] - 2.0).abs() < 1e-5 && m[0][0].abs() < 1e-5);
         assert_eq!([m[0][3], m[1][3], m[2][3]], [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_piece_goes_with_the_nearest_group_up_that_breaks() {
+        let group = |parent: Option<u16>| Group { name: 0, parent, pieces: 0..0, strength: 1.0 };
+        // 0 the root, 1 on 0, 2 on 1; only 1 breaks.
+        let groups = [group(None), group(Some(0)), group(Some(1))];
+        let breaking = [false, true, false];
+        assert_eq!(breaking_ancestor(&groups, &breaking, 2), 1);
+        assert_eq!(breaking_ancestor(&groups, &breaking, 1), 1);
+        assert_eq!(breaking_ancestor(&groups, &breaking, 0), u16::MAX);
     }
 
     #[test]

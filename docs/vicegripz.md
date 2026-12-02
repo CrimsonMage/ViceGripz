@@ -340,7 +340,7 @@ music) and streams without a format are listed but not decoded.
 | Navigation, the move network's graphs | found as memory images (`anim.rpf`'s page directories among them); their structures are not decoded |
 | Which surface material a collision polygon names; what the collision type bits mean | the polygons' material ids match no hash or order of the materials file's names tried; the type bits' meaning is read off how the map pairs them, a stand-in (*Physics* below) |
 | A material's values (layer tints, which set of coordinates and what scale a layer is read by) | their names answer, where their values lie is not settled (*Materials* below) |
-| A broken fragment's parts drawn apart; which fragments the title keeps fixed; the groups' strengths and joints | the parts are simulated but drawn as one model (per-part transforms are a renderer follow-up); the fixed flag and the groups' records are not read (*Physics* below) |
+| A broken fragment's parts drawn apart; which fragments the title keeps fixed; the groups' joints and the units of their strengths | the parts are simulated but drawn as one model (per-part transforms are a renderer follow-up); the fixed flag and the groups' joint values are not read (*Physics* below) |
 | Which clips a character plays when | the move network and its data choose at run time; the Characters panel offers standing idles found by their dictionaries' names (*Animation clips*) |
 | The colour and specular maps of skin | the skin materials name them, but no texture database lists their ids and no plain payload holds them (*Assembled models*) |
 | The bones of a garment's own rig | a garment's palette names bones (about two in three of a t-shirt's) that are in no skeleton of the plain payloads; their weight follows the nearest main bone |
@@ -3062,16 +3062,24 @@ highest speed and spin, the buoyancy factor, +0x70 six damping vectors
 (linear and angular, each a constant, a speed and a squared-speed
 term). A child: +0x00 its turn, +0x10 its place, +0x20 its moments of
 inertia and +0x2c its mass, +0x30 its bound, +0x38 and +0x40 its type
-and include bits, +0x48 its group. The fragments placed within 60 m of
-the eye become bodies once the collision under them is in, asleep where
-they stand, with the fragment's mass, centre of mass (the pieces' by
-their masses), moments of inertia, gravity factor and damping (the
-speed terms' largest component). **Shove** pushes the prop under the
-pointer, **Break** parts it into its groups of pieces (`shove:<m/s>`,
-`break`); a moved prop is drawn by its instance's matrix, which the
-view sends to the GPU each frame. **Not traced**: which fragments the
-title keeps fixed (all are movable here), the groups' strengths and
-joints (breaking is by hand). A renderer follow-up: the broken parts'
+and include bits, +0x48 its group. The groups lie in place at +0x20
+of the root, 0x70 bytes each, their number at +0x34: +0x08 the hash of
+the group's name, +0x16 its parent group (0xffff for the root), +0x1a
+its first piece and +0x1c the piece after its last, +0x28 its strength
+as a half float (-1: it never breaks off); the halves after it (force
+carried up and down, joint stiffness, soft angles' limits) are not
+read. The fragments placed within 60 m of the eye become bodies once
+the collision under them is in, asleep where they stand, with the
+fragment's mass, centre of mass (the pieces' by their masses), moments
+of inertia, gravity factor and damping (the speed terms' largest
+component). **Shove** pushes the prop under the pointer; the groups
+that hang on another and are no stronger than the push break off with
+the groups hanging on them. **Break** parts it into all its groups
+(`shove:<m/s>`, `break`). A moved prop is drawn by its instance's
+matrix, which the view sends to the GPU each frame. **Not traced**:
+which fragments the title keeps fixed (all are movable here), the
+strengths' units (taken as newton seconds of the push), the joints. A
+renderer follow-up: the broken parts'
 own drawing (per-part transforms); until then a broken prop is drawn
 whole with its heaviest part.
 

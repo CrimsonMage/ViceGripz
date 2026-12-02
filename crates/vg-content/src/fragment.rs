@@ -13,6 +13,14 @@
 //! moments of inertia and +0x2c its mass, +0x30 a pointer to its bound,
 //! +0x38 its type and +0x40 its include bits, +0x48 its group and +0x4a
 //! its number (16 bits each).
+//!
+//! The groups (what breaks off together) lie in place at +0x20 of the
+//! root, 0x70 bytes each, their number at +0x34 (16 bits): +0x08 the
+//! hash of the group's name, +0x16 its parent group (0xffff: none),
+//! +0x1a its first piece and +0x1c the piece after its last, +0x28 its
+//! strength as a half float (-1: it never breaks off). The halves after
+//! the strength (force carried up and down, joint stiffness, the soft
+//! angles' limits) are not read.
 
 use crate::bounds::{self, Bound};
 use crate::model::{pointer, u16_at, u32_at, u64_at};
@@ -37,6 +45,19 @@ pub struct Piece {
     pub group: u16,
 }
 
+/// A group of pieces that breaks off together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    /// The hash of its name.
+    pub name: u32,
+    /// The group it hangs on; `None` for the root.
+    pub parent: Option<u16>,
+    /// Its pieces, by number.
+    pub pieces: std::ops::Range<u16>,
+    /// How hard it holds on (the title's units; below 0 it never breaks).
+    pub strength: f32,
+}
+
 /// A fragment's physics.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Physics {
@@ -57,6 +78,8 @@ pub struct Physics {
     pub damping: [[f32; 3]; 6],
     /// Its pieces.
     pub pieces: Vec<Piece>,
+    /// Its groups.
+    pub groups: Vec<Group>,
 }
 
 fn f32_at(bytes: &[u8], at: usize) -> Option<f32> {
@@ -94,7 +117,37 @@ pub fn read(bytes: &[u8]) -> Option<Physics> {
         buoyancy_factor,
         damping,
         pieces: pieces(bytes).unwrap_or_default(),
+        groups: groups(bytes).unwrap_or_default(),
     })
+}
+
+/// A half float (IEEE 754 binary16) as a float.
+fn half(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let fraction = f32::from(bits & 0x3ff);
+    match exponent {
+        0 => sign * fraction * 2f32.powi(-24),
+        31 => sign * f32::INFINITY,
+        _ => sign * (1.0 + fraction / 1024.0) * 2f32.powi(exponent - 15),
+    }
+}
+
+fn groups(bytes: &[u8]) -> Option<Vec<Group>> {
+    let at = pointer(bytes, 0x20)?;
+    let count = usize::from(u16_at(bytes, 0x34)?).min(MAX_CHILDREN);
+    (0..count)
+        .map(|i| {
+            let g = at + 0x70 * i;
+            let parent = u16_at(bytes, g + 0x16)?;
+            Some(Group {
+                name: u32_at(bytes, g + 0x08)?,
+                parent: (parent != u16::MAX).then_some(parent),
+                pieces: u16_at(bytes, g + 0x1a)?..u16_at(bytes, g + 0x1c)?,
+                strength: half(u16_at(bytes, g + 0x28)?),
+            })
+        })
+        .collect()
 }
 
 fn pieces(bytes: &[u8]) -> Option<Vec<Piece>> {
@@ -131,9 +184,17 @@ mod tests {
         }
     }
 
-    /// A fragment of one piece: a box bound turned a quarter about y.
+    /// A fragment of one piece: a box bound turned about y; two groups,
+    /// the second hanging on the first with a strength of 100.
     fn sample() -> Vec<u8> {
         let mut b = vec![0u8; 0x800];
+        put(&mut b, 0x20, &(SYSTEM_BASE + 0x600).to_le_bytes());
+        put(&mut b, 0x34, &2u16.to_le_bytes());
+        put(&mut b, 0x616, &[0xff, 0xff, 1, 0, 0, 0, 1, 0]);
+        put(&mut b, 0x628, &0xbc00u16.to_le_bytes());
+        put(&mut b, 0x678, &0x1234_5678u32.to_le_bytes());
+        put(&mut b, 0x686, &[0, 0, 0, 0, 1, 0, 1, 0]);
+        put(&mut b, 0x698, &0x5640u16.to_le_bytes());
         put(&mut b, 0x10, &(SYSTEM_BASE + 0x100).to_le_bytes());
         put(&mut b, 0x28, &(SYSTEM_BASE + 0x300).to_le_bytes());
         put(&mut b, 0x36, &1u16.to_le_bytes());
@@ -163,6 +224,18 @@ mod tests {
         let piece = &physics.pieces[0];
         assert_eq!((piece.position, piece.mass, piece.group, piece.type_flags), ([0.0, 0.0, 0.01], 4.0, 2, 0x3e));
         assert_eq!(piece.bound.as_ref().map(|b| b.kind), Some(bounds::KIND_BOX));
+        assert_eq!(physics.groups.len(), 2);
+        assert_eq!((physics.groups[0].parent, physics.groups[0].strength), (None, -1.0));
+        let second = &physics.groups[1];
+        assert_eq!((second.name, second.parent, second.pieces.clone(), second.strength), (0x1234_5678, Some(0), 1..1, 100.0));
+    }
+
+    #[test]
+    fn half_floats_read() {
+        assert_eq!(half(0x3c00), 1.0);
+        assert_eq!(half(0x3400), 0.25);
+        assert_eq!(half(0x63d0), 1000.0);
+        assert_eq!(half(0xbc00), -1.0);
     }
 
     #[test]
