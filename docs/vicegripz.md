@@ -1706,18 +1706,40 @@ What the data gives and does not, for the characters:
   as fibres along their direction (a grown strand's own, kept by the
   vertex program in the tangent; a card's along its texture's v), not
   as a surface; shells and textured fur stay lit as surfaces. The title's hair lighting (`TL_PS_PBR_MATERIAL_HAIR`,
-  its translation read for the facts) is a three-path fibre model: R off
-  the cuticle, TT through the fibre, TRT back off its far wall, weighed
-  by the Fresnel term at each path's angle and the absorption along it
-  (TT `(1 - f)^2 a`, TRT `(1 - f)^2 f a^2 / (1 - f a)`), with its
-  azimuthal shares and path lengths read from tables built at run time
-  (not in the dump). Here those are the published closed forms of the
-  model (Marschner et al. 2003, the fits of Karis 2016): R white and
-  shifted toward the root by twice the cuticle's tilt (0.035 rad), TT
-  and TRT in the hair's colour taken as the absorption and shifted
-  toward the tip (TRT is the tinted second highlight), roughness 0.38,
-  index 1.55; the light scattered on through the hair a wrapped diffuse
-  in the strand's colour; the sky's light about the strand (the plane
+  its translation read, ported) is a fibre model of the paths R off the
+  cuticle, TT through the fibre, TRT back off its far wall and the rest,
+  each its longitudinal lobe times its azimuthal lobe times its
+  absorption (with `f` the Fresnel term and `T` one crossing's
+  transmittance: TT `(1 - f)^2 T`, TRT `(1 - f)^2 f T^2`, the rest
+  `(1 - f)^2 f^2 T^3 / (1 - f T)`; `T = 2^(-0.04785 log2(c)^2 l)` of the
+  hair's colour `c` and the path `l`). Its four tables are in the dump,
+  float textures of the graphics texture database
+  (`data/ttdb/graphics/ttdb_graphics.ttpf`; `vg_content::hair_lighting`
+  knows each by its shape and format, which no other texture there
+  shares): the longitudinal lobes (a volume of 32 × 32 × 32: the sines
+  of the light's and the eye's angles to the strand, the roughness; R,
+  TT, TRT, the rest; over the eye's sine each sums to 1), the azimuthal
+  lobes (32 × 64 × 32: `|sin|^3` of the eye's angle, the azimuth's
+  cosine in two stacked tables of 32 rows, the strands' own spread and a
+  wider one, and the offset `h` across the fibre; R, TT, TRT, the fourth
+  1/2π), the fibre's surface (256 × 2: by the squared sine of the eye's
+  angle two Fresnel terms, 0.075 and 0.023 head-on, and the path, 1.85
+  head-on) and the scattering's colour (256 × 32 × 8, one channel: by a
+  colour channel, the share passed on and the roughness, 0.36 to 3.3).
+  They are uploaded as stored (frame bindings 12 to 15) and read as the
+  title reads them: the longitudinal at the roughness and at two wider
+  widths, the azimuthal blended a third or a quarter with the wider table
+  and the light's cosine; the light that crossed other strands first
+  added as the title's series, once and twice through `k A_TT`; all but R
+  times the scattering's colour; all weighed by how the strand's round
+  faces the light; no cosine of the light's angle. The strands are
+  thinner than a pixel, so the azimuthal lobes are averaged over the
+  fibre's offsets (the title knows `h` per pixel). Not traced, stand-ins:
+  the roughness (0.38), `k` (0.7), the share of the light let through to
+  a strand's far side (0.5), the first Fresnel term of the two (the title
+  picks by a G-buffer flag), all per pixel in the title's G-buffer from
+  its strand program and the grooms' values. The sky's light about the
+  strand (the plane
   square to it) and its reflection along R's cone (the eye's direction
   mirrored in that plane), at the cuticle's reflectance times how much
   of the strand shows across the view (a Fresnel term at the facing

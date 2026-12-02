@@ -154,6 +154,8 @@ pub struct Shared {
     pub sky: Sky,
     /// The GPU's time for the passes, where the device can tell it.
     pub timer: Option<super::timer::Timer>,
+    /// The hair lighting's tables (`hair_tables.rs`).
+    pub hair: super::hair_tables::HairTables,
 }
 
 fn texture_entry(binding: u32, dimension: wgpu::TextureViewDimension, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
@@ -490,6 +492,13 @@ fn frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(4) },
                 count: None,
             },
+            // The hair lighting's tables (`hair_tables.rs`): the
+            // longitudinal and azimuthal lobes, the fibre's surface, the
+            // scattering's colour.
+            texture_entry(12, D::D3, float),
+            texture_entry(13, D::D3, float),
+            texture_entry(14, D::D2, float),
+            texture_entry(15, D::D3, float),
         ],
     })
 }
@@ -525,8 +534,9 @@ fn glow_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, frame_layou
 }
 
 impl Shared {
-    /// `target` is the format of the window egui paints into.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target: wgpu::TextureFormat) -> Shared {
+    /// `target` is the format of the window egui paints into; `hair` the
+    /// dump's hair lighting tables (stand-ins where `None`).
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target: wgpu::TextureFormat, hair: Option<&vg_content::hair_lighting::HairTables>) -> Shared {
         let frame_layout = frame_layout(device);
         let mut entries: Vec<_> = (0..MATERIAL_TEXTURES).map(plain_texture).collect();
         entries.push(wgpu::BindGroupLayoutEntry {
@@ -606,6 +616,7 @@ impl Shared {
             atmosphere: super::atmosphere::Programs::new(device, target),
             sky: bake_sky(device, queue),
             timer: super::timer::Timer::new(device, queue),
+            hair: super::hair_tables::HairTables::new(device, queue, hair),
             frame_layout,
             material_layout,
             composite_layout,
@@ -657,11 +668,16 @@ impl Shared {
 }
 
 /// Puts the shared resources where the views' callbacks find them, and
-/// says on the error stream which adapter draws.
-pub fn install(state: &eframe::egui_wgpu::RenderState) {
+/// says on the error stream which adapter draws (and whether the hair
+/// lighting's tables were found in the dump at `dump`).
+pub fn install(state: &eframe::egui_wgpu::RenderState, dump: &std::path::Path) {
     let info = state.adapter.get_info();
     eprintln!("wgpu: {} ({:?}, {:?}), window format {:?}", info.name, info.backend, info.device_type, state.target_format);
-    let shared = Shared::new(&state.device, &state.queue, state.target_format);
+    let hair = vg_content::hair_lighting::read(dump);
+    if let Err(error) = &hair {
+        eprintln!("hair lighting: the dump's tables not read ({error}); stand-ins");
+    }
+    let shared = Shared::new(&state.device, &state.queue, state.target_format, hair.as_ref().ok());
     // Glass and liquids keep the background per channel only where the
     // device blends by two sources (`Pass::Transmit`).
     let dual = state.device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING);

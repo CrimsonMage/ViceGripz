@@ -468,6 +468,34 @@ impl TextureFile {
         }
         Err(last_error.unwrap_or_else(|| Error::Unsupported(format!("mip {mip} cannot be read"))))
     }
+
+    /// Mip `mip` of `entry` untiled as stored, every layer of a volume
+    /// (or slice of an array) one after another, rows tight: the texels'
+    /// own bytes, for tables kept in float formats that [`decode`]'s
+    /// eight-bit pictures would round.
+    ///
+    /// [`decode`]: TextureFile::decode
+    pub fn texels(&self, entry: &Entry, mip: u32) -> Result<Vec<u8>, Error> {
+        let plan = self.plan(entry)?;
+        let part = plan.parts_holding(mip).next().ok_or_else(|| Error::Unsupported(format!("mip {mip} cannot be read")))?;
+        let layout = &part.layout;
+        let local = mip - part.first_mip;
+        let m = layout.mips.get(local as usize).ok_or(Error::Corrupt("a mip outside its part"))?;
+        let row = m.width as usize * layout.element_bytes as usize;
+        let plane = row * m.height as usize;
+        let layers = if layout.desc.dimension == Dimension::Tex3d { m.depth } else { layout.desc.depth_or_array };
+        let tiled = self.read(part.address, part.size)?;
+        let tiled = tiled.get(..layout.size as usize).ok_or(Error::Corrupt("a part shorter than its layout"))?;
+        let mut linear = vec![0u8; plane * layers as usize];
+        if layout.desc.dimension == Dimension::Tex3d {
+            layout.detile(tiled, local, 0, &mut linear, row, plane).map_err(Error::Layout)?;
+        } else {
+            for (slice, out) in linear.chunks_exact_mut(plane).enumerate() {
+                layout.detile(tiled, local, slice as u32, out, row, plane).map_err(Error::Layout)?;
+            }
+        }
+        Ok(linear)
+    }
 }
 
 /// One mip out of a part's tiled memory.

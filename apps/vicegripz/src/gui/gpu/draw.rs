@@ -180,6 +180,10 @@ fn frame_bind(device: &wgpu::Device, shared: &Shared, sky: &Sky, buffers: &Frame
         wgpu::BindGroupEntry { binding: 9, resource: lights.as_entire_binding() },
         wgpu::BindGroupEntry { binding: 10, resource: rooms.as_entire_binding() },
         wgpu::BindGroupEntry { binding: 11, resource: grid.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 12, resource: R::TextureView(&shared.hair.longitudinal) },
+        wgpu::BindGroupEntry { binding: 13, resource: R::TextureView(&shared.hair.azimuthal) },
+        wgpu::BindGroupEntry { binding: 14, resource: R::TextureView(&shared.hair.surface) },
+        wgpu::BindGroupEntry { binding: 15, resource: R::TextureView(&shared.hair.scattering) },
     ];
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("frame"), layout: &shared.frame_layout, entries: &entries })
 }
