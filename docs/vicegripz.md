@@ -2585,6 +2585,56 @@ switch (☽, smoke step `night`): a dim blue moon for the sun, the sky
 light at a thirtieth, a higher exposure, and the lamps and signs lit.
 Under the timecycle (next) the switch goes to 23:00 or 13:00.
 
+## Vehicles and traffic in the world
+
+The World view's **Vehicles and traffic** section (smoke steps below)
+puts the title's vehicles into the region: parked at its vehicle spawn
+points, driving its road paths, and one driven by hand on the physics
+(`gui/world/traffic/`, `physics/vehicle.rs`; the readers are
+`vg-content`'s `roads.rs` and `vehicles.rs`).
+
+| What | Where it is read | How firm |
+|---|---|---|
+| Car generators | `CMapData` describes `carGenerators` (of `CCarGen`) in every map, but the array is empty in all 163,448 maps surveyed and no directory describes `CCarGen` | firm: none in this dump |
+| Vehicle spawn points | the scenario points of the types a `CScenarioVehicleInfo` record defines (`data/scenario/info/code`, by its `Name`): one type holds 67,267 points (61,100 naming a model set), another 1,196 | the types firm; the keyword grouping of activities does not see them (their names are not known) |
+| Which vehicle stands there | the point's `ModelSet` names a set of a `CAmbientModelSets` payload; a vehicle set (12,881 sets in all) lists `Models` by `asset_key` of the model's name with a probability, and the vehicles' size | firm; the variations' colour indices are -1 ("any") in all 4,911 records, and no colour palette is among the payloads |
+| Handling | `data/vehiclehandling` (PSIN): 1,097 entries, each a name, a parent (a class: `CAR`, `VEHICLE`, ...) and a list of parts; a part an entry lacks is its class's | the members named by public handling names firm (`fMass`, `fSteeringLock`, `fBrakeForce`, `fSuspensionCompDamp`, `fGearRatios`, ...); centre of mass, inertia, grip, engine torque and revolutions, final drive and top speed read by their values only |
+| Road paths | 703 directories of root `CPathRegion`: 164,712 nodes (place, flags, speed limit as a half float in m/s, density, group, street) and 342,452 links (lanes along and against, lane width, length) | addresses, links and speeds firm; which lane count runs along a link from divided roads (98% of 1,460 one-way links on fast roads have the opposite carriageway on their left); flag bit 3 water, bit 0 tracks |
+
+The model sets and the scenario info files are ciphered in the archive
+and are read through the native tables (`VG_RPF9_WORKSPACE`); without it
+only the handling is found and no vehicle is placed.
+
+**Parked vehicles** stand at the spawn points within the radius of the
+eye (150 m, 40 at most, 8 kinds), each the model its set picks by the
+set's probabilities, assembled as the Models view assembles it, facing
+the point's heading, its wheels on the point. **Traffic** drives the
+road links at the nodes' speed limits, right of a two-way link, of the
+kinds parked about; it moves only in the physics' fixed steps, so
+**Freeze** holds it. **Drive** puts a vehicle with a handling entry on the
+road nearest the view's middle as a rapier ray-cast vehicle: its mass,
+centre of mass, inertia, suspension travel and dampers per axle, grip,
+steering lock, brakes, drive bias and gears are the handling's; W S
+throttle and back, A D steer, Space brakes.
+
+UNTRACED stand-ins (the title's data holds no such value, or only by
+value): the spring rate (the weight compresses the springs by half their
+travel), the dampers as shares of critical damping, the greatest grip as
+the tyres' friction coefficient, the brake force as a deceleration in g,
+the steering lock in radians, a front drive bias of 0 as rear-driven,
+the engine's torque, revolutions, final drive and top speed by value,
+the wheels' radius (the assembly's guess); the traffic's acceleration
+(2.5 m/s²), braking (7 m/s²), gaps (3 m and 1.4 s) and the speed of a
+node without one (30 mph). One paint colour for all vehicles (the
+picker's), as in the Models view; the lamps' groups by place assume an
+unturned vehicle.
+
+Smoke steps: `parked:on|off`, `traffic:on|off`, `traffic:<cars>`,
+`markers:on|off`, `roadlines:on|off`, `vehicles:<radius>`,
+`waitvehicles`, `frames:<n>`, `lookcar[:<distance>]`,
+`lookparked[:<distance>]`, `drive[:<name>]` (after `waitcollision`),
+`hold:<throttle>:<steering>:<seconds>`, `stopdriving`.
+
 ## Time of day, weather and the atmosphere
 
 **The timecycle** (`vg_content::timecycle`). The title's weathers are

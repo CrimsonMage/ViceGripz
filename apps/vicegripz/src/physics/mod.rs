@@ -12,6 +12,7 @@
 
 pub mod collision;
 mod shapes;
+pub mod vehicle;
 #[cfg(test)]
 mod tests;
 mod walk;
@@ -450,7 +451,6 @@ impl Physics {
     /// A query over the world's colliders that may move bodies: for the
     /// child modules (the vehicles' ray-cast controller writes the
     /// chassis' forces through it).
-    #[allow(dead_code)] // its user, `vehicle.rs`, lands with the vehicles
     fn query_mut<'a>(&'a mut self, filter: QueryFilter<'a>) -> QueryPipelineMut<'a> {
         self.refresh_queries();
         let world = &mut self.world;

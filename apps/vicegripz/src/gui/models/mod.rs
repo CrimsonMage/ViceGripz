@@ -8,7 +8,7 @@
 //! are read, the categories (`vg_content::catalogue`). Triangles
 //! need a model's buffers and are read for the rows that come into view.
 
-mod assembled;
+pub(in crate::gui) mod assembled;
 mod bones;
 mod load;
 mod pane;

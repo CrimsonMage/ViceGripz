@@ -220,8 +220,9 @@ impl WorldView {
         self.stream_props();
         self.click_props(ctx);
         let start = Instant::now();
-        // traffic hook
-        let stepped = self.physics.physics.advance(dt, &mut |_, _| {});
+        // traffic hook: the traffic drives on in the fixed steps.
+        let (physics, traffic) = (&mut self.physics.physics, &mut self.traffic);
+        let stepped = physics.advance(dt, &mut |phys, dt| traffic.step(phys, dt));
         self.physics.step_seconds = self.physics.step_seconds.max(start.elapsed().as_secs_f32());
         self.draw_props();
         let spent = now.elapsed().as_secs_f32();
@@ -537,7 +538,10 @@ impl WorldView {
         match parts[..] {
             ["freeze"] => self.physics.physics.set_frozen(true),
             ["unfreeze"] => self.physics.physics.set_frozen(false),
-            ["step", _] => self.physics.physics.step_fixed(number(1).unwrap_or(1.0) as u32, &mut |_, _| {}),
+            ["step", _] => {
+                let (physics, traffic) = (&mut self.physics.physics, &mut self.traffic);
+                physics.step_fixed(number(1).unwrap_or(1.0) as u32, &mut |phys, dt| traffic.step(phys, dt));
+            }
             ["walk"] => self.set_walking(true),
             ["walk", "off"] => self.set_walking(false),
             ["solid", on] => self.physics.fly_collides = on == "on",

@@ -5,7 +5,7 @@
 //! weapon's finish are in data not read, so they are colours picked
 //! here; textures are drawn wherever a database holds them.
 
-mod build;
+pub(in crate::gui) mod build;
 mod clips;
 mod hair;
 mod smoke;
