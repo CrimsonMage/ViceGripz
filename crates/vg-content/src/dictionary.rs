@@ -145,8 +145,13 @@ pub fn own_textures(system: &[u8], group: usize) -> Vec<(u64, DictionaryTexture)
     (0..MAX_OWN)
         .map_while(|i| {
             let object = pointer(system, list + 8 * i)?;
-            let texture = texture_at(system, object, 0)?;
-            let id = pointer(system, object + 0x30).and_then(|record| u64_at(system, record + 8))?;
+            let record = pointer(system, object + 0x30)?;
+            let id = u64_at(system, record + 8)?;
+            // The name's hash, where the record states one (as a
+            // material's reference has it): models share an id for their
+            // own palettes, each named apart.
+            let name_hash = (u64_at(system, record + 0x10) == Some(crate::model::NAMED_BY_HASH)).then(|| u64_at(system, record + 0x18)).flatten().map_or(0, |v| v as u32);
+            let texture = texture_at(system, object, name_hash)?;
             Some((id, texture))
         })
         .collect()

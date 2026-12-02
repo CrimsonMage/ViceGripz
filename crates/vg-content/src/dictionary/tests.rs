@@ -268,4 +268,26 @@ fn a_row_held_in_a_models_image_is_copied_out_and_found_by_its_id() {
     let plain = library.decode_bc(0xabcd, 0).unwrap();
     assert_eq!((plain.mips[0].row_bytes, plain.mips[0].rows, &plain.mips[0].bytes), (32, 1, &row));
     assert_eq!(library.decode(0xabcd, 16).unwrap().rgba, row);
+
+    // Two models' own palettes under one id, named apart: each found by
+    // its name, whichever was given first; without a name, by the id.
+    let named = |name_hash: u32, colour: u8| InImage {
+        id: 0x77,
+        texture: DictionaryTexture { name_hash, ..held_texture() },
+        pixels: std::sync::Arc::from(vec![colour; 32]),
+    };
+    let library = crate::textures::Library::of(Vec::new());
+    library.adopt(&[named(0x11, 10)]);
+    library.adopt(&[named(0x22, 20)]);
+    let by_name = |name_hash: u32| crate::model::TextureRef { parameter: 1, id: 0x77, name_hash: Some(name_hash) };
+    let first = library.key(&by_name(0x11), None).unwrap();
+    let second = library.key(&by_name(0x22), None).unwrap();
+    assert_eq!((library.decode(first, 16).unwrap().rgba[0], library.decode(second, 16).unwrap().rgba[0]), (10, 20));
+    let unnamed = crate::model::TextureRef { parameter: 1, id: 0x77, name_hash: None };
+    assert_eq!(library.key(&unnamed, None), Some(0x77));
+}
+
+/// A held row of eight RGBA texels (for the tests above).
+fn held_texture() -> DictionaryTexture {
+    DictionaryTexture { name_hash: 0, name: None, width: 8, height: 1, depth: 1, mips: 1, format: 28, data: 0 }
 }
