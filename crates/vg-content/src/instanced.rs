@@ -40,10 +40,10 @@ pub const INSTANCE_TYPE: &str = "rage__fwPropInstanceListDef__InstanceData";
 
 /// Bytes an instance takes in the kept file.
 pub const INSTANCE: usize = 26;
-const MAGIC: &[u8; 8] = b"VVPROPS2";
+const MAGIC: &[u8; 8] = b"VVPROPS3";
 const HEADER: usize = 64;
 /// Bytes a list takes in the kept file.
-const LIST: usize = 48;
+const LIST: usize = 56;
 /// The side of a cell of the grid lists are looked up by, in metres.
 const CELL: f32 = 128.0;
 /// A list whose box covers more cells a side than this is looked at by
@@ -57,8 +57,8 @@ pub struct List {
     /// The hash of the name of the model placed.
     pub archetype: u32,
     /// Its draw distance (`lodDist`), and where it is drawn from: 0 for a
-    /// list of the finest level, else as far as its finer lists (those
-    /// that name it as their parent) are drawn.
+    /// list that stands in for nothing, else as far as the lists and
+    /// placements it stands in for are drawn (`lod::link`).
     pub distance: f32,
     pub near: f32,
     /// Its level of detail (`lodLevel`: 0 the finest, 1 imposters, ...).
@@ -67,6 +67,11 @@ pub struct List {
     pub high: [f32; 3],
     pub first: u32,
     pub count: u32,
+    /// The map directory it was read from (its item in the archive) and
+    /// its number among that directory's lists, in record order: what a
+    /// finer record's `parentIndex` names (`lod.rs`).
+    pub item: u32,
+    pub record: u32,
 }
 
 impl List {
@@ -88,6 +93,8 @@ pub struct Prop {
 
 /// The lists of one archive, their instances in the kept file.
 pub struct Store {
+    /// The number of its archive among the world's (`World::merged`).
+    pub archive: u8,
     lists: Vec<List>,
     file: crate::map::Mapped,
     /// The cells' lists, and the lists too wide for cells.
@@ -105,6 +112,18 @@ impl Store {
     /// The lists.
     pub fn lists(&self) -> &[List] {
         &self.lists
+    }
+
+    /// The store as the lists of the world's archive numbered `archive`.
+    pub fn in_archive(self, archive: u8) -> Store {
+        Store { archive, ..self }
+    }
+
+    /// Sets where each list is drawn from (`List::near`), by list.
+    pub fn set_near(&mut self, near: &[f32]) {
+        for (list, &near) in self.lists.iter_mut().zip(near) {
+            list.near = near;
+        }
     }
 
     /// Instances in all.
@@ -140,8 +159,7 @@ impl Store {
         })
     }
 
-    fn of(mut lists: Vec<List>, file: crate::map::Mapped) -> Store {
-        ranges(&mut lists);
+    fn of(lists: Vec<List>, file: crate::map::Mapped) -> Store {
         let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
         let mut wide = Vec::new();
         let cell = |v: f32| (v / CELL).floor() as i32;
@@ -157,7 +175,7 @@ impl Store {
                 }
             }
         }
-        Store { lists, file, cells, wide }
+        Store { archive: 0, lists, file, cells, wide }
     }
 }
 
@@ -169,40 +187,14 @@ pub struct Read {
     /// As far as its finer lists are drawn (0 for none).
     pub near: f32,
     pub level: u8,
+    /// Its number among the directory's lists, in record order.
+    pub record: u32,
     pub props: Vec<Prop>,
 }
 
-/// Sets where each list is drawn from (`List::near`): a coarser list (an
-/// imposter, a batched stand-in) from where the finer lists of the same
-/// instances end, a list of the finest level from the eye. A list's
-/// `parentIndex` names its coarser list in another map's directory (the
-/// stand-ins' map), so it does not tell which; a coarser list is known by
-/// the same box and the same number of instances as its finer one.
-///
-/// (Read by `parentIndex` among the lists of the same directory, a tree's
-/// own list was given its own draw distance as where it starts: a flight
-/// drew none of a forest's trees and their imposters from the eye on.)
-pub fn ranges(lists: &mut [List]) {
-    let key = |l: &List| (l.count, [l.low[0], l.low[1], l.high[0], l.high[1]].map(|v| v.round() as i32));
-    let mut groups: HashMap<(u32, [i32; 4]), Vec<usize>> = HashMap::new();
-    for (n, list) in lists.iter().enumerate() {
-        groups.entry(key(list)).or_default().push(n);
-    }
-    let mut near = vec![0.0f32; lists.len()];
-    for members in groups.values() {
-        for &n in members {
-            let level = lists[n].level;
-            near[n] = members.iter().filter(|&&m| lists[m].level < level).map(|&m| lists[m].distance).fold(0.0, f32::max);
-        }
-    }
-    for (list, near) in lists.iter_mut().zip(near) {
-        list.near = near;
-    }
-}
-
 /// The lists of the directory image `image`, each with its instances;
-/// none if it holds no lists. Where each is drawn from is set once all
-/// are read ([`ranges`]).
+/// none if it holds no lists. Where each is drawn from is set once the
+/// world's levels of detail are linked (`lod::link`).
 pub fn lists_in(image: &Image) -> Vec<Read> {
     let system = &image.system;
     let (Some(structs), Some(blocks)) = (schema::structs_in(system), image::blocks_in(system)) else {
@@ -223,18 +215,22 @@ pub fn lists_in(image: &Image) -> Vec<Read> {
         return Vec::new();
     }
     let mut out = Vec::new();
+    // Every record counts, read or not: finer records name lists by it.
+    let mut number = 0u32;
     for block in blocks.iter().filter(|b| b.kind == list.name && b.segment == Segment::System) {
         let Some(records) = system.get(block.offset..block.offset + block.size as usize) else {
             continue;
         };
         for record in records.chunks_exact(size) {
+            let at = number;
+            number += 1;
             let (Some(archetype), Some(value), Some(count)) = (u32_at(record, model_at), u64_at(record, array_at), u16_at(record, array_at + 8)) else {
                 continue;
             };
             let distance = distance_at.and_then(|at| f32_at(record, at)).unwrap_or(0.0);
             let level = level_at.and_then(|at| record.get(at).copied()).unwrap_or(0);
             let props = instances(image, value, usize::from(count), step, tint_at);
-            out.push(Read { archetype, distance, near: 0.0, level, props });
+            out.push(Read { archetype, distance, near: 0.0, level, record: at, props });
         }
     }
     out
@@ -325,7 +321,7 @@ pub fn build(cache: &Path, archive: &Path, bytes: &[u8], items: &[Item], mut pro
             continue;
         };
         for read in lists_in(&image) {
-            writer.add(&read)?;
+            writer.add(&read, at as u32)?;
         }
     }
     writer.finish(stamp(archive)?, items.len() as u64)?;
@@ -350,15 +346,16 @@ impl Writer {
         Ok(Writer { path: path.to_path_buf(), part, out, lists: Vec::new(), instances: 0 })
     }
 
-    /// A list read (none kept without instances).
-    fn add(&mut self, read: &Read) -> Result<(), Error> {
+    /// A list read from the directory at item `item` (none kept without
+    /// instances).
+    fn add(&mut self, read: &Read, item: u32) -> Result<(), Error> {
         let props = &read.props;
         if props.is_empty() || self.instances + props.len() as u64 > u64::from(u32::MAX) {
             return Ok(());
         }
         let (low, high) = bounds(props);
         let (archetype, distance, near, level) = (read.archetype, read.distance, read.near, read.level);
-        let list = List { archetype, distance, near, level, low, high, first: self.instances as u32, count: props.len() as u32 };
+        let list = List { archetype, distance, near, level, low, high, first: self.instances as u32, count: props.len() as u32, item, record: read.record };
         for prop in props {
             self.out.write_all(&encode(prop, &list))?;
         }
@@ -451,7 +448,7 @@ fn decode(bytes: &[u8], list: &List) -> Prop {
 
 fn list_bytes(list: &List) -> [u8; LIST] {
     let mut out = [0u8; LIST];
-    let words = [list.archetype, list.distance.to_bits(), list.low[0].to_bits(), list.low[1].to_bits(), list.low[2].to_bits(), list.high[0].to_bits(), list.high[1].to_bits(), list.high[2].to_bits(), list.first, list.count, list.near.to_bits(), u32::from(list.level)];
+    let words = [list.archetype, list.distance.to_bits(), list.low[0].to_bits(), list.low[1].to_bits(), list.low[2].to_bits(), list.high[0].to_bits(), list.high[1].to_bits(), list.high[2].to_bits(), list.first, list.count, list.near.to_bits(), u32::from(list.level), list.item, list.record];
     for (k, word) in words.iter().enumerate() {
         out[4 * k..4 * k + 4].copy_from_slice(&word.to_le_bytes());
     }
@@ -470,6 +467,8 @@ fn read_list(bytes: &[u8], at: usize) -> Option<List> {
         count: word(9)?,
         near: float(10)?,
         level: word(11)? as u8,
+        item: word(12)?,
+        record: word(13)?,
     })
 }
 
@@ -516,6 +515,17 @@ fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
 
 fn f32_at(bytes: &[u8], at: usize) -> Option<f32> {
     u32_at(bytes, at).map(f32::from_bits)
+}
+
+/// A store of `lists` of the archive numbered `archive`, in a made-up
+/// kept file (for other modules' tests).
+#[cfg(test)]
+pub(crate) fn store_for_tests(lists: &[List], archive: u8) -> Store {
+    let dir = tempfile::tempdir().expect("a folder for the test");
+    let path = dir.path().join("lists.props");
+    std::fs::write(&path, [0u8; HEADER]).expect("the test's file");
+    let file = crate::map::Mapped::open(&path).expect("the test's file");
+    Store::of(lists.to_vec(), file).in_archive(archive)
 }
 
 #[cfg(test)]

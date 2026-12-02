@@ -160,7 +160,7 @@ pub struct Map {
     pub extents: Option<([f32; 3], [f32; 3])>,
 }
 
-const ENTITY: &str = "CEntityDef";
+pub(crate) const ENTITY: &str = "CEntityDef";
 const MAP: &str = "CMapData";
 
 fn f32_at(bytes: &[u8], at: usize) -> Option<f32> {
@@ -830,7 +830,7 @@ pub fn open(
             continue;
         }
         if !props.lists().is_empty() {
-            stores.push(props);
+            stores.push(props.in_archive(out.archives.len() as u8));
         }
         indexes.push(index);
         inners.push(inner);
@@ -856,7 +856,7 @@ pub fn open(
         let found = crate::lod::maps(cache, archive, &mut |done| progress(&archive.path, done, archive.items.len()))?;
         maps.push(found.ok_or_else(|| Error::Unsupported("the pass over the maps was stopped".into()))?);
     }
-    out.world.stand_ins = crate::lod::stand_ins(&out.world, &maps);
+    crate::lod::link(&mut out.world, &maps);
     Ok(out)
 }
 
@@ -888,8 +888,9 @@ pub struct World {
     /// number; bits by set number), where one was chosen: the others show
     /// their defaults ([`World::sets_shown`]).
     chosen_sets: std::sync::Mutex<std::collections::HashMap<u32, u64>>,
-    /// Each placement's coarser stand-in, by number ([`crate::lod::NONE`]
-    /// for none); empty where they were not found (`lod.rs`).
+    /// Each placement's coarser stand-in, a placement or an instance list
+    /// (`lod::StandIn`, kept as a word; [`crate::lod::NONE`] for none);
+    /// empty where they were not found (`lod.rs`).
     pub stand_ins: Vec<u32>,
 }
 
@@ -945,11 +946,6 @@ impl World {
             chosen_sets: Default::default(),
             stand_ins: Vec::new(),
         }
-    }
-
-    /// The coarser stand-in of the placement numbered `n`, if found.
-    pub fn stand_in(&self, n: u32) -> Option<u32> {
-        self.stand_ins.get(n as usize).copied().filter(|&s| s != crate::lod::NONE)
     }
 
     /// The optional sets of the interior instance `inside` (as a

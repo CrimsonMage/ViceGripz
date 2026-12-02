@@ -13,6 +13,7 @@ use crate::pixels::Image;
 use crate::raster::{Camera, Canvas, Surface};
 use crate::look::srgb_key;
 use crate::textures::Library;
+use crate::lod::StandIn;
 use crate::world::{Archive, ModelEntry, World};
 
 /// One mesh of a model with the material it is drawn with.
@@ -504,19 +505,7 @@ pub fn region(world: &World, centre: [f32; 3], radius: f32, rule: Rule) -> Regio
         let entry = world.model(p.model);
         // A model placed outside the radius may reach into it.
         let reach = entry.map_or(0.0, |m| m.sphere[3] * p.scale[0].abs().max(p.scale[1].abs()));
-        // A placement whose coarser stand-in is known is drawn while the
-        // eye is near enough to the stand-in for its finer pieces, by the
-        // stand-in's distance (`lod.rs`): never with it, and with no gap
-        // between them.
-        // One that has finer pieces of its own gives way to them inside its
-        // child distance, as ever.
-        let by_stand_in = |slack: f32| {
-            world.stand_in(i).map(|s| {
-                let q = &placements[s as usize];
-                let own = p.children > 0 && far < p.child_distance * (1.0 - slack);
-                distance(s) < q.child_distance * (1.0 + slack) && !own
-            })
-        };
+        let by_stand_in = |slack: f32| shown_for_stand_in(world, i, far, centre, slack);
         let wanted = match rule {
             Rule::Levels(levels) => levels.contains(&p.level) && far - reach.min(REACH) <= radius,
             Rule::Distance => far <= radius && by_stand_in(0.0).unwrap_or_else(|| world.shown(p, far)),
@@ -541,6 +530,32 @@ pub fn region(world: &World, centre: [f32; 3], radius: f32, rule: Rule) -> Regio
     }
     add_props(world, &mut out, &mut slots, flat, radius, rule);
     out
+}
+
+/// Whether the placement numbered `i`, `far` from the eye at `centre`, is
+/// drawn by its coarser stand-in (`lod.rs`), if one is known: while the
+/// eye is near enough to the stand-in for its finer pieces, by the
+/// stand-in's distance, never with it and with no gap between them; an
+/// instance list draws its instances from where it stands in out, each by
+/// its distance seen from above (`add_props`), so the placement is drawn
+/// nearer than that. One with finer pieces of its own gives way to them
+/// inside its child distance, as ever. `slack` widens both ends.
+fn shown_for_stand_in(world: &World, i: u32, far: f32, centre: [f32; 3], slack: f32) -> Option<bool> {
+    let placements = &world.index.placements;
+    let p = &placements[i as usize];
+    let own = p.children > 0 && far < p.child_distance * (1.0 - slack);
+    let near_enough = match world.stand_in_of(i)? {
+        StandIn::Placement(s) => {
+            let q = &placements[s as usize];
+            let to_stand_in = (0..3).map(|a| (q.position[a] - centre[a]).powi(2)).sum::<f32>().sqrt();
+            to_stand_in < q.child_distance * (1.0 + slack)
+        }
+        StandIn::List { store, list } => {
+            let flat_far = (p.position[0] - centre[0]).hypot(p.position[1] - centre[1]);
+            flat_far < world.props[store].lists()[list as usize].near * (1.0 + slack)
+        }
+    };
+    Some(near_enough && !own)
 }
 
 /// Props of instance lists a region draws at most.
@@ -715,7 +730,7 @@ pub fn picture(
 mod tests {
     #[test]
     fn a_flight_draws_a_listed_instance_only_in_its_lists_range() {
-        let list = crate::instanced::List { archetype: 1, distance: 60.0, near: 20.0, level: 1, low: [0.0; 3], high: [4000.0; 3], first: 0, count: 0 };
+        let list = crate::instanced::List { archetype: 1, distance: 60.0, near: 20.0, level: 1, low: [0.0; 3], high: [4000.0; 3], first: 0, count: 0, item: 0, record: 0 };
         // By the eye: from where the finer lists end to the draw distance.
         assert_eq!(super::instance_range(super::Rule::Distance, &list, 3000.0), (20.0, 60.0));
         // About a middle: anywhere within the radius.
