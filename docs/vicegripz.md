@@ -2116,12 +2116,8 @@ The families:
 | gun | `weapon*` | `weapon_standard` as `standard`; `weapon` (its first map an index into per-weapon colours) in the picked finish | both traced in part |
 | foliage | `trees*`, `*grass*` (not `terrain_*`), `*leaves*`, `*foliage*` | leaves and grass by their programs (above), two-sided, the sun through from behind | the leaves' and grass's alpha tests, roughness, wind (traced; the branches' bend a stand-in); the light through (guessed) |
 | coat | `*clearcoat*` | colour under a clear coat | the ray-traced path ignores the coat (guessed) |
-<<<<<<< HEAD
 | prop | `prop_batch_slod*` (the batched props' lowest level) | the tint palette's colour, the level's own metalness and roughness | traced in its pixel program's translation (above) |
-| water | the level's water quads (`vg_content::water`); without them or the timecycle the sea | under the timecycle each quad's surface, shaded after the colour pass over what lies under it (*Time of day, weather and the atmosphere*); else a plane at sea level under the eye | the title's water is its own system (ocean simulation, tessellation programs) from data not read: a stand-in |
-=======
 | water | the level's water quads (`vg_content::water`); without them or the timecycle the sea; the water shaders' meshes (`water_*`) | under the timecycle each quad's surface, shaded after the colour pass over what lies under it (*Time of day, weather and the atmosphere*); else a plane at sea level under the eye | the title's water is its own system (ocean simulation, tessellation programs) from data not read: a stand-in |
->>>>>>> a98dd16 (Plants, cables and emissive layers drawn by their own programs (gpu/families/flora.wgsl))
 
 The world's views draw the sea, and every 3D view has a **Night**
 switch (☽, smoke step `night`): a dim blue moon for the sun, the sky
