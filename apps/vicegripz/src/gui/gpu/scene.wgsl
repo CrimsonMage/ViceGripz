@@ -937,8 +937,12 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
             let share = layer_share(layer_input(in.shade.x, in.uv, in.uv2));
             colour = vec4<f32>(layer_mix(colour.rgb, t.layer.rgb, share, in.stream, in.second, in.colour.w % INDOORS, uv, in.uv2), colour.a);
         }
-        if has(2u) && !has(12u) {
-            let level = select(1.0, frame.switches.z, studio && f == PAINT);
+        // A grime map is laid on only as a traced program lays it (bit 12,
+        // `families/world.wgsl`'s `dirt_cover`; the four layers their own
+        // way); untraced, it is not drawn (multiplied in, a near-black
+        // grime map blackened a wall). A vehicle's paint keeps its dirt.
+        if has(2u) && !has(12u) && f == PAINT {
+            let level = select(1.0, frame.switches.z, studio);
             colour = vec4<f32>(colour.rgb * mix(vec3<f32>(1.0), t.dirt.rgb, level), colour.a);
         }
     }
