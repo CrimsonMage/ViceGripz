@@ -1348,6 +1348,7 @@ impl egui_wgpu::CallbackTrait for ViewCallback {
             ((self.size.y * screen.pixels_per_point).round() as u32).clamp(1, 8192),
         ];
         gpu.prepare(device, queue, encoder, shared, &self.frame, size);
+        shared.programs.frame_encoded();
         Vec::new()
     }
 

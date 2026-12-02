@@ -1,0 +1,51 @@
+//! The WGSL sources of the views' programs, each the files it joins, and
+//! the list of them all ([`ALL`]). The `.wgsl` files are the source of
+//! truth; this file says how they are joined.
+//!
+//! The app's build script (`build.rs`) compiles this same file: it parses
+//! and validates every source in [`ALL`] into naga's IR and embeds the
+//! pack in the binary, so the running viewer never parses WGSL
+//! (`program_cache`). A new program's source goes here and into [`ALL`].
+//! Only `concat!` and `include_str!`: nothing the build script lacks.
+
+/// The scene's program: the models' joins the families (`scene.wgsl`),
+/// the world's (`families/world.wgsl`), the props' (`families/props.wgsl`),
+/// the plants' (`families/flora.wgsl`), the hair's (`families/hair.wgsl`),
+/// the vehicles' and weapons' (`families/vehicle.wgsl`), the interiors'
+/// rooms (`families/interior.wgsl`), the special looks' lobes
+/// (`families/lobes.wgsl`) and the characters' skin and garments
+/// (`families/peds.wgsl`).
+pub const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), include_str!("rooms.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"), include_str!("families/hair.wgsl"), include_str!("families/vehicle.wgsl"), include_str!("families/interior.wgsl"), include_str!("families/lobes.wgsl"), include_str!("families/peds.wgsl"));
+/// The scene's program with glass's and liquids' second blend source
+/// (`families/transmit.wgsl`), made where the device blends by two.
+pub const TRANSMIT_WGSL: &str = concat!("enable dual_source_blending;\n", include_str!("scene.wgsl"), include_str!("rooms.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"), include_str!("families/hair.wgsl"), include_str!("families/vehicle.wgsl"), include_str!("families/interior.wgsl"), include_str!("families/lobes.wgsl"), include_str!("families/peds.wgsl"), include_str!("families/transmit.wgsl"));
+pub const COMPOSITE_WGSL: &str = include_str!("composite.wgsl");
+pub const MIPS_WGSL: &str = include_str!("mips.wgsl");
+pub const IBL_WGSL: &str = include_str!("ibl.wgsl");
+pub const SSAO_WGSL: &str = include_str!("ssao.wgsl");
+/// The tree imposters' atlases (`imposter.rs`).
+pub const IMPOSTER_WGSL: &str = include_str!("imposter.wgsl");
+
+/// The timecycle's programs (`atmosphere.rs`), each after the shared air.
+pub const SKY_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("sky.wgsl"));
+pub const ATMOSPHERE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("atmosphere.wgsl"));
+pub const EXPOSURE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("exposure.wgsl"));
+pub const GRADE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("grade.wgsl"));
+pub const WATER_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("water.wgsl"));
+
+/// Every program's source, by a name for messages: what the build script
+/// packs.
+pub const ALL: &[(&str, &str)] = &[
+    ("scene", SCENE_WGSL),
+    ("transmit", TRANSMIT_WGSL),
+    ("composite", COMPOSITE_WGSL),
+    ("mips", MIPS_WGSL),
+    ("ibl", IBL_WGSL),
+    ("ssao", SSAO_WGSL),
+    ("imposter", IMPOSTER_WGSL),
+    ("sky", SKY_WGSL),
+    ("atmosphere", ATMOSPHERE_WGSL),
+    ("exposure", EXPOSURE_WGSL),
+    ("grade", GRADE_WGSL),
+    ("water", WATER_WGSL),
+];

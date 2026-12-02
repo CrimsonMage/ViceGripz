@@ -369,7 +369,11 @@ impl Imposters {
                 continue;
             }
             let waiting = self.waiting.swap_remove(k);
-            let baker = self.baker.get_or_insert_with(|| Baker::new(device));
+            let baker = self.baker.get_or_insert_with(|| {
+                let baker = Baker::new(device, &shared.programs);
+                shared.programs.persist();
+                baker
+            });
             let atlas = Atlas { card: waiting.card, seen: self.frame, ..baker.bake(device, encoder, shared, textures, &waiting.tree) };
             self.bytes += atlas.bytes;
             if let Some(old) = self.atlases.insert(waiting.ids[0], atlas) {
@@ -446,8 +450,8 @@ fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 
 impl Baker {
-    fn new(device: &wgpu::Device) -> Baker {
-        let module = super::device::module(device, "imposter", super::device::IMPOSTER_WGSL);
+    fn new(device: &wgpu::Device, programs: &super::program_cache::ProgramCache) -> Baker {
+        let module = programs.module(device, "imposter", super::device::IMPOSTER_WGSL);
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("imposter texture"),
             entries: &[
@@ -461,7 +465,7 @@ impl Baker {
         let level_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("imposter level"), bind_group_layouts: &[Some(&level_layout)], immediate_size: 0 });
         let buffers = [Some(wgpu::VertexBufferLayout { array_stride: (super::VERTEX * 4) as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &MODEL_ATTRIBUTES })];
         let targets = atlas_targets();
-        let bake = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let bake = programs.render(device, &wgpu::RenderPipelineDescriptor {
             label: Some("imposter"),
             layout: Some(&bake_layout),
             vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_bake"), compilation_options: Default::default(), buffers: &buffers },
@@ -476,9 +480,9 @@ impl Baker {
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_bake"), compilation_options: Default::default(), targets: &targets }),
             multiview_mask: None,
-            cache: None,
+            cache: programs.cache(),
         });
-        let level = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let level = programs.render(device, &wgpu::RenderPipelineDescriptor {
             label: Some("imposter level"),
             layout: Some(&level_pipeline_layout),
             vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_level"), compilation_options: Default::default(), buffers: &[] },
@@ -487,7 +491,7 @@ impl Baker {
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_level"), compilation_options: Default::default(), targets: &targets }),
             multiview_mask: None,
-            cache: None,
+            cache: programs.cache(),
         });
         Baker { bake, level, texture_layout, level_layout, depths: HashMap::new() }
     }

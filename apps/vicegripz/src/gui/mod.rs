@@ -604,6 +604,7 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
 }
 
 pub fn run(options: Options) -> Result<()> {
+    let started = std::time::Instant::now();
     if let Some(out) = &options.screenshot {
         vg_content::ensure_outside_repo(out)?;
     }
@@ -626,7 +627,7 @@ pub fn run(options: Options) -> Result<()> {
         native,
         Box::new(move |cc| {
             if let Some(state) = &cc.wgpu_render_state {
-                gpu::device::install(state, &dir);
+                gpu::device::install(state, &dir, &options.cache, started);
                 world::set_texture_budget(&state.adapter.get_info());
                 view_textures::set_native(state.device.features().contains(eframe::egui_wgpu::wgpu::Features::TEXTURE_COMPRESSION_BC));
             }

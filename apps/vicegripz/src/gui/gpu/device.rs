@@ -6,6 +6,8 @@
 use eframe::egui_wgpu::wgpu;
 use wgpu::util::DeviceExt as _;
 
+use super::program_cache::ProgramCache;
+
 /// The colour target the views draw into: half floats, so light above 1
 /// is kept until the picture is tone-mapped onto the window.
 pub const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -156,6 +158,8 @@ pub struct Shared {
     pub timer: Option<super::timer::Timer>,
     /// The hair lighting's tables (`hair_tables.rs`).
     pub hair: super::hair_tables::HairTables,
+    /// How the programs are made (`program_cache`), for those made later.
+    pub programs: ProgramCache,
 }
 
 fn texture_entry(binding: u32, dimension: wgpu::TextureViewDimension, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
@@ -176,9 +180,9 @@ fn sampler_entry(binding: u32, kind: wgpu::SamplerBindingType) -> wgpu::BindGrou
 }
 
 /// A program of one triangle over its target (`vs_main` of `module`).
-pub(super) fn fullscreen(device: &wgpu::Device, label: &str, module: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, target: wgpu::ColorTargetState) -> wgpu::RenderPipeline {
+pub(super) fn fullscreen(device: &wgpu::Device, programs: &ProgramCache, label: &str, module: &wgpu::ShaderModule, layout: &wgpu::BindGroupLayout, target: wgpu::ColorTargetState) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    programs.render(device, &wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(&layout),
         vertex: wgpu::VertexState { module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
@@ -187,7 +191,7 @@ pub(super) fn fullscreen(device: &wgpu::Device, label: &str, module: &wgpu::Shad
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs_main"), compilation_options: Default::default(), targets: &[Some(target)] }),
         multiview_mask: None,
-        cache: None,
+        cache: programs.cache(),
     })
 }
 
@@ -213,6 +217,7 @@ const OVER: wgpu::BlendState = wgpu::BlendState {
 
 struct SceneProgram<'a> {
     device: &'a wgpu::Device,
+    programs: &'a ProgramCache,
     module: &'a wgpu::ShaderModule,
     /// The program with the second blend source (`TRANSMIT_WGSL`), where
     /// the device blends by two sources.
@@ -248,7 +253,7 @@ impl SceneProgram<'_> {
         let targets = [Some(wgpu::ColorTargetState { format: HDR, blend, write_mask: wgpu::ColorWrites::ALL })];
         let module = if pass == Pass::Transmit { self.transmit.unwrap_or(self.module) } else { self.module };
         let shadow = pass == Pass::Shadow;
-        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        self.programs.render(self.device, &wgpu::RenderPipelineDescriptor {
             label: Some("scene"),
             layout: Some(self.layout),
             vertex: wgpu::VertexState { module, entry_point: Some(vertex_entry), compilation_options: Default::default(), buffers: &buffers },
@@ -274,70 +279,76 @@ impl SceneProgram<'_> {
                 targets: if colour { &targets } else { &[] },
             }),
             multiview_mask: None,
-            cache: None,
+            cache: self.programs.cache(),
         })
     }
 
+    /// Every pass's pipeline, each made on a thread of its own: they are
+    /// independent, and a driver compiling them cold does so in parallel.
     fn all(&self, points: bool) -> Pipelines {
-        let full = |pass: Pass| (!points).then(|| self.pipeline(points, pass));
-        Pipelines {
-            depth: full(Pass::Depth),
-            opaque: full(Pass::Opaque),
-            blended: full(Pass::Blended),
-            flat: self.pipeline(points, Pass::Flat),
-            wire: self.pipeline(points, Pass::Wire),
-            shadow: full(Pass::Shadow),
-            hair: full(Pass::Hair),
-            transmit: self.transmit.and_then(|_| full(Pass::Transmit)),
-        }
+        std::thread::scope(|scope| {
+            let spawn = |pass: Pass| scope.spawn(move || self.pipeline(points, pass));
+            let full = |pass: Pass| (!points).then(|| spawn(pass));
+            let (depth, opaque, blended, shadow, hair) = (full(Pass::Depth), full(Pass::Opaque), full(Pass::Blended), full(Pass::Shadow), full(Pass::Hair));
+            let transmit = self.transmit.and_then(|_| full(Pass::Transmit));
+            let (flat, wire) = (spawn(Pass::Flat), spawn(Pass::Wire));
+            Pipelines {
+                depth: depth.map(joined),
+                opaque: opaque.map(joined),
+                blended: blended.map(joined),
+                flat: joined(flat),
+                wire: joined(wire),
+                shadow: shadow.map(joined),
+                hair: hair.map(joined),
+                transmit: transmit.map(joined),
+            }
+        })
     }
 }
 
-/// The sources of the programs; the models' joins the families
-/// (`scene.wgsl`), the world's (`families/world.wgsl`), the props'
-/// (`families/props.wgsl`), the plants' (`families/flora.wgsl`), the
-/// hair's (`families/hair.wgsl`), the vehicles' and weapons'
-/// (`families/vehicle.wgsl`), the interiors' rooms
-/// (`families/interior.wgsl`), the special looks' lobes
-/// (`families/lobes.wgsl`) and the characters' skin and garments
-/// (`families/peds.wgsl`).
-pub const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), include_str!("rooms.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"), include_str!("families/hair.wgsl"), include_str!("families/vehicle.wgsl"), include_str!("families/interior.wgsl"), include_str!("families/lobes.wgsl"), include_str!("families/peds.wgsl"));
-/// The scene's program with glass's and liquids' second blend source
-/// (`families/transmit.wgsl`), made where the device blends by two.
-pub const TRANSMIT_WGSL: &str = concat!("enable dual_source_blending;\n", include_str!("scene.wgsl"), include_str!("rooms.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"), include_str!("families/hair.wgsl"), include_str!("families/vehicle.wgsl"), include_str!("families/interior.wgsl"), include_str!("families/lobes.wgsl"), include_str!("families/peds.wgsl"), include_str!("families/transmit.wgsl"));
-pub const COMPOSITE_WGSL: &str = include_str!("composite.wgsl");
-pub const MIPS_WGSL: &str = include_str!("mips.wgsl");
-pub const IBL_WGSL: &str = include_str!("ibl.wgsl");
-pub const SSAO_WGSL: &str = include_str!("ssao.wgsl");
-/// The tree imposters' atlases (`imposter.rs`).
-pub const IMPOSTER_WGSL: &str = include_str!("imposter.wgsl");
+/// What a scoped thread made (its panic carried on).
+fn joined<T>(thread: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// The scene's pipelines for both vertex layouts, and the timecycle's
+/// programs on a thread beside them (independent of each other).
+fn scene_and_atmosphere(program: &SceneProgram<'_>, target: wgpu::TextureFormat) -> (Pipelines, Pipelines, super::atmosphere::Programs) {
+    std::thread::scope(|scope| {
+        let atmosphere = scope.spawn(|| super::atmosphere::Programs::new(program.device, program.programs, target));
+        let (full, points) = (program.all(false), program.all(true));
+        (full, points, joined(atmosphere))
+    })
+}
+
+/// The sources of the programs (`sources.rs`, which the build script
+/// packs as naga IR).
+pub use super::sources::{COMPOSITE_WGSL, IBL_WGSL, IMPOSTER_WGSL, MIPS_WGSL, SCENE_WGSL, SSAO_WGSL, TRANSMIT_WGSL};
 
 /// The device features the views ask for when the window opens: immediate
 /// data for each part's few values, lines for the wireframe, timestamps
 /// for the GPU's time, block-compressed textures (BC1 to BC7) to
-/// upload the title's textures as they are, and blending by two sources
-/// (glass's per-channel transmission).
+/// upload the title's textures as they are, blending by two sources
+/// (glass's per-channel transmission), and the driver's pipeline cache
+/// (`program_cache`, Vulkan).
 pub fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     adapter.features()
         & (wgpu::Features::IMMEDIATES
             | wgpu::Features::POLYGON_MODE_LINE
             | wgpu::Features::TEXTURE_COMPRESSION_BC
             | wgpu::Features::DUAL_SOURCE_BLENDING
+            | wgpu::Features::PIPELINE_CACHE
             | super::timer::features())
 }
 
-pub(super) fn module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
-    device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
-}
-
-pub(super) fn compute(device: &wgpu::Device, module: &wgpu::ShaderModule, entry: &str) -> wgpu::ComputePipeline {
-    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+pub(super) fn compute(device: &wgpu::Device, programs: &ProgramCache, module: &wgpu::ShaderModule, entry: &str) -> wgpu::ComputePipeline {
+    programs.compute(device, &wgpu::ComputePipelineDescriptor {
         label: Some(entry),
         layout: None,
         module,
         entry_point: Some(entry),
         compilation_options: Default::default(),
-        cache: None,
+        cache: programs.cache(),
     })
 }
 
@@ -382,8 +393,8 @@ fn blank_cube(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
 }
 
 /// Bakes the sky's light (`ibl.wgsl`) and submits it.
-fn bake_sky(device: &wgpu::Device, queue: &wgpu::Queue) -> Sky {
-    let ibl = module(device, "ibl", IBL_WGSL);
+fn bake_sky(device: &wgpu::Device, queue: &wgpu::Queue, programs: &ProgramCache) -> Sky {
+    let ibl = programs.module(device, "ibl", IBL_WGSL);
     let cube = |label: &str, size: u32, mips: u32| {
         device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
@@ -410,8 +421,10 @@ fn bake_sky(device: &wgpu::Device, queue: &wgpu::Queue) -> Sky {
     });
     let sun = vg_content::raster::SUN;
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sky") });
+    // One pipeline per entry point, made once (the prefilter runs per mip).
+    let pipelines: Vec<(&str, wgpu::ComputePipeline)> = ["cs_irradiance", "cs_prefilter", "cs_table"].into_iter().map(|entry| (entry, compute(device, programs, &ibl, entry))).collect();
     let mut run = |entry: &str, target: &wgpu::TextureView, size: u32, layers: u32, roughness: f32, samples: u32| {
-        let pipeline = compute(device, &ibl, entry);
+        let Some((_, pipeline)) = pipelines.iter().find(|(made, _)| *made == entry) else { return };
         let mut bytes = Vec::new();
         for v in [sun[0], sun[1], sun[2], 0.0, roughness] {
             bytes.extend_from_slice(&f32::to_le_bytes(v));
@@ -430,7 +443,7 @@ fn bake_sky(device: &wgpu::Device, queue: &wgpu::Queue) -> Sky {
             ],
         });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(entry), timestamp_writes: None });
-        pass.set_pipeline(&pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind, &[]);
         pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), layers);
     };
@@ -506,10 +519,10 @@ fn frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 /// The lights' glows: a square facing the eye per light, added to what
 /// is there where it is in front of it (no depth written), four samples
 /// a pixel as the colour pass.
-fn glow_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, frame_layout: &wgpu::BindGroupLayout) -> wgpu::RenderPipeline {
+fn glow_pipeline(device: &wgpu::Device, programs: &ProgramCache, module: &wgpu::ShaderModule, frame_layout: &wgpu::BindGroupLayout) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("glow"), bind_group_layouts: &[Some(frame_layout)], immediate_size: 0 });
     let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    programs.render(device, &wgpu::RenderPipelineDescriptor {
         label: Some("glow"),
         layout: Some(&layout),
         vertex: wgpu::VertexState { module, entry_point: Some("vs_glow"), compilation_options: Default::default(), buffers: &[] },
@@ -529,14 +542,15 @@ fn glow_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, frame_layou
             targets: &[Some(wgpu::ColorTargetState { format: HDR, blend: Some(wgpu::BlendState { color: add, alpha: wgpu::BlendComponent::OVER }), write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: programs.cache(),
     })
 }
 
 impl Shared {
     /// `target` is the format of the window egui paints into; `hair` the
-    /// dump's hair lighting tables (stand-ins where `None`).
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target: wgpu::TextureFormat, hair: Option<&vg_content::hair_lighting::HairTables>) -> Shared {
+    /// dump's hair lighting tables (stand-ins where `None`); `programs`
+    /// makes the modules and pipelines.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target: wgpu::TextureFormat, hair: Option<&vg_content::hair_lighting::HairTables>, programs: ProgramCache) -> Shared {
         let frame_layout = frame_layout(device);
         let mut entries: Vec<_> = (0..MATERIAL_TEXTURES).map(plain_texture).collect();
         entries.push(wgpu::BindGroupLayoutEntry {
@@ -590,31 +604,32 @@ impl Shared {
             })
             .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let no_occlusion = one_texel(device, queue, wgpu::TextureFormat::R32Float, &1.0f32.to_le_bytes(), wgpu::TextureViewDimension::D2, &[]).create_view(&wgpu::TextureViewDescriptor::default());
-        let scene = module(device, "scene", SCENE_WGSL);
+        let scene = programs.module(device, "scene", SCENE_WGSL);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene"),
             bind_group_layouts: &[Some(&frame_layout), Some(&material_layout)],
             immediate_size: PART_BYTES,
         });
-        let transmit = device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING).then(|| module(device, "transmit", TRANSMIT_WGSL));
-        let program = SceneProgram { device, module: &scene, transmit: transmit.as_ref(), layout: &layout, lines: device.features().contains(wgpu::Features::POLYGON_MODE_LINE) };
-        let composite_module = module(device, "composite", COMPOSITE_WGSL);
-        let composite = fullscreen(device, "composite", &composite_module, &composite_layout, wgpu::ColorTargetState {
+        let transmit = device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING).then(|| programs.module(device, "transmit", TRANSMIT_WGSL));
+        let program = SceneProgram { device, programs: &programs, module: &scene, transmit: transmit.as_ref(), layout: &layout, lines: device.features().contains(wgpu::Features::POLYGON_MODE_LINE) };
+        let composite_module = programs.module(device, "composite", COMPOSITE_WGSL);
+        let composite = fullscreen(device, &programs, "composite", &composite_module, &composite_layout, wgpu::ColorTargetState {
             format: target,
             blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
         });
-        let mips_module = module(device, "mips", MIPS_WGSL);
-        let mips = fullscreen(device, "mips", &mips_module, &mip_layout, wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba8Unorm, blend: None, write_mask: wgpu::ColorWrites::ALL });
-        let ssao = module(device, "ssao", SSAO_WGSL);
+        let mips_module = programs.module(device, "mips", MIPS_WGSL);
+        let mips = fullscreen(device, &programs, "mips", &mips_module, &mip_layout, wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba8Unorm, blend: None, write_mask: wgpu::ColorWrites::ALL });
+        let ssao = programs.module(device, "ssao", SSAO_WGSL);
+        let (full, points, atmosphere) = scene_and_atmosphere(&program, target);
         Shared {
-            full: program.all(false),
-            points: program.all(true),
-            occlusion: compute(device, &ssao, "cs_occlusion"),
-            blur: compute(device, &ssao, "cs_blur"),
-            glow: glow_pipeline(device, &scene, &frame_layout),
-            atmosphere: super::atmosphere::Programs::new(device, target),
-            sky: bake_sky(device, queue),
+            full,
+            points,
+            occlusion: compute(device, &programs, &ssao, "cs_occlusion"),
+            blur: compute(device, &programs, &ssao, "cs_blur"),
+            glow: glow_pipeline(device, &programs, &scene, &frame_layout),
+            atmosphere,
+            sky: bake_sky(device, queue, &programs),
             timer: super::timer::Timer::new(device, queue),
             hair: super::hair_tables::HairTables::new(device, queue, hair),
             frame_layout,
@@ -633,6 +648,7 @@ impl Shared {
             no_occlusion,
             composite,
             mips,
+            programs,
         }
     }
 
@@ -669,20 +685,24 @@ impl Shared {
 
 /// Puts the shared resources where the views' callbacks find them, and
 /// says on the error stream which adapter draws (and whether the hair
-/// lighting's tables were found in the dump at `dump`).
-pub fn install(state: &eframe::egui_wgpu::RenderState, dump: &std::path::Path) {
+/// lighting's tables were found in the dump at `dump`). The programs'
+/// caches live in `cache`'s `gpu` folder; `started` is when the window
+/// was asked for (the startup line counts from it).
+pub fn install(state: &eframe::egui_wgpu::RenderState, dump: &std::path::Path, cache: &std::path::Path, started: std::time::Instant) {
+    let began = std::time::Instant::now();
     let info = state.adapter.get_info();
     eprintln!("wgpu: {} ({:?}, {:?}), window format {:?}", info.name, info.backend, info.device_type, state.target_format);
     let hair = vg_content::hair_lighting::read(dump);
     if let Err(error) = &hair {
         eprintln!("hair lighting: the dump's tables not read ({error}); stand-ins");
     }
-    let shared = Shared::new(&state.device, &state.queue, state.target_format, hair.as_ref().ok());
+    let shared = Shared::new(&state.device, &state.queue, state.target_format, hair.as_ref().ok(), ProgramCache::open(&state.device, &info, Some(&cache.join("gpu")), started));
     // Glass and liquids keep the background per channel only where the
     // device blends by two sources (`Pass::Transmit`).
     let dual = state.device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING);
     let made = shared.full.transmit.is_some();
     eprintln!("glass: dual-source blending {}, transmit pipeline {}", if dual { "on" } else { "off" }, if made { "made (per-channel transmission)" } else { "not made (the mean)" });
+    shared.programs.installed(began);
     state.renderer.write().callback_resources.insert(shared);
 }
 
