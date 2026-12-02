@@ -94,18 +94,32 @@ pub fn drawable(image: &image::Image, at: usize) -> Option<Loaded> {
 /// level it lacks.
 pub fn drawable_level(image: &image::Image, at: usize, level: Option<usize>) -> Option<Loaded> {
     let drawable = model::drawable(&image.system, at)?;
-    let name = model::drawable_name(&image.system, at);
-    let mut in_image = own_textures(image, &drawable);
+    let level = level.or_else(|| drawable.finest_level()).unwrap_or(0);
+    Some(loaded_parts(image, &drawable, level, |_| true))
+}
+
+/// The meshes of the drawable at `at` of an image as the world's main
+/// view draws it: its finest level without the parts kept for other
+/// passes (`model::MAIN_VIEW`; a palm's crossed cards, a road cone's
+/// shadow cone, drawn they stood as flat walls and doubled cones).
+pub fn drawable_in_view(image: &image::Image, at: usize) -> Option<Loaded> {
+    let drawable = model::drawable(&image.system, at)?;
+    let level = drawable.finest_level().unwrap_or(0);
+    Some(loaded_parts(image, &drawable, level, |g| drawable.in_main_view(level, g.part)))
+}
+
+/// The meshes of level `level` of `drawable` whose geometries `keep`
+/// takes; empty for a level it lacks.
+fn loaded_parts(image: &image::Image, drawable: &model::Drawable, level: usize, keep: impl Fn(&model::Geometry) -> bool) -> Loaded {
+    let name = model::drawable_name(&image.system, drawable.at);
+    let mut in_image = own_textures(image, drawable);
     let mut materials = drawable.materials.clone();
     if let Some(model) = name.as_deref().map(crate::schema::hash) {
         scope_held(&mut in_image, &mut materials, model);
     }
     let mut out = Loaded { materials, name, in_image, ..Loaded::default() };
-    let geometries = match level {
-        Some(level) => drawable.levels.get(level).map_or(&[][..], Vec::as_slice),
-        None => drawable.finest(),
-    };
-    for geometry in geometries {
+    let geometries = drawable.levels.get(level).map_or(&[][..], Vec::as_slice);
+    for geometry in geometries.iter().filter(|g| keep(g)) {
         match model::mesh(image, geometry) {
             Some(mesh) => out.parts.push(Part {
                 mesh,
@@ -114,7 +128,7 @@ pub fn drawable_level(image: &image::Image, at: usize, level: Option<usize>) -> 
             None => out.unread += 1,
         }
     }
-    Some(out)
+    out
 }
 
 /// Gives the textures a model's image holds, and its materials' references
@@ -143,13 +157,14 @@ fn own_textures(image: &image::Image, drawable: &model::Drawable) -> Vec<crate::
         .collect()
 }
 
-/// The model `entry` names, out of the archive of `archives` it lies in.
+/// The model `entry` names, out of the archive of `archives` it lies in,
+/// as the world's main view draws it ([`drawable_in_view`]).
 pub fn load(archives: &[Archive], entry: &ModelEntry) -> Result<Loaded, Error> {
     let archive = archives
         .get(usize::from(entry.archive))
         .ok_or_else(|| Error::Unsupported("a model of an archive that is not open".into()))?;
     let image = image::load(archive.file.bytes(), &archive.items, entry.item as usize)?;
-    let loaded = drawable(&image, entry.at as usize)
+    let loaded = drawable_in_view(&image, entry.at as usize)
         .ok_or_else(|| Error::Unsupported("no drawable where the index says".into()))?;
     Ok(Loaded { archive: Some(archive.path.clone()), ..loaded })
 }
