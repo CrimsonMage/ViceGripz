@@ -787,7 +787,19 @@ are per character and not among the plain payloads.
   model's default from the archetype definitions (types of their own in
   directories; kept in the index), else the middle one its level's
   entities state. **The rule: an entity is drawn from its child
-  distance (nothing, without children) out to its draw distance.**
+  distance (nothing, without children) out to its draw distance.** An
+  entity whose stand-in is found (`lod.rs`: the coarser entity of its
+  `parentIndex` in one of the maps its map's `CMapData` lists at +88, a
+  list of names; not the map `parent` names, which 2,057 of 24,900 maps
+  set) is drawn instead while the eye is within the stand-in's child
+  distance of the stand-in, and gives way to its own finer pieces inside
+  its own child distance: the two are never drawn together and leave no
+  gap. Measured about the south beach (400 m, 25 eyes): stand-ins are
+  found for 45.2% of the 1.29 million entities that state one; linked
+  pairs drawn together 2,602 before, 0 after; pieces with nothing of
+  their chain drawn 3,608 before, 1,511 after. The rest name maps no
+  archive holds or numbers past the maps found; finding them by place
+  disagrees with the maps' links in a third of the cases.
   `render-region --lod` and the window's switch choose by the distance
   from the eye, so a view from far away draws the coarse pieces only.
 - `vicegripz world` makes one pass over an archive's payloads (system
