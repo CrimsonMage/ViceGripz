@@ -1097,6 +1097,8 @@ The self-test's steps for this (`--smoke`, after `--world x,y,0` for a
 flight that starts at once): `flymap`, `forward:<m>`, `up:<m>`,
 `turn:<degrees>`, `tilt:<degrees>`, `teleport:x:y[:z]`,
 `hide:<category>`, `show:<category>`, `only:<category>`, `hour:<h>`,
+`sun:<azimuth>:<elevation>` (the sun set by hand about the view: 0
+behind the eye, 180 facing it),
 `next:<category>`, `pickpoint`, `flat`, `textured`, `waitnames` (until
 the names are there), `nextgroup:<group>`, `hidegroup:<group>`,
 `onlygroup:<group>`, `onlytype` (the picked point's type); the

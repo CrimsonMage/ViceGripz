@@ -245,6 +245,9 @@ impl WorldView {
             "show" => self.view.hidden &= !bit,
             "only" => self.view.hidden = !bit,
             "hour" => self.view.hour = value.parse().ok().filter(|h| *h < 24),
+            // `sun:<azimuth>:<elevation>` about the view (0 behind the eye,
+            // 180 facing it), as the views' Sun control sets it.
+            "sun" => self.view.sun = Some(sun_by_hand(value)),
             "pickpoint" => {
                 // The scenario point nearest the middle of the view.
                 let camera = self.view.camera();
@@ -265,5 +268,24 @@ impl WorldView {
             }
             _ => {}
         }
+    }
+}
+
+/// `<azimuth>:<elevation>` in degrees (the elevation 30 where it is not
+/// given), the sun set by hand (`View3d::sun`).
+fn sun_by_hand(value: &str) -> [f32; 2] {
+    let mut numbers = value.split(':').map(|n| n.parse::<f32>().ok());
+    let azimuth = numbers.next().flatten().unwrap_or(0.0);
+    let elevation = numbers.next().flatten().unwrap_or(30.0);
+    [azimuth, elevation]
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_sun_by_hand_reads_its_azimuth_and_elevation() {
+        assert_eq!(super::sun_by_hand("0:15"), [0.0, 15.0]);
+        assert_eq!(super::sun_by_hand("90"), [90.0, 30.0]);
+        assert_eq!(super::sun_by_hand(""), [0.0, 30.0]);
     }
 }
