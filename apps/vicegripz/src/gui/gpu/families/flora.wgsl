@@ -1,0 +1,513 @@
+// ---- The plant, cable and emissive-layer families ----
+//
+// Ported by hand from the title's own programs (their native code, read
+// instruction by instruction; `vg_content::look::flora` says which
+// program a material runs and lays out its values). Joined after
+// `scene.wgsl` (`device::SCENE_WGSL`); the scene calls four hooks:
+// `flora_vertex` (the vertex stages: the wind, a cable's thickness),
+// `flora_sample` (where every texture is read, in uniform flow),
+// `flora_cut` (the holes a program makes) and `flora_surface` (what the
+// surface is before it is lit).
+//
+// What the title reads at run time and the viewer does not have is
+// stood in for, and said so where it is: the wind's field about the
+// camera (a steady wind, `FrameUniforms::wind`), its noise texture
+// (value noise), the per-model buffer of branches a tree's mesh program
+// bends them by (a sway that grows with the height), and the per-draw
+// distances of the fades.
+
+// The program of a part (bits 25 to 28 of its flags; 0 none).
+const FLORA_NONE: u32 = 0u;
+const FLORA_LEAVES: u32 = 1u;
+const FLORA_TRUNK: u32 = 2u;
+const FLORA_GRASS: u32 = 3u;
+const FLORA_CABLE: u32 = 4u;
+const FLORA_EMISSIVE: u32 = 5u;
+
+const FLORA_TAU: f32 = 6.2831853;
+// Cells of the value noise across the unit square the title's noise
+// texture is read over (its size is not known).
+const FLORA_NOISE_CELLS: f32 = 64.0;
+// The distance a cable has faded out by (the title's per-draw distance,
+// which is not read): it fades from a tenth to three quarters of it.
+const CABLE_FADE_DISTANCE: f32 = 400.0;
+// The emissive layers' glow per unit of their multiplier, in the scene's
+// emissive scale (`emissive_layer`).
+const EMISSIVE_PER_MULTIPLIER: f32 = 0.02;
+// The stand-in for a tree's branches bending in the wind: metres of sway
+// per metre of wind speed per square metre of height.
+const BEND_PER_HEIGHT: f32 = 0.0004;
+
+fn flora_program() -> u32 {
+    return (part.flags >> 25u) & 0xfu;
+}
+
+// Whether the part's shader is a wind variant (bit 29).
+fn flora_wind_variant() -> bool {
+    return (part.flags & (1u << 29u)) != 0u;
+}
+
+// Whether the view's wind is on (off: everything stands as modelled).
+fn flora_moving() -> bool {
+    return frame.wind.w > 0.5;
+}
+
+// Row `k` of the part's program values (`look::flora`'s layout per
+// program), where a four-layer material keeps its values.
+fn flora_row(k: u32) -> vec4<f32> {
+    switch k {
+        case 0u: { return uber.transform_a; }
+        case 1u: { return uber.transform_b; }
+        case 2u: { return uber.uv_set; }
+        case 3u: { return uber.bumpiness; }
+        case 4u: { return uber.contrast; }
+        case 5u: { return uber.threshold; }
+        default: { return uber.softness; }
+    }
+}
+
+// ---- Noise ----
+
+fn flora_hash2(p: vec2<f32>) -> vec2<f32> {
+    let q = vec2<f32>(dot(p, vec2<f32>(127.1, 311.7)), dot(p, vec2<f32>(269.5, 183.3)));
+    return fract(sin(q) * 43758.5453);
+}
+
+fn flora_value_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = flora_hash2(cell).x;
+    let b = flora_hash2(cell + vec2<f32>(1.0, 0.0)).x;
+    let c = flora_hash2(cell + vec2<f32>(0.0, 1.0)).x;
+    let d = flora_hash2(cell + vec2<f32>(1.0, 1.0)).x;
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// The stand-in for the title's noise texture: three channels of value
+// noise read over the unit square, in -1 to 1 (as the programs remap
+// it).
+fn flora_noise3(p: vec2<f32>) -> vec3<f32> {
+    let q = p * FLORA_NOISE_CELLS;
+    let n = vec3<f32>(flora_value_noise(q), flora_value_noise(q + vec2<f32>(17.3, 5.1)), flora_value_noise(q + vec2<f32>(-9.7, 31.9)));
+    return n * 2.0 - 1.0;
+}
+
+// The interleaved gradient noise of the title's screen-door tests.
+fn flora_gradient_noise(pixel: vec2<f32>) -> f32 {
+    return fract(52.98292 * fract(0.0671106 * pixel.x + 0.0058372 * pixel.y));
+}
+
+// A random number per instance, from where it stands.
+fn instance_seed(i: Instance) -> vec2<f32> {
+    return flora_hash2(vec2<f32>(i.row0.w, i.row1.w) * 0.173 + vec2<f32>(i.row2.w * 0.37, 0.0));
+}
+
+// ---- The vertex stages ----
+
+// What a vertex program of these families gives: the place, the normal
+// and tangent, and both sets of coordinates (a cable passes its own).
+struct FloraVertex {
+    world: vec3<f32>,
+    normal: vec3<f32>,
+    tangent: vec4<f32>,
+    uv: vec2<f32>,
+    uv2: vec2<f32>,
+}
+
+// The tangent frame of a vertex in the model: tangent, bitangent,
+// normal (a frame made from the normal where the mesh has no tangent).
+fn model_frame(v: Vertex) -> array<vec3<f32>, 3> {
+    let n = normalize(v.normal);
+    var t = v.tangent.xyz;
+    if dot(t, t) < 0.25 {
+        t = cross(n, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.z) > 0.9));
+    }
+    t = normalize(t - n * dot(n, t));
+    let sign = select(1.0, -1.0, v.tangent.w < 0.0);
+    return array<vec3<f32>, 3>(t, cross(n, t) * sign, n);
+}
+
+// The leaves' flutter (the wind variant's mesh program, traced): how
+// much the wind moves them rises from calm to windy between two wind
+// speeds; two noises scrolling at two speeds, from a place and direction
+// random per leaf, are mixed by it; the leaf moves along its tangent,
+// bitangent and normal by their amplitudes (calm to windy) times the
+// colour stream's blue in hundredths. In the model, before the instance
+// places it.
+fn leaf_flutter(v: Vertex, i: Instance) -> vec3<f32> {
+    let speeds = flora_row(2u);
+    let wind_speed = length(frame.wind.xy);
+    let windy = smoothstep(0.0, 1.0, clamp((wind_speed - speeds.x) / max(speeds.y - speeds.x, 1e-3), 0.0, 1.0));
+    let phase = frame.wind.z + flora_row(3u).x * v.colour.b;
+    let at = flora_hash2(instance_seed(i) * 91.7 + vec2<f32>(v.colour.g * 255.0, 1.3));
+    let angle = flora_hash2(at.yx + vec2<f32>(3.1, 7.7)).x * FLORA_TAU;
+    let direction = vec2<f32>(cos(angle), sin(angle));
+    let slow = flora_noise3(at + direction * 0.01 * speeds.z * phase);
+    let fast = flora_noise3(at + direction * 0.01 * speeds.w * phase);
+    let n = mix(slow, fast, windy);
+    let along = flora_row(4u);
+    let normal_amount = flora_row(5u);
+    let f = model_frame(v);
+    let amount = vec3<f32>(mix(along.x, along.y, windy), mix(along.z, along.w, windy), mix(normal_amount.x, normal_amount.y, windy));
+    return 0.01 * v.colour.b * (n.x * amount.x * f[0] + n.y * amount.y * f[1] + n.z * amount.z * f[2]);
+}
+
+// A smooth triangle wave of period one, 0 to 1.
+fn smooth_triangle(x: f32) -> f32 {
+    let t = abs(fract(x + 0.5) * 2.0 - 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// The leaves' micro-movement (the shaders without wind; traced in part:
+// the waves' frequencies and the amplitudes' pair are the program's, the
+// time's scale and the distance's fade are not): two sums of smooth
+// triangle waves from a phase per leaf (the colour stream's green and
+// the instance), weighed by the material's two amplitudes, move the
+// leaf along its normal by the colour stream's red (across) and blue
+// (up).
+fn leaf_micro_movement(v: Vertex, i: Instance, world: vec3<f32>) -> vec3<f32> {
+    let t = frame.wind.z;
+    let phase = v.colour.g + instance_seed(i).x;
+    let near = (smooth_triangle(phase + 0.333 * t) + smooth_triangle(phase + 0.289 * t) + smooth_triangle(phase + 0.270 * t)) / 3.0 - 0.5;
+    let far = (smooth_triangle(phase + 0.176 * t) + smooth_triangle(phase + 0.496 * t) + smooth_triangle(phase + 0.0628 * t)) / 3.0 - 0.5;
+    let amplitudes = flora_row(5u).xy;
+    let fade = clamp(length(world - frame.eye.xyz) / 150.0, 0.0, 1.0);
+    let w = mix(amplitudes.x * near, amplitudes.y * far, fade);
+    let n = normalize(v.normal);
+    return 0.25 * w * vec3<f32>(n.x * v.colour.r, n.y * v.colour.r, n.z * v.colour.b);
+}
+
+// A stand-in for a tree's branches bending in the wind (the title bends
+// each branch about its pivot by a per-model buffer of branches the
+// viewer does not read): the whole tree leans with the wind, more the
+// higher above its root and the stronger the wind, swaying slowly. The
+// same for its leaves and its trunk, so they move together. In the world.
+fn stand_in_bend(v: Vertex, i: Instance) -> vec3<f32> {
+    let wind_speed = length(frame.wind.xy);
+    if wind_speed < 1e-4 {
+        return vec3<f32>(0.0);
+    }
+    let height = max(v.position.z, 0.0);
+    let seed = instance_seed(i).y;
+    let sway = 0.65 + 0.25 * sin(FLORA_TAU * (0.21 * frame.wind.z + seed)) + 0.1 * sin(FLORA_TAU * (0.53 * frame.wind.z + 2.0 * seed));
+    let lean = BEND_PER_HEIGHT * wind_speed * height * height * sway;
+    let across = frame.wind.xy / wind_speed;
+    // Bent, a branch's tip comes down a little as it goes over.
+    return vec3<f32>(across * lean, -0.5 * lean * lean / max(height, 0.5));
+}
+
+// Grass swaying (the wind variant's mesh program, traced in part: the
+// title adds a second, global layer from its wind field, which is not
+// read): from a place and direction random per instance, two noises
+// scrolling at two speeds are mixed by the distance from the eye
+// (between two distances), and the blade's tip (the colour stream's red,
+// in hundredths) moves along the instance's three axes by amplitudes that
+// go from near to far.
+fn grass_sway(v: Vertex, i: Instance, world: vec3<f32>) -> vec3<f32> {
+    let distances = flora_row(1u);
+    let amplitudes = flora_row(2u);
+    let first = flora_row(3u);
+    let tip = 0.01 * v.colour.r;
+    let far = smoothstep(0.0, 1.0, clamp((length(world - frame.eye.xyz) - distances.x) / max(distances.y - distances.x, 1e-3), 0.0, 1.0));
+    let at = instance_seed(i);
+    let angle = flora_hash2(at.yx + vec2<f32>(5.3, 1.9)).x * FLORA_TAU;
+    let direction = vec2<f32>(cos(angle), sin(angle));
+    let time = frame.wind.z / FLORA_TAU + first.z * tip;
+    let near_noise = flora_noise3(at + direction * 0.01 * distances.z * time);
+    let far_noise = flora_noise3(at + direction * 0.01 * distances.w * time);
+    let n = mix(near_noise, far_noise, far);
+    let axis0 = normalize(vec3<f32>(i.row0.x, i.row1.x, i.row2.x));
+    let axis1 = normalize(vec3<f32>(i.row0.y, i.row1.y, i.row2.y));
+    let axis2 = normalize(vec3<f32>(i.row0.z, i.row1.z, i.row2.z));
+    return tip * (n.g * mix(first.x, first.y, far) * axis0 + n.r * mix(amplitudes.z, amplitudes.w, far) * axis1 + n.b * mix(amplitudes.x, amplitudes.y, far) * axis2);
+}
+
+// A cable (`MSNC_VS_Cable`, traced). The mesh is a strip along the
+// cable, each point twice; its "normal" is the cable's direction, the
+// first set's x -1 or 1 across it, the second set's x the radius and y how
+// much it sways, the colour stream's red and green the sway's phases. (The
+// program takes the side from the second set's sign; as read here that
+// set's x is 0 to 1 and its y runs below 0, so the side is the first set's
+// and the sway's weight is kept to 0 to 1.) The wind
+// swings it (in x, y, and up as it swings out); the strip is widened
+// across the view to the radius, never under half a pixel (in a shadow
+// cascade, across the sun, to the radius). It passes the coordinates
+// across (0 to 1) and along (scaled), and in the second set its coverage
+// of the pixel and the alpha its screen door keeps.
+fn cable_vertex(base: FloraVertex, v: Vertex, shadow: bool) -> FloraVertex {
+    var out = base;
+    let values = flora_row(0u);
+    var p = base.world;
+    if flora_moving() {
+        let strength = frame.wind.xy * 0.25;
+        let dx = sin(values.z * strength.x * sin(FLORA_TAU * fract(0.31 * frame.wind.z + v.colour.r)));
+        let dy = sin(values.z * strength.y * sin(FLORA_TAU * fract(0.27 * frame.wind.z + v.colour.g)));
+        p += vec3<f32>(dx, dy, dx * dx + dy * dy) * clamp(v.uv2.y, 0.0, 1.0);
+    }
+    let along = normalize(base.normal);
+    let side_sign = select(-1.0, 1.0, v.uv.x >= 0.0);
+    let radius = values.x * abs(v.uv2.x);
+    // The cable from the eye's side (the title's camera-relative place).
+    let to_eye = frame.eye.xyz - p;
+    let toward = select(to_eye, frame.sun.xyz, shadow);
+    var side = cross(toward, along);
+    if dot(side, side) < 1e-12 {
+        side = cross(vec3<f32>(0.0, 0.0, 1.0), along);
+    }
+    side = normalize(side);
+    let depth = max(0.01, -dot(frame.forward.xyz, to_eye));
+    let focal = length(vec3<f32>(frame.clip[0][1], frame.clip[1][1], frame.clip[2][1]));
+    let pixels_per_metre = frame.screen.y * 0.5 * focal / depth;
+    let radius_pixels = radius * pixels_per_metre;
+    var width = (radius_pixels + 0.5 * clamp(radius_pixels, 0.0, 1.0)) / pixels_per_metre;
+    if shadow {
+        width = radius;
+    }
+    out.world = p + side * width * side_sign;
+    let coverage = min(1.0, radius_pixels);
+    let distance = length(to_eye);
+    let fade = 1.0 - smoothstep(0.1 * CABLE_FADE_DISTANCE, 0.75 * CABLE_FADE_DISTANCE, distance);
+    let alpha = max(0.5 * fade, max(values.y * fade, coverage));
+    out.uv = vec2<f32>(0.5 * (v.uv.x + 1.0), values.w * v.uv.y);
+    out.uv2 = vec2<f32>(coverage, alpha);
+    // The face's normal (away from the eye; the pixel stage rounds it)
+    // and the cable's direction as the tangent.
+    out.normal = normalize(cross(side, along));
+    out.tangent = vec4<f32>(along, 1.0);
+    return out;
+}
+
+// Where a vertex of a part of these families lies once the wind has
+// moved it (and a cable has its thickness): `base` as the instance
+// places it; `shadow` in a shadow cascade's pass.
+fn flora_vertex(base: FloraVertex, v: Vertex, i: Instance, shadow: bool) -> FloraVertex {
+    var out = base;
+    let program = flora_program();
+    if program == FLORA_CABLE {
+        return cable_vertex(base, v, shadow);
+    }
+    if !flora_moving() {
+        return out;
+    }
+    if program == FLORA_LEAVES && flora_wind_variant() {
+        out.world += turn(i, leaf_flutter(v, i)) + stand_in_bend(v, i);
+    } else if program == FLORA_LEAVES {
+        out.world += turn(i, leaf_micro_movement(v, i, base.world));
+    } else if program == FLORA_TRUNK {
+        out.world += stand_in_bend(v, i);
+    } else if program == FLORA_GRASS && flora_wind_variant() {
+        out.world += grass_sway(v, i, base.world);
+    }
+    return out;
+}
+
+// ---- The textures ----
+
+// The emissive layer's coordinates (`PS_DeferredTextured` of
+// `standard_emissive_layer`): the set its values choose (row 1 w), turned
+// by a cosine and a sine (row 3 xy; 1, 0 leaves them).
+fn emissive_uv(uv: vec2<f32>, uv2: vec2<f32>) -> vec2<f32> {
+    let chosen = select(uv, uv2, flora_row(1u).w > 0.5);
+    let turn = flora_row(3u).xy;
+    return vec2<f32>(turn.x * chosen.x - turn.y * chosen.y, turn.y * chosen.x + turn.x * chosen.y);
+}
+
+// The textures as the program reads them: `t` as `sample_all` read them,
+// with what these programs read otherwise. Called where the flow is
+// uniform (the flags are the same over a draw).
+fn flora_sample(t: Sampled, in: Varyings) -> Sampled {
+    var out = t;
+    if flora_program() == FLORA_EMISSIVE {
+        out.emissive = textureSample(t_emissive, linear_repeat, emissive_uv(in.uv, in.uv2));
+    }
+    return out;
+}
+
+// ---- The holes ----
+
+// The level of detail the colour texture is read at.
+fn colour_level(uv: vec2<f32>) -> f32 {
+    let texels = uv * vec2<f32>(textureDimensions(t_colour));
+    let dx = dpdx(texels);
+    let dy = dpdy(texels);
+    return 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8));
+}
+
+// The leaves' holes (`PS_PropFoliageDeferredTo_GBuffer`, traced): where
+// the leaf is seen edge on the alpha must stand above a threshold that
+// rises toward the edge (its base, the power of the facing, a cap; not
+// tested where base and power are 0), then a screen door keeps the
+// alpha times its scale, its noise offset by the coordinates (the title
+// moves it each frame too).
+fn leaves_cut(alpha: f32, in: Varyings) {
+    let values = flora_row(0u);
+    let a = clamp(alpha, 0.0, 1.0);
+    let face = cross(dpdx(in.world), dpdy(in.world));
+    if values.x != 0.0 || values.y != 0.0 {
+        let facing = abs(dot(normalize(in.world - frame.eye.xyz), normalize(face)));
+        let threshold = min(values.z, values.x + 1.0 - pow(facing, values.y));
+        if threshold > a {
+            discard;
+        }
+    }
+    let k = f32(((i32(10.0 * in.uv.y) << 4u) | 9) & 63);
+    if flora_gradient_noise(in.position.xy + 5.588238 * k) > clamp(a * values.w, 0.0, 1.0) {
+        discard;
+    }
+}
+
+// Grass's holes (`PS_DeferredTexturedStdNC`, traced): where the texture
+// is magnified a screen door keeps the alpha times its scale; elsewhere a
+// hard test at the title's global threshold (not read: one half).
+fn grass_cut(alpha: f32, in: Varyings) {
+    if colour_level(in.uv) <= 0.0 {
+        if flora_gradient_noise(in.position.xy) > clamp(alpha * flora_row(0u).x, 0.0, 1.0) {
+            discard;
+        }
+    } else if alpha < 0.5 {
+        discard;
+    }
+}
+
+// The holes a part's program makes (the depth, shadow and colour passes
+// alike): `alpha` the colour texture's (1 without one).
+fn flora_cut(alpha: f32, in: Varyings) {
+    switch flora_program() {
+        case FLORA_LEAVES: {
+            leaves_cut(select(1.0, alpha, has(0u)), in);
+        }
+        case FLORA_GRASS: {
+            grass_cut(select(1.0, alpha, has(0u)), in);
+        }
+        case FLORA_CABLE: {
+            // The cable's screen door: its coverage and fade (the vertex
+            // stage's alpha).
+            if flora_gradient_noise(in.position.xy) > in.uv2.y {
+                discard;
+            }
+        }
+        default: {}
+    }
+}
+
+// ---- The surface ----
+
+// What a surface is before it is lit: the scene's quantities a family's
+// program may change.
+struct FloraSurface {
+    albedo: vec3<f32>,
+    metal: f32,
+    roughness: f32,
+    normal: vec3<f32>,
+    emissive: vec3<f32>,
+    occlusion: f32,
+}
+
+// The emissive layer's glow (`PS_DeferredTextured` of
+// `standard_emissive_layer`, traced): the emissive map times the first
+// colour stream and the tint, raised to the exponent per channel, times
+// the day's multiplier (by night the night's, where it states one at 0 or
+// more), faded as the surface turns from the eye (a power, where it
+// states one), and tinted by the albedo by its share. The title then
+// multiplies per instance colours that are made at run time (taken as
+// 1). In the scene's emissive scale (by the frame's emissive scale: 0 by
+// the fixed day), calibrated so that a multiplier of 150 (a neon
+// sign's) glows at 3, its colour kept through the tone curve.
+fn emissive_layer(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> vec3<f32> {
+    let values = flora_row(0u);
+    let tint = flora_row(1u).rgb;
+    let exponent = flora_row(2u).rgb;
+    var glow = pow(max(t.emissive.rgb * in.stream.rgb * tint, vec3<f32>(0.0)), exponent);
+    let night = values.y >= 0.0 && frame.hour.x > 0.5;
+    glow *= select(values.x, values.y, night);
+    if values.w > 0.0 {
+        glow *= pow(clamp(dot(v, normalize(in.normal)), 0.0, 1.0), values.w);
+    }
+    glow *= mix(vec3<f32>(1.0), s.albedo * in.stream.rgb, values.z);
+    return glow * EMISSIVE_PER_MULTIPLIER * frame.switches.y;
+}
+
+// The roughness of leaves and grass: the specular map's green, rising
+// toward grazing angles by the material's factor (the title's programs
+// also add a term against the normal's aliasing, left out).
+fn grazing_roughness(green: f32, rise: f32, n: vec3<f32>, v: vec3<f32>) -> f32 {
+    let nov = clamp(abs(dot(n, v)), 0.0, 1.0);
+    return clamp(green * (1.0 + rise * pow(1.0 - nov, 5.0)), 0.0, 1.0);
+}
+
+// Leaves (`PS_PropFoliageDeferredTo_GBuffer`, traced): the colour (the
+// title tints it toward a per-instance colour that is not read), the
+// normal map (as the scene reads it), the roughness rising at grazing
+// angles, no metal; the specular map's red is written inverted beside
+// the normal, read here as the leaves' cavity (its occlusion). The
+// colour stream is the wind's, not an occlusion.
+fn leaves_surface(s: FloraSurface, t: Sampled, v: vec3<f32>, rise: f32) -> FloraSurface {
+    var out = s;
+    out.metal = 0.0;
+    out.occlusion = 1.0;
+    if has(4u) {
+        out.roughness = grazing_roughness(t.specular.g, rise, s.normal, v);
+        out.occlusion = 1.0 - t.specular.r;
+    }
+    return out;
+}
+
+// A cable's surface (`PS_Cable_Deferred`, traced): the face's normal
+// turned about the cable across it (a round tube: the program turns it by
+// half a turn per unit of its signed coordinate; from the first set's -1
+// to 1 here, a quarter turn each side, so the edges are the silhouette), bent by the normal map at half its slope, and turned toward the
+// eye where the cable covers less than a pixel; the colour texture times
+// the material's two colours blended by the colour stream's alpha; the
+// metalness and the gloss the material's, both colour and gloss dimmed
+// where the cable is thin; no occlusion.
+fn cable_surface(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> FloraSurface {
+    var out = s;
+    let along = normalize(in.tangent.xyz);
+    let face = normalize(in.normal);
+    let angle = 0.5 * 3.14159265 * (2.0 * in.uv.x - 1.0);
+    let turned = face * cos(angle) + cross(along, face) * sin(angle) + along * dot(along, face) * (1.0 - cos(angle));
+    var n = -turned;
+    if has(3u) {
+        let r = t.normal.r;
+        let g = t.normal.g;
+        let up = sqrt(max(1e-4, 1.0 - (2.0 * r - 1.0) * (2.0 * r - 1.0) - (2.0 * g - 1.0) * (2.0 * g - 1.0)));
+        n = normalize(along * (r - 0.5) + cross(n, along) * (g - 0.5) + n * up);
+    }
+    let coverage = in.uv2.x;
+    out.normal = normalize(mix(v, n, coverage * coverage));
+    let thin = max(0.35, coverage * coverage);
+    let colour = mix(flora_row(1u).rgb, flora_row(2u).rgb, in.stream.a);
+    out.albedo = select(vec3<f32>(1.0), s.albedo, has(0u)) * colour * thin;
+    out.metal = flora_row(1u).w;
+    out.roughness = 1.0 - flora_row(2u).w * thin;
+    out.occlusion = 1.0;
+    return out;
+}
+
+// The surface a part of these families has (`s` as the scene's family
+// made it).
+fn flora_surface(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> FloraSurface {
+    var out = s;
+    switch flora_program() {
+        case FLORA_LEAVES: {
+            out = leaves_surface(s, t, v, flora_row(1u).x);
+        }
+        case FLORA_GRASS: {
+            out = leaves_surface(s, t, v, flora_row(0u).y);
+        }
+        case FLORA_TRUNK: {
+            // The trunk's colour stream is the wind's (its red the
+            // branch), not an occlusion.
+            out.occlusion = 1.0;
+        }
+        case FLORA_CABLE: {
+            out = cable_surface(s, t, in, v);
+        }
+        case FLORA_EMISSIVE: {
+            out.emissive = emissive_layer(s, t, in, v);
+        }
+        default: {}
+    }
+    return out;
+}

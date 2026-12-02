@@ -25,6 +25,7 @@ mod theme;
 mod tree;
 mod view3d;
 mod view_textures;
+mod wind;
 mod worker;
 mod world;
 

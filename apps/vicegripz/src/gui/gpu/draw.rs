@@ -263,10 +263,34 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 // | 22 | a standard-like material's surface terms | 16-17 | renderer |
 // | 23 | the four layers' parallax (four-layer parts only) | 14-15 | renderer |
 // | 24 | a batched prop's lowest level | 13 (unused by non-layered parts) | xlate (translated families) |
+// | 25-28, 29 | a plant, cable or emissive-layer program (`look::flora`) and its wind; the extras are off for it | 0-6 | flora |
 //
 // Rows of a four-layer part are its own (bit 11); the rows of the other
 // features are those of a part without layers. `part.more.w` is the
 // translucency (every part but a garment).
+
+/// Whether the cut-outs' test makes holes by the colour's alpha
+/// (cut-out shaders, leaves and hair; others are drawn whole, as the
+/// title draws them). Leaves, grass and cables make their own
+/// (`look::flora`).
+fn cut_by_alpha(look: &vg_content::look::Look) -> bool {
+    (look.cutout || matches!(look.family, Family::Foliage | Family::Hair)) && !look.flora.is_some_and(|f| f.cuts())
+}
+
+/// The flags and values of a material without four layers: a plant,
+/// cable or emissive-layer program (`look::flora`; bits 25 to 28 the
+/// program, bit 29 its wind) with its values where the layers' are (it
+/// has none of theirs, nor a dirt shader's, nor the extras'), else the
+/// extras.
+fn program_or_extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::TEXTURE_SLOTS], detail_ready: bool, dirt: bool, values: &mut vg_content::look::MaterialValues) -> u32 {
+    match look.flora.filter(|_| !dirt) {
+        Some(flora) => {
+            *values = flora.values;
+            u32::from(flora.program as u8) << 25 | u32::from(flora.wind) << 29
+        }
+        None => extras(look, ids, detail_ready, values),
+    }
+}
 
 /// The plain path's extras (a part without four layers): each family's
 /// values in the material uniform's rows and its bit of the flags.
@@ -417,6 +441,8 @@ fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], size: [u
     let lights = frame.lights.len().min(device::MAX_LIGHTS as usize);
     let indoor_sky = if frame.daylight.is_some() { INDOOR_SKY } else { 1.0 };
     floats.extend([frame.lit_by.min(lights as u32) as f32, lights as f32, light_scale(frame), indoor_sky]);
+    floats.extend(frame.wind);
+    floats.extend([f32::from(u8::from(frame.night)), 0.0, 0.0, 0.0]);
     bytes_of(&floats).to_vec()
 }
 
@@ -537,6 +563,12 @@ impl Gpu {
 
     fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, shared: &Shared, image: &Image) -> (wgpu::TextureView, wgpu::TextureView) {
         let (width, height) = (image.width.max(1), image.height.max(1));
+        // A picture wider than the device takes (a tint palette of 128
+        // rows is 8,194 texels in one row) is drawn without it rather than
+        // ending the program.
+        if width.max(height) > device.limits().max_texture_dimension_2d {
+            return (shared.blank.clone(), shared.blank.clone());
+        }
         let levels = 32 - width.max(height).leading_zeros();
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("material"),
@@ -667,12 +699,10 @@ impl Gpu {
         // Bit 12: a dirt shader's dirt (its values where the layers' are).
         let dirt = part.look.dirt_values.filter(|_| uber.is_none() && ids[2].is_some());
         let flags = flags | u32::from(dirt.is_some()) << 12;
-        // Bit 13: holes cut by the colour's alpha (cut-out shaders,
-        // leaves and hair; others are drawn whole, as the title draws them).
-        let cut = part.look.cutout || matches!(part.look.family, Family::Foliage | Family::Hair);
-        let flags = flags | u32::from(cut) << 13;
+        // Bit 13: holes cut by the colour's alpha.
+        let flags = flags | u32::from(cut_by_alpha(&part.look)) << 13;
         let mut values = uber.map(|u| u.values).or(dirt).unwrap_or_default();
-        let flags = flags | if uber.is_none() { extras(&part.look, &ids, self.detail.is_some(), &mut values) } else { 0 };
+        let flags = flags | if uber.is_none() { program_or_extras(&part.look, &ids, self.detail.is_some(), dirt.is_some(), &mut values) } else { 0 };
         let key = MaterialKey { ids: ids.map(|id| id.unwrap_or(0)), uber: values };
         (key, flags)
     }

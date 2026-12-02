@@ -37,6 +37,11 @@ struct FrameUniforms {
     // share of the sky's light that reaches what stands indoors (1 under
     // the fixed day and night).
     lights: vec4<f32>,
+    // The wind trees, grass and cables sway in (`families/flora.wgsl`):
+    // xy its direction by its strength, z the seconds, w 1 when on.
+    wind: vec4<f32>,
+    // x 1 at night, 0 by day (the emissive layers' night multiplier).
+    hour: vec4<f32>,
 }
 
 // A light near the eye: its place and reach in metres, its colour as
@@ -238,13 +243,18 @@ fn vs_main(v: Vertex, i: Instance) -> Varyings {
     out.stream = v.colour;
     out.second = v.second;
     out.scale = length(i.row0.xyz);
+    // The plants' wind, a cable's thickness (`families/flora.wgsl`).
+    let moved = flora_vertex(FloraVertex(world, out.normal, out.tangent, v.uv, v.uv2), v, i, false);
+    world = moved.world;
+    out.normal = moved.normal;
+    out.tangent = moved.tangent;
     if v.shade.x < 0.0 {
         let faced = facing_strand(world, out.normal, v.uv2.x, normalize(frame.eye.xyz - world));
         world = faced[0];
         out.normal = faced[1];
     }
-    out.uv = v.uv;
-    out.uv2 = v.uv2;
+    out.uv = moved.uv;
+    out.uv2 = moved.uv2;
     out.shade = vec2<f32>(max(v.shade.x, 0.0), v.shade.y);
     out.world = world;
     out.colour = i.colour;
@@ -265,13 +275,16 @@ fn vs_shadow(v: Vertex, i: Instance) -> Varyings {
     out.tangent = vec4<f32>(0.0);
     out.stream = v.colour;
     out.second = v.second;
+    let moved = flora_vertex(FloraVertex(world, out.normal, out.tangent, v.uv, v.uv2), v, i, true);
+    world = moved.world;
+    out.normal = moved.normal;
     if v.shade.x < 0.0 {
         let faced = facing_strand(world, out.normal, v.uv2.x, normalize(frame.sun.xyz));
         world = faced[0];
         out.normal = faced[1];
     }
-    out.uv = v.uv;
-    out.uv2 = v.uv2;
+    out.uv = moved.uv;
+    out.uv2 = moved.uv2;
     out.shade = vec2<f32>(max(v.shade.x, 0.0), v.shade.y);
     out.world = world;
     out.colour = i.colour;
@@ -670,6 +683,7 @@ fn fs_depth(in: Varyings) {
     if has(8u) && strand_cover(in.uv).x < 0.3 {
         discard;
     }
+    flora_cut(c.a, in);
 }
 
 // The face's own normal, turned toward the eye, and a fixed sun.
@@ -712,6 +726,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
     if has(19u) {
         t = with_detail(t, uv, in.scale);
     }
+    t = flora_sample(t, in);
     let dp1 = dpdx(in.world);
     let dp2 = dpdy(in.world);
     let duv1 = dpdx(in.uv);
@@ -752,6 +767,8 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             colour = vec4<f32>(colour.rgb * mix(vec3<f32>(1.0), t.dirt.rgb, level), colour.a);
         }
     }
+    // The holes the plants' and cables' programs make.
+    flora_cut(colour.a, in);
     if !studio {
         return plain_path(colour.rgb, in);
     }
@@ -933,6 +950,17 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
                 roughness = clamp(t.specular.g, 0.02, 1.0);
             }
         }
+    }
+    // The plant, cable, emissive-layer and glass programs
+    // (`families/flora.wgsl`).
+    if flora_program() != FLORA_NONE {
+        let shaded = flora_surface(FloraSurface(albedo, metal, roughness, s.normal, s.emissive, s.occlusion), t, in, v);
+        albedo = shaded.albedo;
+        metal = shaded.metal;
+        roughness = shaded.roughness;
+        s.normal = shaded.normal;
+        s.emissive = shaded.emissive;
+        s.occlusion = shaded.occlusion;
     }
     roughness = clamp(surface_roughness(roughness, n, v) + dirt_roughness(dirt), 0.02, 1.0);
     s.albedo = albedo * (1.0 - metal);

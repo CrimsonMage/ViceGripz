@@ -114,6 +114,7 @@ impl WorldView {
             "wire" => self.view.wire = true,
             "night" => self.view.set_night(true),
             "day" => self.view.set_night(false),
+            s if self.view.wind.step(s) => {}
             "lists" => self.lists_open = true,
             "lod" => {
                 self.by_distance = true;

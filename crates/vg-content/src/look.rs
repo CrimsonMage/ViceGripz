@@ -43,6 +43,7 @@
 //! breaks the repeat up again.
 
 pub mod props;
+pub mod flora;
 
 use std::path::Path;
 
@@ -103,6 +104,7 @@ fn by_name(material: &Material, library: &Library, own: Option<&Path>, names: &[
 fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>) -> Look {
     let families = shader_families(library);
     let lowest = (families.get(material.shader) == Some(Family::Prop)).then(|| props::lowest(material)).flatten();
+    let flora = families.name(material.shader).and_then(|name| flora::of(name, material));
     Look {
         normal: by_name(material, library, own, &["bumptex", "lyr0normaltex"]),
         // The two-layer shaders' metal and roughness map is their first
@@ -122,6 +124,10 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
         family: families.get(material.shader).unwrap_or_default(),
         prop: lowest.map(|(row, _)| row),
         surface: lowest.map(|(_, surface)| surface).or(look.surface),
+        flora,
+        // A cable's mesh program reads its radius and sway weight from
+        // the second set of coordinates.
+        layer_set: if flora.is_some_and(|f| f.second_set()) { 1 } else { look.layer_set },
         ..look
     }
 }
@@ -492,6 +498,9 @@ pub struct Look {
     /// The batched props' lowest level's metalness and roughness
     /// (`props::lowest`; the `prop` family only), as f32 bits.
     pub prop: Option<[u32; 4]>,
+    /// A plant, cable, emissive-layer or glass material's program and its
+    /// values (`flora.rs`).
+    pub flora: Option<flora::Flora>,
 }
 
 /// The GPU's texture slots of a look: the nine of every material, then a
@@ -564,7 +573,7 @@ impl Look {
     /// The look without its textures (a mesh without coordinates): the
     /// family, tint and values stay.
     pub fn untextured(&self) -> Look {
-        Look { family: self.family, tint: self.tint, values: self.values, ..Look::default() }
+        Look { family: self.family, tint: self.tint, values: self.values, flora: self.flora, ..Look::default() }
     }
 }
 
@@ -697,7 +706,10 @@ impl Family {
 /// Words of shaders' names and the family they say, the first that
 /// applies taken: (family, one of these, all of these, none of these).
 type ShaderWords = (Family, &'static [&'static str], &'static [&'static str], &'static [&'static str]);
-const SHADER_WORDS: [ShaderWords; 18] = [
+const SHADER_WORDS: [ShaderWords; 19] = [
+    // Water on meshes (puddles, fountains, pools): the title shades them
+    // with its water surface (`flora.rs`).
+    (Family::Water, &["water_"], &[], &["vehicle_water"]),
     (Family::Glass, &["glass", "window"], &[], &[]),
     (Family::Hair, &["hair"], &[], &["accessory"]),
     (Family::Eye, &["eye"], &[], &["eyewear"]),
@@ -711,7 +723,9 @@ const SHADER_WORDS: [ShaderWords; 18] = [
     (Family::Cloth, &["muv", "cloth", "secmo"], &["ped"], &[]),
     (Family::Cloth, &["ped_standard_lod"], &[], &[]),
     (Family::Cloth, &["fabric", "_cloth"], &[], &[]),
-    (Family::Foliage, &["trees", "grass", "leaves", "foliage", "bush"], &[], &["trunk"]),
+    // `terrain_lod_grass*` is ground (traced: a terrain program), not
+    // leaves.
+    (Family::Foliage, &["trees", "grass", "leaves", "foliage", "bush"], &[], &["trunk", "terrain"]),
     (Family::Coat, &["clearcoat"], &[], &[]),
     // A surface blended by its texture's alpha, as a decal is.
     (Family::Decal, &["_alpha"], &[], &[]),
@@ -1213,8 +1227,13 @@ mod tests {
         assert_eq!(Family::of_shader("standard_2lyr"), Some(Family::Plain));
         assert_eq!(Family::of_shader("trees_standard_wind"), Some(Family::Foliage));
         assert_eq!(Family::of_shader("trunk_wind"), Some(Family::Plain));
+        assert_eq!(Family::of_shader("terrain_lod_grass_wetness"), None);
+        assert_eq!(Family::of_shader("grass_batch_wind"), Some(Family::Foliage));
         assert_eq!(Family::of_shader("standard_dirt_alpha"), Some(Family::Decal));
         assert_eq!(Family::of_shader("signs_emissive"), Some(Family::Lamp));
+        assert_eq!(Family::of_shader("water_micro_geom"), Some(Family::Water));
+        assert_eq!(Family::of_shader("water_fountain"), Some(Family::Water));
+        assert_eq!(Family::of_shader("vehicle_water_stencil"), None);
         assert_eq!(Family::of_shader("standard_fabric_secmo"), Some(Family::Cloth));
         assert_eq!(Family::of_shader("standard_clearcoat"), Some(Family::Coat));
         let names = ["standard".to_owned()];

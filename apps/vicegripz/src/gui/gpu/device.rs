@@ -16,7 +16,7 @@ pub const SAMPLES: u32 = 4;
 /// Bytes of a drawn part's immediate data (`PartUniforms` in the shader).
 pub const PART_BYTES: u32 = 64;
 /// Bytes of a frame's uniforms (`FrameUniforms`).
-pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 8;
+pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 10;
 /// Bytes of a light (`PointLight` in the shader), and the lights a view
 /// holds at most (the nearest first: those that light surfaces, then
 /// those only drawn as glows).
@@ -259,7 +259,7 @@ impl SceneProgram<'_> {
 }
 
 /// The sources of the programs.
-pub const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"));
+pub const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"));
 pub const COMPOSITE_WGSL: &str = include_str!("composite.wgsl");
 pub const MIPS_WGSL: &str = include_str!("mips.wgsl");
 pub const IBL_WGSL: &str = include_str!("ibl.wgsl");
@@ -450,7 +450,9 @@ impl Shared {
         let mut entries: Vec<_> = (0..MATERIAL_TEXTURES).map(plain_texture).collect();
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: MATERIAL_TEXTURES,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            // The vertex stage reads them too: the plants' wind and a
+            // cable's radius (`families/flora.wgsl`).
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(UBER_BYTES) },
             count: None,
         });

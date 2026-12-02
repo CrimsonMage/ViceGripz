@@ -2026,6 +2026,81 @@ in the part's material uniform):
   per-instance overrides of the lowest level's values, the region tint of
   `_regiontint` (a colour the mesh program makes from data not read).
 
+**Plants, cables and emissive layers** (`look/flora.rs` chooses the
+program and reads its values; `gpu/families/flora.wgsl` draws it; bits
+25 to 28 of a part's flags the program, bit 29 a wind variant). Traced in
+the programs' native code; what the title makes at run time is stood in
+for and said so:
+
+- **Leaves** (`trees*`; `PS_PropFoliageDeferredTo_GBuffer`): the alpha
+  must stand above a threshold that rises where the leaf is seen edge on
+  (a base, a power of the facing, a cap), then a screen door keeps the
+  alpha times `alphascale` (its noise offset by the coordinates); the
+  normal map as the scene reads it; the roughness is the specular map's
+  green rising toward grazing angles by a material factor; no metal; the
+  specular map's red is written inverted beside the normal (read here as
+  the leaves' cavity). The colour stream is the wind's (red a branch,
+  green a seed, blue the flutter), not an occlusion. Not drawn: the tint
+  toward a per-instance colour, the term against the normal's aliasing.
+- **Wind** (off by default; the ♒ switch beside Night, smoke steps
+  `wind`, `calm`, `windat:<seconds>`; `FrameUniforms::wind`, a steady wind
+  of 4 m/s along x): the leaves of the wind shaders flutter as their mesh
+  program moves them (two noises scrolling at two speeds from a place and
+  direction random per leaf, mixed as the wind speed rises between two of
+  the material's speeds, along the leaf's tangent, bitangent and normal
+  by calm-to-windy amplitudes times the colour stream's blue); the
+  shaders without wind move by their micro-movement (smooth triangle
+  waves of the program's frequencies by the material's two amplitudes;
+  the time's scale is not settled); grass sways by its mesh program's
+  material sway (noises by distance, along the instance's axes, by the
+  tip's weight in the colour stream's red). Stand-ins: the title's noise
+  texture (value noise), its wind field (the steady wind), and the
+  branches' bending, which the title does per branch from a per-model
+  buffer the viewer does not read: here the whole tree, leaves and trunk
+  (`trunk*_wind`) alike, leans with the wind by the square of the height.
+- **Grass** (`grass_batch*`; `PS_DeferredTexturedStdNC`): where the
+  texture is magnified a screen door by the alpha times a scale, else a
+  hard test at one half (the title's global threshold, not read); the
+  roughness as the leaves'; not drawn: the ground's tint per scattered
+  instance and the blend toward the terrain's normal. `terrain_lod_grass*`
+  (66,000 materials) is a ground program, not leaves: drawn plain now
+  (before: cut out and two-sided).
+- **Cables** (`cable`; `MSNC_VS_Cable`, `PS_Cable_Deferred`): the mesh is
+  a strip along the cable, each point twice; its normal stream is the
+  cable's direction, its first set's x -1 or 1 across it, its second set
+  the radius and the sway's weight (the program takes the side from that
+  set's sign; as read here its x is 0 to 1 and its y runs to -20, so the
+  side is taken from the first set and the weight kept to 0 to 1). The vertex stage widens the strip across the view to
+  `radiusscale` times the radius, never under half a pixel, swings it in
+  the wind by `windamount` (phases in the colour stream's red and green),
+  and passes the pixel's coverage; the pixel stage keeps a screen door of
+  the coverage and a fade (at a distance the title sets per draw: 400 m
+  here), rounds the normal about the cable (a quarter turn each side, the
+  edges the silhouette; the program's half turn per unit of its signed
+  coordinate is not met by the coordinates as read), bends it by the normal map at
+  half its slope, turns it toward the eye where the cable is thinner than
+  a pixel, and colours it by the texture times `cablediffuse` blended
+  toward `cablediffuse2` by the colour stream's alpha, with the metalness
+  and gloss of its last value.
+- **Emissive layers** (`standard_emissive_layer*`, `_animated*`;
+  `PS_DeferredTextured`): the emissive map, read by the set and turn the
+  material states, times the first colour stream and a tint, raised to a
+  power per channel, times `emissivemultiplier` (by night a second
+  multiplier where one is stated), faded as the surface turns from the eye
+  (a power), tinted by the albedo by a share. The title then multiplies
+  per-instance colours made at run time (taken as 1). Calibrated to the
+  scene so a multiplier of 150 (a neon sign's) glows at 3, its colour kept
+  through the tone curve (at 12 a red sign went white).
+- **Water on meshes** (`water_micro_geom`, `water_fountain`, `_bath`,
+  `_bucket`, ...): their own programs only place the mesh; the title
+  shades them with its water surface (its resolve), so they take the
+  water family now.
+- **Not readable**: a sign's text (`signs`, `signs_emissive`: glyphs,
+  their colours and the distance-field atlases come per instance at run
+  time; the material holds a background mask only), and glass (`glass`,
+  `standard_glass_breakable*`: their programs read no material values; the
+  title's transparency system shades them, not traced).
+
 The families:
 
 | Family | Shaders | Drawn as | Read from the title's programs |
@@ -2034,15 +2109,19 @@ The families:
 | paint | a vehicle's material whose colour is in no database | the picked colour, a clear coat of reflectance 0.02, flakes | colour from a per-vehicle buffer (traced: the picker stands for it); flakes are a tiled three-channel texture there, procedural here; the coat's parameters were not found |
 | chrome, rubber | vehicle wheels, brake discs; tyres | metal, rough | guessed |
 | glass | `*glass*`, `*window*` (`standard_vehicle_glass`) | blended by Fresnel, tinted | no glass program to read (forward-only) |
-| lamp | `*emissive*`, `*reflector*`, `signs_emissive` | the emissive map times `emissivemultiplier`, lit with the lights switch or at night | `standard_emissive_layer`: emissive colour times a material value times a day/night fade (traced) |
+| lamp | `*emissive*`, `*reflector*`, `signs_emissive` | the emissive layers by their program (above); others the emissive map times `emissivemultiplier`; lit with the lights switch or at night | `standard_emissive_layer*`: traced and ported |
 | decal | `*decal*`, `*licenseplate*`, `*advert*`, `*_alpha` | blended by its alpha | guessed |
 | skin, eye, hair, cloth | the characters' shaders | skin: the picked tone mottled a few per cent over the texture coordinates, pores from a fine noise where there is no normal map (a head's; faded where finer than a pixel), a broad lobe (roughness 0.55) and a sharper one (0.32, a fifth of the weight), light wrapped round redder; teeth plain (their colour or off-white); a garment's second packed map's blue a brightness offset weighted by its green | `ped_standard_muv`, `ped_standard_skin`, `ped_standard_head` slots partly traced (the garment's red is a per-character tint mask, not occlusion) |
 | jewel | `*iridescence*`, `*sheen*`, `*diffraction*` | bright metal | guessed |
 | gun | `weapon*` | `weapon_standard` as `standard`; `weapon` (its first map an index into per-weapon colours) in the picked finish | both traced in part |
-| foliage | `trees*`, `*grass*`, `*leaves*`, `*foliage*` | cut out, two-sided, the sun through from behind | guessed |
+| foliage | `trees*`, `*grass*` (not `terrain_*`), `*leaves*`, `*foliage*` | leaves and grass by their programs (above), two-sided, the sun through from behind | the leaves' and grass's alpha tests, roughness, wind (traced; the branches' bend a stand-in); the light through (guessed) |
 | coat | `*clearcoat*` | colour under a clear coat | the ray-traced path ignores the coat (guessed) |
+<<<<<<< HEAD
 | prop | `prop_batch_slod*` (the batched props' lowest level) | the tint palette's colour, the level's own metalness and roughness | traced in its pixel program's translation (above) |
 | water | the level's water quads (`vg_content::water`); without them or the timecycle the sea | under the timecycle each quad's surface, shaded after the colour pass over what lies under it (*Time of day, weather and the atmosphere*); else a plane at sea level under the eye | the title's water is its own system (ocean simulation, tessellation programs) from data not read: a stand-in |
+=======
+| water | the level's water quads (`vg_content::water`); without them or the timecycle the sea; the water shaders' meshes (`water_*`) | under the timecycle each quad's surface, shaded after the colour pass over what lies under it (*Time of day, weather and the atmosphere*); else a plane at sea level under the eye | the title's water is its own system (ocean simulation, tessellation programs) from data not read: a stand-in |
+>>>>>>> a98dd16 (Plants, cables and emissive layers drawn by their own programs (gpu/families/flora.wgsl))
 
 The world's views draw the sea, and every 3D view has a **Night**
 switch (☽, smoke step `night`): a dim blue moon for the sun, the sky
