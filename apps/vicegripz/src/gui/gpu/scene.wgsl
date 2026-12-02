@@ -411,6 +411,12 @@ struct Surface {
     occlusion: f32,
     emissive: vec3<f32>,
     alpha: f32,
+    // Wetness inputs for the lighting (no wetness is drawn from them yet):
+    // how deep a puddle would stand (the four-layer materials', from
+    // their layers' heights), and how much the surface soaks (the
+    // standard-like materials': `surface_porosity`). 0 for others.
+    puddle: f32,
+    porosity: f32,
 }
 
 // The reflectance of a dielectric: 0.04 scaled by one plus the
@@ -602,6 +608,8 @@ struct Sampled {
     emissive: vec4<f32>,
     packed: vec4<f32>,
     detail: vec4<f32>,
+    // A four-layer material's puddle depth (`uber_puddle`), 0 for others.
+    puddle: f32,
 }
 
 fn sample_all(uv: vec2<f32>, uv2: vec2<f32>) -> Sampled {
@@ -907,6 +915,8 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     var s: Surface;
     s.normal = n;
     s.occlusion = in.shade.y;
+    s.puddle = t.puddle;
+    s.porosity = surface_porosity(t.packed.a);
     s.emissive = vec3<f32>(0.0);
     s.alpha = 1.0;
     var metal = 0.0;
