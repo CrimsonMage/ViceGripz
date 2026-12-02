@@ -45,6 +45,9 @@ pub const SRGB_SLOTS: [bool; vg_content::look::TEXTURE_SLOTS] = [
 /// Bytes of a four-layer material's values (`UberValues` in the shader).
 /// The material group's binding of the detail atlas (a 2D array).
 pub const DETAIL_BINDING: u32 = MATERIAL_TEXTURES + 1;
+/// The material group's two cube maps (`cubes.rs`): an interior's room
+/// colour (read as sRGB) and its light.
+pub const CUBE_BINDINGS: [u32; 2] = [DETAIL_BINDING + 1, DETAIL_BINDING + 2];
 pub const UBER_BYTES: u64 = 16 * vg_content::look::MATERIAL_ROWS as u64;
 /// Textures the views sample in one stage at most: the frame's and a
 /// material's, with room.
@@ -122,6 +125,8 @@ pub struct Shared {
     pub blank: wgpu::TextureView,
     /// A grey texel as an array of one layer, the detail atlas's stand-in.
     pub blank_array: wgpu::TextureView,
+    /// A one-texel grey cube: what a material without cube maps binds.
+    pub blank_cube: wgpu::TextureView,
     /// A depth array of one texel at the far plane (for passes that draw
     /// into the shadow map), and a white occlusion.
     pub no_shadow: wgpu::TextureView,
@@ -311,6 +316,27 @@ fn one_texel(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFo
     )
 }
 
+/// A one-texel grey cube (six layers of one texel) and its cube view,
+/// readable as sRGB too.
+fn blank_cube(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let texture = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("blank cube"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 6 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &[128u8, 128, 128, 255].repeat(6),
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::Cube), ..Default::default() })
+}
+
 /// Bakes the sky's light (`ibl.wgsl`) and submits it.
 fn bake_sky(device: &wgpu::Device, queue: &wgpu::Queue) -> Sky {
     let ibl = module(device, "ibl", IBL_WGSL);
@@ -457,6 +483,9 @@ impl Shared {
             count: None,
         });
         entries.push(texture_entry(DETAIL_BINDING, wgpu::TextureViewDimension::D2Array, wgpu::TextureSampleType::Float { filterable: true }));
+        for binding in CUBE_BINDINGS {
+            entries.push(texture_entry(binding, wgpu::TextureViewDimension::Cube, wgpu::TextureSampleType::Float { filterable: true }));
+        }
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("material"), entries: &entries });
         let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("composite"), entries: &[plain_texture(0)] });
         let mip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -532,6 +561,7 @@ impl Shared {
             blank,
             blank_array: one_texel(device, queue, wgpu::TextureFormat::Rgba8Unorm, &[128, 128, 128, 255], wgpu::TextureViewDimension::D2Array, &[])
                 .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }),
+            blank_cube: blank_cube(device, queue),
             no_shadow,
             no_occlusion,
             composite,

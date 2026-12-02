@@ -196,6 +196,62 @@ pub fn write_mip(queue: &wgpu::Queue, texture: &wgpu::Texture, format: PlainForm
     );
 }
 
+/// A cube's mips as RGBA8 texels: `levels[k]` holds the six faces of
+/// mip k (+x, -x, +y, -y, +z, -z), each `size >> k` texels a side.
+pub struct PlainCube<'a> {
+    pub size: u32,
+    pub levels: Vec<[&'a [u8]; 6]>,
+}
+
+impl PlainCube<'_> {
+    /// Whether every face holds the texels its mip's size says.
+    pub fn is_whole(&self) -> bool {
+        self.size > 0
+            && self.levels.iter().enumerate().all(|(k, faces)| {
+                let side = (self.size >> k).max(1) as usize;
+                faces.iter().all(|face| face.len() == side * side * 4)
+            })
+    }
+
+    /// Bytes the cube takes on the GPU.
+    pub fn bytes(&self) -> u64 {
+        self.levels.iter().flat_map(|faces| faces.iter()).map(|face| face.len() as u64).sum()
+    }
+}
+
+/// Makes a cube texture of `cube`'s mips (RGBA8, read as it is or as
+/// sRGB colour) and its two cube views. `None` where the faces do not
+/// hold what their sizes say.
+pub fn create_cube(device: &wgpu::Device, queue: &wgpu::Queue, cube: &PlainCube) -> Option<Uploaded> {
+    if !cube.is_whole() || cube.levels.is_empty() {
+        return None;
+    }
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("material cube"),
+        size: wgpu::Extent3d { width: cube.size, height: cube.size, depth_or_array_layers: 6 },
+        mip_level_count: cube.levels.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+    });
+    for (level, faces) in cube.levels.iter().enumerate() {
+        let side = (cube.size >> level).max(1);
+        for (face, texels) in faces.iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: face as u32 }, aspect: wgpu::TextureAspect::All },
+                texels,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: Some(side) },
+                wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+            );
+        }
+    }
+    let cube_view = |format: Option<wgpu::TextureFormat>| texture.create_view(&wgpu::TextureViewDescriptor { format, dimension: Some(wgpu::TextureViewDimension::Cube), ..Default::default() });
+    let (view, srgb) = (cube_view(None), cube_view(Some(wgpu::TextureFormat::Rgba8UnormSrgb)));
+    Some(Uploaded { bytes: cube.bytes(), texture, view, srgb })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +281,18 @@ mod tests {
         // 8x8 BC1: 4 blocks, then 1, 1, 1 (4x4, 2x2, 1x1).
         assert_eq!(chain_bytes(PlainFormat::Bc1, 8, 8, 4), (4 + 1 + 1 + 1) * 8);
         assert_eq!(chain_bytes(PlainFormat::Rgba8, 4, 2, 3), (8 + 2 + 1) * 4);
+    }
+
+    #[test]
+    fn a_cube_is_whole_when_each_mip_holds_six_faces_of_its_size() {
+        let (big, small) = (vec![0u8; 4 * 4 * 4], vec![0u8; 2 * 2 * 4]);
+        let cube = PlainCube { size: 4, levels: vec![[&big[..]; 6], [&small[..]; 6]] };
+        assert!(cube.is_whole());
+        assert_eq!(cube.bytes(), 6 * (64 + 16));
+        // A face of the wrong size, or no size at all.
+        let wrong = PlainCube { size: 4, levels: vec![[&big[..], &big[..], &small[..], &big[..], &big[..], &big[..]]] };
+        assert!(!wrong.is_whole());
+        assert!(!PlainCube { size: 0, levels: Vec::new() }.is_whole());
     }
 
     #[test]

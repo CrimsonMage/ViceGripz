@@ -56,12 +56,14 @@ const SEA_REACH: f32 = 8000.0;
 pub struct MaterialKey {
     ids: [u64; vg_content::look::TEXTURE_SLOTS],
     uber: vg_content::look::MaterialValues,
+    /// The cube maps bound (`cubes.rs`; 0 the one-texel cube).
+    cubes: [u64; 2],
 }
 
 impl MaterialKey {
     /// Whether it binds the texture `id`.
     pub fn binds(&self, id: u64) -> bool {
-        self.ids.contains(&id)
+        self.ids.contains(&id) || self.cubes.contains(&id)
     }
 }
 
@@ -635,12 +637,13 @@ impl Gpu {
             crate::gui::frames::uploaded(bytes);
             let (view, srgb) = Self::upload_texture(device, queue, encoder, shared, &image);
             self.texture_bytes += bytes;
-            if let Some(old) = self.textures.insert(id, GpuTexture { view, srgb, bytes, stream: None }) {
+            if let Some(old) = self.textures.insert(id, GpuTexture { view, srgb, bytes, stream: None, cube: false }) {
                 self.texture_bytes -= old.bytes;
                 self.materials.clear();
             }
         }
         self.upload_plain(device, queue, &mut budget, started);
+        self.upload_cubes(device, queue, &mut budget, started);
         while budget > 0 && time_left() && !self.waiting_models.is_empty() {
             let (key, model) = self.waiting_models.remove(0);
             budget -= model.bytes() as isize;
@@ -658,7 +661,7 @@ impl Gpu {
     /// The textures a part is drawn with, by the ids of those on the GPU
     /// (0 where none is bound), and its flags for the program.
     fn bound(&self, part: &Part, frame: &Frame, studio: bool) -> (MaterialKey, u32) {
-        let on = |id: Option<u64>| id.filter(|_| frame.textured && !frame.wire).filter(|id| self.textures.contains_key(id));
+        let on = |id: Option<u64>| id.filter(|_| frame.textured && !frame.wire).filter(|id| self.textures.get(id).is_some_and(|t| !t.cube));
         let mut ids = part.look.slots().map(on);
         if ids[0].is_none() {
             (ids[1], ids[2]) = (None, None);
@@ -703,7 +706,8 @@ impl Gpu {
         let flags = flags | u32::from(cut_by_alpha(&part.look)) << 13;
         let mut values = uber.map(|u| u.values).or(dirt).unwrap_or_default();
         let flags = flags | if uber.is_none() { program_or_extras(&part.look, &ids, self.detail.is_some(), dirt.is_some(), &mut values) } else { 0 };
-        let key = MaterialKey { ids: ids.map(|id| id.unwrap_or(0)), uber: values };
+        let is_cube = |id: u64| frame.textured && !frame.wire && studio && self.textures.get(&id).is_some_and(|t| t.cube);
+        let key = MaterialKey { ids: ids.map(|id| id.unwrap_or(0)), uber: values, cubes: super::cubes::bound_cubes(part.look.cubes, is_cube) };
         (key, flags)
     }
 
@@ -728,6 +732,11 @@ impl Gpu {
         entries.push(wgpu::BindGroupEntry { binding: device::MATERIAL_TEXTURES, resource: uber.as_entire_binding() });
         let detail = self.detail.as_ref().unwrap_or(&shared.blank_array);
         entries.push(wgpu::BindGroupEntry { binding: device::DETAIL_BINDING, resource: wgpu::BindingResource::TextureView(detail) });
+        // The cube maps: a colour one read as sRGB, a light one as it is.
+        for (k, (&id, binding)) in key.cubes.iter().zip(device::CUBE_BINDINGS).enumerate() {
+            let view = self.textures.get(&id).filter(|t| t.cube).map_or(&shared.blank_cube, |t| if k == 0 { &t.srgb } else { &t.view });
+            entries.push(wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) });
+        }
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("material"), layout: &shared.material_layout, entries: &entries });
         self.materials.insert(key, bind);
     }

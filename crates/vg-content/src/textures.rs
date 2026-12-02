@@ -631,7 +631,7 @@ impl Library {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
 
@@ -760,6 +760,15 @@ mod tests {
             raw: [x, 1],
         };
         (x, entry)
+    }
+
+    /// A file holding [`class_zero_cube`] tiled with [`colour`] (each
+    /// face's blue its number added), and the cube's id.
+    pub(crate) fn cube_file() -> (tempfile::NamedTempFile, u64) {
+        let (x, probe) = class_zero_cube();
+        let layout = parts(&probe, Swizzle::SW_4KB_S).unwrap();
+        let chunks: Vec<_> = layout.iter().map(|p| (tiled(p, colour), true)).collect();
+        (file(x, &chunks), 0xABCD)
     }
 
     #[test]
