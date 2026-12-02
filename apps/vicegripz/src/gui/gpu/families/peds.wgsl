@@ -29,14 +29,17 @@
 // and named so: the profile table (`t93`: per channel scattering
 // distances, a thickness range), the lobes' mix and the second lobe's
 // roughness (a material table and a G-buffer channel the skin's maps
-// write; the maps are in no database), and the lighting's falloff table
-// (`t77`, read at the signed root of N·L and a second coordinate the
-// standard program sets per pixel and skin always at 1: its first
-// channel the diffuse's falloff, its second the transmission's, here
-// `(1 - N·L) / 2`). Read as a table of the falloff pre-integrated over
-// the surface's curve, skin's row its tightest curve: here the diffusion
-// is laid on a sphere no wider than `SKIN_TABLE_RADIUS` (a stand-in), so
-// skin keeps a warm terminator where it is flat too.
+// write; the maps are in no database).
+//
+// The lighting's falloff table (`t77`) is made by the title's
+// `deferred_lighting` program `PS_AreaLightIlluminance` (traced): the
+// illuminance of a spherical light cut by the horizon (Snyder's form),
+// normalised to N·L for a light wholly above it, at x the signed root of
+// N·L and y the light's size (its distance in radii `1 + 99 y²`); its
+// first channel for the surface, its second for the far side (-N·L) under
+// a light of distance `d^(2/3)`. Skin reads the row y = 1: the diffuse's
+// falloff N·L (a light of sin² = 1e-4) and the transmission's the far
+// side's under sin² = 100^(-2/3) (`sphere_light_falloff`).
 //
 // Garments (`ped_standard_muv*`, lit by the title's
 // `TL_PS_PBR_MATERIAL_SHEEN_ANISOTROPY_SSS`): their standard lobes and a
@@ -62,14 +65,14 @@ const SKIN_SCATTER_MM: vec3<f32> = vec3<f32>(1.0, 0.35, 0.2);
 // Samples of the profile per light (the title takes 4 or 8 by the
 // kernel's size on screen).
 const SKIN_SAMPLES: u32 = 8u;
-// The curvature radius the diffusion is laid on, in metres: the
-// surface's own, no wider than the falloff table's tightest curve that
-// skin reads (a stand-in), a thin part's tighter still.
+// The curvature radius the diffusion is laid on, in metres: a flat
+// surface's light is not blurred, a thin one's is wrapped round (its
+// diameter also the thickness for the transmission).
 const SKIN_RADIUS_MIN: f32 = 0.003;
-const SKIN_TABLE_RADIUS: f32 = 0.01;
-// The widest curvature radius measured, in metres (the thickness for the
-// transmission is its diameter).
 const SKIN_RADIUS_MAX: f32 = 0.5;
+// The falloff table's light for the far side in skin's row (y = 1: a
+// distance of 100 radii, raised to 2/3), as sin² of its angular radius.
+const SKIN_BACK_LIGHT_SIN2: f32 = 0.046415888;
 
 // A garment's sheen (stand-ins: the title's fabric records give them):
 // its roughness, and its colour as a share of the root of the albedo.
@@ -171,12 +174,28 @@ fn skin_transmittance(thickness_mm: f32) -> vec3<f32> {
     return 0.25 * (exp(-x) + 3.0 * exp(-x / 3.0));
 }
 
+// The falloff table's value (`PS_AreaLightIlluminance`, traced): the
+// illuminance at cosine `c` from a spherical light of angular radius
+// with sin² `sin2`, cut by the horizon, over the illuminance it gives when
+// wholly above it (so N·L where it is).
+fn sphere_light_falloff(c_in: f32, sin2: f32) -> f32 {
+    let c = clamp(c_in, -0.999, 0.999);
+    if c * c > sin2 {
+        return max(c, 0.0);
+    }
+    let sin_t = sqrt(1.0 - c * c);
+    let cot_a = sqrt(1.0 / sin2 - 1.0);
+    let x = c / sin_t * cot_a;
+    let y = sqrt(max(1.0 - x * x, 0.0)) * sin_t;
+    let e = (sin2 * (c * (PI - acos(clamp(x, -1.0, 1.0))) - y * cot_a) + atan(y / cot_a)) / PI;
+    return max(e, 0.0) / sin2;
+}
+
 // The light through skin from `l` toward `v` (before the albedo), with
-// its falloff about the terminator (the title's table's second channel,
-// stood in for).
+// the falloff table's second channel in skin's row about the far side.
 fn skin_transmission(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     let phase = 0.75 * pow(1.25 + dot(l, v), -1.5) + 2.0;
-    let behind = clamp(0.5 - 0.5 * dot(n, l), 0.0, 1.0);
+    let behind = sphere_light_falloff(-dot(n, l), SKIN_BACK_LIGHT_SIN2);
     let thickness_mm = 2000.0 * ped_state.radius;
     return 0.17182007 * skin_transmittance(thickness_mm) * phase * behind;
 }
@@ -234,7 +253,7 @@ fn peds_light(standard: Lobes, s: Surface, l: vec3<f32>, v: vec3<f32>) -> Lobes 
     var out: Lobes;
     out.specular = mix(first.specular, second.specular, SKIN_SECOND_LOBE);
     let kept = vec3<f32>(1.0) - mix(first.fresnel, second.fresnel, SKIN_SECOND_LOBE);
-    out.diffuse = kept / PI * skin_diffusion(s.normal, l, min(ped_state.radius, SKIN_TABLE_RADIUS)) + skin_transmission(s.normal, l, v);
+    out.diffuse = kept / PI * skin_diffusion(s.normal, l, ped_state.radius) + skin_transmission(s.normal, l, v);
     return out;
 }
 
