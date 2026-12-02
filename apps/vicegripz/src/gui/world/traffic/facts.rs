@@ -29,17 +29,22 @@ pub struct Facts {
 /// The data archive's file name in the dump's folder.
 const DATA_ARCHIVE: &str = "data.rpf";
 
-/// Reads the facts: about a second for the vehicle data, the roads from
-/// the cache (half a minute the first time, for the world archive).
+/// Reads the facts: about a second for the vehicle data, the roads of the
+/// world archive from the cache (half a minute the first time).
 pub fn read(data: &Data, names: &Gathered, root: &Path, cache: &Path) -> Result<Facts, String> {
     let vehicles = read_vehicles(root, cache)?;
-    let mut roads = Roads::default();
-    for archive in &data.archives {
-        let found = vg_content::roads::open(cache, archive, &mut |_| true).map_err(|e| e.to_string())?.unwrap_or_default();
-        if found.nodes.len() > roads.nodes.len() {
-            roads = found;
+    // The roads are the world archive's: the one most placements are in.
+    let mut counts = vec![0usize; data.archives.len()];
+    for p in &data.world.index.placements {
+        if let Some(c) = counts.get_mut(usize::from(p.archive)) {
+            *c += 1;
         }
     }
+    let world = counts.iter().enumerate().max_by_key(|(_, c)| **c).map(|(k, _)| k);
+    let roads = match world.and_then(|k| data.archives.get(k)) {
+        Some(archive) => vg_content::roads::open(cache, archive, &mut |_| true).map_err(|e| e.to_string())?.unwrap_or_default(),
+        None => Roads::default(),
+    };
     let names = names
         .names
         .dictionary
