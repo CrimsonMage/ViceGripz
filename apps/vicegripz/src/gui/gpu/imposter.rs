@@ -7,8 +7,10 @@
 //! (`world/loading.rs`), is drawn on the GPU once into an atlas of the
 //! same 8 x 8 views on a hemi-octahedron (`imposter.wgsl`): the colour
 //! with the coverage, and the normal in the model's space with the depth.
-//! The atlases are kept per imposter model for the session; the card's
-//! program (`families/flora.wgsl`) picks and blends the views.
+//! The atlases are kept per imposter model within a budget (past it those
+//! drawn least lately, the farthest first, go with their imposter models,
+//! to be loaded again when wanted); the card's program
+//! (`families/flora.wgsl`) picks and blends the views.
 
 use std::collections::HashMap;
 
@@ -36,6 +38,12 @@ const LAST_LEVEL_TILE: u32 = 4;
 /// queued for it (still being read, or never to come: past the region's
 /// budget) before it is drawn into its atlas with what is there.
 const MOST_FRAMES_WAITED: u32 = 600;
+/// Bytes the atlases may take; past it those not drawn the longest (the
+/// farthest of them first) are dropped with their imposter models, which
+/// the world view loads again (with their trees) when it wants them.
+const ATLAS_BUDGET: usize = 192 << 20;
+/// Frames an atlas is kept after it was last drawn, whatever the budget.
+const KEPT_FRAMES: u64 = 300;
 /// Atlases made in one frame at most.
 const BAKES_PER_FRAME: usize = 4;
 /// Bytes of the view a tile is drawn from (`BakeView` in `imposter.wgsl`).
@@ -166,6 +174,7 @@ fn view_bytes(view: u32, sphere: [f32; 4], cut: Option<[f32; 4]>) -> [u8; VIEW_B
 
 /// A tree waiting to be drawn into its imposter's atlas.
 struct Waiting {
+    card: u64,
     ids: [u64; 2],
     tree: CpuModel,
     frames: u32,
@@ -188,11 +197,17 @@ fn levels_for(tile: u32) -> u32 {
     (tile / LAST_LEVEL_TILE).max(1).ilog2() + 1
 }
 
-/// A made atlas: its two textures (all levels) and the tree's sphere.
+/// A made atlas: its two textures (all levels) and the tree's sphere;
+/// its imposter model, the bytes it takes, and the frame it was last
+/// drawn in and how near its nearest card was then.
 struct Atlas {
     colour: wgpu::TextureView,
     normal: wgpu::TextureView,
     sphere: [f32; 4],
+    card: u64,
+    bytes: usize,
+    seen: u64,
+    distance: f32,
 }
 
 /// The atlases, those waiting to be made, and the programs that make
@@ -210,6 +225,8 @@ pub struct Imposters {
     pub bytes: usize,
     /// When the atlases made were last told on the standard error.
     told: Option<std::time::Instant>,
+    /// Frames drawn (what an atlas's last use is counted in).
+    frame: u64,
 }
 
 impl Imposters {
@@ -221,7 +238,7 @@ impl Imposters {
         if self.atlases.contains_key(&ids[0]) || self.waiting.iter().chain(&self.partial).any(|w| w.ids == ids) {
             return;
         }
-        self.waiting.push(Waiting { ids, tree, frames: 0 });
+        self.waiting.push(Waiting { card, ids, tree, frames: 0 });
     }
 
     /// Whether `id` is a made atlas's texture.
@@ -244,6 +261,40 @@ impl Imposters {
         if let Some(atlas) = look.colour.and_then(|id| self.atlases.get(&id)) {
             values[0] = atlas.sphere.map(f32::to_bits);
         }
+    }
+
+    /// Notes that the card of the imposter look `look` is drawn this frame,
+    /// its nearest instance `distance` metres from the eye.
+    pub fn drawn(&mut self, look: &Look, distance: f32) {
+        let frame = self.frame;
+        if let Some(atlas) = look.colour.filter(|_| look.flora.is_some_and(|f| f.program == Program::Imposter)).and_then(|id| self.atlases.get_mut(&id)) {
+            atlas.distance = if atlas.seen == frame { atlas.distance.min(distance) } else { distance };
+            atlas.seen = frame;
+        }
+    }
+
+    /// Ends a frame: past the budget, drops the atlases not drawn for the
+    /// longest (and not in the last [`KEPT_FRAMES`]), the farthest first;
+    /// their imposter models and atlas ids, for the caller to drop too.
+    pub fn trim(&mut self) -> (Vec<u64>, Vec<u64>) {
+        self.frame += 1;
+        let (mut cards, mut ids) = (Vec::new(), Vec::new());
+        if self.bytes <= ATLAS_BUDGET {
+            return (cards, ids);
+        }
+        let uses: Vec<Use> = self.atlases.iter().map(|(&id, a)| Use { id, seen: a.seen, distance: a.distance, bytes: a.bytes }).collect();
+        for id in dropped(uses, self.frame, self.bytes, ATLAS_BUDGET) {
+            if let Some(atlas) = self.atlases.remove(&id) {
+                self.bytes -= atlas.bytes;
+                cards.push(atlas.card);
+                ids.extend([id, id | 1]);
+            }
+        }
+        self.partial.retain(|w| !ids.contains(&w.ids[0]));
+        if !cards.is_empty() {
+            eprintln!("imposters: {} atlases dropped past the budget ({} kept, {:.1} MiB)", cards.len(), self.atlases.len(), self.bytes as f64 / (1 << 20) as f64);
+        }
+        (cards, ids)
     }
 
     /// Atlases made.
@@ -298,11 +349,11 @@ impl Imposters {
             }
             let waiting = self.waiting.swap_remove(k);
             let baker = self.baker.get_or_insert_with(|| Baker::new(device));
-            let atlas = baker.bake(device, encoder, shared, textures, &waiting.tree);
-            let bytes = atlas_bytes(tile_for(atlas.sphere[3]));
-            match self.atlases.insert(waiting.ids[0], atlas) {
-                Some(_) => again.extend(waiting.ids),
-                None => self.bytes += bytes,
+            let atlas = Atlas { card: waiting.card, seen: self.frame, ..baker.bake(device, encoder, shared, textures, &waiting.tree) };
+            self.bytes += atlas.bytes;
+            if let Some(old) = self.atlases.insert(waiting.ids[0], atlas) {
+                self.bytes -= old.bytes;
+                again.extend(waiting.ids);
             }
             if !missing.is_empty() {
                 self.partial.push(waiting);
@@ -316,6 +367,31 @@ impl Imposters {
         }
         again
     }
+}
+
+/// An atlas's last use, as [`dropped`] weighs it.
+struct Use {
+    id: u64,
+    seen: u64,
+    distance: f32,
+    bytes: usize,
+}
+
+/// The atlases to drop at frame `frame` to bring `bytes` within `budget`:
+/// of those not drawn in the last [`KEPT_FRAMES`], the longest undrawn
+/// first, of those drawn last in the same frame the farthest first.
+fn dropped(mut uses: Vec<Use>, frame: u64, mut bytes: usize, budget: usize) -> Vec<u64> {
+    uses.retain(|u| u.seen + KEPT_FRAMES < frame);
+    uses.sort_by(|a, b| a.seen.cmp(&b.seen).then(b.distance.total_cmp(&a.distance)));
+    let mut out = Vec::new();
+    for u in uses {
+        if bytes <= budget {
+            break;
+        }
+        bytes = bytes.saturating_sub(u.bytes);
+        out.push(u.id);
+    }
+    out
 }
 
 /// Bytes an atlas of tiles of `tile` texels takes: two textures of four
@@ -440,7 +516,7 @@ impl Baker {
             self.fill_level(device, encoder, [&colour, &normal], level);
         }
         let whole = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
-        Atlas { colour: whole(&colour), normal: whole(&normal), sphere }
+        Atlas { colour: whole(&colour), normal: whole(&normal), sphere, card: 0, bytes: atlas_bytes(tile), seen: 0, distance: 0.0 }
     }
 
     /// The tree drawn into the first level of `targets` from each view,
@@ -594,6 +670,17 @@ mod tests {
         assert_eq!([tile_for(12.0), tile_for(6.0), tile_for(5.0), tile_for(2.0), tile_for(0.1)], [64, 64, 32, 16, 16]);
         assert_eq!([levels_for(64), levels_for(32), levels_for(16)], [5, 4, 3]);
         assert_eq!(atlas_bytes(64), 2 * 4 * (512 * 512 + 256 * 256 + 128 * 128 + 64 * 64 + 32 * 32));
+    }
+
+    #[test]
+    fn past_the_budget_the_longest_undrawn_and_farthest_atlases_go_first() {
+        let at = |id, seen, distance| Use { id, seen, distance, bytes: 10 };
+        let frame = 1000;
+        let uses = || vec![at(1, 990, 50.0), at(2, 100, 300.0), at(3, 100, 900.0), at(4, 500, 10.0)];
+        // Drawn within the last frames kept: never dropped.
+        assert_eq!(dropped(uses(), frame, 40, 15), vec![3, 2, 4]);
+        assert_eq!(dropped(uses(), frame, 40, 25), vec![3, 2]);
+        assert!(dropped(uses(), frame, 40, 40).is_empty());
     }
 
     #[test]

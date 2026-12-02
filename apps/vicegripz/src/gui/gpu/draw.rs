@@ -862,6 +862,32 @@ impl Gpu {
         (key, flags)
     }
 
+    /// Tells the imposters which cards `frame` draws and how near, and
+    /// drops the atlases past their budget with their imposter models
+    /// (`imposter.rs`).
+    fn note_imposters(&mut self, frame: &Frame) {
+        for &(key, first, count) in &frame.draws {
+            let Some(model) = self.models.get(&key) else {
+                continue;
+            };
+            let Some(part) = model.parts.first().filter(|p| p.look.flora.is_some_and(|f| f.program == vg_content::look::flora::Program::Imposter)) else {
+                continue;
+            };
+            let nearest = (first..first + count)
+                .map(|n| {
+                    let m = &frame.instances[n as usize * INSTANCE..][..12];
+                    ((m[3] - frame.eye[0]).powi(2) + (m[7] - frame.eye[1]).powi(2) + (m[11] - frame.eye[2]).powi(2)).sqrt()
+                })
+                .fold(f32::MAX, f32::min);
+            self.imposters.drawn(&part.look, nearest);
+        }
+        let (cards, ids) = self.imposters.trim();
+        if !cards.is_empty() {
+            self.materials.retain(|bound, _| !ids.iter().any(|&id| bound.binds(id)));
+            self.evicted.extend(cards);
+        }
+    }
+
     /// Whether the texture `id` is there to bind in a material's plain
     /// slots: one on the GPU (not a cube map) or a tree imposter's atlas.
     fn bindable(&self, id: u64) -> bool {
@@ -1238,6 +1264,7 @@ impl Gpu {
             let again = self.imposters.make(device, encoder, shared, &self.textures, &queued);
             self.materials.retain(|bound, _| !again.iter().any(|&id| bound.binds(id)));
         }
+        self.note_imposters(frame);
         crate::gui::frames::note(crate::gui::frames::Part::Upload, started);
         let started = std::time::Instant::now();
         if frame.daylight.is_some() && self.atmosphere.is_none() {

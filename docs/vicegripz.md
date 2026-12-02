@@ -2225,7 +2225,11 @@ for and said so:
   seen from (per instance) are each read where the ray through the card
   meets the view's plane through the tree's middle, blended, the
   coverage divided out; the normal turned into the world by the
-  instance. Not drawn: the title's depth offset between the views, the
+  instance. The atlases take at most 192 MiB (119 about the forest at
+  -2700, 6700 take 160 MiB): past it those not drawn the longest (none
+  drawn in the last 300 frames), the farthest first, are dropped with
+  their imposter models, which the world view loads again with their
+  trees when it wants them. Not drawn: the title's depth offset between the views, the
   per-instance tint, the capture's specular terms (a roughness of 0.8).
 - **Coverage for the screen doors**: the leaves', grass's and cables'
   screen doors are averaged by the title's temporal filter; a still
