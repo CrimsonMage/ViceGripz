@@ -328,11 +328,12 @@ mod tests {
 
     #[test]
     fn lists_of_names_fail() {
-        let names: String = (0..101).map(|i| format!("\"prop_thing_{i:03}\",\n")).collect();
+        let over = MAX_NAME_LINES + 1;
+        let names: String = (0..over).map(|i| format!("\"prop_thing_{i:04}\",\n")).collect();
         assert!(!check("names.rs", names.as_bytes()).is_empty());
-        let files: String = (0..101).map(|i| format!("v_room_{i}.ydr\n")).collect();
+        let files: String = (0..over).map(|i| format!("v_room_{i}.ydr\n")).collect();
         assert!(!check("names.txt", files.as_bytes()).is_empty());
-        let few: String = (0..100).map(|i| format!("prop_thing_{i}\n")).collect();
+        let few: String = (0..MAX_NAME_LINES).map(|i| format!("prop_thing_{i}\n")).collect();
         assert!(check("names.txt", few.as_bytes()).is_empty());
     }
 
