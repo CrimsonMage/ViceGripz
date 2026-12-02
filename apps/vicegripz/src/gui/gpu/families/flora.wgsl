@@ -103,7 +103,9 @@ fn flora_noise3(p: vec2<f32>) -> vec3<f32> {
 // picture shows the door as speckle, so the share is covered here with
 // the pixel's samples instead: of its four, as many as the share asks
 // (an ordered threshold per pixel rounding between counts), which ones
-// turned per pixel. The resolved pixel then holds the share the title's
+// turned per pixel and per surface (the title offsets its noise by the
+// leaf's coordinates, so leaves one behind another fill each other's
+// holes; one pattern for all would leave the same holes in every layer). The resolved pixel then holds the share the title's
 // filter would give, alike in the depth and colour passes and from frame
 // to frame (in a shadow cascade, one sample: a stable door).
 
@@ -123,19 +125,31 @@ fn ordered_threshold(pixel: vec2<f32>) -> f32 {
     return (f32(bayer[p.y * 4u + p.x]) + 0.5) / 16.0;
 }
 
-// The sample mask covering the share `share` of the pixel at `pixel`.
-fn coverage_mask(share: f32, pixel: vec2<f32>) -> u32 {
-    let count = u32(clamp(floor(clamp(share, 0.0, 1.0) * f32(PIXEL_SAMPLES) + ordered_threshold(pixel)), 0.0, f32(PIXEL_SAMPLES)));
+// The sample mask covering the share `share` of the pixel at `pixel`, for
+// the surface numbered `surface` (any number that differs between
+// surfaces one behind another).
+fn coverage_mask(share: f32, pixel: vec2<f32>, surface: u32) -> u32 {
+    let shift = vec2<f32>(f32(surface % 4u), f32((surface / 4u) % 4u));
+    let count = u32(clamp(floor(clamp(share, 0.0, 1.0) * f32(PIXEL_SAMPLES) + ordered_threshold(pixel + shift)), 0.0, f32(PIXEL_SAMPLES)));
     let run = (1u << count) - 1u;
     let p = vec2<u32>(pixel);
-    let turn = (p.x + 3u * p.y) % PIXEL_SAMPLES;
+    let turn = (p.x + 3u * p.y + surface) % PIXEL_SAMPLES;
     let all = (1u << PIXEL_SAMPLES) - 1u;
     return ((run << turn) | (run >> (PIXEL_SAMPLES - turn))) & all;
 }
 
+// The number of the surface a fragment is on, as the title offsets its
+// screen door's noise: by its coordinates' v in tenths (here u too, and
+// the instance's palette row).
+fn surface_number(in: Varyings) -> u32 {
+    let v = u32(i32(floor(10.0 * in.uv.y)) & 63);
+    let u = u32(i32(floor(10.0 * in.uv.x)) & 63);
+    return v * 7u + u * 3u + u32(max(in.colour.w, 0.0)) * 13u;
+}
+
 // Covers the share `share` of the pixel (the title's screen door).
-fn cover_share(share: f32, pixel: vec2<f32>) {
-    flora_coverage &= coverage_mask(share, pixel);
+fn cover_share(share: f32, in: Varyings) {
+    flora_coverage &= coverage_mask(share, in.position.xy, surface_number(in));
 }
 
 // A random number per instance, from where it stands.
@@ -390,7 +404,7 @@ fn leaves_cut(alpha: f32, in: Varyings) {
             discard;
         }
     }
-    cover_share(a * values.w, in.position.xy);
+    cover_share(a * values.w, in);
 }
 
 // Grass's holes (`PS_DeferredTexturedStdNC`, traced): where the texture
@@ -398,7 +412,7 @@ fn leaves_cut(alpha: f32, in: Varyings) {
 // hard test at the title's global threshold (not read: one half).
 fn grass_cut(alpha: f32, in: Varyings) {
     if colour_level(in.uv) <= 0.0 {
-        cover_share(alpha * flora_row(0u).x, in.position.xy);
+        cover_share(alpha * flora_row(0u).x, in);
     } else if alpha < 0.5 {
         discard;
     }
@@ -417,7 +431,7 @@ fn flora_cut(alpha: f32, in: Varyings) {
         case FLORA_CABLE: {
             // The cable's screen door: its coverage and fade (the vertex
             // stage's alpha).
-            cover_share(in.uv2.y, in.position.xy);
+            cover_share(in.uv2.y, in);
         }
         default: {}
     }

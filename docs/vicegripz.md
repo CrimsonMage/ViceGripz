@@ -2047,9 +2047,11 @@ for and said so:
   picture without one showed speckle. Their share is covered with the
   pixel's four samples instead (as many as the share asks, an ordered
   threshold per pixel rounding between counts, the samples turned per
-  pixel; the fragment programs return it as their sample mask, the depth
-  and colour passes alike), so a canopy resolves to the share the filter
-  would give.
+  pixel and per surface, as the title offsets its noise by the leaf's
+  coordinates: one pattern for every layer left the same holes in all of
+  them and a distant canopy thin; the fragment programs return it as
+  their sample mask, the depth and colour passes alike), so a canopy
+  resolves to the share the filter would give.
 - **Wind** (off by default; the ♒ switch beside Night, smoke steps
   `wind`, `calm`, `windat:<seconds>`; `FrameUniforms::wind`, a steady wind
   of 4 m/s along x): the leaves of the wind shaders flutter as their mesh
@@ -2119,7 +2121,10 @@ for and said so:
   taken by each channel's difference from the mean. Measured: a
   breakable window absorbs (6, 1.5, 2) per metre over a centimetre (a
   green edge, clear face on); a raki bottle (6, 4, 2) with an index of
-  1.45. Not drawn: refraction, the liquids' colour table and fill.
+  1.45 (it comes out opaque white here: its colour's alpha over the
+  divisor of 0.2 is 1 nearly everywhere; whether the divisor divides or
+  scales is worth a second look). Not drawn: refraction, the liquids'
+  colour table and fill.
 - **Not readable**: a sign's text (`signs`, `signs_emissive`: glyphs,
   their colours and the distance-field atlases come per instance at run
   time; the material holds a background mask only), and plain `glass`
