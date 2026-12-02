@@ -27,10 +27,15 @@ use crate::gui::gpu::CpuModel;
 use crate::physics::collision::{body_colliders, from_axes};
 use crate::physics::{BodyDesc, BodyId, ColliderDesc, Material, Owner, Physics, Pose, groups};
 
-/// Fragments within this distance of the eye are made bodies...
-pub(super) const NEAR: f32 = 60.0;
-/// ...and given up past this one.
-const FAR: f32 = 90.0;
+/// Fragments within this distance of the eye (in 3D) are made bodies...
+pub(super) const NEAR: f32 = 30.0;
+/// ...and given up past this one. (The viewer's budget, not the title's:
+/// a tower about the eye holds thousands of fragments on its floors.)
+const FAR: f32 = 45.0;
+/// The most props simulated at once, the nearest kept.
+const MOST: usize = 256;
+/// Bodies made in one frame (a burst of new bodies stalls a step).
+const MADE_PER_FRAME: usize = 16;
 
 /// What the props' thread is asked to read: a fragment's physics, or
 /// (once it broke) its model to pose part by part.
@@ -160,31 +165,26 @@ impl Dynamic {
     }
 
     /// Asks for the fragments placed within [`NEAR`] of `eye` (of
-    /// `placements`, given with their models), and gives up the props past
-    /// [`FAR`].
+    /// `placements`, given with their models; at most [`MOST`], the
+    /// nearest), and gives up the props past [`FAR`].
     pub(super) fn choose(&mut self, physics: &mut Physics, data: &Data, placements: &[u32], eye: [f32; 3]) {
-        for &n in placements {
-            if self.props.contains_key(&n) || self.pending.contains(&n) || self.without.contains(&n) {
-                continue;
-            }
+        let away = |p: [f32; 3]| (0..3).map(|k| (p[k] - eye[k]).powi(2)).sum::<f32>().sqrt();
+        let mut wanted: Vec<(f32, u32, ModelEntry)> = placements
+            .iter()
+            .filter(|n| !self.props.contains_key(n) && !self.pending.contains(n) && !self.without.contains(n))
             // The view's numbers also mark scenario points (a high bit):
             // only placements are props.
-            let Some(p) = data.world.index.placements.get(n as usize) else {
-                continue;
-            };
-            let near = (p.position[0] - eye[0]).hypot(p.position[1] - eye[1]) < NEAR;
-            let Some(entry) = data.world.model(p.model).filter(|e| near && e.root == Root::Fragment) else {
-                continue;
-            };
-            self.pending.insert(n);
-            let _ = self.requests.send(Ask::Body(n, *entry));
-        }
-        let far: Vec<u32> = self
-            .props
-            .iter()
-            .filter(|(_, prop)| physics.body_pose(prop.body).is_none_or(|pose| (pose.position[0] - eye[0]).hypot(pose.position[1] - eye[1]) > FAR))
-            .map(|(&n, _)| n)
+            .filter_map(|&n| Some((n, data.world.index.placements.get(n as usize)?)))
+            .filter(|(_, p)| away(p.position) < NEAR)
+            .filter_map(|(n, p)| Some((away(p.position), n, *data.world.model(p.model).filter(|e| e.root == Root::Fragment)?)))
             .collect();
+        wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let room = MOST.saturating_sub(self.props.len() + self.pending.len());
+        for (_, n, entry) in wanted.into_iter().take(room) {
+            self.pending.insert(n);
+            let _ = self.requests.send(Ask::Body(n, entry));
+        }
+        let far: Vec<u32> = self.props.iter().filter(|(_, prop)| physics.body_pose(prop.body).is_none_or(|pose| away(pose.position) > FAR)).map(|(&n, _)| n).collect();
         for n in far {
             if let Some(prop) = self.props.remove(&n) {
                 if prop.posed_box.is_some() {
@@ -201,7 +201,7 @@ impl Dynamic {
     /// Makes bodies of what the thread read, asleep at their placements.
     pub(super) fn add_made(&mut self, physics: &mut Physics, data: &Data, material: Material) -> usize {
         let mut added = 0;
-        let made: Vec<Made> = self.made.try_iter().collect();
+        let made: Vec<Made> = self.made.try_iter().take(MADE_PER_FRAME).collect();
         for made in made {
             let (placement, parts) = match made {
                 Made::Body { placement, body } => (placement, body),
@@ -363,6 +363,18 @@ impl Dynamic {
         // Its model, to draw it part by part.
         let _ = self.requests.send(Ask::Model(n, prop.entry, prop.groups.clone()));
         true
+    }
+
+    /// The prop nearest `eye` (its body's pose), for the self-test to look
+    /// at.
+    pub(super) fn nearest(&self, physics: &Physics, eye: [f32; 3]) -> Option<[f32; 3]> {
+        self.props
+            .values()
+            .filter_map(|p| physics.body_pose(p.body).map(|pose| pose.position))
+            .min_by(|a, b| {
+                let d = |p: &[f32; 3]| (0..3).map(|k| (p[k] - eye[k]).powi(2)).sum::<f32>();
+                d(a).total_cmp(&d(b))
+            })
     }
 
     /// Whether fragments asked for are still being read.
