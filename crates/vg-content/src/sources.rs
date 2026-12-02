@@ -52,6 +52,17 @@ use crate::textures::Library;
 /// The bit that marks a key as a dictionary texture's.
 pub const DICTIONARY_KEY: u64 = 1 << 63;
 
+/// What marks the key of a texture a model's image holds, found by the
+/// hash of its name ([`Library::adopt`]): models give their own tint
+/// palettes one id, each palette named apart, so the id alone finds
+/// whichever model's palette was kept first.
+pub const HELD_KEY: u64 = 1 << 62;
+
+/// The key a held texture named `name_hash` is kept under.
+fn held_key(name_hash: u32) -> u64 {
+    HELD_KEY | u64::from(name_hash)
+}
+
 /// The archives in a dump's folder whose dictionaries every model's
 /// textures are looked up in, in this order.
 pub const SHARED_ARCHIVES: [&str; 2] = ["textures.rpf", "data.rpf"];
@@ -193,7 +204,11 @@ impl Library {
         }
         let Ok(mut held) = self.in_image.lock() else { return };
         for texture in textures.iter().filter(|t| self.find(t.id).is_none()) {
-            held.entry(texture.id).or_insert_with(|| Arc::new(texture.clone()));
+            let kept = Arc::new(texture.clone());
+            if texture.texture.name_hash != 0 {
+                held.entry(held_key(texture.texture.name_hash)).or_insert_with(|| kept.clone());
+            }
+            held.entry(texture.id).or_insert(kept);
         }
     }
 
@@ -221,6 +236,11 @@ impl Library {
     /// a dictionary key ([`DICTIONARY_KEY`]); `None` where it is found
     /// nowhere.
     pub fn key(&self, reference: &TextureRef, own: Option<&Path>) -> Option<u64> {
+        // A held texture by its name first: the id of a model's own
+        // palette is shared by many models' palettes ([`HELD_KEY`]).
+        if let Some(key) = reference.name_hash.map(held_key).filter(|&key| self.held_in_image(key).is_some()) {
+            return Some(key);
+        }
         if self.find(reference.id).is_some() || self.held_in_image(reference.id).is_some() {
             return Some(reference.id);
         }
