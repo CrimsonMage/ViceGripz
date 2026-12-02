@@ -691,9 +691,10 @@ are per character and not among the plain payloads.
   (`schema::reference_in`). 692,336 lists in 96,707 maps of the world
   archive, 26.5 million instances in all archives, of 13,111 models only
   245 of which any map places as an entity: plants, rocks, litter. A pass
-  keeps them beside the scan's index (`.props`, 26 bytes an instance: the
+  keeps them beside the scan's index (`.props`, 30 bytes an instance: the
   position in steps across its list's box, the turn and scale as half
-  floats, the tint; 672 MB for the world archive), read from the mapped
+  floats, the tint's palette row and its colour with its share; about
+  775 MB for the world archive), read from the mapped
   file as a region asks. Lists have levels of detail as entities do
   (`lodLevel`: 116,313 lists of level 0, 423,355 of level 1, the
   imposters, 63,654 of 2, 89,014 of 5): a finer list names its coarser one
@@ -2204,8 +2205,13 @@ for and said so:
   green rising toward grazing angles by a material factor; no metal; the
   specular map's red is written inverted beside the normal (read here as
   the leaves' cavity). The colour stream is the wind's (red a branch,
-  green a seed, blue the flutter), not an occlusion. Not drawn: the tint
-  toward a per-instance colour, the term against the normal's aliasing.
+  green a seed, blue the flutter), not an occlusion. The colour goes
+  toward the instance's tint colour (`Tint`'s three low bytes; bits 24 to
+  30 over 127 how much where bit 31 is set: `instanced::tint_colour`,
+  kept with each scattered prop) times the colour's luminance times a
+  material scale, by the specular map's alpha times the second colour
+  stream's alpha times that share times a material weight. Not drawn:
+  the term against the normal's aliasing.
 - **Tree imposters** (program 8; `gpu/imposter.rs`, `gpu/imposter.wgsl`):
   the far trees of the instanced forests. The title captures each tree
   into an atlas at run time (`trees*`'s `VS_PropFoliageDeferredImposter`
@@ -2217,7 +2223,7 @@ for and said so:
   atlas of its own of 8 x 8 views on a hemi-octahedron, without
   perspective, its sphere filling each tile (64 texels a side for a tree
   of 6 m radius or more, halved for each halving down to 16): the colour
-  (sRGB) and the normal in the model's space with the depth, both times
+  (sRGB) and the normal in the model's space with the leaves' tint weight, both times
   the coverage, the leaves kept by their own alpha test and scale through
   a screen door per leaf, the levels below averaging the coverage. The
   card (one square in place of the stub) is turned to the eye, or to the
@@ -2229,8 +2235,10 @@ for and said so:
   -2700, 6700 take 160 MiB): past it those not drawn the longest (none
   drawn in the last 300 frames), the farthest first, are dropped with
   their imposter models, which the world view loads again with their
-  trees when it wants them. Not drawn: the title's depth offset between the views, the
-  per-instance tint, the capture's specular terms (a roughness of 0.8).
+  trees when it wants them. The cards take the instance's tint as the
+  leaves do (the atlas keeps the leaves' weight without the instance's
+  share). Not drawn: the title's depth offset between the views, the
+  capture's specular terms (a roughness of 0.8).
 - **Coverage for the screen doors**: the leaves', grass's and cables'
   screen doors are averaged by the title's temporal filter; a still
   picture without one showed speckle. Their share is covered with the

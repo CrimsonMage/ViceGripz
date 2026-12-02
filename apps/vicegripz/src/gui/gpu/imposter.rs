@@ -6,7 +6,8 @@
 //! is seen from. Here each tree's model, read with its imposter
 //! (`world/loading.rs`), is drawn on the GPU once into an atlas of the
 //! same 8 x 8 views on a hemi-octahedron (`imposter.wgsl`): the colour
-//! with the coverage, and the normal in the model's space with the depth.
+//! with the coverage, and the normal in the model's space with how much
+//! the leaves take of an instance's tint.
 //! The atlases are kept per imposter model within a budget (past it those
 //! drawn least lately, the farthest first, go with their imposter models,
 //! to be loaded again when wanted); the card's program
@@ -52,7 +53,15 @@ const VIEW_BYTES: u32 = 80;
 const PLAIN_CUT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const COLOUR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const MODEL_ATTRIBUTES: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+/// What the atlas's program reads of a model's vertex (`super::VERTEX`):
+/// the position, the normal, the colour's coordinates and the second
+/// colour stream.
+const MODEL_ATTRIBUTES: [wgpu::VertexAttribute; 4] = [
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 24, shader_location: 2 },
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 17 * 4, shader_location: 3 },
+];
 
 /// The texture ids of the atlas of the imposter model `card` (its colour,
 /// its normal and depth): made up from the model's key, out of the way of
@@ -154,14 +163,23 @@ fn cut_of(look: &Look) -> Option<[f32; 4]> {
     (look.cutout || look.family == Family::Foliage).then_some(PLAIN_CUT)
 }
 
-/// The bytes of the view a tile is drawn from (`BakeView`).
-fn view_bytes(view: u32, sphere: [f32; 4], cut: Option<[f32; 4]>) -> [u8; VIEW_BYTES as usize] {
+/// The leaves' tint scales of a part (their values' row 1: the weight's,
+/// the luminance's), none off the leaves.
+fn tint_scales(look: &Look) -> Option<[f32; 2]> {
+    look.flora.filter(|f| f.program == Program::Leaves).map(|f| [f.floats()[1][1], f.floats()[1][2]])
+}
+
+/// The bytes of the view a tile is drawn from (`BakeView`) for a part of
+/// `look`.
+fn view_bytes(view: u32, sphere: [f32; 4], look: &Look) -> [u8; VIEW_BYTES as usize] {
+    let cut = cut_of(look);
+    let tint_weight = tint_scales(look).map_or(0.0, |[weight, _]| weight);
     let toward = view_direction(view);
     let [right, up] = view_axes(toward);
     let rows = [
         [right[0], right[1], right[2], 1.0 / sphere[3]],
         [up[0], up[1], up[2], f32::from(u8::from(cut.is_some()))],
-        [toward[0], toward[1], toward[2], 0.0],
+        [toward[0], toward[1], toward[2], tint_weight],
         [sphere[0], sphere[1], sphere[2], 0.0],
         cut.unwrap_or(PLAIN_CUT),
     ];
@@ -204,6 +222,8 @@ struct Atlas {
     colour: wgpu::TextureView,
     normal: wgpu::TextureView,
     sphere: [f32; 4],
+    /// The tree's leaves' tint luminance scale (1 without leaves).
+    luminance: f32,
     card: u64,
     bytes: usize,
     seen: u64,
@@ -253,13 +273,14 @@ impl Imposters {
 
     /// A card's values (a part of `look::flora::Program::Imposter`; others
     /// are left as they are) once its atlas is made: row 0 the tree's
-    /// sphere.
+    /// sphere, row 1 its leaves' tint luminance scale.
     pub fn values(&self, look: &Look, values: &mut vg_content::look::MaterialValues) {
         if !look.flora.is_some_and(|f| f.program == Program::Imposter) {
             return;
         }
         if let Some(atlas) = look.colour.and_then(|id| self.atlases.get(&id)) {
             values[0] = atlas.sphere.map(f32::to_bits);
+            values[1] = [atlas.luminance, 0.0, 0.0, 0.0].map(f32::to_bits);
         }
     }
 
@@ -432,6 +453,7 @@ impl Baker {
             entries: &[
                 texture_entry(0),
                 wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                texture_entry(4),
             ],
         });
         let level_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("imposter level"), entries: &[texture_entry(2), texture_entry(3)] });
@@ -516,7 +538,8 @@ impl Baker {
             self.fill_level(device, encoder, [&colour, &normal], level);
         }
         let whole = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
-        Atlas { colour: whole(&colour), normal: whole(&normal), sphere, card: 0, bytes: atlas_bytes(tile), seen: 0, distance: 0.0 }
+        let luminance = tree.parts.iter().find_map(|p| tint_scales(&p.look)).map_or(1.0, |[_, luminance]| luminance);
+        Atlas { colour: whole(&colour), normal: whole(&normal), sphere, luminance, card: 0, bytes: atlas_bytes(tile), seen: 0, distance: 0.0 }
     }
 
     /// The tree drawn into the first level of `targets` from each view,
@@ -538,12 +561,14 @@ impl Baker {
             .filter(|p| p.count > 0)
             .map(|part| {
                 let view = part.look.colour.and_then(|id| textures.get(&id)).filter(|t| !t.cube).map_or(&shared.blank, |t| &t.srgb);
+                let specular = part.look.specular.and_then(|id| textures.get(&id)).filter(|t| !t.cube).map_or(&shared.blank, |t| &t.view);
                 let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("imposter texture"),
                     layout: &self.texture_layout,
                     entries: &[
                         wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
                         wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&shared.repeat) },
+                        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(specular) },
                     ],
                 });
                 (part, bind)
@@ -578,7 +603,7 @@ impl Baker {
             pass.set_scissor_rect(x, y, tile, tile);
             for (part, bind) in &parts {
                 pass.set_bind_group(0, bind, &[]);
-                pass.set_immediates(0, &view_bytes(view, sphere, cut_of(&part.look)));
+                pass.set_immediates(0, &view_bytes(view, sphere, &part.look));
                 pass.draw_indexed(part.first..part.first + part.count, 0, 0..1);
             }
         }

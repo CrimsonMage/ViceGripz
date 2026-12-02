@@ -2,8 +2,10 @@
 // from each view of a hemi-octahedron into that view's tile, looking at
 // its middle along the view without perspective, its sphere filling the
 // tile. Two targets: the colour (sRGB) with the coverage, and the normal
-// in the model's space (0 to 1) with the depth along the view (0 the far
-// side of the sphere, 1 the near). The leaves keep their colour's alpha
+// in the model's space (0 to 1) with how much the instance's tint takes
+// (the leaves' tint weight without the instance's share: the specular
+// map's alpha times the second colour stream's alpha times the
+// material's weight scale; 0 off the leaves). The leaves keep their colour's alpha
 // as the leaves' program does (`leaves_cut` in `families/flora.wgsl`:
 // cut where seen edge on, then the alpha times its scale is how much of
 // the texel is covered), here by a screen door that differs per leaf (so
@@ -16,7 +18,8 @@
 
 // The view a tile is drawn from (the model's space): its right with one
 // over the sphere's radius, its up with 1 where the part is cut by its
-// alpha, the direction toward the viewer, the sphere's middle; the
+// alpha, the direction toward the viewer with the tint's weight scale
+// (0 off the leaves), the sphere's middle; the
 // leaves' alpha test (as the leaves' values' row 0: the threshold's base,
 // the power of the facing, the threshold's cap, the alpha's scale).
 struct BakeView {
@@ -30,18 +33,21 @@ struct BakeView {
 var<immediate> view: BakeView;
 @group(0) @binding(0) var colour: texture_2d<f32>;
 @group(0) @binding(1) var colour_filter: sampler;
+@group(0) @binding(4) var specular: texture_2d<f32>;
 
 struct ModelVertex {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    // The second colour stream (its alpha the leaves' tint weight).
+    @location(3) second: vec4<f32>,
 }
 
 struct Baked {
     @builtin(position) position: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
-    @location(2) nearness: f32,
+    @location(2) tint_weight: f32,
     @location(3) local: vec3<f32>,
 }
 
@@ -55,7 +61,7 @@ fn vs_bake(v: ModelVertex) -> Baked {
     out.position = vec4<f32>(dot(local, view.right.xyz) * inverse_radius, dot(local, view.up.xyz) * inverse_radius, 0.5 - 0.5 * toward, 1.0);
     out.normal = v.normal;
     out.uv = v.uv;
-    out.nearness = 0.5 + 0.5 * toward;
+    out.tint_weight = v.second.a * view.toward.w;
     out.local = local;
     return out;
 }
@@ -102,7 +108,8 @@ fn fs_bake(in: Baked) -> Atlas {
     }
     var out: Atlas;
     out.colour = vec4<f32>(texel.rgb, 1.0);
-    out.normal = vec4<f32>(n * 0.5 + 0.5, in.nearness);
+    let tint = clamp(textureSample(specular, colour_filter, in.uv).a * in.tint_weight, 0.0, 1.0);
+    out.normal = vec4<f32>(n * 0.5 + 0.5, tint);
     return out;
 }
 

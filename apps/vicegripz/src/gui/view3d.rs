@@ -27,6 +27,9 @@ pub struct Instance {
     pub kind: u32,
     /// The row of its models' tint palettes (a placement's `tintValue`).
     pub tint: u8,
+    /// The colour a scattered prop's leaves are tinted toward and how much
+    /// (`instanced::tint_colour`; zero for none).
+    pub tint_colour: [u8; 4],
     /// It stands inside an interior (lit less by the sky).
     pub indoors: bool,
     /// Its room among the view's `rooms`, from 1 (0: none known).
@@ -75,6 +78,7 @@ impl Instance {
             hours: ALWAYS,
             kind: 0,
             tint: 0,
+            tint_colour: [0; 4],
             indoors: false,
             room: 0,
         }
@@ -319,6 +323,7 @@ fn push_instance(palette: &[[f32; 4]], seen_by: &mut [usize], frame: &mut Frame,
     let category = usize::from(instance.category);
     let colour = palette.get(category).unwrap_or(&GREY);
     frame.instances.extend([colour[0], colour[1], colour[2], palette_row(instance)]);
+    frame.instances.extend(instance.tint_colour.map(|c| f32::from(c) / 255.0));
     if let Some(n) = seen_by.get_mut(category) {
         *n += 1;
     }

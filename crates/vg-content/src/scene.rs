@@ -360,8 +360,9 @@ pub struct Region {
     /// [`ahead`]), nearest that place first: loaded after `models`.
     pub prefetch: Vec<ModelEntry>,
     /// Props of the instance lists (`instanced.rs`): (model's number in
-    /// `models`, matrix, tint palette row), nearest list first.
-    pub props: Vec<(u32, [[f32; 4]; 3], u8)>,
+    /// `models`, matrix, tint palette row, tint colour), nearest list
+    /// first.
+    pub props: Vec<(u32, [[f32; 4]; 3], u8, [u8; 4])>,
     /// Placements drawn as the ground's underlay ([`add_underlay`]).
     pub underlay: Vec<u32>,
 }
@@ -623,7 +624,7 @@ fn add_props(world: &World, region: &mut Region, slots: &mut HashMap<(u8, u32, u
             region.models.push(*entry);
             region.models.len() as u32 - 1
         });
-        region.props.extend(kept.map(|p| (slot, p.matrix, p.tint)));
+        region.props.extend(kept.map(|p| (slot, p.matrix, p.tint, p.colour)));
         if region.props.len() >= PROPS_MOST {
             region.props.truncate(PROPS_MOST);
             break;

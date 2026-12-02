@@ -30,7 +30,11 @@ pub enum Program {
     /// the leaves' mesh programs). Rows: 0 the alpha test against the
     /// edge-on view (the threshold's base, the power of the facing, the
     /// threshold's cap) and the alpha's scale for the dither; 1 the
-    /// roughness's rise at grazing angles; 2 the wind's flutter: the wind
+    /// roughness's rise at grazing angles, the tint's weight scale and its
+    /// luminance scale (the albedo goes toward the instance's tint colour
+    /// times the colour's luminance times the latter, by the specular
+    /// map's alpha times the second colour stream's alpha times the
+    /// instance's share times the former); 2 the wind's flutter: the wind
     /// speeds it rises between (min, max) and its noise's two speeds; 3
     /// the phase per unit of the colour stream's blue; 4 the flutter's
     /// amplitudes along the tangent (calm, windy) and the bitangent
@@ -81,7 +85,7 @@ pub enum Program {
     /// eye over the viewer's own atlas of the tree, views on a
     /// hemi-octahedron, the three nearest blended. Its values are set once
     /// the atlas is made: row 0 the tree's middle in its model's space and
-    /// its radius.
+    /// its radius, row 1 x its leaves' tint luminance scale.
     Imposter = 8,
 }
 
@@ -160,6 +164,9 @@ mod leaves {
     pub const THRESHOLD_CAP: u32 = 0x3d55_82bc;
     /// How much the roughness rises toward grazing angles (also grass's).
     pub const GRAZING: u32 = 0x8f29_6ec1;
+    /// The tint's weight scale and its luminance scale.
+    pub const TINT_WEIGHT: u32 = 0x295d_6036;
+    pub const TINT_LUMINANCE: u32 = 0x408e_3b3c;
     /// The flutter: wind speeds (min, max), noise speeds (slow, fast),
     /// phase per unit of blue, amplitudes (calm, windy) along the
     /// tangent, bitangent and normal.
@@ -308,7 +315,7 @@ fn leaves_values(material: &Material) -> [[f32; 4]; FLORA_ROWS] {
             one(material, leaves::THRESHOLD_CAP, 1.0),
             one(material, hash("alphascale"), 1.0),
         ],
-        [one(material, leaves::GRAZING, 0.0), 0.0, 0.0, 0.0],
+        [one(material, leaves::GRAZING, 0.0), one(material, leaves::TINT_WEIGHT, 0.0), one(material, leaves::TINT_LUMINANCE, 1.0), 0.0],
         [speeds[0], speeds[1], noise[0], noise[1]],
         [one(material, leaves::PHASE, 0.0), 0.0, 0.0, 0.0],
         [tangent[0], tangent[1], bitangent[0], bitangent[1]],
@@ -436,6 +443,8 @@ mod tests {
                     value(leaves::ALONG_NORMAL, 0x70 + shift, &[3.0, 9.0]),
                     value(leaves::THRESHOLD, 0x9c + shift, &[0.2]),
                     value(hash("alphascale"), 0x8c + shift, &[1.5]),
+                    value(leaves::TINT_WEIGHT, 0x20, &[0.8]),
+                    value(leaves::TINT_LUMINANCE, 0x24, &[1.2]),
                 ],
                 ..Material::default()
             };
@@ -443,6 +452,7 @@ mod tests {
             assert_eq!((flora.program, flora.wind, flora.cuts()), (Program::Leaves, true, true));
             let f = flora.floats();
             assert_eq!(f[0], [0.2, 0.0, 1.0, 1.5]);
+            assert_eq!(f[1], [0.0, 0.8, 1.2, 0.0]);
             assert_eq!(f[2], [2.0, 12.0, 0.0, 0.0]);
             assert_eq!(f[5], [3.0, 9.0, 0.0, 0.0]);
         }

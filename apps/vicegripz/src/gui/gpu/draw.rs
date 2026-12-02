@@ -681,10 +681,10 @@ struct SeaDraw {
 }
 
 /// The sea's instance: its square under the eye at `level`, a grey
-/// colour, palette row 0.
+/// colour, palette row 0, no tint.
 fn sea_instance(frame: &Frame, level: f32) -> [f32; INSTANCE] {
     let r = SEA_REACH;
-    [r, 0.0, 0.0, frame.eye[0], 0.0, r, 0.0, frame.eye[1], 0.0, 0.0, 1.0, level, 0.7, 0.7, 0.7, 0.0]
+    [r, 0.0, 0.0, frame.eye[0], 0.0, r, 0.0, frame.eye[1], 0.0, 0.0, 1.0, level, 0.7, 0.7, 0.7, 0.0, 0.0, 0.0, 0.0, 0.0]
 }
 
 impl Gpu {

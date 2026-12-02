@@ -518,12 +518,24 @@ fn grazing_roughness(green: f32, rise: f32, n: vec3<f32>, v: vec3<f32>) -> f32 {
     return clamp(green * (1.0 + rise * pow(1.0 - nov, 5.0)), 0.0, 1.0);
 }
 
-// Leaves (`PS_PropFoliageDeferredTo_GBuffer`, traced): the colour (the
-// title tints it toward a per-instance colour that is not read), the
-// normal map (as the scene reads it), the roughness rising at grazing
+// Leaves (`PS_PropFoliageDeferredTo_GBuffer`, traced): the colour
+// tinted toward the instance's colour (`leaf_tint`), the normal map (as the scene reads it), the roughness rising at grazing
 // angles, no metal; the specular map's red is written inverted beside
 // the normal, read here as the leaves' cavity (its occlusion). The
 // colour stream is the wind's, not an occlusion.
+// The leaves' tint (`PS_PropFoliageDeferredTo_GBuffer`, traced): toward
+// the instance's colour times the colour's luminance (Rec. 709) times the
+// material's luminance scale (row 1 z), by the specular map's alpha times
+// the second colour stream's alpha times the instance's share times the
+// material's weight scale (row 1 y).
+fn leaf_tint(albedo: vec3<f32>, t: Sampled, in: Varyings) -> vec3<f32> {
+    let scales = flora_row(1u);
+    let gloss_alpha = select(1.0, t.specular.a, has(4u));
+    let weight = clamp(gloss_alpha * in.second.a * in.tint.a * scales.y, 0.0, 1.0);
+    let toward = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722)) * scales.z * in.tint.rgb;
+    return mix(albedo, toward, weight);
+}
+
 fn leaves_surface(s: FloraSurface, t: Sampled, v: vec3<f32>, rise: f32) -> FloraSurface {
     var out = s;
     out.metal = 0.0;
@@ -574,6 +586,7 @@ fn flora_surface(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> Flo
     switch flora_program() {
         case FLORA_LEAVES: {
             out = leaves_surface(s, t, v, flora_row(1u).x);
+            out.albedo = leaf_tint(out.albedo, t, in);
         }
         case FLORA_GRASS: {
             out = leaves_surface(s, t, v, flora_row(0u).y);
@@ -675,11 +688,12 @@ var<private> transmitted_kept: vec3<f32> = vec3<f32>(1.0);
 // weights among them. Here the viewer makes such an atlas of each tree
 // (`gpu/imposter.rs`): the views on a hemi-octahedron about the tree's
 // middle, a tile each; the colour times the coverage (sRGB, slot 0) and
-// the normal in the model's space with the depth, times the coverage
-// (slot 6). The card is turned to the eye (to the sun in a shadow
+// the normal in the model's space with how much the leaves take of the
+// instance's tint, times the coverage (slot 6). The card is turned to the eye (to the sun in a shadow
 // cascade) and each view read where the ray through the card meets that
 // view's plane through the middle, so the three line up. Values: row 0
-// the tree's middle in its model's space and its radius.
+// the tree's middle in its model's space and its radius; row 1 x its
+// leaves' tint luminance scale.
 
 // Views a side of the atlas (as `gpu/imposter.rs` makes them; the size
 // of their tiles is the atlas's own).
@@ -830,9 +844,11 @@ fn imposter_texels(atlas: texture_2d<f32>, in: Varyings) -> vec4<f32> {
     return imposter_view_texel(atlas, in.uv, frames.x) * w.x + imposter_view_texel(atlas, in.uv2, frames.y) * w.y + imposter_view_texel(atlas, in.tangent.xy, frames.z) * w.z;
 }
 
-// The card's surface: the atlas's colour, and its normal turned from the
-// model's space into the world; no metal, rough as leaves seen from
-// afar, no occlusion of its own.
+// The card's surface: the atlas's colour tinted as the leaves are
+// (`leaf_tint`: toward the instance's colour by the atlas's weight times
+// the instance's share), and its normal turned from the model's space into
+// the world; no metal, rough as leaves seen from afar, no occlusion of its
+// own.
 fn imposter_surface(s: FloraSurface, t: Sampled, in: Varyings) -> FloraSurface {
     var out = s;
     let axis_x = normalize(in.stream.xyz);
@@ -842,7 +858,9 @@ fn imposter_surface(s: FloraSurface, t: Sampled, in: Varyings) -> FloraSurface {
     if dot(n, n) > 1e-6 {
         out.normal = normalize(n);
     }
-    out.albedo = t.colour.rgb;
+    let weight = clamp(t.packed.w * in.tint.a, 0.0, 1.0);
+    let toward = dot(t.colour.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * flora_row(1u).x * in.tint.rgb;
+    out.albedo = mix(t.colour.rgb, toward, weight);
     out.metal = 0.0;
     out.roughness = 0.8;
     out.occlusion = 1.0;

@@ -15,7 +15,8 @@
 //! it found beside the scan's index: the lists are read into memory; the
 //! instances stay in the mapped file, [`INSTANCE`] bytes each (the
 //! position as three 16-bit steps across its list's box, the turn and
-//! scale as nine half floats, the tint), and are read as a region asks
+//! scale as nine half floats, the tint's palette row and colour), and
+//! are read as a region asks
 //! for them.
 //!
 //! The `rage__fwGrassInstanceListDef` records of the same maps are not
@@ -39,8 +40,8 @@ pub const LIST_TYPE: &str = "rage__fwPropInstanceListDef";
 pub const INSTANCE_TYPE: &str = "rage__fwPropInstanceListDef__InstanceData";
 
 /// Bytes an instance takes in the kept file.
-pub const INSTANCE: usize = 26;
-const MAGIC: &[u8; 8] = b"VVPROPS3";
+pub const INSTANCE: usize = 30;
+const MAGIC: &[u8; 8] = b"VVPROPS4";
 const HEADER: usize = 64;
 /// Bytes a list takes in the kept file.
 const LIST: usize = 56;
@@ -83,12 +84,15 @@ impl List {
     }
 }
 
-/// One instance: its matrix (rows; the position in the last column) and
-/// the row of its model's tint palettes.
+/// One instance: its matrix (rows; the position in the last column),
+/// the row of its model's tint palettes, and its tint colour.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Prop {
     pub matrix: [[f32; 4]; 3],
     pub tint: u8,
+    /// The colour its leaves are tinted toward (rgb) and how much (0 to
+    /// 255; 0 none): [`tint_colour`].
+    pub colour: [u8; 4],
 }
 
 /// The lists of one archive, their instances in the kept file.
@@ -253,8 +257,9 @@ fn instances(image: &Image, value: u64, count: usize, step: usize, tint_at: Opti
         .filter_map(|k| {
             let bytes = &segment[reached.at + k * step..reached.at + (k + 1) * step];
             let matrix: [[f32; 4]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| f32_at(bytes, 16 * r + 4 * c).unwrap_or(0.0)));
-            let tint = tint_at.and_then(|at| u32_at(bytes, at)).map_or(0, tint_row);
-            matrix.iter().flatten().all(|v| v.is_finite() && v.abs() < 1e6).then_some(Prop { matrix, tint })
+            let word = tint_at.and_then(|at| u32_at(bytes, at)).unwrap_or(0);
+            let (tint, colour) = (tint_row(word), tint_colour(word));
+            matrix.iter().flatten().all(|v| v.is_finite() && v.abs() < 1e6).then_some(Prop { matrix, tint, colour })
         })
         .collect()
 }
@@ -264,6 +269,20 @@ fn instances(image: &Image, value: u64, count: usize, step: usize, tint_at: Opti
 /// (most `ff165b44`, colours by their form) names no row.
 fn tint_row(word: u32) -> u8 {
     if word & 0x00ff_ffff == 0 { (word >> 24) as u8 } else { 0 }
+}
+
+/// The tint colour an instance's `Tint` word gives (as the leaves'
+/// program reads it, `PS_PropFoliageDeferredTo_GBuffer`): its three low
+/// bytes the colour (red first), and how much: bits 24 to 30 over 127
+/// where bit 31 is set, else all (255 here); a word that is a palette
+/// row ([`tint_row`]) or nothing gives none.
+pub fn tint_colour(word: u32) -> [u8; 4] {
+    if word & 0x00ff_ffff == 0 {
+        return [0; 4];
+    }
+    let [red, green, blue, top] = word.to_le_bytes();
+    let share = if top & 0x80 != 0 { ((u32::from(top & 0x7f) * 255 + 63) / 127) as u8 } else { 255 };
+    [red, green, blue, share]
 }
 
 /// Where the lists of `archive` are kept.
@@ -429,6 +448,7 @@ fn encode(prop: &Prop, list: &List) -> [u8; INSTANCE] {
         out[6 + 2 * k..8 + 2 * k].copy_from_slice(&half(value).to_le_bytes());
     }
     out[24] = prop.tint;
+    out[25..29].copy_from_slice(&prop.colour);
     out
 }
 
@@ -443,7 +463,7 @@ fn decode(bytes: &[u8], list: &List) -> Prop {
             *value = from_half(u16::from_le_bytes([bytes[k], bytes[k + 1]]));
         }
     }
-    Prop { matrix, tint: bytes[24] }
+    Prop { matrix, tint: bytes[24], colour: [bytes[25], bytes[26], bytes[27], bytes[28]] }
 }
 
 fn list_bytes(list: &List) -> [u8; LIST] {

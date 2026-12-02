@@ -60,8 +60,9 @@ pub const ROOM_AT: usize = 18;
 // The room's three words close the vertex.
 const _: () = assert!(ROOM_AT + 3 == VERTEX);
 pub const FLAT_VERTEX: usize = 3;
-/// Floats an instance takes: three rows of four, then its colour.
-pub const INSTANCE: usize = 16;
+/// Floats an instance takes: three rows of four, its colour (the flat
+/// mode's, its palette row fourth), then its tint colour (rgb, how much).
+pub const INSTANCE: usize = 20;
 
 /// The shading by families, in every view (on by default); off draws
 /// the plain path as it was.
