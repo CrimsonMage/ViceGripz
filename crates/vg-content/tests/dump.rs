@@ -204,3 +204,107 @@ fn the_references_of_a_region_resolve() {
     println!("parts with a colour texture: before {textured_before}, after {textured_after} of {parts}");
     assert!(census.after() >= census.before && textured_after >= textured_before);
 }
+
+/// What became of each material texture slot of a region's models
+/// (`VG_CENTER`, `VG_RADIUS`), the models' own images adopted as the
+/// views adopt them: resolved, resolved to a placeholder (at most 8 texels
+/// a side: mostly the title's constants for an absent map, a flat normal,
+/// a neutral packed map), or unresolved (with or without the hash of the
+/// texture's name), by where it was found, by the model's archive and by
+/// the parameter; the ids most often unresolved or placeholders.
+#[test]
+#[ignore = "reads the user's dump"]
+fn the_texture_slots_of_a_region_are_audited() {
+    let dump = dump();
+    let empty = tempfile::tempdir().unwrap();
+    let (library, _) = libraries(&dump, empty.path());
+    let numbers = |name: &str, default: &str| -> Vec<f32> {
+        let text = std::env::var(name).unwrap_or_else(|_| default.to_owned());
+        text.split(',').map(|n| n.trim().parse().unwrap()).collect()
+    };
+    let (centre, radius) = (numbers("VG_CENTER", "-988,342"), numbers("VG_RADIUS", "150")[0]);
+    let opened = world::open(&cache(), &dump, |_, _, _| true).unwrap();
+    let region = scene::region(&opened.world, [centre[0], centre[1], 0.0], radius, scene::Rule::Levels(&world::FINEST));
+    // `VG_TWO_PASSES`: load every model once first, so that textures held
+    // in other models' images are known before any slot is looked up.
+    if std::env::var("VG_TWO_PASSES").is_ok() {
+        for model in region.models.iter().filter_map(|entry| scene::load(&opened.archives, entry).ok()) {
+            library.adopt(&model.in_image);
+        }
+    }
+    let mut audit = Audit::default();
+    for model in region.models.iter().filter_map(|entry| scene::load(&opened.archives, entry).ok()) {
+        library.adopt(&model.in_image);
+        audit.add(&model, &library);
+    }
+    println!("region about ({}, {}), radius {radius}: {} models", centre[0], centre[1], region.models.len());
+    audit.print();
+}
+
+/// The texture slots counted by what became of them (the region audit).
+#[derive(Default)]
+struct Audit {
+    by_outcome: BTreeMap<String, usize>,
+    by_archive: BTreeMap<(String, &'static str), usize>,
+    by_parameter: BTreeMap<(String, &'static str), usize>,
+    missing: BTreeMap<(u64, Option<u32>, &'static str), usize>,
+}
+
+impl Audit {
+    fn add(&mut self, model: &scene::Loaded, library: &Library) {
+        let archive = model.own().and_then(Path::file_name).map_or("-".to_owned(), |n| n.to_string_lossy().into_owned());
+        for reference in references(&model.materials) {
+            let outcome = outcome_of(library, &reference, model.own());
+            let place = library.found(&reference, model.own()).map_or("nowhere".to_owned(), |f| format!("{f:?}"));
+            *self.by_outcome.entry(format!("{outcome} ({place})")).or_default() += 1;
+            *self.by_archive.entry((archive.clone(), outcome)).or_default() += 1;
+            *self.by_parameter.entry((parameter_name(reference.parameter), outcome)).or_default() += 1;
+            if outcome != "resolved" {
+                *self.missing.entry((reference.id, reference.name_hash, outcome)).or_default() += 1;
+            }
+        }
+    }
+
+    fn print(self) {
+        println!("by outcome and place: {:#?}", self.by_outcome);
+        let top = |map: BTreeMap<(String, &'static str), usize>, n: usize| {
+            let mut rows: Vec<_> = map.into_iter().collect();
+            rows.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+            rows.truncate(n);
+            rows
+        };
+        println!("by archive (top 20): {:#?}", top(self.by_archive, 20));
+        println!("by parameter (top 30): {:#?}", top(self.by_parameter, 30));
+        // `VG_WANTED_OUT`: the names (hashes) of the slots not resolved or
+        // resolved to a placeholder, one a line, to look for elsewhere.
+        if let Ok(out) = std::env::var("VG_WANTED_OUT") {
+            let names: std::collections::BTreeSet<u32> = self.missing.keys().filter_map(|(_, name, _)| *name).collect();
+            std::fs::write(out, names.iter().map(|h| format!("{h:08x}\n")).collect::<String>()).unwrap();
+        }
+        let mut ids: Vec<_> = self.missing.into_iter().collect();
+        ids.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        for ((id, name, outcome), n) in ids.iter().take(25) {
+            println!("  {n:>5} x {id:016x} name {} {outcome}", name.map_or("-".to_owned(), |h| format!("{h:08x}")));
+        }
+    }
+}
+
+/// What became of the slot of `reference`: resolved, a placeholder (at
+/// most 8 texels a side), or unresolved (with or without a name's hash).
+fn outcome_of(library: &Library, reference: &TextureRef, own: Option<&Path>) -> &'static str {
+    match library.key(reference, own) {
+        None if reference.name_hash.is_some() => "unresolved, named",
+        None => "unresolved, by id alone",
+        Some(key) => match library.info(key) {
+            Some(info) if info.width.max(info.height) <= 8 => "placeholder",
+            Some(_) => "resolved",
+            None => "resolved, no info",
+        },
+    }
+}
+
+/// A texture parameter's name where it is a common one, else its hash.
+fn parameter_name(parameter: u32) -> String {
+    let known = ["diffusetex", "bumptex", "speculartex", "speculartex2", "tintpalettetex", "emissivetex", "diffusetex2", "dirtdiffusetex", "lyr0diffusetex", "lyr1diffusetex"];
+    known.iter().find(|n| vg_content::schema::hash(n) == parameter).map_or(format!("{parameter:08x}"), |n| (*n).to_owned())
+}
