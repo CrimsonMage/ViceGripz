@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn a_piece_goes_with_the_nearest_group_up_that_breaks() {
-        let group = |parent: Option<u16>| Group { name: 0, parent, pieces: 0..0, strength: 1.0 };
+        let group = |parent: Option<u16>| Group { name: 0, bone: 0, parent, pieces: 0..0, strength: 1.0 };
         // 0 the root, 1 on 0, 2 on 1; only 1 breaks.
         let groups = [group(None), group(Some(0)), group(Some(1))];
         let breaking = [false, true, false];
