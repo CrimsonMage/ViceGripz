@@ -697,12 +697,20 @@ are per character and not among the plain payloads.
   file as a region asks. Lists have levels of detail as entities do
   (`lodLevel`: 116,313 lists of level 0, 423,355 of level 1, the
   imposters, 63,654 of 2, 89,014 of 5): a finer list names its coarser one
-  by `parentIndex` (its number among the directory's lists), and the
-  coarser is drawn from where its finer lists end (their `lodDist`) out to
-  its own. A region about a middle takes the finest levels within their
-  `lodDist`; one by distance takes each list in its range from the eye;
-  its instances within the radius, nearest list first, up to 250,000
-  (`scene::Region::props`). Drawing the imposters with their models put
+  by `parentIndex`, but the coarser lists lie in another map's directory
+  (the stand-ins'), so the index does not say which within one directory
+  (read so, a tree's own list started at its own draw distance and its
+  imposters at the eye: a flown forest showed white cards and no trees).
+  A coarser list is known by the same box and number of instances as its
+  finer one, and is drawn from where that ends (its `lodDist`) out to its
+  own (`instanced::ranges`, set as the kept lists are opened). A region
+  about a middle takes the finest levels within their `lodDist`, their
+  instances within the radius; one by distance takes each instance in its
+  list's range from the eye (as the title draws one: a list at a time, a
+  flight's 3 km took every rock and plant of the lists about the eye and
+  spent the cap before the trees), nearest list first, up to 250,000
+  (`scene::Region::props`). The imposters' own program (a card turned to
+  the eye over an atlas) is not drawn: far trees show as pale cards. Drawing the imposters with their models put
   white cards (a 4x4 placeholder colour) over the coral of the coast. The window draws them as a layer
   of their own, one instanced draw per model and part, in the category
   *Scattered props*, not picked or edited.
