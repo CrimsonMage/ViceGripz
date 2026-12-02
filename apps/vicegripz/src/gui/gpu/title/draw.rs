@@ -78,7 +78,7 @@ impl Targets {
 
 /// The bind groups of one pair, made as they are first wanted.
 #[derive(Default)]
-struct Groups {
+pub struct Groups {
     view_info: Option<wgpu::BindGroup>,
     by_part: HashMap<usize, wgpu::BindGroup>,
     by_material: HashMap<usize, wgpu::BindGroup>,
@@ -197,14 +197,11 @@ fn material_group(device: &wgpu::Device, pair: &PairPipeline, shared: &Shared, s
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("title heaps"), layout: &pair.layouts[2], entries: &entries })
 }
 
-/// Records a G-buffer pass of the draws of `scene` whose pair is `only`
-/// (all whose pair has a pipeline where `None`); the targets cleared
-/// first where `clear`. Returns the triangles drawn.
-#[allow(clippy::too_many_arguments)]
-pub fn encode(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairPipeline>, shared: &Shared, scene: &Scene, targets: &Targets, only: Option<PairKey>, clear: bool) -> u64 {
-    let wanted = |part: &Part| only.is_none_or(|o| o == part.pair);
+/// The bind groups every draw of `scene` needs, by pair (made once; a
+/// frame only records them).
+pub fn bind_groups(device: &wgpu::Device, pairs: &HashMap<PairKey, PairPipeline>, shared: &Shared, scene: &Scene) -> HashMap<PairKey, Groups> {
     let mut groups: HashMap<PairKey, Groups> = HashMap::new();
-    for draw in scene.draws.iter().filter(|d| wanted(&scene.parts[d.part])) {
+    for draw in &scene.draws {
         let part = &scene.parts[draw.part];
         let Some(pair) = pairs.get(&part.pair) else { continue };
         let g = groups.entry(part.pair).or_default();
@@ -214,6 +211,22 @@ pub fn encode(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pairs: 
         g.by_part.entry(draw.part).or_insert_with(|| part_group(device, pair, shared, scene, part));
         g.by_material.entry(part.material).or_insert_with(|| material_group(device, pair, shared, scene, part));
     }
+    groups
+}
+
+/// What one recorded pass draws: the draws of the pair `only` (all where
+/// `None`), the targets cleared first where `clear`, the GPU's time
+/// written into `timestamps` (its two queries) where given.
+pub struct PassOptions<'a> {
+    pub only: Option<PairKey>,
+    pub clear: bool,
+    pub timestamps: Option<&'a wgpu::QuerySet>,
+}
+
+/// Records a G-buffer pass; returns the triangles drawn.
+pub fn encode(encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairPipeline>, groups: &HashMap<PairKey, Groups>, scene: &Scene, targets: &Targets, options: &PassOptions) -> u64 {
+    let (only, clear) = (options.only, options.clear);
+    let wanted = |part: &Part| only.is_none_or(|o| o == part.pair);
     let views: Vec<(u32, wgpu::TextureView)> = targets.colour.iter().map(|(l, t)| (*l, t.create_view(&Default::default()))).collect();
     let highest = views.iter().map(|(l, _)| *l).max().unwrap_or(0);
     let attachments: Vec<Option<wgpu::RenderPassColorAttachment>> = (0..=highest)
@@ -226,7 +239,7 @@ pub fn encode(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pairs: 
         label: Some("title gbuffer"),
         color_attachments: &attachments,
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth, depth_ops: Some(wgpu::Operations { load: if clear { wgpu::LoadOp::Clear(0.0) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store }), stencil_ops: None }),
-        timestamp_writes: None,
+        timestamp_writes: options.timestamps.map(|query_set| wgpu::RenderPassTimestampWrites { query_set, beginning_of_pass_write_index: Some(0), end_of_pass_write_index: Some(1) }),
         occlusion_query_set: None,
         multiview_mask: None,
     });

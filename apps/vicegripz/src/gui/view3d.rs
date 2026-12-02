@@ -93,6 +93,12 @@ pub enum Mode {
     Fly,
 }
 
+/// The turn and tilt (radians) a view looks at what it is shown from
+/// ([`View3d::look_at`]); `title-render --view world` frames the same.
+pub const LOOK_AT_TURN_TILT: (f32, f32) = (0.52, 0.61);
+/// A region's view distance per metre of its radius (`world/loading.rs`).
+pub const REGION_DISTANCE_PER_RADIUS: f32 = 1.3;
+
 pub struct View3d {
     pub gpu: Arc<Mutex<Gpu>>,
     pub mode: Mode,
@@ -556,7 +562,7 @@ impl View3d {
     pub fn look_at(&mut self, target: [f32; 3], distance: f32) {
         self.target = target;
         self.distance = distance.max(0.01);
-        (self.turn, self.tilt) = (0.52, 0.61);
+        (self.turn, self.tilt) = LOOK_AT_TURN_TILT;
         // The orbit's eye in either mode: in a flight `camera()` keeps the
         // eye where it was, and a region loaded then was chosen about the
         // old eye, far from the middle picked (nothing in view).

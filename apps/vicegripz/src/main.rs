@@ -383,7 +383,8 @@ enum Command {
         center: String,
         #[arg(long, default_value_t = 40.0)]
         radius: f32,
-        /// Where to look from: turn,tilt in degrees (default 30,20).
+        /// Where to look from: turn,tilt in degrees (default 30,20), or
+        /// `world` for the World view's own framing of the region.
         #[arg(long, allow_hyphen_values = true)]
         view: Option<String>,
         /// The colour target's picture (PNG, outside the repository); the
@@ -393,6 +394,13 @@ enum Command {
         /// The picture's height in pixels (its width half as much again).
         #[arg(long, default_value_t = 720)]
         size: u32,
+        /// The picture's width (default half as much again as its height).
+        #[arg(long)]
+        width: Option<u32>,
+        /// Leave out pairs whose programs' names contain one of these
+        /// (comma-separated; counted as skipped).
+        #[arg(long)]
+        skip: Option<String>,
         /// The shader lab's snapshot folder (`ir.pack`, `index.jsonl`);
         /// default `$VG_TITLE_PACK`.
         #[arg(long)]
@@ -705,7 +713,7 @@ fn main() -> Result<()> {
         Command::Clips { file, filter, clip } => clips::run(&file, &cache()?, filter.as_deref(), clip.as_deref()),
         Command::Check { path, every } => check::run(&path, every, &cache()?),
         #[cfg(feature = "gui")]
-        Command::TitleRender { dir, center, radius, view, out, size, pack, only, texture_side, probe } => {
+        Command::TitleRender { dir, center, radius, view, out, size, width, skip, pack, only, texture_side, probe } => {
             let pack = pack.or_else(|| std::env::var_os("VG_TITLE_PACK").map(PathBuf::from)).ok_or_else(|| anyhow::anyhow!("name the shader lab's snapshot with --pack or VG_TITLE_PACK"))?;
             gui::title_render::run(&gui::title_render::Options {
                 dump: &dir,
@@ -717,6 +725,8 @@ fn main() -> Result<()> {
                 size,
                 pack: &pack,
                 only: only.map(|o| o.split(',').map(|s| s.trim().to_owned()).collect()),
+                skip: skip.map_or_else(Vec::new, |s| s.split(',').map(|w| w.trim().to_owned()).collect()),
+                width,
                 texture_side,
                 probe: probe.map(|p| gui::title_render::probe(&p)).transpose()?,
             })

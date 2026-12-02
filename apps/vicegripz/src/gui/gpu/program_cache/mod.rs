@@ -128,6 +128,16 @@ impl ProgramCache {
         pipeline
     }
 
+    /// Makes the mesh pipeline `descriptor` describes (the title-shader
+    /// path's).
+    pub fn mesh(&self, device: &wgpu::Device, descriptor: &wgpu::MeshPipelineDescriptor<'_>) -> wgpu::RenderPipeline {
+        let started = Instant::now();
+        let pipeline = device.create_mesh_pipeline(descriptor);
+        self.times.pipelines.add(started.elapsed());
+        self.pipelines_made.store(true, Relaxed);
+        pipeline
+    }
+
     /// Makes the compute pipeline `descriptor` describes.
     pub fn compute(&self, device: &wgpu::Device, descriptor: &wgpu::ComputePipelineDescriptor<'_>) -> wgpu::ComputePipeline {
         let started = Instant::now();
@@ -138,11 +148,10 @@ impl ProgramCache {
     }
 
     /// Writes the driver's cache, if pipelines were made since the last
-    /// write and it changed, on a thread of its own.
-    pub fn persist(&self) {
-        let Some(driver) = self.driver.clone().filter(|_| self.pipelines_made.swap(false, Relaxed)) else {
-            return;
-        };
+    /// write and it changed, on a thread of its own (returned, for a
+    /// caller that exits next to wait for).
+    pub fn persist(&self) -> Option<std::thread::JoinHandle<()>> {
+        let driver = self.driver.clone().filter(|_| self.pipelines_made.swap(false, Relaxed))?;
         let writer = Arc::clone(&self.writer);
         let spawned = std::thread::Builder::new().name("pipeline cache".into()).spawn(move || {
             let Ok(_writing) = writer.writing.lock() else { return };
@@ -152,8 +161,12 @@ impl ProgramCache {
                 eprintln!("programs: the pipeline cache not written to {} ({error})", path.display());
             }
         });
-        if let Err(error) = spawned {
-            eprintln!("programs: the pipeline cache's writer did not start ({error})");
+        match spawned {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                eprintln!("programs: the pipeline cache's writer did not start ({error})");
+                None
+            }
         }
     }
 
@@ -162,7 +175,8 @@ impl ProgramCache {
     pub fn installed(&self, began: Instant) {
         self.times.installed(began);
         eprintln!("programs: modules from the build's naga IR ({} programs); {}", self.pack.len(), self.driver_status);
-        self.persist();
+        // The window goes on: the writer finishes on its own.
+        drop(self.persist());
     }
 
     /// Called when a 3D view has encoded a frame: the first time, prints

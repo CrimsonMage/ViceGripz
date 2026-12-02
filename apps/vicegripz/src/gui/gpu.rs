@@ -195,6 +195,14 @@ pub struct CpuModel {
     pub stride: usize,
 }
 
+/// With `VG_ONLY_SHADERS=<names>` (comma-separated material shader
+/// names) only parts whose material names one of them are drawn: the
+/// same draw set as `title-render --only`, to compare the two renderers.
+fn only_shaders() -> Option<&'static std::collections::HashSet<u32>> {
+    static ONLY: std::sync::OnceLock<Option<std::collections::HashSet<u32>>> = std::sync::OnceLock::new();
+    ONLY.get_or_init(|| std::env::var("VG_ONLY_SHADERS").ok().map(|names| names.split(',').map(|n| vg_content::schema::hash(&n.trim().to_lowercase())).collect())).as_ref()
+}
+
 impl CpuModel {
     /// `looks` gives how each of the model's parts is drawn.
     pub fn new(model: &Loaded, looks: &[Look]) -> CpuModel {
@@ -205,6 +213,9 @@ impl CpuModel {
             stride: VERTEX,
         };
         for (n, part) in model.parts.iter().enumerate() {
+            // A part left out keeps its place (other lists number the
+            // parts) and draws no triangle.
+            let left_out = only_shaders().is_some_and(|only| !model.materials.get(part.material).is_some_and(|m| only.contains(&m.shader)));
             let mesh = &part.mesh;
             let look = with_room(looks.get(n).copied().unwrap_or_default(), mesh);
             let base = (out.vertices.len() / VERTEX) as u32;
@@ -239,7 +250,7 @@ impl CpuModel {
             let look = if colour_uvs.is_empty() { look.untextured() } else { look };
             out.parts.push(Part {
                 first,
-                count: mesh.triangles.len() as u32 * 3,
+                count: if left_out { 0 } else { mesh.triangles.len() as u32 * 3 },
                 look,
                 centre: centre(&mesh.points),
             });

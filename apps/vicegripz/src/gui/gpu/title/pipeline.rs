@@ -14,6 +14,7 @@ use super::emulate::{self, Feed, Stage};
 use super::index;
 use super::interface;
 use super::pack::Pack;
+use crate::gui::gpu::program_cache::ProgramCache;
 
 /// The G-buffer's targets by the pixel program's output location: the
 /// formats 6StarWarrant saw the title's G-buffer pass use (`world-frame.md`,
@@ -102,7 +103,7 @@ fn bound_of(stage: Stage, module: &naga::Module, record: &index::Program, moved:
 /// Makes the pipeline of `pair`: the programs out of `pack`, their
 /// records out of `records`; the pixel program changed to show `probe`
 /// where one is asked.
-pub fn make(device: &wgpu::Device, pack: &Pack, records: &HashMap<(u64, u32), index::Program>, pair: PairKey, probe: Option<super::probe::Probe>) -> Result<PairPipeline, String> {
+pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records: &HashMap<(u64, u32), index::Program>, pair: PairKey, probe: Option<super::probe::Probe>) -> Result<PairPipeline, String> {
     let mut timing = Timing::default();
     let started = Instant::now();
     let mut mesh = pack.module(pair.mesh.0, pair.mesh.1)?;
@@ -110,6 +111,14 @@ pub fn make(device: &wgpu::Device, pack: &Pack, records: &HashMap<(u64, u32), in
     timing.deserialise = started.elapsed();
     let mesh_record = records.get(&pair.mesh).ok_or("the mesh program is not in the index")?;
     let pixel_record = records.get(&pair.pixel).ok_or("the pixel program is not in the index")?;
+    // The lab flags a program whose translation is known to be wrong
+    // where the subgroup is narrower than the console's 64 lanes (NVIDIA's
+    // 32): not drawn, counted.
+    for record in [mesh_record, pixel_record] {
+        if let Some(flag) = record.approximations.keys().find(|k| k.starts_with("FLAGGED")) {
+            return Err(format!("{} flagged by the lab ({})", record.name, flag.chars().take(60).collect::<String>()));
+        }
+    }
     interface::meet(&mut mesh, &pixel)?;
     if let Some(probe) = probe {
         super::probe::apply(&mut pixel, probe)?;
@@ -144,7 +153,7 @@ pub fn make(device: &wgpu::Device, pack: &Pack, records: &HashMap<(u64, u32), in
     let targets: Vec<Option<wgpu::ColorTargetState>> = (0..GBUFFER.len() as u32)
         .map(|l| Some(wgpu::ColorTargetState { format: GBUFFER[l as usize], blend: None, write_mask: if outputs.contains(&l) { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() } }))
         .collect();
-    let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+    let pipeline = programs.mesh(device, &wgpu::MeshPipelineDescriptor {
         label: Some("title pair"),
         layout: Some(&pipeline_layout),
         task: None,
@@ -156,7 +165,7 @@ pub fn make(device: &wgpu::Device, pack: &Pack, records: &HashMap<(u64, u32), in
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState { module: &pixel_module, entry_point: Some("main"), compilation_options: Default::default(), targets: &targets }),
         multiview: None,
-        cache: None,
+        cache: programs.cache(),
     });
     if let Some(error) = super::device::block_on(scope.pop()) {
         return Err(format!("pipeline: {error}"));
