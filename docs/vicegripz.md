@@ -1504,6 +1504,17 @@ What the data gives and does not, for the characters:
   (776 bytes) members; the protagonist's head has none of these. No
   member of the character, animation, story or levels archives is named
   by a skin texture's id or name hash.
+- **The story's player characters** (`player_storyNNN_NN_...`:
+  `player_story000_00` is the female protagonist, `_01` the male) are
+  characters of their own: their heads are the template's topology with
+  the surface moved by up to a centimetre (a median 0.6 mm; her face's
+  offsets, applied), their hair, brows, lashes and wardrobe their own;
+  they may also wear the body type's garments. Their kits (the metaped
+  record's first field, a kit asset key) list their outfits; the
+  protagonist's prison outfit is a crew-neck tee (`tshirtcrewneck 035`),
+  casual shorts and the prison anklet. A story player borrows the face
+  picture of the named character of its body type whose low-detail head
+  is nearest its head's shape (`face::misfit`).
 - **A named character's own face** (`vg_content::face`): the cutscene
   characters with a low-detail stand-in of their own
   (`cs_<name>_legacyheadcs_...`, `legacypedcs` for the whole body: some
@@ -1691,7 +1702,9 @@ What the data gives and does not, for the characters:
   index 1.55; the light scattered on through the hair a wrapped diffuse
   in the strand's colour; the sky's light about the strand (the plane
   square to it) and its reflection along R's cone (the eye's direction
-  mirrored in that plane). The colour runs from 0.72 at the root to
+  mirrored in that plane), at the cuticle's reflectance times how much
+  of the strand shows across the view (a Fresnel term at the facing
+  angle lit strands seen end-on, tips and brow edges, white). The colour runs from 0.72 at the root to
   1.08 toward the tip, each strand its own brightness. The flat,
   radial strands of a crown's whorl seen from behind took the old
   shading's highlight as a pale disc; as fibres they take a band of

@@ -140,7 +140,11 @@ fn hair_light(colour: vec3<f32>, t: vec3<f32>, v: vec3<f32>, l: vec3<f32>, world
     let facing = normalize(v - t * dot(v, t) + vec3<f32>(0.0, 0.0, 1e-4));
     let around = textureSampleLevel(irradiance, linear_clamp, facing, 0.0).rgb;
     let mirrored = v - 2.0 * dot(v, t) * t;
-    let sheen = sky_specular(mirrored, HAIR_ROUGHNESS) * hair_fresnel(abs(dot(v, facing)));
+    // The cuticle's reflectance at R's angle, as much of it as the strand
+    // shows across the view: a strand seen end-on (toward the eye) shows
+    // a point, not a grazing mirror (it lit tips and brow edges white).
+    let across_view = sqrt(max(1.0 - dot(v, t) * dot(v, t), 0.0));
+    let sheen = sky_specular(mirrored, HAIR_ROUGHNESS) * HAIR_F0 * across_view;
     out.ambient = (around * colour * HAIR_SCATTER + sheen) * occlusion * sky;
     return out;
 }
