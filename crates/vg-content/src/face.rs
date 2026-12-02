@@ -222,24 +222,31 @@ pub fn paint(head: &Mesh, stand_in: &Mesh, picture: &Image, size: u32) -> Option
     Some(Image { width: size, height: size, rgba })
 }
 
-/// Whether a colour is the white of an eye (bright and grey): the
-/// stand-in has no eyes of its own, so its picture holds them, and the
-/// worn head's eyelids and brow ridge, nearest them, took them as a pale
-/// rim.
-fn eye_white(c: &[u8]) -> bool {
-    let (low, high) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
-    low > 150 && high - low < 40
+/// How much brighter than the painted texels' median a texel must be to
+/// be taken for an eye's white (or a highlight) rather than skin.
+const WHITE_OVER_SKIN: u32 = 145;
+
+fn brightness(c: &[u8]) -> u32 {
+    u32::from(c[0]) + u32::from(c[1]) + u32::from(c[2])
 }
 
-/// The painted texels of an eye's white take the mean colour of the
-/// other painted texels (the skin's).
+/// The painted texels much brighter than the painted texels' median
+/// (by [`WHITE_OVER_SKIN`] per cent) take the mean colour of the others:
+/// the stand-in has no eyes of its own, so its picture holds their
+/// whites, and the worn head's eyelids and brow ridge, nearest them,
+/// took them as a pale rim under the brows.
 fn without_eye_whites(rgba: &mut [u8], painted: &[bool]) {
-    let skin: Vec<usize> = (0..painted.len()).filter(|&k| painted[k] && !eye_white(&rgba[4 * k..4 * k + 3])).collect();
+    let mut levels: Vec<u32> = (0..painted.len()).filter(|&k| painted[k]).map(|k| brightness(&rgba[4 * k..4 * k + 3])).collect();
+    if levels.is_empty() {
+        return;
+    }
+    levels.sort_unstable();
+    let limit = levels[levels.len() / 2] * WHITE_OVER_SKIN / 100;
+    let (whites, skin): (Vec<usize>, Vec<usize>) = (0..painted.len()).filter(|&k| painted[k]).partition(|&k| brightness(&rgba[4 * k..4 * k + 3]) > limit);
     let Some(count) = u64::try_from(skin.len()).ok().filter(|&c| c > 0) else {
         return;
     };
     let mean: [u8; 3] = std::array::from_fn(|c| (skin.iter().map(|&k| u64::from(rgba[4 * k + c])).sum::<u64>() / count) as u8);
-    let whites: Vec<usize> = (0..painted.len()).filter(|&k| painted[k] && eye_white(&rgba[4 * k..4 * k + 3])).collect();
     for k in whites {
         rgba[4 * k..4 * k + 3].copy_from_slice(&mean);
     }
