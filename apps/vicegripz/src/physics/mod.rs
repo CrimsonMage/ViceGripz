@@ -135,6 +135,13 @@ pub struct BodyDesc {
     pub mass: Option<f32>,
     /// Its centre of mass in its own space; `None` takes its colliders'.
     pub centre_of_mass: Option<[f32; 3]>,
+    /// Its principal moments of inertia about the centre of mass, along
+    /// its own axes; `None` takes its colliders' (scaled to the mass).
+    pub inertia: Option<[f32; 3]>,
+    /// How strongly gravity pulls it (1 as usual).
+    pub gravity_scale: f32,
+    /// It starts asleep: it holds its pose until something touches it.
+    pub asleep: bool,
     /// How fast its speed decays, per second.
     pub linear_damping: f32,
     /// How fast its spin decays, per second.
@@ -146,16 +153,19 @@ pub struct BodyDesc {
 }
 
 impl BodyDesc {
-    /// A dynamic body at `pose`, its mass from its colliders, owned by the
-    /// caller.
+    /// A dynamic body at `pose`, its mass from its colliders, no damping
+    /// (the title's data gives it where it is read), owned by the caller.
     pub fn dynamic(pose: Pose) -> BodyDesc {
         BodyDesc {
             kind: BodyKind::Dynamic,
             pose,
             mass: None,
             centre_of_mass: None,
-            linear_damping: 0.05,
-            angular_damping: 0.1,
+            inertia: None,
+            gravity_scale: 1.0,
+            asleep: false,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
             ccd: false,
             owner: Owner::Caller,
         }
@@ -298,6 +308,8 @@ impl Physics {
             .linear_damping(desc.linear_damping)
             .angular_damping(desc.angular_damping)
             .ccd_enabled(desc.ccd)
+            .gravity_scale(desc.gravity_scale)
+            .sleeping(desc.asleep)
             .user_data(desc.owner.tag());
         let stated = shapes::stated_mass(desc, colliders);
         if let Some(props) = stated {
@@ -375,6 +387,19 @@ impl Physics {
     /// each axis.
     pub fn velocity(&self, body: BodyId) -> Option<([f32; 3], [f32; 3])> {
         self.world.bodies.get(body.0).map(|b| (b.linvel().to_array(), b.angvel().to_array()))
+    }
+
+    /// A body's mass in kilograms.
+    pub fn mass(&self, body: BodyId) -> Option<f32> {
+        self.world.bodies.get(body.0).map(|b| b.mass())
+    }
+
+    /// Sets a body's speed and spin (woken).
+    pub fn set_velocity(&mut self, body: BodyId, linear: [f32; 3], angular: [f32; 3]) {
+        if let Some(b) = self.world.bodies.get_mut(body.0) {
+            b.set_linvel(Vector::from_array(linear), true);
+            b.set_angvel(Vector::from_array(angular), true);
+        }
     }
 
     /// Gives a body a push (newton seconds) at a point of the world.

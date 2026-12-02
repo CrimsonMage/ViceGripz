@@ -1,0 +1,331 @@
+//! Movable props: the fragments placed about the eye made rigid bodies
+//! from their own physics data (`vg_content::fragment`: mass, moments of
+//! inertia, damping, gravity factor, the pieces' bounds), asleep where
+//! they stand until something touches them; drawn where the simulation
+//! puts them, by their instances' matrices, which the view sends to the
+//! GPU each frame. A shove pushes the prop under the middle of the view;
+//! a break parts it into its groups of pieces.
+//!
+//! Which fragments the title keeps fixed is not traced: every fragment
+//! placed is movable here. Breaking happens by hand only: the groups'
+//! strengths are not read. A broken prop's model is drawn whole with its
+//! heaviest part (the parts' own drawing needs the renderer's per-part
+//! transforms).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use vg_content::fragment::{self, Piece};
+use vg_content::model::Root;
+use vg_content::world::ModelEntry;
+
+use super::super::Data;
+use crate::physics::collision::{body_colliders, from_axes};
+use crate::physics::{BodyDesc, BodyId, ColliderDesc, Material, Owner, Physics, Pose, groups};
+
+/// Fragments within this distance of the eye are made bodies...
+pub(super) const NEAR: f32 = 60.0;
+/// ...and given up past this one.
+const FAR: f32 = 90.0;
+
+/// What a body is made of, read from a fragment.
+pub(super) struct Made {
+    placement: u32,
+    body: Option<BodyParts>,
+}
+
+/// A fragment's body: its colliders (in its own space), mass, centre of
+/// mass, inertia, damping, gravity factor, and its pieces for breaking.
+struct BodyParts {
+    colliders: Vec<ColliderDesc>,
+    mass: f32,
+    centre: [f32; 3],
+    inertia: [f32; 3],
+    linear_damping: f32,
+    angular_damping: f32,
+    gravity_factor: f32,
+    pieces: Vec<Piece>,
+}
+
+/// A prop in the simulation.
+struct Prop {
+    body: BodyId,
+    /// The placement's scale across and upward, kept in its matrix.
+    scale: [f32; 2],
+    /// The parts it broke into (beside `body`, which is drawn).
+    parts: Vec<BodyId>,
+    pieces: Vec<Piece>,
+    material: Material,
+}
+
+/// The movable props about the eye.
+pub(super) struct Dynamic {
+    requests: Sender<(u32, ModelEntry)>,
+    made: Receiver<Made>,
+    pending: HashSet<u32>,
+    /// Placements whose model has no physics to read.
+    without: HashSet<u32>,
+    props: HashMap<u32, Prop>,
+}
+
+/// The centre of mass of the pieces (by their masses).
+fn centre_of(pieces: &[Piece]) -> Option<[f32; 3]> {
+    let total: f32 = pieces.iter().map(|p| p.mass).sum();
+    (total > 0.0).then(|| std::array::from_fn(|k| pieces.iter().map(|p| p.position[k] * p.mass).sum::<f32>() / total))
+}
+
+/// Rapier's damping (a term by the speed) from the title's damping
+/// vectors: the speed terms' largest component, linear and angular.
+fn damping(physics: &fragment::Physics) -> (f32, f32) {
+    let largest = |v: [f32; 3]| v.into_iter().fold(0.0, f32::max);
+    (largest(physics.damping[1]), largest(physics.damping[4]))
+}
+
+/// A fragment's body out of its image's system segment.
+fn body_parts(system: &[u8], material: Material) -> Option<BodyParts> {
+    let physics = fragment::read(system)?;
+    let bound = physics.bound.as_ref()?;
+    let colliders = body_colliders(bound, material, groups::PROP, groups::STATIC_WORLD | groups::PROP | groups::VEHICLE | groups::CAMERA);
+    if colliders.is_empty() {
+        return None;
+    }
+    let (linear_damping, angular_damping) = damping(&physics);
+    Some(BodyParts {
+        colliders,
+        mass: physics.mass,
+        centre: centre_of(&physics.pieces).unwrap_or([0.0; 3]),
+        inertia: physics.inertia,
+        linear_damping,
+        angular_damping,
+        gravity_factor: physics.gravity_factor,
+        pieces: physics.pieces,
+    })
+}
+
+impl Dynamic {
+    /// Starts the thread that reads fragments' physics from `data`.
+    pub(super) fn new(data: Arc<Data>, material: Material) -> Dynamic {
+        let (requests, incoming) = channel::<(u32, ModelEntry)>();
+        let (send, made) = channel();
+        std::thread::spawn(move || {
+            for (placement, entry) in incoming {
+                let body = data.archives.get(usize::from(entry.archive)).and_then(|archive| {
+                    let system = vg_content::image::load_system(archive.file.bytes(), &archive.items, entry.item as usize).ok()??;
+                    body_parts(&system, material)
+                });
+                if send.send(Made { placement, body }).is_err() {
+                    break;
+                }
+            }
+        });
+        Dynamic { requests, made, pending: HashSet::new(), without: HashSet::new(), props: HashMap::new() }
+    }
+
+    /// Asks for the fragments placed within [`NEAR`] of `eye` (of
+    /// `placements`, given with their models), and gives up the props past
+    /// [`FAR`].
+    pub(super) fn choose(&mut self, physics: &mut Physics, data: &Data, placements: &[u32], eye: [f32; 3]) {
+        for &n in placements {
+            if self.props.contains_key(&n) || self.pending.contains(&n) || self.without.contains(&n) {
+                continue;
+            }
+            let p = &data.world.index.placements[n as usize];
+            let near = (p.position[0] - eye[0]).hypot(p.position[1] - eye[1]) < NEAR;
+            let Some(entry) = data.world.model(p.model).filter(|e| near && e.root == Root::Fragment) else {
+                continue;
+            };
+            self.pending.insert(n);
+            let _ = self.requests.send((n, *entry));
+        }
+        let far: Vec<u32> = self
+            .props
+            .iter()
+            .filter(|(_, prop)| physics.body_pose(prop.body).is_none_or(|pose| (pose.position[0] - eye[0]).hypot(pose.position[1] - eye[1]) > FAR))
+            .map(|(&n, _)| n)
+            .collect();
+        for n in far {
+            if let Some(prop) = self.props.remove(&n) {
+                physics.remove_body(prop.body);
+                prop.parts.into_iter().for_each(|b| {
+                    physics.remove_body(b);
+                });
+            }
+        }
+    }
+
+    /// Makes bodies of what the thread read, asleep at their placements.
+    pub(super) fn add_made(&mut self, physics: &mut Physics, data: &Data, material: Material) -> usize {
+        let mut added = 0;
+        for made in self.made.try_iter() {
+            self.pending.remove(&made.placement);
+            let Some(parts) = made.body else {
+                self.without.insert(made.placement);
+                continue;
+            };
+            let p = &data.world.index.placements[made.placement as usize];
+            let turn = p.turn();
+            let column = |c: usize| [turn[0][c], turn[1][c], turn[2][c]];
+            let pose = Pose { position: p.position, rotation: from_axes(column(0), column(1), column(2)) };
+            let desc = BodyDesc {
+                mass: Some(parts.mass),
+                centre_of_mass: Some(parts.centre),
+                inertia: Some(parts.inertia),
+                gravity_scale: parts.gravity_factor,
+                linear_damping: parts.linear_damping,
+                angular_damping: parts.angular_damping,
+                asleep: true,
+                owner: Owner::Region,
+                ..BodyDesc::dynamic(pose)
+            };
+            let body = physics.add_body(&desc, &parts.colliders);
+            self.props.insert(made.placement, Prop { body, scale: p.scale, parts: Vec::new(), pieces: parts.pieces, material });
+            added += 1;
+        }
+        added
+    }
+
+    /// The drawn instances of the props the simulation moves: their
+    /// matrices set from the bodies' poses (by the placement numbers of
+    /// `numbers`, the instances' own).
+    pub(super) fn draw_moved(&self, physics: &Physics, numbers: &[u32], instances: &mut [super::super::Instance]) {
+        if self.props.is_empty() {
+            return;
+        }
+        let moving: HashMap<BodyId, Pose> = physics.moving().collect();
+        if moving.is_empty() {
+            return;
+        }
+        for (i, n) in numbers.iter().enumerate() {
+            let Some(prop) = self.props.get(n) else {
+                continue;
+            };
+            if let (Some(pose), Some(instance)) = (moving.get(&prop.body), instances.get_mut(i)) {
+                instance.matrix = matrix_of(pose, prop.scale);
+            }
+        }
+    }
+
+    /// The prop a body is (or is a part of).
+    fn prop_of(&self, body: BodyId) -> Option<u32> {
+        self.props.iter().find(|(_, p)| p.body == body || p.parts.contains(&body)).map(|(&n, _)| n)
+    }
+
+    /// Gives the prop hit by the ray from `origin` along `direction` a push
+    /// changing its speed by `speed` metres a second along the ray, at the
+    /// point hit. Whether something was pushed.
+    pub(super) fn shove(&self, physics: &mut Physics, origin: [f32; 3], direction: [f32; 3], speed: f32) -> bool {
+        let Some(hit) = physics.cast_ray(origin, direction, 100.0, groups::PROP, None) else {
+            return false;
+        };
+        let Some(body) = hit.body.filter(|b| self.prop_of(*b).is_some()) else {
+            return false;
+        };
+        let mass = physics.mass(body).unwrap_or(0.0);
+        let length = (direction.iter().map(|v| v * v).sum::<f32>()).sqrt().max(1e-6);
+        physics.apply_impulse(body, direction.map(|v| v / length * speed * mass), hit.point);
+        true
+    }
+
+    /// Parts the prop hit by the ray into its groups of pieces, each a
+    /// body of its pieces' bounds and masses, moving as the whole did.
+    /// Whether something broke.
+    pub(super) fn break_apart(&mut self, physics: &mut Physics, origin: [f32; 3], direction: [f32; 3]) -> bool {
+        let Some(n) = physics.cast_ray(origin, direction, 100.0, groups::PROP, None).and_then(|hit| hit.body).and_then(|b| self.prop_of(b)) else {
+            return false;
+        };
+        let Some(prop) = self.props.get_mut(&n) else {
+            return false;
+        };
+        let groups_of: std::collections::BTreeSet<u16> = prop.pieces.iter().map(|p| p.group).collect();
+        let Some(pose) = physics.body_pose(prop.body).filter(|_| groups_of.len() > 1 && prop.parts.is_empty()) else {
+            return false;
+        };
+        let velocity = physics.velocity(prop.body).unwrap_or_default();
+        let mut bodies: Vec<(f32, BodyId)> = Vec::new();
+        for group in groups_of {
+            let pieces: Vec<&Piece> = prop.pieces.iter().filter(|p| p.group == group).collect();
+            if let Some(body) = group_body(physics, &pieces, pose, prop.material) {
+                physics.set_velocity(body, velocity.0, velocity.1);
+                bodies.push((pieces.iter().map(|p| p.mass).sum(), body));
+            }
+        }
+        if bodies.is_empty() {
+            return false;
+        }
+        physics.remove_body(prop.body);
+        bodies.sort_by(|a, b| b.0.total_cmp(&a.0));
+        prop.body = bodies[0].1;
+        prop.parts = bodies[1..].iter().map(|(_, b)| *b).collect();
+        true
+    }
+
+    /// Whether fragments asked for are still being read.
+    pub(super) fn busy(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Props in the simulation, and parts of broken ones.
+    pub(super) fn counts(&self) -> (usize, usize) {
+        (self.props.len(), self.props.values().map(|p| p.parts.len()).sum())
+    }
+}
+
+/// One group's pieces as a body at the whole prop's `pose`.
+fn group_body(physics: &mut Physics, pieces: &[&Piece], pose: Pose, material: Material) -> Option<BodyId> {
+    let mass: f32 = pieces.iter().map(|p| p.mass).sum();
+    if mass <= 0.0 {
+        return None;
+    }
+    let mut colliders = Vec::new();
+    for piece in pieces {
+        let Some(bound) = &piece.bound else {
+            continue;
+        };
+        let place = crate::physics::collision::Transform { rotation: piece.rotation, position: piece.position };
+        for mut c in body_colliders(bound, material, groups::PROP, groups::STATIC_WORLD | groups::PROP | groups::VEHICLE | groups::CAMERA) {
+            c.pose = Pose { position: place.apply(c.pose.position), rotation: crate::physics::collision::multiply(place.rotation, c.pose.rotation) };
+            colliders.push(c);
+        }
+    }
+    if colliders.is_empty() {
+        return None;
+    }
+    let owned: Vec<Piece> = pieces.iter().map(|p| (*p).clone()).collect();
+    let desc = BodyDesc { mass: Some(mass), centre_of_mass: centre_of(&owned), owner: Owner::Region, ..BodyDesc::dynamic(pose) };
+    Some(physics.add_body(&desc, &colliders))
+}
+
+/// An instance's matrix (rows of the turn times the scale, the position
+/// last) from a body's pose and the placement's scale.
+fn matrix_of(pose: &Pose, scale: [f32; 2]) -> [[f32; 4]; 3] {
+    let [x, y, z, w] = pose.rotation;
+    let turn = [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+    ];
+    let s = [scale[0], scale[0], scale[1]];
+    std::array::from_fn(|r| [turn[r][0] * s[0], turn[r][1] * s[1], turn[r][2] * s[2], pose.position[r]])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quarter_turn_about_z_gives_its_matrix() {
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let m = matrix_of(&Pose { position: [1.0, 2.0, 3.0], rotation: [0.0, 0.0, half, half] }, [2.0, 1.0]);
+        // x goes to y (scaled by 2), the position last.
+        assert!((m[1][0] - 2.0).abs() < 1e-5 && m[0][0].abs() < 1e-5);
+        assert_eq!([m[0][3], m[1][3], m[2][3]], [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn the_centre_of_mass_weighs_the_pieces() {
+        let piece = |x: f32, mass: f32| Piece { rotation: [0.0, 0.0, 0.0, 1.0], position: [x, 0.0, 0.0], inertia: [1.0; 3], mass, bound: None, type_flags: 0, include_flags: 0, group: 0 };
+        assert_eq!(centre_of(&[piece(0.0, 3.0), piece(4.0, 1.0)]), Some([1.0, 0.0, 0.0]));
+        assert_eq!(centre_of(&[]), None);
+    }
+}

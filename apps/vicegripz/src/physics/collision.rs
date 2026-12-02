@@ -80,7 +80,7 @@ fn normalized(a: [f32; 3]) -> Option<[f32; 3]> {
 }
 
 /// The product of two turns: `b` first, then `a`.
-fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+pub fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [
         a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
         a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
@@ -98,7 +98,7 @@ fn rotate(q: [f32; 4], p: [f32; 3]) -> [f32; 3] {
 
 /// The turn whose images of x, y and z are these (an orthonormal frame;
 /// a nearly orthonormal one is made so first).
-fn from_axes(x: [f32; 3], y: [f32; 3], z: [f32; 3]) -> [f32; 4] {
+pub fn from_axes(x: [f32; 3], y: [f32; 3], z: [f32; 3]) -> [f32; 4] {
     let (x, y, z) = orthonormal(x, y, z);
     // Shepperd's method on the matrix whose columns are x, y, z.
     let trace = x[0] + y[1] + z[2];
@@ -188,6 +188,34 @@ pub fn colliders(bound: &Bound, placed: &Transform, material: Material) -> Colli
     out
 }
 
+/// The colliders of a movable body's bound (a fragment's), in the body's
+/// space, all of the groups `membership` meeting `filter`: every child,
+/// whatever its type bits; a polygon mesh as the convex hull of its
+/// vertices (a body's meshes collide as hulls), its primitives as they
+/// are.
+pub fn body_colliders(bound: &Bound, material: Material, membership: u32, filter: u32) -> Vec<ColliderDesc> {
+    let mut out = Colliders::default();
+    let mut add = |b: &Bound, at: &Transform| match &b.shape {
+        BoundShape::Geometry(mesh) => {
+            let rest = Geometry { polygons: mesh.polygons.iter().filter(|p| !matches!(p, Polygon::Triangle(_))).copied().collect(), ..mesh.clone() };
+            add_mesh(&rest, at, &|shape, pose| ColliderDesc { shape, pose, material, membership, filter }, &mut out);
+            let used: Vec<[f32; 3]> = mesh.vertices.iter().map(|&v| at.apply(v)).collect();
+            if mesh.polygons.iter().any(|p| matches!(p, Polygon::Triangle(_))) && used.len() >= 4 {
+                out.colliders.push(ColliderDesc { shape: Shape::ConvexHull { points: used }, pose: Pose::IDENTITY, material, membership, filter });
+            }
+        }
+        _ => add_bound(b, at, membership, material, &mut out),
+    };
+    match &bound.shape {
+        BoundShape::Composite(children) => children.iter().for_each(|c| add(&c.bound, &Transform::of_matrix(&c.matrix))),
+        _ => add(bound, &Transform::IDENTITY),
+    }
+    for c in &mut out.colliders {
+        c.filter = filter;
+    }
+    out.colliders
+}
+
 /// One child (not a composite) of the groups `membership`.
 fn add_bound(bound: &Bound, at: &Transform, membership: u32, material: Material, out: &mut Colliders) {
     let collider = |shape: Shape, pose: Pose| ColliderDesc { shape, pose, material, membership, filter: groups::ALL };
@@ -199,8 +227,58 @@ fn add_bound(bound: &Bound, at: &Transform, membership: u32, material: Material,
             out.colliders.push(collider(Shape::Cuboid { half_extents: half }, Pose { position: at.apply(middle), rotation: at.rotation }));
             out.primitives += 1;
         }
+        BoundShape::Round => {
+            if let Some((shape, pose)) = round(bound) {
+                let pose = Pose { position: at.apply(pose.position), rotation: multiply(at.rotation, pose.rotation) };
+                out.colliders.push(collider(shape, pose));
+                out.primitives += 1;
+            }
+        }
         BoundShape::Composite(_) | BoundShape::Other => {}
     }
+}
+
+/// A round primitive in its bound's space, sized by its box and margin
+/// (`vg_content::bounds`): the axis of a capsule is the box's long side,
+/// of a cylinder its one odd side, of a disc its short side. A tapered
+/// capsule stands in as a capsule of its larger radius.
+fn round(bound: &Bound) -> Option<(Shape, Pose)> {
+    let middle = scale(add(bound.min, bound.max), 0.5);
+    let half = scale(sub(bound.max, bound.min), 0.5);
+    let radius = bound.margin;
+    let (long, short) = (axis_by(half, f32::max), axis_by(half, f32::min));
+    let along = |k: usize| std::array::from_fn::<f32, 3, _>(|i| if i == k { 1.0 } else { 0.0 });
+    let shape = match bound.kind {
+        bounds::KIND_SPHERE => (Shape::Ball { radius }, Pose::at(middle)),
+        bounds::KIND_CAPSULE | bounds::KIND_TAPERED_CAPSULE => {
+            let end = scale(along(long), (half[long] - radius).max(0.0));
+            (Shape::Capsule { a: scale(end, -1.0), b: end, radius }, Pose::at(middle))
+        }
+        bounds::KIND_CYLINDER => {
+            let odd = odd_axis(half);
+            let others = (0..3).filter(|&k| k != odd).map(|k| half[k]).fold(0.0, f32::max);
+            (Shape::Cylinder { half_height: half[odd], radius: others }, Pose { position: middle, rotation: z_to(along(odd)) })
+        }
+        bounds::KIND_DISC => (Shape::Cylinder { half_height: radius.max(half[short]), radius: half[long] }, Pose { position: middle, rotation: z_to(along(short)) }),
+        _ => return None,
+    };
+    Some(shape)
+}
+
+/// The axis whose half extent `pick` chooses.
+fn axis_by(half: [f32; 3], pick: fn(f32, f32) -> f32) -> usize {
+    let chosen = half.iter().copied().fold(half[0], pick);
+    half.iter().position(|&h| h == chosen).unwrap_or(0)
+}
+
+/// The axis whose half extent differs most from the other two (which
+/// are equal for a cylinder).
+fn odd_axis(half: [f32; 3]) -> usize {
+    let spread = |k: usize| {
+        let [a, b] = [(k + 1) % 3, (k + 2) % 3].map(|i| half[i]);
+        (a - b).abs()
+    };
+    (0..3).min_by(|&a, &b| spread(a).total_cmp(&spread(b))).unwrap_or(1)
 }
 
 fn add_mesh(mesh: &Geometry, at: &Transform, collider: &dyn Fn(Shape, Pose) -> ColliderDesc, out: &mut Colliders) {
@@ -331,6 +409,27 @@ mod tests {
         let ColliderDesc { shape: Shape::Cylinder { half_height, .. }, pose, .. } = &out.colliders[0] else { panic!("no cylinder") };
         assert!((half_height - 2.0).abs() < 1e-5);
         assert!(close(rotate(pose.rotation, [0.0, 0.0, 1.0]), [1.0, 0.0, 0.0]));
+    }
+
+    fn round_bound(kind: u8, min: [f32; 3], max: [f32; 3], margin: f32) -> Bound {
+        Bound { kind, min, max, margin, shape: BoundShape::Round }
+    }
+
+    #[test]
+    fn round_primitives_take_their_sizes_from_box_and_margin() {
+        let capsule = round(&round_bound(bounds::KIND_CAPSULE, [-0.1, -0.65, -0.1], [0.1, 0.65, 0.1], 0.1)).unwrap();
+        let (Shape::Capsule { a, b, radius }, _) = capsule else { panic!("no capsule") };
+        assert!(close(a, [0.0, -0.55, 0.0]) && close(b, [0.0, 0.55, 0.0]) && radius == 0.1);
+        let cylinder = round(&round_bound(bounds::KIND_CYLINDER, [-0.13, -0.09, -0.13], [0.13, 0.09, 0.13], 0.02)).unwrap();
+        let (Shape::Cylinder { half_height, radius }, pose) = cylinder else { panic!("no cylinder") };
+        assert!((half_height - 0.09).abs() < 1e-6 && (radius - 0.13).abs() < 1e-6);
+        assert!(close(rotate(pose.rotation, [0.0, 0.0, 1.0]).map(f32::abs), [0.0, 1.0, 0.0]));
+        let disc = round(&round_bound(bounds::KIND_DISC, [-0.05, -0.235, -0.235], [0.05, 0.235, 0.235], 0.05)).unwrap();
+        let (Shape::Cylinder { half_height, radius }, pose) = disc else { panic!("no disc") };
+        assert!((half_height - 0.05).abs() < 1e-6 && (radius - 0.235).abs() < 1e-6);
+        assert!(close(rotate(pose.rotation, [0.0, 0.0, 1.0]).map(f32::abs), [1.0, 0.0, 0.0]));
+        let sphere = round(&round_bound(bounds::KIND_SPHERE, [0.96, -0.04, -0.04], [1.04, 0.04, 0.04], 0.04)).unwrap();
+        assert!(matches!(sphere.0, Shape::Ball { radius } if radius == 0.04) && close(sphere.1.position, [1.0, 0.0, 0.0]));
     }
 
     #[test]

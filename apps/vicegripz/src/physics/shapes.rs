@@ -67,10 +67,10 @@ pub struct Material {
 }
 
 impl Default for Material {
-    /// A stand-in for a surface whose material is not known: concrete-like
-    /// friction, little bounce, the density of wood.
+    /// The solver's own (rapier's collider defaults), only where the
+    /// title's materials file is not read.
     fn default() -> Self {
-        Material { friction: 0.7, restitution: 0.1, density: 600.0 }
+        Material { friction: 0.5, restitution: 0.0, density: 1.0 }
     }
 }
 
@@ -118,8 +118,11 @@ impl ColliderDesc {
 /// own spread of mass, scaled to the stated mass, so the inertia keeps
 /// their shape.
 pub(super) fn stated_mass(desc: &BodyDesc, colliders: &[ColliderDesc]) -> Option<MassProperties> {
-    if desc.mass.is_none() && desc.centre_of_mass.is_none() {
+    if desc.mass.is_none() && desc.centre_of_mass.is_none() && desc.inertia.is_none() {
         return None;
+    }
+    if let (Some(mass), Some(centre), Some(inertia)) = (desc.mass, desc.centre_of_mass, desc.inertia) {
+        return Some(MassProperties::new(Vector::from_array(centre), mass, Vector::from_array(inertia)));
     }
     let mut props: MassProperties = colliders
         .iter()

@@ -8,7 +8,8 @@ use rapier3d::prelude::*;
 use super::{Physics, groups};
 
 /// The walker's body: a capsule standing on its lowest point, the eye
-/// near its top.
+/// near its top. Its sizes are the title's ped capsule's
+/// ([`Walker::from_ped`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Walker {
     /// The capsule's radius, metres.
@@ -19,17 +20,21 @@ pub struct Walker {
     pub eye_height: f32,
     /// The highest step climbed without a jump.
     pub step: f32,
-    /// The steepest slope walked up, degrees.
-    pub max_slope: f32,
     /// What it collides with (`groups::*`).
     pub filter: u32,
 }
 
-impl Default for Walker {
-    /// A person's size: 1.8 m tall, eyes at 1.65 m, steps of 0.45 m (a
-    /// kerb, a stair), slopes up to 50 degrees.
-    fn default() -> Self {
-        Walker { radius: 0.3, height: 1.8, eye_height: 1.65, step: 0.45, max_slope: 50.0, filter: groups::STATIC_MOVER | groups::PROP | groups::VEHICLE }
+impl Walker {
+    /// The walker of a ped capsule (`vg_content::physdata::PedCapsule`):
+    /// its radius; its top at the root's height above the ground plus the
+    /// head's above the root; steps up to the capsule's foot above the
+    /// ground (`KneeHeight`: below it the title's ground probe carries the
+    /// ped). The eye at the middle of the head's sphere is a stand-in (no
+    /// eye height is read). The steepest slope walked is rapier's own
+    /// default: the title's is not traced.
+    pub fn from_ped(ped: &vg_content::physdata::PedCapsule) -> Walker {
+        let height = ped.ground_to_root + ped.head_height;
+        Walker { radius: ped.radius, height, eye_height: height - ped.radius, step: ped.knee_height, filter: groups::STATIC_MOVER | groups::PROP | groups::VEHICLE }
     }
 }
 
@@ -56,15 +61,7 @@ impl Walker {
     fn controller(&self, gravity: bool) -> KinematicCharacterController {
         KinematicCharacterController {
             up: Vector::Z,
-            offset: CharacterLength::Absolute(0.02),
-            slide: true,
-            autostep: gravity.then_some(CharacterAutostep {
-                max_height: CharacterLength::Absolute(self.step),
-                min_width: CharacterLength::Absolute(self.radius * 0.5),
-                include_dynamic_bodies: false,
-            }),
-            max_slope_climb_angle: self.max_slope.to_radians(),
-            min_slope_slide_angle: (self.max_slope + 5.0).to_radians(),
+            autostep: gravity.then_some(CharacterAutostep { max_height: CharacterLength::Absolute(self.step), ..CharacterAutostep::default() }),
             snap_to_ground: gravity.then_some(CharacterLength::Absolute(self.step)),
             ..KinematicCharacterController::default()
         }
