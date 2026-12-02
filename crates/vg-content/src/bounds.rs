@@ -19,7 +19,17 @@
 //!   each), +0xd0 the number of vertices and +0xd4 of polygons, +0xf0 a
 //!   pointer to the materials (8 bytes each), +0x118 a pointer to a
 //!   material number per polygon (a byte), +0x120 the number of materials;
-//! * [`KIND_BOX`]: nothing more; the box is the header's.
+//! * [`KIND_GEOMETRY`]: polygons as [`KIND_BVH`]'s, without the tree
+//!   (the pieces of fragments);
+//! * [`KIND_BOX`]: nothing more; the box is the header's;
+//! * the round primitives give their sizes by the header's box and margin:
+//!   [`KIND_SPHERE`] (the margin its radius), [`KIND_CAPSULE`] (the margin
+//!   its radius, its length along the box's long axis),
+//!   [`KIND_TAPERED_CAPSULE`] (the margin its larger radius),
+//!   [`KIND_CYLINDER`] (its axis the box's one odd side) and [`KIND_DISC`]
+//!   (its faces across the box's short axis, the margin half its
+//!   thickness). Seen in fragments, read off their boxes against their
+//!   margins (a capsule's box is its radius wide on two sides).
 //!
 //! A polygon's fourth byte says what it is: 0 a triangle (+4 three vertex
 //! numbers, +10 the three polygons across its edges), 1 a sphere (+0 its
@@ -36,6 +46,18 @@ pub const KIND_COMPOSITE: u8 = 6;
 pub const KIND_BVH: u8 = 5;
 /// A box: the header's.
 pub const KIND_BOX: u8 = 3;
+/// Polygons over shared vertices, without a tree.
+pub const KIND_GEOMETRY: u8 = 4;
+/// A sphere: the margin its radius.
+pub const KIND_SPHERE: u8 = 0;
+/// A capsule: the margin its radius.
+pub const KIND_CAPSULE: u8 = 1;
+/// A capsule whose ends' radii differ: the margin the larger.
+pub const KIND_TAPERED_CAPSULE: u8 = 2;
+/// A disc: the margin half its thickness.
+pub const KIND_DISC: u8 = 8;
+/// A cylinder.
+pub const KIND_CYLINDER: u8 = 9;
 
 /// The most children, vertices or polygons a bound is believed to have;
 /// more is not a bound.
@@ -66,6 +88,9 @@ pub enum Shape {
     Geometry(Geometry),
     /// The header's box.
     Box,
+    /// A round primitive (its kind says which) sized by the header's box
+    /// and margin.
+    Round,
     /// A kind not read; its header's box stands in for it.
     Other,
 }
@@ -148,8 +173,9 @@ fn read_at(bytes: &[u8], at: usize, depth: u32) -> Option<Bound> {
     }
     let shape = match kind {
         KIND_COMPOSITE if depth < MAX_DEPTH => Shape::Composite(children(bytes, at, depth)?),
-        KIND_BVH => Shape::Geometry(geometry(bytes, at)?),
+        KIND_BVH | KIND_GEOMETRY => Shape::Geometry(geometry(bytes, at)?),
         KIND_BOX => Shape::Box,
+        KIND_SPHERE | KIND_CAPSULE | KIND_TAPERED_CAPSULE | KIND_DISC | KIND_CYLINDER => Shape::Round,
         _ => Shape::Other,
     };
     Some(Bound { kind, min, max, margin, shape })
