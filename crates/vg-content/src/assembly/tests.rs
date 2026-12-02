@@ -196,6 +196,8 @@ fn a_head_without_eyes_borrows_the_body_types_of_its_people() {
     let head = |label: &str, variants: &[(&str, u32)]| Drawable { label: label.into(), variants: variants.iter().map(|(w, m)| ((*w).to_owned(), *m)).collect() };
     let generic = [head("head 000 afr", &[("m_full", 1), ("m_eyes_full", 2)]), head("head 000 lat", &[("m_full", 3), ("m_eyecap_full", 9), ("m_eyes_full", 4)])];
     assert_eq!(eyes_variant(&generic[1]), Some(4));
+    let capped = head("head 000 lat", &[("m", 7), ("m_eyecap", 9), ("m_eyes", 8)]);
+    assert_eq!((eyes_variant(&capped), variant_with(&capped, "eyecap")), (Some(8), Some(9)));
     assert_eq!(spare_eyes(&[head("head 000 lat", &[("y_full", 7)])], &generic), Some(4));
     assert_eq!(spare_eyes(&[head("head 000 xyz", &[("y_full", 7)])], &generic), Some(2));
     // A head with eyes of its own needs none.

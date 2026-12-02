@@ -737,7 +737,12 @@ pub struct Ped {
 /// The eyes a head drawable carries: its variant whose words name the
 /// eyes (`m_eyes_full`), not the wet layer over them (`eyecap`).
 pub fn eyes_variant(head: &Drawable) -> Option<u32> {
-    head.variants.iter().find(|(words, _)| words.split('_').any(|w| w == "eyes")).map(|(_, m)| *m)
+    variant_with(head, "eyes")
+}
+
+/// A head's variant whose words include `word`.
+fn variant_with(head: &Drawable, word: &str) -> Option<u32> {
+    head.variants.iter().find(|(words, _)| words.split('_').any(|w| w == word)).map(|(_, m)| *m)
 }
 
 /// [`Ped::spare_eyes`] for a character whose heads are `own` from the
@@ -1334,6 +1339,12 @@ pub fn plan_ped(ped: &Ped, choice: &PedChoice) -> Vec<Placed> {
     let head = ped.slots.iter().zip(choice).find_map(|(s, c)| (s.slot == Slot::Head).then_some((s, (*c)?)).map(|(s, (d, _))| &s.drawables[d]));
     if let Some(model) = head.and_then(|h| eyes_variant(h).or(ped.spare_eyes)) {
         out.push(Placed { model, matrix: IDENTITY, role: Role::Part("eyes".into()) });
+    }
+    // And its eye cap where it has one (`m_eyecap`: a blended decal over
+    // the eyes, its shader `ped_standard_eye_cap_decal`, which darkens
+    // them under the lids).
+    if let Some(model) = head.and_then(|h| variant_with(h, "eyecap")) {
+        out.push(Placed { model, matrix: IDENTITY, role: Role::Part("eyecap".into()) });
     }
     // A hair worn: the shell of its style, else the first; a body type
     // with no hair to choose (its shells borrowed) wears the first.
