@@ -1652,8 +1652,9 @@ What the data gives and does not, for the characters:
   posed).
   **Each layer's own budget**: a style's layers grow as many strands as
   their scalps' areas hold (300,000 a square metre: some 30,000 on a
-  head), or 16 about each guide where that is more (a ponytail's tail,
-  rooted in the tie's small ring), all cut down alike where the style would pass 900,000
+  head), or 40 about each guide where that is more (a ponytail's tail,
+  rooted in the tie's small ring: thick down the back, as the opening
+  shows it), all cut down alike where the style would pass 1,600,000
   segments; shared by the buffers' sizes before, a long tail's many
   points took the budget and left the crown's layer a bare patch.
   **The scalp's cap**: the head's triangles whose points all lie within

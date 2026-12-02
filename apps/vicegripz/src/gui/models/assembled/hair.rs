@@ -19,8 +19,8 @@ use super::build::{Built, Piece, Sub, posed_key};
 use super::Assembled;
 
 /// Segments a whole style may take (shared by its layers by their
-/// buffers' sizes): about 1.8 million triangles of ribbons.
-const STYLE_SEGMENTS: usize = 900_000;
+/// strands, `layer_budgets`): about 3.2 million triangles of ribbons.
+const STYLE_SEGMENTS: usize = 1_600_000;
 
 /// Which style a character wears as strands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -197,7 +197,7 @@ fn grow_layer(data: &Data, entry: &groom::Entry, growth: &Growth, rig: &Rig, (st
 /// hair.
 const STRANDS_PER_SQUARE_METRE: f32 = 300_000.0;
 /// The fewest strands a layer grows about each of its guides.
-const STRANDS_PER_GUIDE: usize = 16;
+const STRANDS_PER_GUIDE: usize = 40;
 
 /// Each layer's own budget: as many strands as its scalp's area holds
 /// ([`STRANDS_PER_SQUARE_METRE`]), all cut down alike where the style's
