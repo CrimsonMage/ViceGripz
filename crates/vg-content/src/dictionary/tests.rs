@@ -269,22 +269,23 @@ fn a_row_held_in_a_models_image_is_copied_out_and_found_by_its_id() {
     assert_eq!((plain.mips[0].row_bytes, plain.mips[0].rows, &plain.mips[0].bytes), (32, 1, &row));
     assert_eq!(library.decode(0xabcd, 16).unwrap().rgba, row);
 
-    // Two models' own palettes under one id, named apart: each found by
-    // its name, whichever was given first; without a name, by the id.
-    let named = |name_hash: u32, colour: u8| InImage {
-        id: 0x77,
-        texture: DictionaryTexture { name_hash, ..held_texture() },
+    // Two models' own palettes under one id: each model's under an id of
+    // its own (`sources::held_id`, as `scene::drawable_level` gives them),
+    // whichever was given first; the same id from another model is not it.
+    let held = |model: u32, colour: u8| InImage {
+        id: crate::sources::held_id(0x77, model),
+        texture: held_texture(),
         pixels: std::sync::Arc::from(vec![colour; 32]),
     };
     let library = crate::textures::Library::of(Vec::new());
-    library.adopt(&[named(0x11, 10)]);
-    library.adopt(&[named(0x22, 20)]);
-    let by_name = |name_hash: u32| crate::model::TextureRef { parameter: 1, id: 0x77, name_hash: Some(name_hash) };
-    let first = library.key(&by_name(0x11), None).unwrap();
-    let second = library.key(&by_name(0x22), None).unwrap();
+    library.adopt(&[held(0x11, 10)]);
+    library.adopt(&[held(0x22, 20)]);
+    let of_model = |model: u32| crate::model::TextureRef { parameter: 1, id: crate::sources::held_id(0x77, model), name_hash: None };
+    let first = library.key(&of_model(0x11), None).unwrap();
+    let second = library.key(&of_model(0x22), None).unwrap();
     assert_eq!((library.decode(first, 16).unwrap().rgba[0], library.decode(second, 16).unwrap().rgba[0]), (10, 20));
-    let unnamed = crate::model::TextureRef { parameter: 1, id: 0x77, name_hash: None };
-    assert_eq!(library.key(&unnamed, None), Some(0x77));
+    assert_eq!(library.key(&of_model(0x33), None), None);
+    assert_ne!(crate::sources::held_id(0x77, 0x11) & crate::sources::HELD_KEY, 0);
 }
 
 /// A held row of eight RGBA texels (for the tests above).
