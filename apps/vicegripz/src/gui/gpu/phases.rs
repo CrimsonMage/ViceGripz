@@ -68,6 +68,34 @@ impl Laps {
     }
 }
 
+/// Parts of the window's own work (its `ui`) in the world view, timed
+/// the same way: which panels cost what.
+#[derive(Debug, Clone, Copy)]
+pub enum UiPart {
+    /// The tabs and region controls above the view.
+    Controls,
+    /// The side panel (flight, interior, categories, lists).
+    Inspector,
+    /// Its categories section alone (inside the side panel's time).
+    Categories,
+    /// The view's own controls (modes, look).
+    ViewControls,
+    /// The 3D view: its frame built and handed to the GPU.
+    View,
+    /// The minimap and compass over the view.
+    Minimap,
+}
+
+const UI_NAMES: [&str; 6] = ["controls", "side panel", "(categories)", "view controls", "3D view", "minimap"];
+static UI_TOTALS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+/// Adds the time since `since` to `part`, during a steady flight.
+pub fn ui_part(part: UiPart, since: Instant) {
+    if crate::gui::frames::CRUISING.load(Ordering::Relaxed) {
+        UI_TOTALS[part as usize].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
+}
+
 /// The mean time of each phase per frame of the flight, a line of text
 /// (empty if no frame was summed).
 pub fn report() -> String {
@@ -77,5 +105,6 @@ pub fn report() -> String {
     }
     let parts: Vec<String> = NAMES.iter().zip(&TOTALS).map(|(name, total)| format!("{name} {:.2}", total.load(Ordering::Relaxed) as f64 / frames as f64 / 1000.0)).collect();
     let built = BUILT.load(Ordering::Relaxed) as f64 / frames as f64 / 1000.0;
-    format!("draw phases (ms a frame, {frames} frames): frame built {built:.2}, {}\n", parts.join(", "))
+    let ui: Vec<String> = UI_NAMES.iter().zip(&UI_TOTALS).map(|(name, total)| format!("{name} {:.2}", total.load(Ordering::Relaxed) as f64 / frames as f64 / 1000.0)).collect();
+    format!("draw phases (ms a frame, {frames} frames): frame built {built:.2}, {}\nwindow parts (ms a frame): {}\n", parts.join(", "), ui.join(", "))
 }

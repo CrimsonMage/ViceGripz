@@ -195,7 +195,9 @@ impl WorldView {
                 true
             });
             kit::section_forced(ui, "world-interior", "Interior", &rooms, false, force, |ui| self.interior_section(ui));
+            let started = std::time::Instant::now();
             kit::section(ui, "world-categories", "Categories", "", true, |ui| self.category_section(ui));
+            crate::gui::gpu::phases::ui_part(crate::gui::gpu::phases::UiPart::Categories, started);
             kit::section(ui, "world-hour", "Time and look", "", false, |ui| self.hour_section(ui));
             let edits = self.edits.len();
             kit::section(ui, "world-edits", "Edits and patches", &edits.to_string(), false, |ui| self.edits_section(ui));

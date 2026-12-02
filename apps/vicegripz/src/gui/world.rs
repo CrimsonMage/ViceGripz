@@ -388,7 +388,11 @@ impl WorldView {
                 .default_size(340.0)
                 .size_range(260.0..=520.0)
                 .frame(super::kit::panel_frame())
-                .show(ui, |ui| self.inspector(ui));
+                .show(ui, |ui| {
+                    let started = std::time::Instant::now();
+                    self.inspector(ui);
+                    super::gpu::phases::ui_part(super::gpu::phases::UiPart::Inspector, started);
+                });
         } else {
             egui::Panel::right("categories-folded")
                 .exact_size(30.0)
@@ -400,7 +404,9 @@ impl WorldView {
                     }
                 });
         }
+        let started = std::time::Instant::now();
         self.view_controls(ui);
+        super::gpu::phases::ui_part(super::gpu::phases::UiPart::ViewControls, started);
         ui.add_space(4.0);
         // The gizmo takes the pointer before the camera does.
         let gizmo = self.last_rect.and_then(|rect| self.gizmo(ui, rect));
@@ -456,7 +462,9 @@ impl WorldView {
         if self.compass {
             self.compass(ui, rect);
         }
+        let started = std::time::Instant::now();
         self.minimap(ui, rect);
+        super::gpu::phases::ui_part(super::gpu::phases::UiPart::Minimap, started);
         self.cruise(ui.ctx());
         self.smoke_steps(&ui.ctx().clone(), response.rect);
         self.follow_eye(&ui.ctx().clone());
@@ -495,7 +503,9 @@ impl WorldView {
             self.tiles.set_source(data, self.gathered.as_ref());
         }
         self.tiles.begin(ui.ctx());
+        let started = std::time::Instant::now();
         self.controls(ui);
+        super::gpu::phases::ui_part(super::gpu::phases::UiPart::Controls, started);
         ui.add_space(4.0);
         match self.tab {
             Tab::Map => self.map(ui),
