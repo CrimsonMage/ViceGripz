@@ -457,6 +457,9 @@ pub struct Request {
     pub clip: Option<(Arc<super::clips::Clips>, super::clips::Offered)>,
     /// The skeleton a character's borrowed hair shells were made for.
     pub shells_skeleton: Option<u32>,
+    /// A named character's low-detail head, whose picture of the face is
+    /// painted onto the worn head (`vg_content::face`).
+    pub face: Option<u32>,
     /// The hair as strands (`super::hair`): the grooms, the style asked
     /// for, its hidden layers, the curls.
     pub hair: super::hair::HairRequest,
@@ -495,6 +498,7 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     }
     let strands_drawn = built.strands.is_some();
     let cap_roots = std::mem::take(&mut built.cap_roots);
+    let face = request.face.and_then(|stand_in| face_map(data, cache, request, &images, stand_in));
     let mut ids = Vec::new();
     for (n, (placed, found)) in request.placed.iter().zip(&images).enumerate() {
         let Some(found) = found else {
@@ -507,7 +511,7 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
         let slot_tint = request.slot_tints.get(n).copied().unwrap_or(tint::NONE);
         let rigid = rigid.as_ref().filter(|_| placed.role == Role::Body || is_damage(&placed.role));
         let palette_rows = request.palette_rows.get(&slot_tint).copied();
-        let shade = Shade { data, request, paint: &paint, slot_tint, palette_rows, posing: posing.as_ref(), rigid, cap_roots: &cap_roots };
+        let shade = Shade { data, request, paint: &paint, slot_tint, palette_rows, posing: posing.as_ref(), rigid, cap_roots: &cap_roots, face };
         let piece = read_piece(&shade, placed, found, &mut built.gpu, &mut ids);
         for sub in &piece.subs {
             *built.families.entry(sub.family).or_default() += 1;
@@ -644,6 +648,8 @@ struct Shade<'a> {
     rigid: Option<&'a Rigid>,
     /// Where the hair grows (`Built::cap_roots`).
     cap_roots: &'a [[f32; 3]],
+    /// The worn head's painted colour map (`face_map`), by its id.
+    face: Option<u64>,
 }
 
 /// A mesh as an assembly draws it: no vertex colours as occlusion (the
@@ -721,7 +727,8 @@ const CAP_LIFT: f32 = 0.0012;
 
 /// The scalp's cap: the head's triangles all of whose points (in the bind
 /// pose, `bind`) lie within [`CAP_REACH`] of a root of the hair or on the
-/// scalp (over the head bone, out of the face: `head` its y and z), taken
+/// back of the scalp (over and behind the head bone: `head` its y and z),
+/// on the back half of the head only, taken
 /// from the posed head (`posed`) and lifted a little out of the skin. The
 /// title's heads carry their scalp's colour in their colour map, which is
 /// not read; without it the skin showed bare between the strands' roots.
@@ -729,9 +736,10 @@ fn scalp_cap(bind: &vg_content::mesh::Mesh, posed: &vg_content::mesh::Mesh, root
     if roots.is_empty() {
         return None;
     }
-    // The scalp itself (as `scalp_of` takes it): strands of a long style
-    // pass over parts of it with no root near (a ponytail's back of head).
-    let scalp = |p: [f32; 3]| head.is_some_and(|[y, z]| p[2] > z + 0.05 && (p[1] > y - 0.05 || p[2] > z + 0.12));
+    // The back of the scalp: strands of a long style pass over it with no
+    // root near (a ponytail's back of head). Toward the face only near a
+    // root, so the cap never shows past the hairline.
+    let scalp = |p: [f32; 3]| head.is_some_and(|[y, z]| p[2] > z + 0.05 && p[1] > y);
     let cell = |p: [f32; 3]| p.map(|c| (c / CAP_REACH).floor() as i32);
     let mut grid: HashMap<[i32; 3], Vec<[f32; 3]>> = HashMap::new();
     for &r in roots {
@@ -741,7 +749,10 @@ fn scalp_cap(bind: &vg_content::mesh::Mesh, posed: &vg_content::mesh::Mesh, root
         let c = cell(p);
         (-1..=1).any(|x| (-1..=1).any(|y| (-1..=1).any(|z| grid.get(&[c[0] + x, c[1] + y, c[2] + z]).is_some_and(|l| l.iter().any(|r| (0..3).map(|k| (r[k] - p[k]).powi(2)).sum::<f32>() <= CAP_REACH * CAP_REACH)))))
     };
-    let capped: Vec<bool> = bind.points.iter().map(|&p| near(p) || scalp(p)).collect();
+    // Only the back half: toward the face the cap's whole triangles
+    // showed as a dark saw-tooth past the hairline.
+    let behind = |p: [f32; 3]| head.is_some_and(|[y, _]| p[1] > y - 0.03);
+    let capped: Vec<bool> = bind.points.iter().map(|&p| behind(p) && (near(p) || scalp(p))).collect();
     let triangles: Vec<[u32; 3]> = posed.triangles.iter().copied().filter(|t| t.iter().all(|&i| capped[i as usize])).collect();
     if triangles.is_empty() {
         return None;
@@ -858,11 +869,15 @@ fn push_geometry(shade: &Shade, at: &At, geometry: &model::Geometry, mesh: vg_co
     // A garment read through its palette carries its rows in its look:
     // its own key (bit 61), sent each time as the rows may change.
     let key = key | u64::from(palette.is_some()) << 61;
+    // A head painted with its character's face is another model (sub bit 17).
+    let face = shade.face.filter(|_| placed.role == Role::Part("head".into()));
+    let key = key | u64::from(face.is_some()) << 17;
     let looks: Vec<Look> = vg_content::scene::part_looks(&loaded, shade.data.library.as_ref())
         .into_iter()
         .map(|l| assembled_look(l, &material, shade.request.kind, &placed.role, shade.paint, shade.slot_tint, shade.data))
         .map(|l| dressed(l, variant.as_ref(), palette))
         .map(|l| super::vehicle::with_lamp_group(l, &loaded.parts[0].mesh, || model::part_bones(&at.image.system, drawable.at, at.level, geometry.part), piece.skeleton.as_ref()))
+        .map(|l| Look { colour: face.or(l.colour), ..l })
         .collect();
     let family = looks.first().map_or(Family::Plain, |l| l.family);
     piece.subs.push(Sub { key, material: geometry.material, shader: material.shader, family, triangles: loaded.triangles(), low, high });
@@ -870,6 +885,33 @@ fn push_geometry(shade: &Shade, at: &At, geometry: &model::Geometry, mesh: vg_co
         ids.extend(looks.iter().flat_map(Look::ids));
         gpu.push((key, CpuModel::new(&loaded, &looks)));
     }
+}
+
+/// The texels a side of a painted face's colour map.
+const FACE_SIDE: u32 = 1024;
+/// The parameter of a material's colour map (`diffusetex`).
+const DIFFUSE: u32 = 0xc8e8_c282;
+
+/// The worn head's colour map painted from the character's low-detail
+/// head `stand_in` (`vg_content::face::paint`), kept in the texture cache
+/// under an id of its own (the high bits `0xface`, then the two models);
+/// its id. `None` without a worn head, or where the stand-in's picture
+/// does not read.
+fn face_map(data: &Data, cache: &Mutex<TextureCache>, request: &Request, images: &[Option<Loaded3>], stand_in: u32) -> Option<u64> {
+    let at = request.placed.iter().position(|p| p.role == Role::Part("head".into()))?;
+    let id = 0xface_u64 << 48 | u64::from(request.placed[at].model & 0xff_ffff) << 24 | u64::from(stand_in & 0xff_ffff);
+    if cache.lock().ok()?.get(id).is_some() {
+        return Some(id);
+    }
+    let (image, drawable, _) = images[at].as_ref()?;
+    let head = model::mesh(image, drawable.levels[0].first()?)?;
+    let (legacy_image, legacy, _) = load(data, stand_in)?;
+    let stand_in_mesh = model::mesh(&legacy_image, legacy.levels[0].first()?)?;
+    let picture_id = legacy.materials.first()?.textures.iter().find(|t| t.parameter == DIFFUSE)?.id;
+    let picture = data.library.as_ref()?.decode(picture_id, 512).ok()?;
+    let painted = vg_content::face::paint(&head, &stand_in_mesh, &picture, FACE_SIDE)?;
+    cache.lock().ok()?.put(id, Decoded::Rgba(painted));
+    Some(id)
 }
 
 /// The textures `ids` decoded, through the cache; those not kept are

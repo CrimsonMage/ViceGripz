@@ -221,6 +221,7 @@ fn character_parts_go_to_slots_by_their_words() {
         entry(3, "tshirtcrewneck_mr1_000_slim_full.#dr", 51, false),
         entry(4, "hand_mr1_000_nude_cull.#dr", 20, false),
         entry(5, "cs_bob_head_mr1_abc_000_m_full.#dr", 40, false),
+        entry(12, "cs_bob_legacyheadcs_mr1_001_regular_ws00_full.#dr", 40, false),
         entry(6, "char_bipedbounds_male.#ft", 10, true),
         entry(11, "armor_helmettactical_mr1_002_large_ws00_full.#ft", 2, true),
         entry(10, "ambient_malebody.#ft", 560, true),
@@ -241,6 +242,8 @@ fn character_parts_go_to_slots_by_their_words() {
     assert_eq!(mr1.skeleton, Some(10));
     assert_eq!((skeleton_name("fr1"), skeleton_name("mb1"), skeleton_name("mk1")), ("ambient_femalebody", "ambient_malebb", "ambient_kidbody"));
     let bob = &peds[1];
+    assert_eq!(bob.face_stand_in, Some(12), "the low-detail head is kept for the face, not worn");
+    assert!(bob.slots.iter().all(|s| s.drawables.iter().all(|d| !d.label.starts_with("legacy"))));
     let slots: Vec<_> = bob.slots.iter().map(|s| (s.slot, s.drawables[0].variants[0].1)).collect();
     assert!(slots.contains(&(Slot::Head, 5)) && slots.contains(&(Slot::Hands, 4)));
     let deer = &peds[2];
@@ -275,7 +278,8 @@ fn an_animal_takes_a_grown_ones_part_without_accessories_at_first() {
         hair_shells: Vec::new(),
         shells_skeleton: None,
         spare_eyes: None,
+        face_stand_in: None,
     };
-    assert_eq!(first_choice(&ped), [None, None, Some((1, 0)), None]);
+    assert_eq!(first_choice(&ped), [None, Some((0, 0)), Some((1, 0)), None]);
     assert!(animal_young("fur_body_baby") && !animal_young("fur_body_short"));
 }

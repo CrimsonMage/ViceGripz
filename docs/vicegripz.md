@@ -1502,6 +1502,29 @@ What the data gives and does not, for the characters:
   (776 bytes) members; the protagonist's head has none of these. No
   member of the character, animation, story or levels archives is named
   by a skin texture's id or name hash.
+- **A named character's own face** (`vg_content::face`): the cutscene
+  characters with a low-detail stand-in of their own
+  (`cs_<name>_legacyheadcs_...`, `legacypedcs` for the whole body: some
+  300 and 900 points, kept out of the slots) carry real colour maps of
+  256 texels in the peds' texture databases: a picture of the face
+  (brows, eyes, lips, skin, the hairline) and of the body in an outfit.
+  The stand-in head lies in the template head's space (the nose tip
+  meets to the millimetre), so the worn head's colour map is painted
+  from it (**Own face picture**, on at first): each texel of the head's
+  own texture coordinates (1024 a side) takes the colour of the
+  stand-in's surface nearest the point it covers, the unpainted texels
+  about the islands grown over four times; the map is kept in the
+  texture cache under an id of its own. The protagonist's: skin about
+  `#9b755c`, hair about `#3a2d24` (darkened by the bake), the picked
+  tones in the shot script taken from it. The likeness (the template
+  moved by the head's `.#fid`) still waits on the point mapping: the
+  title's `CS_ComputeBlendshapeMappings` (read in its translation) runs
+  a thread per record of a buffer described by a small header (count at
+  +0, base and stride at +0x18 and +0x1c); a record whose fourth word's
+  top byte is `0xb6` writes `((A - 1) << 16) | its number` at entry
+  `B - 1` of the mapping, A and B the high halves of its first two
+  words. Those records are in no stream of the head and no member of
+  its files (the marker is in none of them): a buffer built at run time.
 - **Skin under clothes.** The body comes in sections, the upper body and
   arms (`hand_...`) and the lower body and legs (`feet_...`), each in
   variants cut to fit what is worn over them, named for it:
@@ -1635,7 +1658,9 @@ What the data gives and does not, for the characters:
   part that is neither worn (a word beginning or ending with harness,
   collar, costume, hat, ...: `body_13_collarharness`) nor a young one's
   (baby, cub, calf, ...), a slot of only worn parts left off; the rest
-  are choices in their slots. They stand in an idle of the creature
+  are choices in their slots (but a body slot of only worn parts
+  wears its first: a cat's one body is `body_13_collarharness`). They
+  stand in an idle of the creature
   whose plain idle (`gameplay@creatures@...@normal@idle`, 43 of them)
   fits their skeleton best: the mean distance between the places the
   clip sets its bones at and the bones' own lengths in the bind pose
