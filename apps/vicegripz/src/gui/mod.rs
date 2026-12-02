@@ -537,13 +537,13 @@ impl Window {
 }
 
 impl eframe::App for Window {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.frames.begin();
         self.app.frames = self.frames.readout();
         self.app.show(ui);
         self.shoot(ui.ctx());
         if let Some(capture) = &mut self.capture {
-            capture.tick(ui.ctx());
+            capture.tick(ui.ctx(), frame.wgpu_render_state().map(|s| &s.device));
         }
         self.frames.end();
     }
