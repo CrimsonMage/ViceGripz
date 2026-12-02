@@ -64,6 +64,7 @@ fn uber_sample(t: Sampled, base: vec2<f32>, base2: vec2<f32>, second: vec4<f32>,
     let weights = uber_weights(vec4<f32>(surface[0].b, surface[1].b, surface[2].b, surface[3].b), textureSample(t_mask, linear_repeat, uv).rgb, second);
     let overlay = textureSample(t_overlay, linear_repeat, select(uv2, uv, uber.switches.w == 1.0)).rgb;
     var out = t;
+    out.puddle = uber_puddle(vec4<f32>(surface[0].b, surface[1].b, surface[2].b, surface[3].b), weights, second);
     var albedo = vec3<f32>(0.0);
     var slope = vec2<f32>(0.0);
     var roughness = 0.0;
@@ -484,4 +485,24 @@ fn uber_weights(heights: vec4<f32>, m: vec3<f32>, second: vec4<f32>) -> vec4<f32
         weights[k] = max(pow(sharpened[k] / most, power) - 0.001, 0.0);
     }
     return weights / max(dot(weights, vec4<f32>(1.0)), 1e-4);
+}
+
+// A four-layer material's puddle depth (traced in its resolve and pixel
+// program): one less the second colour stream's red, times the layers'
+// heights against their depth and offset (`surface_tint`, `surface_terms`
+// here: the uber rows the standard-like surface does not use), weighed.
+fn uber_puddle(heights: vec4<f32>, weights: vec4<f32>, second: vec4<f32>) -> f32 {
+    let each = 0.8 * uber.surface_tint * weights * (heights + uber.surface_terms - 1.0);
+    return (1.0 - second.r) * dot(each, vec4<f32>(1.0));
+}
+
+// A standard-like material's porosity (bit 22, traced in `standard`'s
+// program, where it is written for the lighting): the translucency
+// (`part.more.w`) and what the packed map's alpha lacks of one past the
+// tint's mask. 0 for others.
+fn surface_porosity(packed_alpha: f32) -> f32 {
+    if !has(22u) {
+        return 0.0;
+    }
+    return clamp(part.more.w + clamp((1.0 - packed_alpha) - uber.surface_tint.w, 0.0, 1.0), 0.0, 1.0);
 }

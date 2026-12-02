@@ -185,7 +185,9 @@ pub type MaterialValues = [[u32; 4]; MATERIAL_ROWS];
 /// * the parallax shaders (`pxm`, `spx`) march the coordinates over the
 ///   dominant layer's height (its surface map's blue): the depth per layer
 ///   at 0xe0, a height bias per layer at 0xd0 (the `dpm` ones displace
-///   by tessellation instead).
+///   by tessellation instead);
+/// * the same two give a puddle's depth for the lighting's wetness in
+///   every one that states them (rows 17 and 18).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Uber {
     /// Colours of layers 0 to 3, their normal maps, their surface maps,
@@ -224,6 +226,9 @@ impl Uber {
         // The parallax shaders' march depth and height bias per layer.
         let parallax = shader.contains("_pxm") || shader.contains("_spx");
         let (depth, bias) = if parallax { (float4(0xe0), float4(0xd0)) } else { ([0; 4], [0; 4]) };
+        // The puddle's depth and offset per layer (not in the `dfm` ones
+        // without `dpm`, which drop them).
+        let (puddle_depth, puddle_offset) = if deforming { ([0; 4], [0; 4]) } else { (float4(0xe0), float4(0xd0)) };
         [
             float4(0x00),
             float4(0x10),
@@ -241,8 +246,8 @@ impl Uber {
             switches,
             depth,
             bias,
-            [0; 4],
-            [0; 4],
+            puddle_depth,
+            puddle_offset,
         ]
     }
 
