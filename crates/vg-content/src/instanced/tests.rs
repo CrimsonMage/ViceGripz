@@ -51,7 +51,7 @@ fn a_list_reads_its_instances_from_the_graphics_segment() {
     let lists = lists_in(&image_with(&props));
     assert_eq!(lists.len(), 1);
     let read = &lists[0];
-    assert_eq!((read.archetype, read.distance, read.near, read.level), (0x1234, 150.0, 0.0, 0));
+    assert_eq!((read.archetype, read.distance, read.near, read.level, read.record), (0x1234, 150.0, 0.0, 0, 0));
     assert_eq!(read.props, props);
 }
 
@@ -61,18 +61,20 @@ fn kept_lists_are_found_near_a_point_and_give_their_instances_back() {
     let path = dir.path().join("x.props");
     let near = [prop([10.0, 20.0, 3.0], 2), prop([14.0, 18.0, 4.0], 0)];
     let far = [prop([5000.0, 5000.0, 0.0], 1)];
-    let read = |archetype: u32, distance: f32, props: &[Prop]| Read { archetype, distance, near: 0.0, level: 0, props: props.to_vec() };
+    let read = |archetype: u32, distance: f32, props: &[Prop]| Read { archetype, distance, near: 0.0, level: 0, record: 0, props: props.to_vec() };
     let mut writer = Writer::create(&path).unwrap();
-    writer.add(&read(0x1234, 150.0, &near)).unwrap();
-    writer.add(&Read { near: 20.0, level: 1, ..read(0x5678, 50.0, &far) }).unwrap();
-    writer.add(&read(0x9abc, 50.0, &[])).unwrap();
+    writer.add(&read(0x1234, 150.0, &near), 7).unwrap();
+    writer.add(&Read { near: 20.0, level: 1, record: 1, ..read(0x5678, 50.0, &far) }, 7).unwrap();
+    writer.add(&read(0x9abc, 50.0, &[]), 7).unwrap();
     writer.finish((1, 2), 3).unwrap();
     let file = crate::map::Mapped::open(&path).unwrap();
     let lists = (0..2).map(|n| read_list(file.bytes(), HEADER + 3 * INSTANCE + n * LIST).unwrap()).collect();
     let store = Store::of(lists, file);
     assert_eq!(store.instances(), 3);
-    // Where a list is drawn from is set by its finer list's (none here).
-    assert_eq!((store.lists()[1].near, store.lists()[1].level), (0.0, 1));
+    // Where a list is drawn from is kept as read (`lod::link` sets it),
+    // and the directory and record it came from with it.
+    let second = store.lists()[1];
+    assert_eq!((second.near, second.level, second.item, second.record), (20.0, 1, 7, 1));
     assert_eq!(store.near([12.0, 19.0], 10.0), vec![0]);
     assert_eq!(store.near([0.0, 0.0], 10.0), Vec::<u32>::new());
     let back: Vec<Prop> = store.props(0).collect();
@@ -84,14 +86,4 @@ fn kept_lists_are_found_near_a_point_and_give_their_instances_back() {
             }
         }
     }
-}
-
-#[test]
-fn a_coarser_list_is_drawn_from_where_the_finer_list_of_its_instances_ends() {
-    let list = |level: u8, distance: f32, count: u32, high: f32, near: f32| List { archetype: 1, distance, near, level, low: [0.0, 0.0, 0.0], high: [high, high, 10.0], first: 0, count };
-    // A tree's list and its imposters' (same box, same instances), and a
-    // list of other instances whose kept start was wrong.
-    let mut lists = vec![list(0, 258.0, 1956, 249.0, 258.0), list(1, 362.0, 1956, 249.0, 0.0), list(1, 500.0, 7, 100.0, 748.0)];
-    ranges(&mut lists);
-    assert_eq!(lists.iter().map(|l| l.near).collect::<Vec<_>>(), vec![0.0, 258.0, 0.0]);
 }

@@ -119,8 +119,8 @@ impl WorldView {
             "day" => self.view.set_night(false),
             s if self.view.wind.step(s) => {}
             "lists" => self.lists_open = true,
-            "lod" => {
-                self.by_distance = true;
+            "lod" | "finest" => {
+                self.by_distance = step == "lod";
                 self.load_region(ctx);
             }
             "fly" => {
