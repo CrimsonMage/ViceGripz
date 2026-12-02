@@ -107,6 +107,10 @@ struct PartUniforms {
 @group(1) @binding(21) var t_mask: texture_2d<f32>;
 @group(1) @binding(22) var t_overlay: texture_2d<f32>;
 @group(1) @binding(24) var t_atlas: texture_2d_array<f32>;
+// A material's cube maps (`cubes.rs`; a grey texel where it has none):
+// an interior's room colour (sRGB) and its light.
+@group(1) @binding(25) var t_room: texture_cube<f32>;
+@group(1) @binding(26) var t_room_light: texture_cube<f32>;
 
 // A four-layer material's values (one component per layer where not
 // said): two coordinate transforms (scale xy, offset zw), which a layer

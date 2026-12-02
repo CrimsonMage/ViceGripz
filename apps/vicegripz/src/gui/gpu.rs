@@ -31,6 +31,7 @@ use vg_content::scene::Loaded;
 
 mod air;
 mod atmosphere;
+mod cubes;
 pub mod device;
 mod draw;
 mod shadow;
@@ -244,6 +245,8 @@ struct GpuTexture {
     srgb: wgpu::TextureView,
     bytes: usize,
     stream: Option<stream::Streamed>,
+    /// A cube map (`cubes.rs`): bound only in a material's cube bindings.
+    cube: bool,
 }
 
 /// What one frame draws: per model the placements in view.
@@ -314,6 +317,8 @@ pub struct Gpu {
     textures: HashMap<u64, GpuTexture>,
     waiting_models: Vec<(u64, CpuModel)>,
     waiting_textures: Vec<(u64, Image)>,
+    /// Cube maps waiting to be uploaded (`cubes.rs`).
+    waiting_cubes: Vec<(u64, vg_content::cube::Cube)>,
     /// Textures of plain mips: those waiting, their larger mips asked
     /// for and come back (`stream.rs`).
     streaming: stream::Streaming,
@@ -405,6 +410,7 @@ impl Gpu {
         self.uses.clear();
         self.waiting_models.clear();
         self.waiting_textures.clear();
+        self.waiting_cubes.clear();
         self.streaming.clear();
         self.clear = true;
     }
@@ -418,7 +424,7 @@ impl Gpu {
     /// Whether no model or picture waits to be uploaded (more can be
     /// given without piling up).
     pub fn has_room(&self) -> bool {
-        self.waiting_models.is_empty() && self.waiting_textures.is_empty()
+        self.waiting_models.is_empty() && self.waiting_textures.is_empty() && self.waiting_cubes.is_empty()
     }
 
     /// Whether the model `key` is on the GPU (and not about to be
@@ -440,7 +446,8 @@ impl Gpu {
     /// The textures on the GPU or on the way there.
     pub fn texture_ids(&self) -> impl Iterator<Item = u64> + '_ {
         let kept = self.textures.keys().filter(|_| !self.clear);
-        kept.chain(self.waiting_textures.iter().map(|(id, _)| id)).copied().chain(self.streaming.waiting_ids())
+        let waiting = self.waiting_textures.iter().map(|(id, _)| id).chain(self.waiting_cubes.iter().map(|(id, _)| id));
+        kept.chain(waiting).copied().chain(self.streaming.waiting_ids())
     }
 
     /// Drops the models `keys` at the next frame, and with them the

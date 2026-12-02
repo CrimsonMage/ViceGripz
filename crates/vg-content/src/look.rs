@@ -495,6 +495,9 @@ pub struct Look {
     /// (the second blended in by the colour's red, the third by its blue;
     /// 255 none), and the palette's colour is the albedo.
     pub palette_rows: Option<[u8; 3]>,
+    /// Cube maps the part samples (`cube::Cube`; the GPU's cube bindings,
+    /// none for most materials).
+    pub cubes: [Option<u64>; 2],
     /// The batched props' lowest level's metalness and roughness
     /// (`props::lowest`; the `prop` family only), as f32 bits.
     pub prop: Option<[u32; 4]>,
@@ -567,7 +570,7 @@ impl Look {
 
     /// The textures it draws with.
     pub fn ids(&self) -> impl Iterator<Item = u64> {
-        self.slots().into_iter().flatten()
+        self.slots().into_iter().chain(self.cubes).flatten()
     }
 
     /// The look without its textures (a mesh without coordinates): the

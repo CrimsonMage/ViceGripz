@@ -230,7 +230,7 @@ impl Gpu {
         let stream = Streamed { texture: uploaded.texture, format: sized.format, skip, top, side, streams: streams && top > skip, asked: None };
         let bytes = uploaded.bytes as usize;
         self.texture_bytes += bytes;
-        if let Some(old) = self.textures.insert(id, GpuTexture { view, srgb, bytes, stream: Some(stream) }) {
+        if let Some(old) = self.textures.insert(id, GpuTexture { view, srgb, bytes, stream: Some(stream), cube: false }) {
             self.texture_bytes -= old.bytes;
         }
         self.materials.retain(|key, _| !key.binds(id));

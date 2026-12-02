@@ -12,6 +12,10 @@
 //! without one reads every mip up to its side at once. Several textures
 //! are read side by side ([`decode_all`]).
 //!
+//! A cube (an interior's room, `vg_content::cube`) is read as the six
+//! faces of each mip of at most [`CUBE_SIDE`] texels a side, as pixels,
+//! whatever slot names it, and goes to the GPU as a cube.
+//!
 //! The formats sent as they are: BC1, BC2, BC3, BC7 (plain and sRGB),
 //! unsigned BC5 and RGBA8. The pixel path shows BC4 as grey, signed BC4
 //! and BC5 moved into 0..1 and BC6H clamped to 0..1, where the GPU gives
@@ -56,7 +60,14 @@ pub enum Decoded {
     /// Plain mips (some of them); with `streams` the larger ones can be
     /// asked for.
     Plain { texture: PlainTexture, streams: bool },
+    /// A cube's faces, mip by mip.
+    Cube(vg_content::cube::Cube),
 }
+
+/// Texels a side of the largest mip of a cube read: a cube is six
+/// pictures, so it is read smaller than a flat texture (a 256 cube with
+/// its mips takes 2 MiB on the GPU) and not streamed.
+pub const CUBE_SIDE: u32 = 256;
 
 impl Decoded {
     /// Bytes read.
@@ -64,6 +75,7 @@ impl Decoded {
         match self {
             Decoded::Rgba(image) => image.rgba.len(),
             Decoded::Plain { texture, .. } => texture.mips.iter().map(|m| m.bytes.len()).sum(),
+            Decoded::Cube(cube) => cube.bytes(),
         }
     }
 
@@ -77,6 +89,7 @@ impl Decoded {
                 let top = texture.mips.iter().map(|m| m.level).min().unwrap_or(0);
                 super::gpu::upload::chain_bytes(texture.format, texture.width >> top, texture.height >> top, texture.levels - top) as usize
             }
+            Decoded::Cube(cube) => cube.bytes(),
         }
     }
 
@@ -85,6 +98,7 @@ impl Decoded {
         match self {
             Decoded::Rgba(image) => gpu.add_texture(id, image),
             Decoded::Plain { texture, streams } => gpu.add_plain(id, texture, streams),
+            Decoded::Cube(cube) => gpu.add_cube(id, cube),
         }
     }
 }
@@ -120,6 +134,9 @@ pub enum Reach {
 /// mips where they can be uploaded as they are (as far as `reach` says),
 /// else as pixels of at most `side` texels a side.
 pub fn decode(library: &Library, id: u64, side: u32, reach: Reach) -> Option<Decoded> {
+    if library.is_cube(id) {
+        return library.decode_cube(id, side.min(CUBE_SIDE)).ok().map(Decoded::Cube);
+    }
     if NATIVE.load(Ordering::Relaxed)
         && let Some(plain) = decode_plain(library, id, reach)
     {
