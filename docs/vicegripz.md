@@ -2548,12 +2548,27 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
   from the angles its edges subtend) times the surroundings seen through
   it (the prefiltered sky toward it, blurred), so a wall by the window is
   lit by the sky and the far corner is not; the sun that comes in lands
-  on the floor through the shadow cascades, and its light (each opening's
-  area times its cosine to the sun) is spread over the room's faces with
-  an albedo of 0.3 again and again (`gpu/rooms.rs`): a room the sun
-  shines into is warm all over, one it does not reach is not. A room
-  whose layout is not known takes a sixth of the sky light and 0.6% of
-  the direct light as before.
+  on the floor through the shadow cascades. Its light (each opening's
+  area times its cosine to the sun, only through a window it shines in
+  by) lands on a patch: where the line from the window's middle along
+  the sunlight leaves the room's box. The patch gives the first bounce
+  back as a lit face of albedo 0.3 (the cosine both ways over the square
+  of the distance), so the walls and ceiling about the patch are lit
+  warm; the later bounces are spread over the room's faces evenly (one
+  over one less the albedo; `gpu/rooms.rs`, `rooms.wgsl`). The room's
+  own lamps' light (each lamp's candela over its cone's solid angle,
+  lamps reaching a metre or more) is spread the same way. A room whose
+  layout is not known takes a sixth of the sky light and 0.6% of the
+  direct light as before.
+- *Lights kept to their rooms*: a light placed through an interior
+  stands in its placement's room (`Light::room`); every room of an
+  interior with a drawn placement is numbered and its portals listed
+  with the room each leads to. A surface in a room is lit by another
+  room's light, or the outside's, only when the line to the light
+  passes through one of its portals to that room; an outside surface by
+  a room's light only through that room's portals to the outside
+  (`rooms.wgsl`). With the eye in an interior its rooms' lights are lit
+  by day too, the outside's only at night.
 - *The direct light*: the sun through the air (its transmittance at the
   eye's height, so a low sun comes out orange) times the timecycle's tint
   and strength, or after sunset the moon; its shadows are the cascades,
@@ -2651,7 +2666,15 @@ what is near as it is. A distant list's light that stands in a room of a
 placed interior (its point in a room's box, `rooms::Layout::room_at`) is
 left out: the lists stand in for the outside, and a room is lit by its
 own fittings (a prison cell's LOD ceiling light of 2,574 cd, 0.9 m over
-the eye, whitened its walls). The intensity is
+the eye, whitened its walls). **A stand-in, until the member that
+scales them is found:** many fittings' light effects read an intensity
+of 1 (the cell's ceiling spot: 1 cd, falloff 6 m; its distant list's
+light at the same place 2,574 cd, falloff 6 m), so a light effect of 1
+cd or less takes the intensity of a distant list's light within 10 cm
+of it with the same reach (to 0.5 m; `world/lights.rs`
+`lend_strength`). The lights of the sealed directories (an interior's
+fittings) are read where the owner's reader is set up
+(`VG_RPF9_WORKSPACE`), kept in `<archive>.sealed-lights`. The intensity is
 taken as candela: the distant lists' middle light 45 and one in ten 1,600,
 the light effects' middle 30 and one in ten 413 (lamps of tens and
 hundreds of candela).

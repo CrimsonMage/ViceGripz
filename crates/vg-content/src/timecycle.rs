@@ -25,9 +25,11 @@ use crate::Error;
 use crate::scan::{self, Kind};
 
 mod conditions;
+pub mod modifiers;
 mod sun;
 
 pub use conditions::{Atmosphere, Conditions, Exposure, Fog, Tonemap};
+pub use modifiers::Modifiers;
 pub use sun::{LATITUDE, SUMMER_DAY, moon_direction, sun_direction};
 
 /// Values a variable has through the day.
@@ -180,8 +182,14 @@ const LIMIT: usize = 8 << 20;
 /// Every weather's cycle in the scanned archives of `dump` (indexes
 /// under `cache`), by name; archives not scanned are passed over.
 pub fn load(cache: &Path, dump: &Path) -> Result<Vec<Cycle>, Error> {
+    load_all(cache, dump).map(|(cycles, _)| cycles)
+}
+
+/// As [`load`], with the timecycle's modifiers (`modifiers.rs`).
+pub fn load_all(cache: &Path, dump: &Path) -> Result<(Vec<Cycle>, Modifiers), Error> {
     let mut cycles = Vec::new();
     let mut weathers = Vec::new();
+    let mut modifiers = Modifiers::default();
     for entry in std::fs::read_dir(dump)? {
         let path = entry?.path();
         if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("rpf")) {
@@ -196,6 +204,11 @@ pub fn load(cache: &Path, dump: &Path) -> Result<Vec<Cycle>, Error> {
             if head.windows(26).any(|w| w == b"<CContentsOfWeatherXmlFile") {
                 weathers.extend(rains(&scan::read(file.bytes(), item, LIMIT)?));
             }
+            if head.windows(24).any(|w| w == b"<timecycle_modifier_data") {
+                for (name, modifier) in modifiers::parse(&scan::read(file.bytes(), item, LIMIT)?) {
+                    modifiers.0.entry(name).or_insert(modifier);
+                }
+            }
             if !head.windows(24).any(|w| w == b"<timecycle_keyframe_data") {
                 continue;
             }
@@ -209,7 +222,7 @@ pub fn load(cache: &Path, dump: &Path) -> Result<Vec<Cycle>, Error> {
     }
     cycles.sort_by_key(|c| c.name.to_lowercase());
     cycles.dedup_by(|a, b| a.name == b.name);
-    Ok(cycles)
+    Ok((cycles, modifiers))
 }
 
 #[cfg(test)]

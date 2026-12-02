@@ -60,7 +60,7 @@ const WINDOW_NITS: f32 = 12.0;
 /// or a room the view has not numbered (it lights no room it knows).
 pub const OUTSIDE: u16 = 0;
 pub const UNNUMBERED: u16 = u16::MAX;
-const ROOM_STEP: f32 = 8.0;
+pub const ROOM_STEP: f32 = 8.0;
 /// The colours of lit rooms: warm, neutral and cool white light.
 const ROOM_COLOURS: [[f32; 3]; 3] = [[1.0, 0.72, 0.45], [1.0, 0.86, 0.7], [0.85, 0.92, 1.0]];
 

@@ -15,11 +15,21 @@
 //! bounces after it are spread over every face evenly (the albedo again
 //! and again, one over one less it). A neighbour's window, whose sun
 //! falls in the neighbour, adds to the even share only, weakened.
+//!
+//! The rooms' own lamps (`lamps.rs`: a light's room is packed with its
+//! kind) light it directly (`point_lights`, kept to the room); what their
+//! light gives back is spread evenly as well (all the light a lamp sends
+//! out, its intensity over its cone's solid angle, times the albedo again
+//! and again over the room's faces): without it a lamp's room was black
+//! wherever the lamp did not shine straight.
 
 use super::RoomLight;
 
 /// The mean reflectance of a room's faces for the light bounced about it.
 const ROOM_ALBEDO: f32 = 0.3;
+/// Lights reaching less than this (metres) light only what is at them
+/// (a tube's glow): they give no light back to the room.
+const LAMP_REACH: f32 = 1.0;
 /// Vectors before a room's openings in the buffer (`ROOM_HEADER` of
 /// `scene.wgsl`).
 pub const HEADER: usize = 5;
@@ -140,11 +150,36 @@ pub fn sunlit(room: &RoomLight, toward: [f32; 3], light: [f32; 3]) -> Sunlit {
     Sunlit { even: light.map(|v| v * spread), patch }
 }
 
+/// The light the lamps of each room send out (lumens by colour), by the
+/// room's number from 1 less one: the lights of `lights` (`PointLight`s:
+/// colour times candela, times `scale`; the room in the fourth of the
+/// colour over `room_step`) that reach at least [`LAMP_REACH`].
+pub fn lamp_power(lights: &[[f32; 16]], (scale, room_step): (f32, f32), rooms: usize) -> Vec<[f32; 3]> {
+    let mut out = vec![[0.0; 3]; rooms];
+    for light in lights.iter().filter(|l| l[3] >= LAMP_REACH) {
+        let room = (light[7] / room_step).floor() as usize;
+        let Some(power) = room.checked_sub(1).and_then(|r| out.get_mut(r)) else {
+            continue;
+        };
+        let cone = light[11];
+        let solid_angle = if cone > -0.99 { 2.0 * std::f32::consts::PI * (1.0 - cone) } else { 4.0 * std::f32::consts::PI };
+        for k in 0..3 {
+            power[k] += light[4 + k] * scale * solid_angle;
+        }
+    }
+    out
+}
+
 /// The header vectors of `room` (its openings at `at`, its gates after
-/// them) with the direct light `direct` (toward it, lux by colour).
-fn header(room: &RoomLight, at: usize, direct: Option<([f32; 3], [f32; 3])>) -> [[f32; 4]; HEADER] {
+/// them) with the direct light `direct` (toward it, lux by colour) and
+/// its lamps' light `lamps` (lumens by colour).
+fn header(room: &RoomLight, at: usize, direct: Option<([f32; 3], [f32; 3])>, lamps: [f32; 3]) -> [[f32; 4]; HEADER] {
     let gates_at = at + 4 * room.openings.len();
-    let lit = direct.map_or(DARK, |(toward, light)| sunlit(room, toward, light));
+    let mut lit = direct.map_or(DARK, |(toward, light)| sunlit(room, toward, light));
+    let spread = ROOM_ALBEDO / (1.0 - ROOM_ALBEDO) / room.surface.max(1.0);
+    for k in 0..3 {
+        lit.even[k] += lamps[k] * spread;
+    }
     let patch = lit.patch.unwrap_or(Patch { place: [0.0; 3], facing: [0.0, 0.0, 1.0], area: 0.0, power: [0.0; 3] });
     [
         [at as f32, room.openings.len() as f32, gates_at as f32, room.gates.len() as f32],
@@ -156,8 +191,10 @@ fn header(room: &RoomLight, at: usize, direct: Option<([f32; 3], [f32; 3])>) -> 
 }
 
 /// The vectors of `rooms` for the GPU and how many rooms they hold (those
-/// that fit in `most` vectors), with the direct light for the bounce.
-pub fn vectors(rooms: &[RoomLight], direct: Option<([f32; 3], [f32; 3])>, most: usize) -> (Vec<[f32; 4]>, u32) {
+/// that fit in `most` vectors), with the direct light and each room's
+/// lamps' light (`lamp_power`; none for a room past its end) for the
+/// bounce.
+pub fn vectors(rooms: &[RoomLight], (direct, lamps): (Option<([f32; 3], [f32; 3])>, &[[f32; 3]]), most: usize) -> (Vec<[f32; 4]>, u32) {
     let fits = rooms
         .iter()
         .scan(0usize, |used, r| {
@@ -175,8 +212,8 @@ pub fn vectors(rooms: &[RoomLight], direct: Option<([f32; 3], [f32; 3])>, most: 
             out.push([c[0], c[1], c[2], if k == 0 { first_w } else { 0.0 }]);
         }
     };
-    for room in rooms {
-        headers.extend(header(room, at, direct));
+    for (n, room) in rooms.iter().enumerate() {
+        headers.extend(header(room, at, direct, lamps.get(n).copied().unwrap_or([0.0; 3])));
         for (corners, weight) in &room.openings {
             quad(&mut openings, corners, *weight);
         }
@@ -228,12 +265,30 @@ mod tests {
     }
 
     #[test]
+    fn a_rooms_lamps_light_it_evenly_and_a_glow_does_not() {
+        let mut lamp = [0.0f32; 16];
+        lamp[..8].copy_from_slice(&[0.0, 0.0, 2.5, 6.0, 100.0, 100.0, 100.0, 1.0 + 8.0 * 2.0]);
+        lamp[11] = -1.0;
+        let glow = { let mut g = lamp; g[3] = 0.2; g };
+        let outside = { let mut o = lamp; o[7] = 1.0; o };
+        let power = lamp_power(&[lamp, glow, outside], (1.0, 8.0), 3);
+        let all_round = 100.0 * 4.0 * std::f32::consts::PI;
+        assert_eq!(power[0], [0.0; 3]);
+        assert!((power[1][0] - all_round).abs() < 1e-2, "{power:?}");
+        let rooms = [RoomLight { surface: 50.0, ..RoomLight::default() }, RoomLight { surface: 50.0, ..RoomLight::default() }];
+        let (v, _) = vectors(&rooms, (None, &power), 64);
+        let even = all_round * ROOM_ALBEDO / (1.0 - ROOM_ALBEDO) / 50.0;
+        assert_eq!(v[1][0], 0.0);
+        assert!((v[HEADER + 1][0] - even).abs() < 1e-2);
+    }
+
+    #[test]
     fn rooms_pack_into_headers_then_openings() {
         let rooms = vec![
             RoomLight { openings: vec![(window(), 0.3)], surface: 10.0, gates: vec![(window(), 2)], space: None },
             RoomLight { openings: vec![], surface: 5.0, gates: Vec::new(), space: None },
         ];
-        let (v, count) = vectors(&rooms, None, 64);
+        let (v, count) = vectors(&rooms, (None, &[]), 64);
         assert_eq!(count, 2);
         assert_eq!(v.len(), 2 * HEADER + 4 + 4);
         // The first room's openings start after the headers, its gates
@@ -244,7 +299,7 @@ mod tests {
         assert_eq!(v[first], [0.0, 0.0, 0.0, 0.3]);
         assert_eq!(v[first + 4], [0.0, 0.0, 0.0, 2.0]);
         // What does not fit is left out whole.
-        assert_eq!(vectors(&rooms, None, HEADER + 7).1, 0);
-        assert_eq!(vectors(&rooms, None, HEADER + 8).1, 1);
+        assert_eq!(vectors(&rooms, (None, &[]), HEADER + 7).1, 0);
+        assert_eq!(vectors(&rooms, (None, &[]), HEADER + 8).1, 1);
     }
 }

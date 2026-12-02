@@ -158,10 +158,10 @@ fn mark_stood_in(lights: &mut [Light]) {
 }
 
 impl WorldLights {
-    /// At night, starts reading the lights once and hands the view those
+    /// At night or with the eye indoors, starts reading the lights once and hands the view those
     /// about `circle` (middle and radius, seen from above) once read.
     pub(super) fn feed(&mut self, view: &mut View3d, data: &Arc<Data>, cache: &Path, circle: ([f32; 2], f32), ctx: &egui::Context) {
-        if !view.night {
+        if !view.night && !view.indoors {
             return;
         }
         if self.all.is_none() && self.reading.is_none() {
