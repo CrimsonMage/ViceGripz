@@ -562,6 +562,12 @@ impl Gpu {
 
     fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, shared: &Shared, image: &Image) -> (wgpu::TextureView, wgpu::TextureView) {
         let (width, height) = (image.width.max(1), image.height.max(1));
+        // A picture wider than the device takes (a tint palette of 128
+        // rows is 8,194 texels in one row) is drawn without it rather than
+        // ending the program.
+        if width.max(height) > device.limits().max_texture_dimension_2d {
+            return (shared.blank.clone(), shared.blank.clone());
+        }
         let levels = 32 - width.max(height).leading_zeros();
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("material"),
