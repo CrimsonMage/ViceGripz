@@ -177,7 +177,7 @@ impl TextureView {
         let handle = result.ok().map(|image| {
             let size = [image.width as usize, image.height as usize];
             let mut pixels = egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba);
-            for (pixel, rgba) in pixels.pixels.iter_mut().zip(image.rgba.chunks_exact(4)) {
+            for (pixel, rgba) in pixels.pixels_mut().iter_mut().zip(image.rgba.chunks_exact(4)) {
                 *pixel = egui::Color32::from_rgb(rgba[0], rgba[1], rgba[2]);
             }
             ctx.load_texture("thumb", pixels, egui::TextureOptions::LINEAR)
@@ -283,8 +283,7 @@ impl TextureView {
             ));
             return;
         }
-        let mut pixels = egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba);
-        pixels.pixels = shown_pixels(&image.rgba, self.channel, self.alpha);
+        let pixels = egui::ColorImage::new(size, shown_pixels(&image.rgba, self.channel, self.alpha));
         let options = egui::TextureOptions {
             magnification: egui::TextureFilter::Nearest,
             ..egui::TextureOptions::LINEAR
@@ -395,7 +394,7 @@ impl TextureView {
         }
         match self.thumbs.get(&index) {
             Some(Some(handle)) => {
-                let size = handle.size_vec2();
+                let size = handle.resolution_vec2();
                 let scale = (THUMB as f32 / size.x.max(size.y)).min(4.0);
                 let at = egui::Rect::from_center_size(rect.center(), size * scale);
                 egui::Image::from_texture(handle).paint_at(ui, at);
@@ -507,7 +506,7 @@ impl TextureView {
             ui.spinner();
             return;
         };
-        let size = shown.handle.size_vec2();
+        let size = shown.handle.resolution_vec2();
         let room = ui.available_size();
         // Whole in the room left; small textures enlarged up to 8 times.
         let scale = (room.x / size.x).min(room.y / size.y).clamp(0.01, 8.0);
