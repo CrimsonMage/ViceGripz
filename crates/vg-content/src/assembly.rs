@@ -957,10 +957,17 @@ pub fn peds(entries: &[Entry]) -> Vec<Ped> {
     for ((owner, body), slots) in &gathered.people {
         let mut slots = slots.clone();
         // A named character wears the body type's parts where it has none
-        // of its own (hands, feet, eyes, teeth).
+        // of its own (hands, feet, eyes, teeth), and may wear the body
+        // type's garments beside its own (a story player's wardrobe has
+        // no boiler suit); its head stays its own.
         if let Some(base) = generic.get(body).filter(|_| !owner.is_empty()) {
             for (slot, drawables) in *base {
-                slots.entry(*slot).or_insert_with(|| drawables.clone());
+                let own = slots.entry(*slot).or_default();
+                if own.is_empty() || *slot != Slot::Head {
+                    for (label, variants) in drawables {
+                        own.entry(label.clone()).or_insert_with(|| variants.clone());
+                    }
+                }
             }
         }
         let name = if owner.is_empty() { body.clone() } else { format!("{owner} {body}") };
