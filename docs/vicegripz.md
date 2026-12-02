@@ -146,6 +146,8 @@ from their parts (*Assembled models*).
 | Animation clips: clip dictionaries, clips, animations and their sequences (`anim/`); posing by a clip (`pose.rs`) | `crates/vg-content` |
 | Command line and window; the GPU drawing (`gui/gpu.rs`, `gui/view3d.rs`), the World view (`gui/world.rs`), flying the whole map and the categories (`gui/world/fly.rs`), the inventory of types (`types.rs`) | `apps/vicegripz` |
 | The window's look (`gui/theme.rs`); the zoomable map, the minimap and the compass (`gui/world/map.rs`) and the map's tiles (`gui/world/tiles.rs`) | `apps/vicegripz` |
+| Collision bounds (`bounds.rs`) and their index by box (`collision.rs`); fragments' physics (`fragment.rs`); the materials file and the peds' capsules (`physdata.rs`) | `crates/vg-content` |
+| The solver behind a module of our own (`physics/`: bodies, colliders, stepping, the walker, bounds as colliders); the World view's physics (`gui/world/physics.rs`, props `gui/world/physics/dynamic.rs`); `vicegripz collision` (`collision.rs`) | `apps/vicegripz` |
 
 Tests run on made-up data only (`vg_content::synthetic` writes
 texture database files for them).
@@ -337,9 +339,10 @@ music) and streams without a format are listed but not decoded.
 | The *unread* stretches of archives | neither zlib streams nor known stored files; high entropy |
 | Texture names | not in the `.ttpf`; ids only |
 | Audio streams of several interleaved channels | their block layout is not decoded |
-| Collision, navigation, the move network's graphs | found as memory images (`anim.rpf`'s page directories among them); their structures are not decoded |
+| Navigation, the move network's graphs | found as memory images (`anim.rpf`'s page directories among them); their structures are not decoded |
+| Which surface material a collision polygon names; what the collision type bits mean | the polygons' material ids match no hash or order of the materials file's names tried; the type bits' meaning is read off how the map pairs them, a stand-in (*Physics* below) |
 | A material's values (layer tints, which set of coordinates and what scale a layer is read by) | their names answer, where their values lie is not settled (*Materials* below) |
-| A fragment's physics parts | not read; a fragment is shown as its one drawable |
+| A broken fragment's parts drawn apart; which fragments the title keeps fixed; the groups' joints and the units of their strengths | the parts are simulated but drawn as one model (per-part transforms are a renderer follow-up); the fixed flag and the groups' joint values are not read (*Physics* below) |
 | Which clips a character plays when | the move network and its data choose at run time; the Characters panel offers standing idles found by their dictionaries' names (*Animation clips*) |
 | The colour and specular maps of skin | the skin materials name them, but no texture database lists their ids and no plain payload holds them (*Assembled models*) |
 | The bones of a garment's own rig | a garment's palette names bones (about two in three of a t-shirt's) that are in no skeleton of the plain payloads; their weight follows the nearest main bone |
@@ -3019,6 +3022,124 @@ record: the map's page grows past its stream's room, which moves what
 follows it in the archive and changes sizes the table of contents
 holds, so it is not possible without that table. Deleting safely
 needs the title's meaning of the entity flags, or tests in the game.
+
+## Physics
+
+The World view simulates the title's collision, props and walking in a
+solver of our own (rapier, `apps/vicegripz/src/physics/`, the only code
+that names it): fixed steps of 1/60 s beside the frames, at most four a
+frame; **Freeze** in the toolbar holds every body where it is
+(`freeze`, `unfreeze` and `step:<n>` in the self-test). Sizes, masses
+and surfaces are read from the dump at run time; what is not traced is
+said so here.
+
+**Collision** (`vg-content/src/bounds.rs`, `collision.rs`). The map's
+collision is the `#bn` members of the native tables (system segments
+only), read through the owner's reader (`VG_RPF9_WORKSPACE`). A bound
+has a header of 0x70 bytes: +0x10 its kind, +0x11 flags, +0x14 the
+radius of a sphere about it, +0x20 the high corner of its box and +0x2c
+its margin, +0x30 the low corner and +0x3c a count of references, +0x40
+the box's middle and +0x50 its centre of mass. Every map member
+surveyed is a composite (kind 6): +0x70 its children, +0x78 their
+matrices (64 bytes each: the turned x, y and z axes, then the position;
+checked on a fragment's child turned a quarter turn), +0x88 their type
+and include bits (two 64-bit words each), +0x98 their number. Its
+children are polygon meshes (kind 5, with the title's own tree over
+them; kind 4 is the same without the tree, in fragments): +0x88 the
+polygons (16 bytes each), +0x90 the step of the vertices' coordinates
+and +0xa0 their origin (a vertex is three signed 16-bit numbers times
+the step plus the origin), +0xb0 the vertices, +0xd0 and +0xd4 their
+numbers, +0xf0 the materials (8 bytes each), +0x118 a material number
+per polygon, +0x120 the number of materials. A polygon's fourth byte is
+its kind: 0 a triangle (+4 three vertices, +10 the polygons across its
+edges, checked to agree), 1 a sphere (+0 its middle, +4 the radius), 2
+a capsule (+0 and +8 its ends, +4 the radius), 3 a box (+4 four corners,
+each pair's sum less the other's twice an edge; the edges come out
+square to each other on the dump's boxes), 4 a cylinder (as a capsule).
+In every hundredth member, triangles outnumber boxes forty to one,
+boxes capsules three to one, capsules cylinders four to one; spheres
+are rare. Fragments add round primitives sized by their header's box
+and margin (0 a sphere, 1 a capsule along the box's long side, 2 a
+capsule of two radii, 8 a disc, 9 a cylinder); kinds 13 and 14 collide
+as their boxes (their shapes are not read).
+
+Which member covers a place is read off its header: one pass reads
+every member's first 0x40 bytes (through a writer that stops the
+reader once they are in) and keeps the boxes in the cache
+(`<archive>.bounds`), about half a minute once. A few percent of the
+members hold the origin: they stand in a space of their own, the
+interiors' collision, named after the interior it belongs to, and are
+placed by each instance of that interior (its turn as stored), found
+by name through the names gathered.
+
+The children's type bits most often are 0x3e, 0x3c and 0x02 alone,
+then 0x10, 0x1c, 0x20 and rarer ones. A child with 0x02 alone sits
+beside one with 0x3c, which lacks it, and 0x3e is both: so 0x02 is
+taken for what blocks a walker (the title's "mover"), 0x10 for what
+vehicles and props meet; children with neither are left out. **A
+stand-in**, read off the pairing, not traced to the title's code.
+
+`vicegripz collision <dump> --center x,y [--radius r] [--balls n]`
+reads the collision about a point into the solver and drops balls on
+it. Within 150 m of an interior, a beach front and a city street: about
+100 to 160 members, 0.4 to 0.6 million triangles and 34,000 to 65,000
+primitives, read in 0.1 to 0.5 s and put in the solver in 0.15 to 0.23
+s, 80 to 105 MiB; of 100 balls dropped 20 m none fell through; a step
+0.2 to 0.5 ms.
+
+**Surfaces** (`vg-content/src/physdata.rs`). The materials file
+(`common:/data/materials/materials.meta`) lists each material's name,
+friction, elasticity and density. The collision polygons' material
+words do not index it: their low 15 bits are evenly set like a hash
+(rare flag bits above), and neither the low byte (or 9 or 10 bits) as a
+number into the file's order, its names sorted or sorted by hash, nor
+the low 15 bits of the names' hashes (joaat, FNV, CRC, the archives'
+64-bit hash, with and without case and prefixes) match. **Not
+traced**: every collider has the file's `DEFAULT` material.
+`data/materials/mbs_material_database.meta` holds soft-body materials
+(density, restitution, friction, Young's moduli), for cloth.
+
+**Walking.** **Walk** in the toolbar puts the camera's feet on the
+collision and carries out Fly's own motion through a capsule character
+(gravity, steps, sliding along walls; `walk`, `stroll:<m/s>:<s>`);
+**Solid** makes Fly stop at walls. The capsule is the title's standard
+ped's, from `data/pedbounds` of `data.rpf` (a `PSIN` payload; its
+members `Radius`, `GroundToRootOffset`, `HeadHeight` above the root,
+`KneeHeight`, `Mass`, found by the hashes of their names): it reaches
+from the ground to the head, and steps up to the knee height are
+climbed (below it the title's ground probe carries a ped). **Stand-ins**:
+the eye at the middle of the head's sphere (no eye height is read); the
+steepest slope is the solver's default.
+
+**Props** (`vg-content/src/fragment.rs`). A fragment's root: +0x10 its
+archetype, +0x28 its children (80 bytes each), +0x36 their number. The
+archetype: +0x20 its bound (a composite, one child per piece; so in
+nearly all fragments surveyed), +0x40 the moments of inertia and +0x4c
+the mass (their inverses at +0x50), +0x60 the gravity factor, the
+highest speed and spin, the buoyancy factor, +0x70 six damping vectors
+(linear and angular, each a constant, a speed and a squared-speed
+term). A child: +0x00 its turn, +0x10 its place, +0x20 its moments of
+inertia and +0x2c its mass, +0x30 its bound, +0x38 and +0x40 its type
+and include bits, +0x48 its group. The groups lie in place at +0x20
+of the root, 0x70 bytes each, their number at +0x34: +0x08 the hash of
+the group's name, +0x16 its parent group (0xffff for the root), +0x1a
+its first piece and +0x1c the piece after its last, +0x28 its strength
+as a half float (-1: it never breaks off); the halves after it (force
+carried up and down, joint stiffness, soft angles' limits) are not
+read. The fragments placed within 60 m of the eye become bodies once
+the collision under them is in, asleep where they stand, with the
+fragment's mass, centre of mass (the pieces' by their masses), moments
+of inertia, gravity factor and damping (the speed terms' largest
+component). **Shove** pushes the prop under the pointer; the groups
+that hang on another and are no stronger than the push break off with
+the groups hanging on them. **Break** parts it into all its groups
+(`shove:<m/s>`, `break`). A moved prop is drawn by its instance's
+matrix, which the view sends to the GPU each frame. **Not traced**:
+which fragments the title keeps fixed (all are movable here), the
+strengths' units (taken as newton seconds of the push), the joints. A
+renderer follow-up: the broken parts'
+own drawing (per-part transforms); until then a broken prop is drawn
+whole with its heaviest part.
 
 Kept simple on purpose: one reader per format, by structure; nothing keyed
 on file names; unknown fields are shown as numbers and called unknown.

@@ -6,12 +6,18 @@ mod catalogue;
 mod census;
 mod check;
 mod clips;
+mod collision;
 mod export;
 mod gltf;
 #[cfg(feature = "gui")]
 mod gui;
 mod items;
 mod names;
+// Parts of its interface (kinematic bodies, impulses, poses) wait for
+// their callers, the vehicles and the dynamic props; the command line
+// without the window uses only the collision report's part.
+#[allow(dead_code)]
+mod physics;
 mod rpf9;
 mod show;
 mod texture_cache;
@@ -179,6 +185,20 @@ enum Command {
         /// against the boxes of its entities' models as placed.
         #[arg(long)]
         check_extents: Option<usize>,
+    },
+    /// Read the title's collision about a point into the physics world
+    /// and tell what it costs (needs VG_RPF9_WORKSPACE).
+    Collision {
+        /// The dump's folder (its scanned archives).
+        dir: PathBuf,
+        /// The middle: x,y in the world's units.
+        #[arg(long, allow_hyphen_values = true)]
+        center: String,
+        #[arg(long, default_value_t = 150.0)]
+        radius: f32,
+        /// Balls dropped on it to time a step.
+        #[arg(long, default_value_t = 100)]
+        balls: usize,
     },
     /// Draw the placements about a point with their models, in software.
     RenderRegion {
@@ -638,6 +658,11 @@ fn main() -> Result<()> {
             types::run(&path, &cache()?, all, dump)
         }
         Command::Names { path } => names::run(&path, &cache()?),
+        Command::Collision { dir, center, radius, balls } => {
+            let centre: Vec<f32> = center.split(',').map(|v| v.trim().parse()).collect::<Result<_, _>>().map_err(|_| anyhow::anyhow!("--center takes x,y"))?;
+            let [x, y] = centre[..] else { anyhow::bail!("--center takes x,y") };
+            collision::run(&dir, &cache()?, [x, y], radius, balls)
+        }
         Command::Clips { file, filter, clip } => clips::run(&file, &cache()?, filter.as_deref(), clip.as_deref()),
         Command::Check { path, every } => check::run(&path, every, &cache()?),
         #[cfg(feature = "gui")]

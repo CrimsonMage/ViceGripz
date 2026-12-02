@@ -170,7 +170,10 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     if hashes > MAX_HASHES {
         problems.push(format!("a list of hashes ({hashes} distinct hash-sized numbers)"));
     }
-    let names = name_lines(text);
+    // Cargo writes the lock file; its one-name lines are the crates the
+    // build depends on, not names from a dump (the user's decision,
+    // 2026-12-02). Every other check still applies to it.
+    let names = if path == "Cargo.lock" { 0 } else { name_lines(text) };
     if names > MAX_NAME_LINES {
         problems.push(format!("a list of names ({names} lines of one name each)"));
     }
@@ -265,6 +268,29 @@ mod tests {
     #[test]
     fn repository_passes_policy() {
         run(&crate::workspace_root(), false).unwrap();
+    }
+
+    /// A lock file's dependency lines: more one-name lines than the limit.
+    fn many_crate_lines() -> String {
+        (0..=MAX_NAME_LINES * 2).map(|n| format!(" \"crate_name_{n}\",\n")).collect()
+    }
+
+    #[test]
+    fn the_lock_file_skips_only_the_name_list_check() {
+        let lines = many_crate_lines();
+        assert!(check("Cargo.lock", lines.as_bytes()).is_empty());
+        let hex_run = format!("{lines}checksum = \"{}\"\n", "ab".repeat(MAX_ENCODED_RUN));
+        assert!(check("Cargo.lock", hex_run.as_bytes()).iter().any(|p| p.contains("hex or base64")));
+        let signed = [b"RPF".as_slice(), lines.as_bytes()].concat();
+        assert!(check("Cargo.lock", &signed).iter().any(|p| p.contains("starts like")));
+    }
+
+    #[test]
+    fn other_files_with_a_list_of_names_still_fail() {
+        let lines = many_crate_lines();
+        for path in ["docs/names.txt", "crates/Cargo.lock.txt", "apps/x/Cargo.toml", "sub/Cargo.lock"] {
+            assert!(check(path, lines.as_bytes()).iter().any(|p| p.contains("a list of names")), "{path}");
+        }
     }
 
     #[test]
