@@ -382,7 +382,9 @@ enum Command {
         /// (the picked ones along x, as a drag of the gizmo's arrow),
         /// `scale`, `revert` (the first edit of the list), `save` and
         /// `load` (the patches, in the `--patches` folder), `lod` (levels of
-        /// detail by distance, the region loaded again), `fly`,
+        /// detail by distance, the default) and `finest` (the finest
+        /// levels within the radius instead; each loads the region
+        /// again), `fly`,
         /// `stream` (fly on past the region: levels of detail chosen
         /// again, far models dropped), `lists` (the places and the region's
         /// models shown), `wire`, `textured` and `flat` (the flat colours

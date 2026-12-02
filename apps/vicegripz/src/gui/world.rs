@@ -111,7 +111,7 @@ pub struct WorldView {
     centre_text: String,
     radius: f32,
     /// Levels of detail are chosen by the files' distances from the
-    /// eye; else the finest within the radius.
+    /// eye (the default); else the finest within the radius.
     by_distance: bool,
     /// Millions of triangles loaded at most.
     budget: f32,
@@ -234,7 +234,7 @@ impl WorldView {
             centre: [0.0; 2],
             centre_text: String::new(),
             radius: 150.0,
-            by_distance: false,
+            by_distance: true,
             budget: 6.0,
             shown: None,
             view: {
