@@ -890,6 +890,12 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
             coat = 1.0;
             coat_roughness = 0.04;
         }
+        case 17u: { // the batched props' lowest level (`families/props.wgsl`)
+            let lowest = prop_lowest(textured, palette_tint(in.stream.b, in.colour.w % INDOORS));
+            albedo = select(albedo, lowest.albedo, lowest.drawn);
+            metal = select(metal, lowest.metal, lowest.drawn);
+            roughness = select(roughness, lowest.roughness, lowest.drawn);
+        }
         case 16u: { // water: dark, smooth, waves in its normal
             albedo = vec3<f32>(0.004, 0.018, 0.022);
             roughness = 0.04;

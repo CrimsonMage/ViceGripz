@@ -240,6 +240,34 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
     out
 }
 
+// Allocation of a part's flag bits (`PartUniforms::flags`) and material
+// value rows (`MaterialKey::uber`, `UberValues` in `scene.wgsl`), with
+// their owners. Check here before taking one, and add yours.
+//
+// | bits | what | rows | owner |
+// | --- | --- | --- | --- |
+// | 0-7, 9 | texture slots 0-8 bound (the palette, slot 8, is bit 9) | - | renderer |
+// | 8 | hair cards | - | peds |
+// | 10 | a garment's palette rows | - | peds |
+// | 11 | the four layers (slots 9 on) | 0-15 (the layers' values) | renderer |
+// | 12 | a dirt shader's dirt | 0-1 | renderer |
+// | 13 | holes cut by the colour's alpha | - | renderer |
+// | 14 | a two-layer material's blend | 2 | renderer |
+// | 15 | parallax over the packed map's blue | 3 | renderer |
+// | 16 | a decal's height blend | 4-5 | renderer |
+// | 17 | a two-layer material's tints | 6 | renderer |
+// | 18 | an emissive material's glow colour | 7 | renderer |
+// | 19 | the microdetail | 8-11 | renderer |
+// | 20 | a blending decal's normal and roughness opacities | 12 | renderer |
+// | 21 | a two-layer material's masks | 14-15 | renderer |
+// | 22 | a standard-like material's surface terms | 16-17 | renderer |
+// | 23 | the four layers' parallax (four-layer parts only) | 14-15 | renderer |
+// | 24 | a batched prop's lowest level | 13 (unused by non-layered parts) | xlate (translated families) |
+//
+// Rows of a four-layer part are its own (bit 11); the rows of the other
+// features are those of a part without layers. `part.more.w` is the
+// translucency (every part but a garment).
+
 /// The plain path's extras (a part without four layers): each family's
 /// values in the material uniform's rows and its bit of the flags.
 fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::TEXTURE_SLOTS], detail_ready: bool, values: &mut vg_content::look::MaterialValues) -> u32 {
@@ -281,6 +309,11 @@ fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::T
     // 22: a standard-like material's tint and roughness terms.
     if let Some([first, second]) = look.surface {
         put(22, &[(16, first), (17, second)]);
+    }
+    // 24: a batched prop's lowest level (`families/props.wgsl`), in the
+    // four-layer switches' row (a prop has no layers).
+    if let Some(row) = look.prop.filter(|_| look.family == Family::Prop) {
+        put(24, &[(13, row)]);
     }
     // 21: a two-layer material's masks (the last word whether the blend
     // mask is there).
