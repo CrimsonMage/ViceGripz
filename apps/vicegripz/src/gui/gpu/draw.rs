@@ -264,6 +264,9 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 // | 23 | the four layers' parallax (four-layer parts only) | 14-15 | renderer |
 // | 24 | a batched prop's lowest level | 13 (unused by non-layered parts) | xlate (translated families) |
 //
+// The hair's lighting (`families/hair.wgsl`, peds) takes no bit or row:
+// a grown strand is marked by its vertices (`shade.x` < 0) and its
+// direction passed on in the tangent, its fourth `STRAND_MARK`.
 // Rows of a four-layer part are its own (bit 11); the rows of the other
 // features are those of a part without layers. `part.more.w` is the
 // translucency (every part but a garment).
