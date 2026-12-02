@@ -48,9 +48,6 @@ pub struct PairPipeline {
     pub pipeline: wgpu::RenderPipeline,
     pub layouts: Vec<wgpu::BindGroupLayout>,
     pub bound: Vec<Bound>,
-    /// The pixel program's output locations (the G-buffer targets it
-    /// writes).
-    pub outputs: Vec<u32>,
     pub timing: Timing,
 }
 
@@ -103,8 +100,9 @@ fn bound_of(stage: Stage, module: &naga::Module, record: &index::Program, moved:
 }
 
 /// Makes the pipeline of `pair`: the programs out of `pack`, their
-/// records out of `records`.
-pub fn make(device: &wgpu::Device, pack: &Pack, records: &HashMap<(u64, u32), index::Program>, pair: PairKey) -> Result<PairPipeline, String> {
+/// records out of `records`; the pixel program changed to show `probe`
+/// where one is asked.
+pub fn make(device: &wgpu::Device, pack: &Pack, records: &HashMap<(u64, u32), index::Program>, pair: PairKey, probe: Option<super::probe::Probe>) -> Result<PairPipeline, String> {
     let mut timing = Timing::default();
     let started = Instant::now();
     let mut mesh = pack.module(pair.mesh.0, pair.mesh.1)?;
@@ -112,7 +110,10 @@ pub fn make(device: &wgpu::Device, pack: &Pack, records: &HashMap<(u64, u32), in
     timing.deserialise = started.elapsed();
     let mesh_record = records.get(&pair.mesh).ok_or("the mesh program is not in the index")?;
     let pixel_record = records.get(&pair.pixel).ok_or("the pixel program is not in the index")?;
-    interface::split_packed(&mut mesh, &interface::fragment_inputs(&pixel))?;
+    interface::meet(&mut mesh, &pixel)?;
+    if let Some(probe) = probe {
+        super::probe::apply(&mut pixel, probe)?;
+    }
     bindings::renumber(&mut pixel, PIXEL_BINDINGS);
     let outputs = fragment_outputs(&pixel);
     if outputs.iter().any(|&l| l as usize >= GBUFFER.len()) {
@@ -120,6 +121,11 @@ pub fn make(device: &wgpu::Device, pack: &Pack, records: &HashMap<(u64, u32), in
     }
     let mut bound = bound_of(Stage::Mesh, &mesh, mesh_record, 0)?;
     bound.extend(bound_of(Stage::Pixel, &pixel, pixel_record, PIXEL_BINDINGS)?);
+    // A storage texture is written outside the G-buffer (a side effect
+    // the title's other passes read); not emulated, so not drawn.
+    if let Some(b) = bound.iter().find(|b| matches!(b.slot.shape, Shape::StorageTexture { .. })) {
+        return Err(format!("a storage texture at {}/{} (not emulated)", b.slot.group, b.own_binding));
+    }
     let layouts = layouts(device, &bound);
     let started = Instant::now();
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -133,8 +139,10 @@ pub fn make(device: &wgpu::Device, pack: &Pack, records: &HashMap<(u64, u32), in
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let layout_refs: Vec<Option<&wgpu::BindGroupLayout>> = layouts.iter().map(Some).collect();
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("title pair"), bind_group_layouts: &layout_refs, immediate_size: 0 });
-    let targets: Vec<Option<wgpu::ColorTargetState>> = (0..=outputs.last().copied().unwrap_or(0))
-        .map(|l| outputs.contains(&l).then(|| wgpu::ColorTargetState { format: GBUFFER[l as usize], blend: None, write_mask: wgpu::ColorWrites::ALL }))
+    // Every pair draws into all the G-buffer's targets (one pass), writing
+    // those its pixel program has outputs for.
+    let targets: Vec<Option<wgpu::ColorTargetState>> = (0..GBUFFER.len() as u32)
+        .map(|l| Some(wgpu::ColorTargetState { format: GBUFFER[l as usize], blend: None, write_mask: if outputs.contains(&l) { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() } }))
         .collect();
     let pipeline = device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
         label: Some("title pair"),
@@ -154,7 +162,7 @@ pub fn make(device: &wgpu::Device, pack: &Pack, records: &HashMap<(u64, u32), in
         return Err(format!("pipeline: {error}"));
     }
     timing.pipeline = started.elapsed();
-    Ok(PairPipeline { pipeline, layouts, bound, outputs, timing })
+    Ok(PairPipeline { pipeline, layouts, bound, timing })
 }
 
 /// The pair's bind group layouts, groups 0 to 2.
@@ -182,10 +190,5 @@ impl PairPipeline {
     /// order: the order of a draw's dynamic offsets.
     pub fn dynamic(&self) -> usize {
         self.bound.iter().filter(|b| b.slot.group == 0 && b.feed == Feed::Transforms).count()
-    }
-
-    /// Whether the pair binds a texture of a shape not emulated.
-    pub fn unsupported(&self) -> Option<String> {
-        self.bound.iter().find(|b| matches!(b.slot.shape, Shape::StorageTexture { .. })).map(|b| format!("a storage texture at {}/{}", b.slot.group, b.slot.binding))
     }
 }

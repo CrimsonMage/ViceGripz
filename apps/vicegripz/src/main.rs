@@ -403,6 +403,11 @@ enum Command {
         /// Textures at most this many texels a side.
         #[arg(long, default_value_t = 512)]
         texture_side: u32,
+        /// Show a probe in the colour target: `coordinates` (the colour
+        /// map's texture coordinates) or `texture` (the texture at the
+        /// material's table place 0).
+        #[arg(long)]
+        probe: Option<String>,
     },
     /// Browse a dump in a window: its files, textures and shader records.
     #[cfg(feature = "gui")]
@@ -700,7 +705,7 @@ fn main() -> Result<()> {
         Command::Clips { file, filter, clip } => clips::run(&file, &cache()?, filter.as_deref(), clip.as_deref()),
         Command::Check { path, every } => check::run(&path, every, &cache()?),
         #[cfg(feature = "gui")]
-        Command::TitleRender { dir, center, radius, view, out, size, pack, only, texture_side } => {
+        Command::TitleRender { dir, center, radius, view, out, size, pack, only, texture_side, probe } => {
             let pack = pack.or_else(|| std::env::var_os("VG_TITLE_PACK").map(PathBuf::from)).ok_or_else(|| anyhow::anyhow!("name the shader lab's snapshot with --pack or VG_TITLE_PACK"))?;
             gui::title_render::run(&gui::title_render::Options {
                 dump: &dir,
@@ -713,6 +718,7 @@ fn main() -> Result<()> {
                 pack: &pack,
                 only: only.map(|o| o.split(',').map(|s| s.trim().to_owned()).collect()),
                 texture_side,
+                probe: probe.map(|p| gui::title_render::probe(&p)).transpose()?,
             })
         }
         #[cfg(feature = "gui")]

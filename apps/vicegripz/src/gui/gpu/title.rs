@@ -16,6 +16,7 @@
 //!   binding is and is fed;
 //! - `pipeline.rs`, `upload.rs`, `draw.rs`, `device.rs`: the pipelines,
 //!   what is uploaded, the draws, the device;
+//! - `probe.rs`: a pixel program made to show its inputs;
 //! - `command.rs`: `vicegripz title-render`.
 
 mod bindings;
@@ -28,6 +29,7 @@ mod index;
 mod interface;
 mod pack;
 mod pipeline;
+mod probe;
 mod programs;
 mod resources;
 mod upload;

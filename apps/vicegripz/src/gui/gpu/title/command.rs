@@ -48,6 +48,8 @@ pub struct Options<'a> {
     pub only: Option<HashSet<String>>,
     /// Textures are uploaded at most this many texels a side.
     pub texture_side: u32,
+    /// The colour target shows a probe instead (`probe.rs`).
+    pub probe: Option<super::probe::Probe>,
 }
 
 /// What a part's shader came to.
@@ -62,6 +64,9 @@ enum Outcome {
     NoPair,
     /// A program of the pair is not in the pack (not translated).
     NotTranslated(String),
+    /// No translated mesh program's outputs meet the pixel program's
+    /// inputs.
+    NoMeeting,
     /// The pair's pipeline was not made.
     Failed(String),
 }
@@ -108,6 +113,8 @@ struct Shaders {
     programs: Vec<Program>,
     by_hash: HashMap<u32, ShaderPrograms>,
     keys: HashMap<usize, Option<u64>>,
+    /// Whether a pair's programs meet, as found.
+    meets: HashMap<PairKey, bool>,
 }
 
 impl Shaders {
@@ -116,7 +123,7 @@ impl Shaders {
         let file = ShaderFile::open(&path).with_context(|| path.display().to_string())?;
         let programs = file.programs();
         let by_hash = file.shader_programs(&programs);
-        Ok(Shaders { file, programs, by_hash, keys: HashMap::new() })
+        Ok(Shaders { file, programs, by_hash, keys: HashMap::new(), meets: HashMap::new() })
     }
 
     fn key(&mut self, record: usize) -> Option<u64> {
@@ -131,20 +138,31 @@ impl Shaders {
             return (format!("{hash:08x}"), Err(Outcome::NoShader));
         };
         let name = shader.name.clone();
-        let Some((mesh, pixel)) = super::programs::gbuffer_pair(shader, cut_out).map(|(m, p)| (m.clone(), p.clone())) else {
+        let Some((meshes, pixel)) = super::programs::gbuffer_pair(shader, cut_out).map(|(m, p)| (m.into_iter().cloned().collect::<Vec<_>>(), p.clone())) else {
             return (name, Err(Outcome::NoPair));
         };
-        for listed in [&mesh, &pixel] {
-            let translated = self.key(listed.record).is_some_and(|k| pack.stage(k, 0).is_some());
-            if !translated {
-                return (name, Err(Outcome::NotTranslated(listed.name.clone().unwrap_or_default())));
+        let Some(pixel_key) = self.key(pixel.record).filter(|&k| pack.stage(k, 0).is_some()) else {
+            return (name, Err(Outcome::NotTranslated(pixel.name.unwrap_or_default())));
+        };
+        let mut untranslated = None;
+        for mesh in &meshes {
+            let Some(mesh_key) = self.key(mesh.record).filter(|&k| pack.stage(k, 0).is_some()) else {
+                untranslated.get_or_insert_with(|| mesh.name.clone().unwrap_or_default());
+                continue;
+            };
+            let pair = PairKey { mesh: (mesh_key, 0), pixel: (pixel_key, 0) };
+            if *self.meets.entry(pair).or_insert_with(|| meets(pack, pair)) {
+                return (name, Ok(pair));
             }
         }
-        match (self.key(mesh.record), self.key(pixel.record)) {
-            (Some(m), Some(p)) => (name, Ok(PairKey { mesh: (m, 0), pixel: (p, 0) })),
-            _ => (name, Err(Outcome::NoPair)),
-        }
+        (name, Err(untranslated.map_or(Outcome::NoMeeting, Outcome::NotTranslated)))
     }
+}
+
+/// Whether the pair's programs meet (`interface::meet`).
+fn meets(pack: &Pack, pair: PairKey) -> bool {
+    let (Ok(mut mesh), Ok(pixel)) = (pack.module(pair.mesh.0, pair.mesh.1), pack.module(pair.pixel.0, pair.pixel.1)) else { return false };
+    super::interface::meet(&mut mesh, &pixel).is_ok()
 }
 
 /// A part chosen to draw, before upload.
@@ -165,6 +183,11 @@ fn parse_camera(options: &Options, world: &vg_content::world::World) -> Result<C
         bail!("--view takes turn,tilt in degrees");
     }
     Ok(Camera::orbit([centre[0], centre[1], height], options.radius * 1.6, view[0].to_radians(), view[1].to_radians()))
+}
+
+/// The probe a command line names.
+pub fn probe(name: &str) -> Result<super::probe::Probe> {
+    super::probe::Probe::named(name).ok_or_else(|| anyhow!("--probe takes coordinates or texture"))
 }
 
 /// Draws a region by the title's programs; see the module's comment.
@@ -221,7 +244,7 @@ pub fn run(options: &Options) -> Result<()> {
     println!("records: {} read from {} in {:.2} s", records.len(), meta.display(), t.elapsed().as_secs_f32());
     let (_adapter, device, queue) = super::device::offscreen().map_err(|e| anyhow!(e))?;
     let mut shared = Shared::new(&device, &queue);
-    let (pairs, failed) = make_pipelines(&device, &pack, &records, &pairs_wanted, &mut shared);
+    let (pairs, failed) = make_pipelines(&device, &pack, &records, &pairs_wanted, &mut shared, options.probe);
     report_pairs(&pairs, &failed, &records);
 
     // Upload and draw.
@@ -243,42 +266,63 @@ pub fn run(options: &Options) -> Result<()> {
     let chosen_parts: Vec<(usize, usize, PairKey)> = chosen_ok.iter().map(|c| (c.model, c.part, c.pair)).collect();
     let mut uploader = upload::Uploader::new(&device, &queue, &library, options.texture_side);
     let scene = uploader.scene(&models, &chosen_parts, &placed, &camera, size[0] as f32 / size[1] as f32);
+    uploader.textures_seen.print();
     let texture_bytes: u64 = scene.textures.values().map(|u| u.bytes).sum();
     println!("upload: {} parts, {} materials, {} textures ({} MiB), {} draws in {:.2} s", scene.parts.len(), scene.materials.len(), scene.textures.len(), texture_bytes >> 20, scene.draws.len(), t.elapsed().as_secs_f32());
-    let locations: Vec<u32> = {
-        let mut all: Vec<u32> = pairs.values().flat_map(|p| p.outputs.iter().copied()).collect();
-        all.sort_unstable();
-        all.dedup();
-        all
-    };
-    let targets = Targets::new(&device, size, if locations.is_empty() { &[0] } else { &locations });
+    let locations: Vec<u32> = (0..pipeline::GBUFFER.len() as u32).collect();
+    let targets = Targets::new(&device, size, &locations);
     let t = Instant::now();
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let mut encoder = device.create_command_encoder(&Default::default());
-    let triangles = draw::encode(&device, &mut encoder, &pairs, &shared, &scene, &targets);
-    queue.submit([encoder.finish()]);
-    device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!(e.to_string()))?;
-    if let Some(error) = super::device::block_on(scope.pop()) {
-        bail!("drawing: {error}");
-    }
-    println!("drawn: {} draws, {triangles} triangles, in {:.2} s (bind groups, encoding and the GPU)", scene.draws.len(), t.elapsed().as_secs_f32());
+    let triangles = draw_pairs(&device, &queue, &pairs, &shared, &scene, &targets, &records)?;
+    println!("drawn: {} draws, {triangles} triangles, in {:.2} s (bind groups, encoding and the GPU, a submission per pair)", scene.draws.len(), t.elapsed().as_secs_f32());
     write_targets(&device, &queue, &targets, options.out)?;
     coverage.print();
     println!("memory: {}; {:.1} s in all", resident(), started.elapsed().as_secs_f32());
     Ok(())
 }
 
+/// How long one pair's draws may take on the GPU before the run stops: a
+/// translated program fed zeros where the title feeds data can loop
+/// without end.
+const PAIR_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Draws each pair's draws in a submission of its own, waiting for each
+/// with a time limit so that a program that never ends is named, not
+/// waited for.
+fn draw_pairs(device: &wgpu::Device, queue: &wgpu::Queue, pairs: &HashMap<PairKey, PairPipeline>, shared: &Shared, scene: &draw::Scene, targets: &Targets, records: &HashMap<(u64, u32), index::Program>) -> Result<u64> {
+    let mut order: Vec<PairKey> = Vec::new();
+    for d in &scene.draws {
+        let pair = scene.parts[d.part].pair;
+        if pairs.contains_key(&pair) && !order.contains(&pair) {
+            order.push(pair);
+        }
+    }
+    let name = |key: (u64, u32)| records.get(&key).map_or_else(|| format!("{:016x}", key.0), |r| r.name.clone());
+    let mut triangles = 0;
+    for (k, &pair) in order.iter().enumerate() {
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        triangles += draw::encode(device, &mut encoder, pairs, shared, scene, targets, Some(pair), k == 0);
+        eprintln!("drawing pair {}/{}: {} + {}", k + 1, order.len(), name(pair.mesh), name(pair.pixel));
+        let started = Instant::now();
+        let submission = queue.submit([encoder.finish()]);
+        let waited = device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(PAIR_TIMEOUT) });
+        if waited.is_err() || started.elapsed() >= PAIR_TIMEOUT {
+            bail!("the pair {} + {} did not finish on the GPU within {:?}: stopped", name(pair.mesh), name(pair.pixel), PAIR_TIMEOUT);
+        }
+        if let Some(error) = super::device::block_on(scope.pop()) {
+            bail!("drawing {} + {}: {error}", name(pair.mesh), name(pair.pixel));
+        }
+    }
+    Ok(triangles)
+}
+
 /// Makes every pair's pipeline; the pipelines and why the others failed.
-fn make_pipelines(device: &wgpu::Device, pack: &Pack, records: &HashMap<(u64, u32), index::Program>, wanted: &HashSet<PairKey>, shared: &mut Shared) -> (HashMap<PairKey, PairPipeline>, HashMap<PairKey, String>) {
+fn make_pipelines(device: &wgpu::Device, pack: &Pack, records: &HashMap<(u64, u32), index::Program>, wanted: &HashSet<PairKey>, shared: &mut Shared, probe: Option<super::probe::Probe>) -> (HashMap<PairKey, PairPipeline>, HashMap<PairKey, String>) {
     let mut pairs = HashMap::new();
     let mut failed = HashMap::new();
     for &pair in wanted {
-        match pipeline::make(device, pack, records, pair) {
+        match pipeline::make(device, pack, records, pair, probe) {
             Ok(made) => {
-                if let Some(why) = made.unsupported() {
-                    failed.insert(pair, why);
-                    continue;
-                }
                 for b in &made.bound {
                     if let super::emulate::Feed::Sampler { words } = b.feed {
                         shared.sampler(device, words, matches!(b.slot.shape, super::bindings::Shape::Sampler { comparison: true }));
