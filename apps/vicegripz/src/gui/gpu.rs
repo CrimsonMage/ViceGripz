@@ -340,6 +340,11 @@ pub struct Frame {
     /// sun control, `View3d::sun`), in place of the timecycle's or the
     /// fixed one.
     pub sun: Option<[f32; 3]>,
+    /// From inside an interior: the part of the screen the world about
+    /// it is seen through (from -1 to 1, x from the left, y from the
+    /// bottom: lowest x and y, highest), and the first of `draws` that is
+    /// of that world; those draws are cut to it (`rooms::seen_from`).
+    pub outside_clip: Option<([f32; 4], usize)>,
 }
 
 /// A room's openings onto the world (their corners in the world and a

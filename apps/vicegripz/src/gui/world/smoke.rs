@@ -61,7 +61,7 @@ impl WorldView {
         match step {
             "enter" => self.enter_interior(false),
             "goin" => self.enter_interior(true),
-            "leave" => self.inside = None,
+            "leave" => self.leave_interior(),
             _ if step.starts_with("room:") || step.starts_with("portals:") => self.smoke_room_change(step),
             _ => return false,
         }

@@ -120,6 +120,9 @@ pub struct WorldView {
     message: String,
     /// The interior entered, if any (`inside.rs`).
     inside: Option<inside::Inside>,
+    /// The interior left by hand: not entered again by itself until the
+    /// eye has been out of it.
+    left_interior: Option<usize>,
     /// A region to load once the index is there: x, y, radius.
     then_region: Option<[f32; 3]>,
     /// The edits made, by the placement's number in the index, and the
@@ -246,6 +249,7 @@ impl WorldView {
             },
             message: String::new(),
             inside: None,
+            left_interior: None,
             then_region: None,
             edits: HashMap::new(),
             undo: Vec::new(),

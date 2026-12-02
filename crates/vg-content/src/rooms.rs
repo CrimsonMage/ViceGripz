@@ -265,8 +265,9 @@ impl crate::world::World {
     }
 }
 
-/// A rectangle of the screen, in its coordinates from -1 to 1.
-type Rect = [f32; 4];
+/// A rectangle of the screen, in its coordinates from -1 to 1 (x from
+/// the left, y from the bottom): its lowest x and y, its highest.
+pub type Rect = [f32; 4];
 
 /// Rooms seen through portals at most deep, and times a room is entered.
 const DEPTH: usize = 12;
@@ -281,13 +282,36 @@ const ENTERED: usize = 4;
 /// wholly behind is not looked through. The outside, room 0, stands for
 /// the world about the interior.
 pub fn visible(layout: &Layout, start: u16, project: &dyn Fn([f32; 3]) -> Option<[f32; 2]>) -> Vec<bool> {
+    seen_from(layout, start, project).rooms
+}
+
+/// What the eye sees of an interior from one of its rooms.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Seen {
+    /// Per room, whether it is seen ([`visible`]).
+    pub rooms: Vec<bool>,
+    /// From a room (not the outside): the part of the screen the outside
+    /// is seen through, the smallest rectangle about every portal to it
+    /// seen (`None` where it is not seen). From the outside: the whole
+    /// screen.
+    pub outside: Option<Rect>,
+}
+
+/// As [`visible`], with the part of the screen the outside is seen
+/// through: as the title draws the world about an interior from inside
+/// it only through the portals to the outside, so that what the
+/// buildings about the rooms hold for being seen from outside (their own
+/// copies of the rooms behind their windows) is not drawn over them.
+pub fn seen_from(layout: &Layout, start: u16, project: &dyn Fn([f32; 3]) -> Option<[f32; 2]>) -> Seen {
+    let whole: Rect = [-1.0, -1.0, 1.0, 1.0];
     let mut seen = vec![false; layout.rooms.len().max(1)];
     let mut entered = vec![0usize; seen.len()];
     let Some(first) = seen.get_mut(usize::from(start)) else {
-        return seen;
+        return Seen { rooms: seen, outside: None };
     };
     *first = true;
-    let mut queue: Vec<(u16, Rect, usize)> = vec![(start, [-1.0, -1.0, 1.0, 1.0], 0)];
+    let mut outside: Option<Rect> = (start == 0).then_some(whole);
+    let mut queue: Vec<(u16, Rect, usize)> = vec![(start, whole, 0)];
     while let Some((room, clip, depth)) = queue.pop() {
         if depth >= DEPTH {
             continue;
@@ -301,27 +325,36 @@ pub fn visible(layout: &Layout, start: u16, project: &dyn Fn([f32; 3]) -> Option
             let Some(slot) = usize::try_from(other).ok().filter(|&o| o < seen.len()) else {
                 continue;
             };
-            let corners: Vec<Option<[f32; 2]>> = portal.corners.iter().map(|&c| project(c)).collect();
-            let rect = if corners.iter().all(Option::is_none) {
+            let Some(rect) = portal_rect(portal, clip, project).filter(|_| entered[slot] < ENTERED) else {
                 continue;
-            } else if corners.iter().any(Option::is_none) {
-                clip
-            } else {
-                let xs = corners.iter().flatten().map(|c| c[0]);
-                let ys = corners.iter().flatten().map(|c| c[1]);
-                let (x0, x1) = (xs.clone().fold(f32::MAX, f32::min), xs.fold(f32::MIN, f32::max));
-                let (y0, y1) = (ys.clone().fold(f32::MAX, f32::min), ys.fold(f32::MIN, f32::max));
-                [x0.max(clip[0]), y0.max(clip[1]), x1.min(clip[2]), y1.min(clip[3])]
             };
-            if rect[0] >= rect[2] || rect[1] >= rect[3] || entered[slot] >= ENTERED {
-                continue;
-            }
             seen[slot] = true;
             entered[slot] += 1;
+            if slot == 0 && start != 0 {
+                outside = Some(outside.map_or(rect, |o| [o[0].min(rect[0]), o[1].min(rect[1]), o[2].max(rect[2]), o[3].max(rect[3])]));
+            }
             queue.push((other as u16, rect, depth + 1));
         }
     }
-    seen
+    Seen { rooms: seen, outside }
+}
+
+/// The part of `clip` a portal is seen through, if any.
+fn portal_rect(portal: &Portal, clip: Rect, project: &dyn Fn([f32; 3]) -> Option<[f32; 2]>) -> Option<Rect> {
+    let corners: Vec<Option<[f32; 2]>> = portal.corners.iter().map(|&c| project(c)).collect();
+    if corners.iter().all(Option::is_none) {
+        return None;
+    }
+    let rect = if corners.iter().any(Option::is_none) {
+        clip
+    } else {
+        let xs = corners.iter().flatten().map(|c| c[0]);
+        let ys = corners.iter().flatten().map(|c| c[1]);
+        let (x0, x1) = (xs.clone().fold(f32::MAX, f32::min), xs.fold(f32::MIN, f32::max));
+        let (y0, y1) = (ys.clone().fold(f32::MAX, f32::min), ys.fold(f32::MIN, f32::max));
+        [x0.max(clip[0]), y0.max(clip[1]), x1.min(clip[2]), y1.min(clip[3])]
+    };
+    (rect[0] < rect[2] && rect[1] < rect[3]).then_some(rect)
 }
 
 #[cfg(test)]
@@ -435,5 +468,23 @@ mod tests {
         // first room's door it lies outside the door's part of the screen.
         layout.portals[1].corners = [[10.0, 4.0, 0.0], [10.0, 4.9, 0.0], [10.0, 4.9, 0.5], [10.0, 4.0, 0.5]];
         assert_eq!(visible(&layout, 0, &looking([-20.0, 0.0, 1.0], 1.0)), [true, true, false, false]);
+    }
+
+    #[test]
+    fn from_a_room_the_outside_is_seen_only_through_its_portals() {
+        let layout = hall();
+        // In the middle room looking back to -x: the outside through the
+        // first wall's portal (x 0, 15 away; y -1..1, z 0..2 about the
+        // eye at height 1), cut to the second wall's.
+        let seen = seen_from(&layout, 2, &looking([15.0, 0.0, 1.0], -1.0));
+        let outside = seen.outside.expect("the outside is seen");
+        let expected = [-1.0 / 15.0, -1.0 / 15.0, 1.0 / 15.0, 1.0 / 15.0];
+        for (got, want) in outside.iter().zip(expected) {
+            assert!((got - want).abs() < 1e-5, "{outside:?}");
+        }
+        // Looking down the hall the outside is not seen; from the outside
+        // it is the whole screen.
+        assert_eq!(seen_from(&layout, 2, &looking([15.0, 0.0, 1.0], 1.0)).outside, None);
+        assert_eq!(seen_from(&layout, 0, &looking([-5.0, 0.0, 1.0], 1.0)).outside, Some([-1.0, -1.0, 1.0, 1.0]));
     }
 }
