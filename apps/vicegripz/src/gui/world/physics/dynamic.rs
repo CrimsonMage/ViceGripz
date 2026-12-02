@@ -22,6 +22,8 @@ use vg_content::model::Root;
 use vg_content::world::ModelEntry;
 
 use super::super::Data;
+use super::broken::{self, Posable};
+use crate::gui::gpu::CpuModel;
 use crate::physics::collision::{body_colliders, from_axes};
 use crate::physics::{BodyDesc, BodyId, ColliderDesc, Material, Owner, Physics, Pose, groups};
 
@@ -30,15 +32,28 @@ pub(super) const NEAR: f32 = 60.0;
 /// ...and given up past this one.
 const FAR: f32 = 90.0;
 
-/// What a body is made of, read from a fragment.
-pub(super) struct Made {
-    placement: u32,
-    body: Option<BodyParts>,
+/// What the props' thread is asked to read: a fragment's physics, or
+/// (once it broke) its model to pose part by part.
+enum Ask {
+    Body(u32, ModelEntry),
+    Model(u32, ModelEntry, Vec<Group>),
+}
+
+/// What the props' thread read.
+pub(super) enum Made {
+    Body { placement: u32, body: Option<BodyParts> },
+    Model { placement: u32, posable: Option<Posable> },
+}
+
+/// The key a broken prop's posed model goes to the GPU by (no model of
+/// an archive has such a high archive number).
+fn posed_key(placement: u32) -> u64 {
+    0xfe << 56 | u64::from(placement)
 }
 
 /// A fragment's body: its colliders (in its own space), mass, centre of
 /// mass, inertia, damping, gravity factor, and its pieces for breaking.
-struct BodyParts {
+pub(super) struct BodyParts {
     colliders: Vec<ColliderDesc>,
     mass: f32,
     centre: [f32; 3],
@@ -62,11 +77,21 @@ struct Prop {
     material: Material,
     /// It has moved since it was placed.
     moved: bool,
+    /// Its model, for drawing it part by part once broken.
+    entry: ModelEntry,
+    /// The body each group went to when it broke.
+    group_bodies: Vec<Option<BodyId>>,
+    /// Its model ready to pose (once broken and read), and the box of the
+    /// last pose drawn.
+    posable: Option<Posable>,
+    posed_box: Option<([f32; 3], [f32; 3])>,
 }
 
 /// The movable props about the eye.
 pub(super) struct Dynamic {
-    requests: Sender<(u32, ModelEntry)>,
+    requests: Sender<Ask>,
+    /// Posed models of props given up, to take off the GPU.
+    evict: Vec<u64>,
     made: Receiver<Made>,
     pending: HashSet<u32>,
     /// Placements whose model has no physics to read.
@@ -112,20 +137,26 @@ fn body_parts(system: &[u8], material: Material) -> Option<BodyParts> {
 impl Dynamic {
     /// Starts the thread that reads fragments' physics from `data`.
     pub(super) fn new(data: Arc<Data>, material: Material) -> Dynamic {
-        let (requests, incoming) = channel::<(u32, ModelEntry)>();
+        let (requests, incoming) = channel::<Ask>();
         let (send, made) = channel();
         std::thread::spawn(move || {
-            for (placement, entry) in incoming {
-                let body = data.archives.get(usize::from(entry.archive)).and_then(|archive| {
-                    let system = vg_content::image::load_system(archive.file.bytes(), &archive.items, entry.item as usize).ok()??;
-                    body_parts(&system, material)
-                });
-                if send.send(Made { placement, body }).is_err() {
+            for ask in incoming {
+                let made = match ask {
+                    Ask::Body(placement, entry) => {
+                        let body = data.archives.get(usize::from(entry.archive)).and_then(|archive| {
+                            let system = vg_content::image::load_system(archive.file.bytes(), &archive.items, entry.item as usize).ok()??;
+                            body_parts(&system, material)
+                        });
+                        Made::Body { placement, body }
+                    }
+                    Ask::Model(placement, entry, groups) => Made::Model { placement, posable: broken::posable(&data, &entry, &groups) },
+                };
+                if send.send(made).is_err() {
                     break;
                 }
             }
         });
-        Dynamic { requests, made, pending: HashSet::new(), without: HashSet::new(), props: HashMap::new() }
+        Dynamic { requests, evict: Vec::new(), made, pending: HashSet::new(), without: HashSet::new(), props: HashMap::new() }
     }
 
     /// Asks for the fragments placed within [`NEAR`] of `eye` (of
@@ -146,7 +177,7 @@ impl Dynamic {
                 continue;
             };
             self.pending.insert(n);
-            let _ = self.requests.send((n, *entry));
+            let _ = self.requests.send(Ask::Body(n, *entry));
         }
         let far: Vec<u32> = self
             .props
@@ -156,6 +187,9 @@ impl Dynamic {
             .collect();
         for n in far {
             if let Some(prop) = self.props.remove(&n) {
+                if prop.posed_box.is_some() {
+                    self.evict.push(posed_key(n));
+                }
                 physics.remove_body(prop.body);
                 prop.parts.into_iter().for_each(|b| {
                     physics.remove_body(b);
@@ -167,13 +201,26 @@ impl Dynamic {
     /// Makes bodies of what the thread read, asleep at their placements.
     pub(super) fn add_made(&mut self, physics: &mut Physics, data: &Data, material: Material) -> usize {
         let mut added = 0;
-        for made in self.made.try_iter() {
-            self.pending.remove(&made.placement);
-            let Some(parts) = made.body else {
-                self.without.insert(made.placement);
+        let made: Vec<Made> = self.made.try_iter().collect();
+        for made in made {
+            let (placement, parts) = match made {
+                Made::Body { placement, body } => (placement, body),
+                Made::Model { placement, posable } => {
+                    if let Some(prop) = self.props.get_mut(&placement) {
+                        prop.posable = posable;
+                    }
+                    continue;
+                }
+            };
+            self.pending.remove(&placement);
+            let Some(parts) = parts else {
+                self.without.insert(placement);
                 continue;
             };
-            let Some(p) = data.world.index.placements.get(made.placement as usize) else {
+            let Some(p) = data.world.index.placements.get(placement as usize) else {
+                continue;
+            };
+            let Some(&entry) = data.world.model(p.model) else {
                 continue;
             };
             let turn = p.turn();
@@ -191,7 +238,9 @@ impl Dynamic {
                 ..BodyDesc::dynamic(pose)
             };
             let body = physics.add_body(&desc, &parts.colliders);
-            self.props.insert(made.placement, Prop { body, scale: p.scale, parts: Vec::new(), pieces: parts.pieces, groups: parts.groups, material, moved: false });
+            let group_bodies = vec![None; parts.groups.len()];
+            let prop = Prop { body, scale: p.scale, parts: Vec::new(), pieces: parts.pieces, groups: parts.groups, material, moved: false, entry, group_bodies, posable: None, posed_box: None };
+            self.props.insert(placement, prop);
             added += 1;
         }
         added
@@ -202,22 +251,40 @@ impl Dynamic {
     /// `numbers`, the instances' own), every frame once a prop has moved
     /// (a region chosen again makes its instance afresh where it was
     /// placed).
-    pub(super) fn draw_moved(&mut self, physics: &Physics, numbers: &[u32], instances: &mut [super::super::Instance]) {
+    ///
+    /// A broken prop whose model is read is drawn part by part: its model
+    /// posed while its parts move, returned to go to the GPU under its own
+    /// key (with the keys of posed models no longer wanted).
+    pub(super) fn draw_moved(&mut self, physics: &Physics, numbers: &[u32], instances: &mut [super::super::Instance]) -> (Vec<(u64, CpuModel)>, Vec<u64>) {
         let moving: HashSet<BodyId> = physics.moving().map(|(b, _)| b).collect();
-        for prop in self.props.values_mut() {
+        let mut posed = Vec::new();
+        for (&n, prop) in &mut self.props {
             prop.moved |= moving.contains(&prop.body);
+            let parts_move = prop.posed_box.is_none() || moving.contains(&prop.body) || prop.parts.iter().any(|b| moving.contains(b));
+            if let (Some(posable), Some(drawn), true) = (&prop.posable, physics.body_pose(prop.body), parts_move) {
+                let poses: Vec<Option<Pose>> = prop.group_bodies.iter().map(|b| b.and_then(|b| physics.body_pose(b))).collect();
+                let (model, low, high) = broken::posed(posable, &broken::group_moves(&drawn, &poses));
+                prop.posed_box = Some((low, high));
+                posed.push((posed_key(n), model));
+            }
         }
+        let evict = std::mem::take(&mut self.evict);
         if !self.props.values().any(|p| p.moved) {
-            return;
+            return (posed, evict);
         }
         for (i, n) in numbers.iter().enumerate() {
             let Some(prop) = self.props.get(n).filter(|p| p.moved) else {
                 continue;
             };
-            if let (Some(pose), Some(instance)) = (physics.body_pose(prop.body), instances.get_mut(i)) {
-                instance.matrix = matrix_of(&pose, prop.scale);
+            let (Some(pose), Some(instance)) = (physics.body_pose(prop.body), instances.get_mut(i)) else {
+                continue;
+            };
+            instance.matrix = matrix_of(&pose, prop.scale);
+            if let Some((low, high)) = prop.posed_box {
+                (instance.model, instance.low, instance.high) = (posed_key(*n), low, high);
             }
         }
+        (posed, evict)
     }
 
     /// The prop a body is (or is a part of).
@@ -279,6 +346,11 @@ impl Dynamic {
             if let Some(body) = group_body(physics, &pieces, pose, prop.material) {
                 physics.set_velocity(body, velocity.0, velocity.1);
                 bodies.push((pieces.iter().map(|p| p.mass).sum(), body));
+                for piece in &pieces {
+                    if let Some(slot) = prop.group_bodies.get_mut(usize::from(piece.group)) {
+                        *slot = Some(body);
+                    }
+                }
             }
         }
         if bodies.is_empty() {
@@ -288,6 +360,8 @@ impl Dynamic {
         bodies.sort_by(|a, b| b.0.total_cmp(&a.0));
         prop.body = bodies[0].1;
         prop.parts = bodies[1..].iter().map(|(_, b)| *b).collect();
+        // Its model, to draw it part by part.
+        let _ = self.requests.send(Ask::Model(n, prop.entry, prop.groups.clone()));
         true
     }
 

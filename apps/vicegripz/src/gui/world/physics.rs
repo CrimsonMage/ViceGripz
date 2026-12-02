@@ -7,6 +7,7 @@
 //! Collision needs the owner's reader of the archives' native tables
 //! (`VG_RPF9_WORKSPACE`); without it the simulation runs on nothing.
 
+mod broken;
 mod dynamic;
 
 use std::collections::{HashMap, HashSet};
@@ -470,7 +471,16 @@ impl WorldView {
         let (Some(dynamic), Some(shown)) = (&mut self.physics.dynamic, &mut self.shown) else {
             return;
         };
-        dynamic.draw_moved(&self.physics.physics, &shown.placements, &mut shown.instances);
+        let (posed, evict) = dynamic.draw_moved(&self.physics.physics, &shown.placements, &mut shown.instances);
+        if posed.is_empty() && evict.is_empty() {
+            return;
+        }
+        if let Ok(mut gpu) = self.view.gpu.lock() {
+            gpu.evict(evict);
+            for (key, model) in posed {
+                gpu.add_model(key, model);
+            }
+        }
     }
 
     /// A click in the view with Shove or Break on: the prop under the
