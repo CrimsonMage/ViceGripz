@@ -2142,18 +2142,60 @@ The families:
 | Family | Shaders | Drawn as | Read from the title's programs |
 |---|---|---|---|
 | plain | `standard*`, `prop*`, `cable`, `trunk*`, `signs`, the layered and `uber` ground shaders, unnamed ones | colour (layers, grime), normal map, the specular map's red as metalness and green as perceptual roughness; the two-layer shaders' `lyr0materialatex` as that map; the four-layer (`standard_uber_4lyr_*`) blend below | `standard`: colour, normal, metal/roughness slots traced; the fourth map's alpha is a wetness/porosity term (not drawn); `standard_2lyr`: `lyr0materialatex` red the metalness, green the roughness (traced) |
-| paint | a vehicle's material whose colour is in no database | the picked colour, a clear coat of reflectance 0.02, flakes | colour from a per-vehicle buffer (traced: the picker stands for it); flakes are a tiled three-channel texture there, procedural here; the coat's parameters were not found |
-| chrome, rubber | vehicle wheels, brake discs; tyres | metal, rough | guessed |
-| glass | `*glass*`, `*window*` (`standard_vehicle_glass`) | blended by Fresnel, tinted | no glass program to read (forward-only) |
+| paint | a vehicle's `standard_vehicle_2lyr*` material whose colour is in no database | the picked colour under a clear coat of reflectance 0.02, metallic flakes; the normal map; the `materiala` map's red and green as metal and roughness where it is held | `standard_vehicle_2lyr`'s vehicle variation pixel program traced (`look::vehicle`): first layer only; colour mixed with per-part paint records (the picker stands for them) by a material value; flakes and the coat's values per paint, not read (procedural flakes, a fixed coat) |
+| chrome, rubber, trim | rims, brake discs; tyres; a vehicle's two-layer materials whose colour a database holds | their sRGB colour where they name one, else dark grey (rims chrome, tyres rubber); normal and `materiala` maps | slots traced in the vehicle program (`lyr0diffusetex`, `lyr0normaltex`, `lyr0materiala`); the wear layers (dirt, rust by per-part records and the slot-10 mask) not drawn |
+| glass | `*glass*`, `*window*` (`standard_vehicle_glass`); a vehicle's `standard_vehicle_alpha` lamp covers (lens) | blended by Fresnel, tinted by its colour texture (a lens by its colour and alpha) | no glass program read (forward-only); cracks not drawn |
 | lamp | `*emissive*`, `*reflector*`, `signs_emissive` | the emissive layers by their program (above); others the emissive map times `emissivemultiplier`; lit with the lights switch or at night | `standard_emissive_layer*`: traced and ported |
 | decal | `*decal*`, `*licenseplate*`, `*advert*`, `*_alpha` | blended by its alpha | guessed |
 | skin, eye, hair, cloth | the characters' shaders | skin: the picked tone mottled a few per cent over the texture coordinates, pores from a fine noise where there is no normal map (a head's; faded where finer than a pixel), a broad lobe (roughness 0.55) and a sharper one (0.32, a fifth of the weight), light wrapped round redder; teeth plain (their colour or off-white); a garment's second packed map's blue a brightness offset weighted by its green | `ped_standard_muv`, `ped_standard_skin`, `ped_standard_head` slots partly traced (the garment's red is a per-character tint mask, not occlusion) |
 | jewel | `*iridescence*`, `*sheen*`, `*diffraction*` | bright metal | guessed |
-| gun | `weapon*` | `weapon_standard` as `standard`; `weapon` (its first map an index into per-weapon colours) in the picked finish | both traced in part |
+| gun | `weapon*` | `weapon_standard` as `standard`; `weapon`: its specular map's red a region id (`min(7, 63 r)`), region 0 in the picked finish, the others in fixed finishes | `weapon`'s deferred pixel program traced: per-region records (colours, finish patterns from a texture array, coordinate transforms) are per weapon and not read |
 | foliage | `trees*`, `*grass*` (not `terrain_*`), `*leaves*`, `*foliage*` | leaves and grass by their programs (above), two-sided, the sun through from behind | the leaves' and grass's alpha tests, roughness, wind (traced; the branches' bend a stand-in); the light through (guessed) |
 | coat | `*clearcoat*` | colour under a clear coat | the ray-traced path ignores the coat (guessed) |
 | prop | `prop_batch_slod*` (the batched props' lowest level) | the tint palette's colour, the level's own metalness and roughness | traced in its pixel program's translation (above) |
 | water | the level's water quads (`vg_content::water`); without them or the timecycle the sea; the water shaders' meshes (`water_*`) | under the timecycle each quad's surface, shaded after the colour pass over what lies under it (*Time of day, weather and the atmosphere*); else a plane at sea level under the eye | the title's water is its own system (ocean simulation, tessellation programs) from data not read: a stand-in |
+
+A vehicle's or weapon's material is shaded by its shader's program
+where that was read (`look::vehicle`, `gpu/families/vehicle.wgsl`;
+part flag bit 31, its values in the material values' rows 0 to 2):
+what the vehicle variation program reads is the first layer's
+colour, normal map (`lyr0bumpiness`), `materiala` (metal, roughness) and
+`materialb` maps by `lyr0uvset`; the paint comes from per-part records
+(a colour, a ramp row and layer of a gradient array for colour-shifting
+paint, metal and roughness ranges, two wear layers) that the game fills
+from the vehicle's colours, chosen per vertex through a per-draw table.
+The `materialb` map's alpha, less a material value, goes to the
+G-buffer as a material of its own (not drawn). Measured on two
+vehicles: the share of the colour texture against the paint is 0 on
+every two-layer material, the body's paint materials name 4 by 4
+stand-ins found in no database, and the trims' `lyr0diffusetex` held
+in a database are stored plain (BC7) and are masks, not colours (drawn
+as colour, yellow and violet): the per-part records carry the trims'
+colours too, so untextured trim is drawn dark grey.
+A vehicle's lamps (its `*emissive*` materials) belong to its lights by
+the bone most of their points ride on, as the title switches each light
+by its bone: `headlight`, `taillight`, `brakelight`, `indicator`,
+`reversinglight`, any other (an interior's, a siren's); the paint panel
+has a switch for each (head, tail and other lit by default) and a lamp
+whose light is off does not glow. A lamp's bone is its points' rigid
+bone, else a skinned lamp's first influence through its part's mask of
+bones; on the `akane` the lamps' meshes carry neither, so all its lamps
+are of the other light (switched together; `standard_emissive*` lamps,
+the day lights, included). The assembled view's self-test has
+`night`, `lamps:<head+tail+brake+indicator+reverse+other|all|none>`
+and, for weapons, `finish:<rrggbb>`.
+
+Where a vehicle's colours would be: each vehicle's archive (in
+`levels.rpf`, one nested archive a vehicle) holds a few `#mt`
+payloads: one a structured payload (`PSIN`) of its models' levels of
+detail and bounds, the others memory images of floats. No archive holds
+a payload whose name hashes match 1,170 likely paths of colour, variation,
+handling or vehicle data (`carcols`, `carvariations`, `vehicles`,
+`handling`, `vehiclelayouts`, `weaponcomponents`, ... in 9 folders, 5
+extensions; looked for in `common`, `data`, `packs`, `script`, `story000`,
+`core_restofworld`, `appdata0` and `levels`). `data.rpf`'s weapons pack
+holds `weapons.#mt`, the same kind of level-of-detail payload, not the
+weapons' tints or components.
 
 The world's views draw the sea, and every 3D view has a **Night**
 switch (☽, smoke step `night`): a dim blue moon for the sun, the sky

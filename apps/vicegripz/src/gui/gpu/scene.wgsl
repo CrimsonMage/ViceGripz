@@ -960,6 +960,19 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
         s.emissive = shaded.emissive;
         s.occlusion = shaded.occlusion;
     }
+    // Bit 31: a vehicle's or weapon's material (`families/vehicle.wgsl`).
+    var vehicle: VehicleSurface;
+    vehicle.alpha = -1.0;
+    if has(31u) {
+        vehicle = vehicle_surface(t, albedo, tint, tinted, textured, in.world, s.normal, max(length(dp1), length(dp2)));
+        albedo = vehicle.albedo;
+        metal = vehicle.metal;
+        roughness = vehicle.roughness;
+        coat = vehicle.coat;
+        coat_roughness = vehicle.coat_roughness;
+        s.normal = vehicle.normal;
+        s.emissive = vehicle.emissive;
+    }
     roughness = clamp(surface_roughness(roughness, n, v) + dirt_roughness(dirt), 0.02, 1.0);
     s.albedo = albedo * (1.0 - metal);
     s.f0 = mix(dielectric_f0(albedo, part.values.z, part.values.y), albedo, metal);
@@ -1047,7 +1060,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
         alpha = clamp(0.75 + fv, 0.0, 1.0);
     } else if f == GLASS || f == LENS {
         let fv = 0.04 + 0.96 * pow(1.0 - nov, 5.0);
-        alpha = clamp(0.32 + fv, 0.0, 0.95);
+        alpha = clamp(select(0.32, vehicle.alpha, vehicle.alpha >= 0.0) + fv, 0.0, 0.95);
         let tinted_glass = select(vec3<f32>(0.55, 0.62, 0.66), tint, tinted);
         lit = lit + sky_specular(r, 0.03) * fv * sky + tinted_glass * 0.02 * sky;
     } else if f == DECAL {

@@ -266,6 +266,7 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 // | 23 | the four layers' parallax (four-layer parts only) | 14-15 | renderer |
 // | 24 | a batched prop's lowest level | 13 (unused by non-layered parts) | xlate (translated families) |
 // | 25-28, 29 | a plant, cable or emissive-layer program (`look::flora`) and its wind; the extras are off for it | 0-6 | flora |
+// | 31 | a vehicle's or weapon's material (`families/vehicle.wgsl`; its kind a sub-mode in row 0) | 0-2 (bits 12 and 14 cleared for it) | veh |
 //
 // The hair's lighting (`families/hair.wgsl`, peds) takes no bit or row:
 // a grown strand is marked by its vertices (`shade.x` < 0) and its
@@ -352,6 +353,15 @@ fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::T
         put(21, &[(14, weights), (15, [invert, set, tints, mask])]);
     }
     flags
+}
+
+/// A vehicle's lamp's last four values with its emissive multiplier 0
+/// where its light is not among `lamps` (`look::vehicle::LampGroup`).
+fn lamp_switched(mut more: [f32; 4], part: &Part, lamps: u32) -> [f32; 4] {
+    if part.look.vehicle.is_some_and(|v| v.kind == vg_content::look::vehicle::Kind::Lamp && lamps & 1 << v.lamp_group() as u32 == 0) {
+        more[0] = 0.0;
+    }
+    more
 }
 
 /// A part's last four values: the emissive multiplier, then the rows of
@@ -709,6 +719,16 @@ impl Gpu {
         let flags = flags | u32::from(cut_by_alpha(&part.look)) << 13;
         let mut values = uber.map(|u| u.values).or(dirt).unwrap_or_default();
         let flags = flags | if uber.is_none() { program_or_extras(&part.look, &ids, self.detail.is_some(), dirt.is_some(), &mut values) } else { 0 };
+        // Bit 31: a vehicle's or weapon's material (`families/vehicle.wgsl`),
+        // its values in rows 0 to 2 (where a dirt shader's and a two-layer
+        // blend's would be: those are not drawn on it).
+        let flags = match part.look.vehicle.filter(|_| uber.is_none()) {
+            Some(vehicle) => {
+                values[..vehicle.values.len()].copy_from_slice(&vehicle.values);
+                flags & !(1 << 12 | 1 << 14) | 1 << 31
+            }
+            None => flags,
+        };
         let is_cube = |id: u64| frame.textured && !frame.wire && studio && self.textures.get(&id).is_some_and(|t| t.cube);
         let key = MaterialKey { ids: ids.map(|id| id.unwrap_or(0)), uber: values, cubes: super::cubes::bound_cubes(part.look.cubes, is_cube) };
         (key, flags)
@@ -852,7 +872,7 @@ impl Gpu {
                 _ => 0,
             };
             let words = [part.look.family as u32, d.flags, number, u32::from(frame.wire) | u32::from(part.look.stack) << 8];
-            let values = part_bytes(self.tint(part, frame), part.look.values.floats(), words, more_values(part));
+            let values = part_bytes(self.tint(part, frame), part.look.values.floats(), words, lamp_switched(more_values(part), part, self.shading.lamps));
             if bound_values != Some(values) {
                 pass.set_immediates(0, &values);
                 bound_values = Some(values);

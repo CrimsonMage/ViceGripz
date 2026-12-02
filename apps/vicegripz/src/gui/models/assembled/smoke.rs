@@ -44,6 +44,17 @@ fn choose(value: &str, names: impl Iterator<Item = String>) -> Option<Option<usi
     names.iter().position(|n| n == value).or_else(|| names.iter().position(|n| n.contains(value))).map(Some)
 }
 
+/// The lights a `lamps:` step names, as the view's switches: `all`,
+/// `none`, or names joined by `+` (`head+tail`).
+fn lamp_switches(value: &str) -> u32 {
+    use vg_content::look::vehicle::LampGroup;
+    match value {
+        "all" => LampGroup::ALL.iter().fold(0, |m, g| m | 1 << *g as u32),
+        "none" => 0,
+        names => LampGroup::ALL.iter().filter(|g| names.split('+').any(|n| n == g.name())).fold(0, |m, g| m | 1 << *g as u32),
+    }
+}
+
 impl Assembled {
     fn ready_for_step(&self) -> bool {
         let uploaded = self.view.gpu.lock().is_ok_and(|gpu| gpu.settled());
@@ -87,11 +98,19 @@ impl Assembled {
                     }
                 }
             }
+            "finish" => {
+                if let Some(c) = colour(first) {
+                    self.shading.tints[usize::from(tint::FINISH)] = c;
+                }
+            }
             "radius" => {
                 self.vchoice.radius = Some(number);
                 self.stale = true;
             }
             "lights" => self.shading.lights = true,
+            // `lamps:head+tail+brake`, `lamps:all`, `lamps:none`: the lights switched on.
+            "lamps" => self.shading.lamps = lamp_switches(first),
+            "night" => self.view.set_night(true),
             "dirt" => self.shading.dirt = number.clamp(0.0, 1.0),
             "fit" => self.fit_step(first, rest.get(1).copied().unwrap_or("none")),
             "slot" => self.slot_step(first, rest.get(1).copied().unwrap_or("none"), rest.get(2).copied()),

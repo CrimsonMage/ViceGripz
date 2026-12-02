@@ -44,6 +44,7 @@
 
 pub mod props;
 pub mod flora;
+pub mod vehicle;
 
 use std::path::Path;
 
@@ -507,6 +508,9 @@ pub struct Look {
     /// A plant, cable, emissive-layer or glass material's program and its
     /// values (`flora.rs`).
     pub flora: Option<flora::Flora>,
+    /// A vehicle's or weapon's material as its program reads it
+    /// ([`vehicle::Shading`]), where the assembly says it is one.
+    pub vehicle: Option<vehicle::Shading>,
 }
 
 /// The GPU's texture slots of a look: the nine of every material, then a
