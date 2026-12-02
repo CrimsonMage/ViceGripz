@@ -801,10 +801,10 @@ impl View3d {
                 };
                 // By day only the rooms' lights (the eye stands indoors).
                 let mut chosen = if night {
-                    super::lamps::near(lights, (eye, hour), &near_view, room_of)
+                    super::lamps::near(lights, (eye, hour), near_view, room_of)
                 } else {
                     let indoor: Vec<vg_content::lights::Light> = lights.iter().filter(|l| room_of(l) != super::lamps::OUTSIDE).copied().collect();
-                    super::lamps::near(&indoor, (eye, hour), &near_view, room_of)
+                    super::lamps::near(&indoor, (eye, hour), near_view, room_of)
                 };
                 if night {
                     chosen.extend(super::lamps::windows_near(windows, (eye, brightness), near_view));
