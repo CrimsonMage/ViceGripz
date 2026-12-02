@@ -136,7 +136,11 @@ impl Dynamic {
             if self.props.contains_key(&n) || self.pending.contains(&n) || self.without.contains(&n) {
                 continue;
             }
-            let p = &data.world.index.placements[n as usize];
+            // The view's numbers also mark scenario points (a high bit):
+            // only placements are props.
+            let Some(p) = data.world.index.placements.get(n as usize) else {
+                continue;
+            };
             let near = (p.position[0] - eye[0]).hypot(p.position[1] - eye[1]) < NEAR;
             let Some(entry) = data.world.model(p.model).filter(|e| near && e.root == Root::Fragment) else {
                 continue;
@@ -169,7 +173,9 @@ impl Dynamic {
                 self.without.insert(made.placement);
                 continue;
             };
-            let p = &data.world.index.placements[made.placement as usize];
+            let Some(p) = data.world.index.placements.get(made.placement as usize) else {
+                continue;
+            };
             let turn = p.turn();
             let column = |c: usize| [turn[0][c], turn[1][c], turn[2][c]];
             let pose = Pose { position: p.position, rotation: from_axes(column(0), column(1), column(2)) };
