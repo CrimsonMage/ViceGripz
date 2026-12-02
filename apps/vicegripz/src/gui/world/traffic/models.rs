@@ -193,6 +193,7 @@ fn assemble(data: &Data, dictionary: &Dictionary, cache: &Mutex<TextureCache>, n
         clip: None,
         shells_skeleton: None,
         face: Vec::new(),
+        face_motion: None,
         hair: Default::default(),
         panels: Default::default(),
         hidden_extras: Vec::new(),
