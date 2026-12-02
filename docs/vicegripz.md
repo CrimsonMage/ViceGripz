@@ -2150,9 +2150,9 @@ in the part's material uniform):
   per-instance seed against a timecycle or settings value, not found
   yet), dimmed by the grime
   (the colour's alpha), the glass's reflectance and its Beer-Lambert
-  absorption over its thickness. A two-layer interior draws its first
-  layer alone under the room (the room takes the second layer's place in
-  the vertex). Cubes are read at 128 a side, light cubes at 32. Not drawn:
+  absorption over its thickness. The room rides in three words of its
+  own at the vertex's end (`gpu::ROOM_AT`), so a two-layer interior keeps
+  its second layer. Cubes are read at 128 a side, light cubes at 32. Not drawn:
   the cube's own metadata texel (a corner of a face that switches modes),
   the light cube's HDR range (read clamped), the card's repeat, the
   emissive map's turn.

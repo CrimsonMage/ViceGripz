@@ -15,13 +15,14 @@
 // grime on the glass: its alpha is how much of the glass is covered,
 // which hides the room by the material's share.
 //
-// What a window part carries (`gpu::CpuModel`, `look::room::WindowPoint`):
-// `uv2` the place on the front of its room cell (0 to 1, x to the right
-// and y down), `shade` the room's height in metres and its depth over its
-// height, `second` the codes: red's low two bits the quarter turn, green a
-// fifth of the cell's width over its height, blue the card (255 none),
-// alpha a twentieth of the rooms across the cell. The material's values
-// (`look::room::Room::rows`) in the rows of `UberValues` named here.
+// What a window's vertices carry (`gpu::CpuModel`,
+// `look::room::WindowPoint`, the varyings `room_*`): the place on the
+// front of its room cell (0 to 1, x to the right and y down), the room's
+// height in metres and its depth over its height, and the codes: red's
+// low two bits the quarter turn, green a fifth of the cell's width over
+// its height, blue the card (255 none), alpha a twentieth of the rooms
+// across the cell. The material's values (`look::room::Room::rows`) in
+// the rows of `UberValues` named here.
 
 // The share of the light falling on the window outside that lights the
 // room's walls by day (ours: the title's probes are not read).
@@ -235,26 +236,26 @@ fn interior_window(in: Varyings, alpha: f32, emissive: vec4<f32>, n: vec3<f32>, 
     let bent = refract(-v, n, 1.0 / index);
     let ray_world = select(bent, -v, dot(bent, bent) < 1e-6);
     let ray = vec3<f32>(dot(ray_world, axes[0]), dot(ray_world, axes[1]), max(-dot(ray_world, n), 1e-4));
-    let b = room_box(in.uv2, in.shade, in.second);
+    let b = room_box(in.room_place, in.room_size, in.room_codes);
     let exit = box_exit(b, ray);
     let hit = b.start + ray * exit;
-    let direction = room_direction(b, hit, u32(round(in.second.r * 255.0)) & 3u);
+    let direction = room_direction(b, hit, u32(round(in.room_codes.r * 255.0)) & 3u);
     // The mip: a face's texels over the pixel's footprint on the front,
     // grown with the distance walked in behind it.
-    let across = max(1.0, round(20.0 * in.second.a));
+    let across = max(1.0, round(20.0 * in.room_codes.a));
     let footprint = vec2<f32>(max(length(place_dx), length(place_dy)) * across, max(length(place_dx), length(place_dy)));
     let behind = 1.0 + exit / max(length(frame.eye.xyz - in.world), 0.1);
     let side = f32(textureDimensions(t_room).x);
     let level = log2(max(max(footprint.x, footprint.y) * side * behind, 1.0));
     var colour = textureSampleLevel(t_room, linear_clamp, direction, level).rgb;
-    let card = room_card(b, ray, exit, in.second.b, footprint * (1.0 + room_terms().x * b.depth / max(length(frame.eye.xyz - in.world), 0.1)));
+    let card = room_card(b, ray, exit, in.room_codes.b, footprint * (1.0 + room_terms().x * b.depth / max(length(frame.eye.xyz - in.world), 0.1)));
     colour = mix(colour, card.rgb, card.a);
     // Lit by day through the window; by night by its lamps where they
     // are on (its light cube, white where it has none).
     let daylight = textureSampleLevel(irradiance, linear_clamp, n, 0.0).rgb * frame.sun_colour.a * ROOM_DAYLIGHT;
     let has_light = textureDimensions(t_room_light).x > 1u;
     let lamp = select(vec3<f32>(1.0), textureSampleLevel(t_room_light, linear_clamp, direction, level).rgb, has_light);
-    let lit = select(0.0, 1.0, room_lit(in.second, b.index) || frame.hour.x <= 0.5);
+    let lit = select(0.0, 1.0, room_lit(in.room_codes, b.index) || frame.hour.x <= 0.5);
     let lamps = lamp * room_glow_multiplier() * ROOM_GLOW_PER_MULTIPLIER * frame.switches.y * lit;
     let refracted_cos = ray.z / max(length(ray), 1e-4);
     let seen = clamp(1.0 - room_glass().w * alpha, 0.0, 1.0);
