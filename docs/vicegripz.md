@@ -2042,6 +2042,14 @@ for and said so:
   the leaves' cavity). The colour stream is the wind's (red a branch,
   green a seed, blue the flutter), not an occlusion. Not drawn: the tint
   toward a per-instance colour, the term against the normal's aliasing.
+- **Coverage for the screen doors**: the leaves', grass's and cables'
+  screen doors are averaged by the title's temporal filter; a still
+  picture without one showed speckle. Their share is covered with the
+  pixel's four samples instead (as many as the share asks, an ordered
+  threshold per pixel rounding between counts, the samples turned per
+  pixel; the fragment programs return it as their sample mask, the depth
+  and colour passes alike), so a canopy resolves to the share the filter
+  would give.
 - **Wind** (off by default; the ♒ switch beside Night, smoke steps
   `wind`, `calm`, `windat:<seconds>`; `FrameUniforms::wind`, a steady wind
   of 4 m/s along x): the leaves of the wind shaders flutter as their mesh
@@ -2084,7 +2092,9 @@ for and said so:
   and gloss of its last value.
 - **Emissive layers** (`standard_emissive_layer*`, `_animated*`;
   `PS_DeferredTextured`): the emissive map, read by the set and turn the
-  material states, times the first colour stream and a tint, raised to a
+  material states, times the vertex colour (the second colour stream:
+  white on the neon signs measured; the first stream's blue is the tint
+  palette's column, near 0, and took the glow's blue away) and a tint, raised to a
   power per channel, times `emissivemultiplier` (by night a second
   multiplier where one is stated), faded as the surface turns from the eye
   (a power), tinted by the albedo by a share. The title then multiplies

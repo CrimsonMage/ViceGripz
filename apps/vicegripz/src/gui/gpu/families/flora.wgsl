@@ -93,9 +93,47 @@ fn flora_noise3(p: vec2<f32>) -> vec3<f32> {
     return n * 2.0 - 1.0;
 }
 
-// The interleaved gradient noise of the title's screen-door tests.
-fn flora_gradient_noise(pixel: vec2<f32>) -> f32 {
-    return fract(52.98292 * fract(0.0671106 * pixel.x + 0.0058372 * pixel.y));
+// ---- Coverage in place of the title's screen door ----
+//
+// The title's leaves, grass and cables keep a share of their pixels by a
+// screen door (interleaved gradient noise, moved every frame) that its
+// temporal filter averages into a soft edge. Without that filter a still
+// picture shows the door as speckle, so the share is covered here with
+// the pixel's samples instead: of its four, as many as the share asks
+// (an ordered threshold per pixel rounding between counts), which ones
+// turned per pixel. The resolved pixel then holds the share the title's
+// filter would give, alike in the depth and colour passes and from frame
+// to frame (in a shadow cascade, one sample: a stable door).
+
+// The samples of a pixel the colour and depth targets hold
+// (`device::SAMPLES`).
+const PIXEL_SAMPLES: u32 = 4u;
+
+// The samples the current fragment covers (all unless a program of these
+// families covers a share: `flora_cut`); the scene's fragment entry
+// points return it as their sample mask.
+var<private> flora_coverage: u32 = 0xffffffffu;
+
+// Bayer's ordered threshold of a pixel, in 0 to 1.
+fn ordered_threshold(pixel: vec2<f32>) -> f32 {
+    let p = vec2<u32>(pixel) & vec2<u32>(3u);
+    let bayer = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
+    return (f32(bayer[p.y * 4u + p.x]) + 0.5) / 16.0;
+}
+
+// The sample mask covering the share `share` of the pixel at `pixel`.
+fn coverage_mask(share: f32, pixel: vec2<f32>) -> u32 {
+    let count = u32(clamp(floor(clamp(share, 0.0, 1.0) * f32(PIXEL_SAMPLES) + ordered_threshold(pixel)), 0.0, f32(PIXEL_SAMPLES)));
+    let run = (1u << count) - 1u;
+    let p = vec2<u32>(pixel);
+    let turn = (p.x + 3u * p.y) % PIXEL_SAMPLES;
+    let all = (1u << PIXEL_SAMPLES) - 1u;
+    return ((run << turn) | (run >> (PIXEL_SAMPLES - turn))) & all;
+}
+
+// Covers the share `share` of the pixel (the title's screen door).
+fn cover_share(share: f32, pixel: vec2<f32>) {
+    flora_coverage &= coverage_mask(share, pixel);
 }
 
 // A random number per instance, from where it stands.
@@ -338,8 +376,7 @@ fn colour_level(uv: vec2<f32>) -> f32 {
 // the leaf is seen edge on the alpha must stand above a threshold that
 // rises toward the edge (its base, the power of the facing, a cap; not
 // tested where base and power are 0), then a screen door keeps the
-// alpha times its scale, its noise offset by the coordinates (the title
-// moves it each frame too).
+// alpha times its scale (here the pixel's samples: `cover_share`).
 fn leaves_cut(alpha: f32, in: Varyings) {
     let values = flora_row(0u);
     let a = clamp(alpha, 0.0, 1.0);
@@ -351,10 +388,7 @@ fn leaves_cut(alpha: f32, in: Varyings) {
             discard;
         }
     }
-    let k = f32(((i32(10.0 * in.uv.y) << 4u) | 9) & 63);
-    if flora_gradient_noise(in.position.xy + 5.588238 * k) > clamp(a * values.w, 0.0, 1.0) {
-        discard;
-    }
+    cover_share(a * values.w, in.position.xy);
 }
 
 // Grass's holes (`PS_DeferredTexturedStdNC`, traced): where the texture
@@ -362,9 +396,7 @@ fn leaves_cut(alpha: f32, in: Varyings) {
 // hard test at the title's global threshold (not read: one half).
 fn grass_cut(alpha: f32, in: Varyings) {
     if colour_level(in.uv) <= 0.0 {
-        if flora_gradient_noise(in.position.xy) > clamp(alpha * flora_row(0u).x, 0.0, 1.0) {
-            discard;
-        }
+        cover_share(alpha * flora_row(0u).x, in.position.xy);
     } else if alpha < 0.5 {
         discard;
     }
@@ -383,9 +415,7 @@ fn flora_cut(alpha: f32, in: Varyings) {
         case FLORA_CABLE: {
             // The cable's screen door: its coverage and fade (the vertex
             // stage's alpha).
-            if flora_gradient_noise(in.position.xy) > in.uv2.y {
-                discard;
-            }
+            cover_share(in.uv2.y, in.position.xy);
         }
         default: {}
     }
@@ -404,9 +434,20 @@ struct FloraSurface {
     occlusion: f32,
 }
 
+// The colour a vertex gives the emissive layer: the second colour stream
+// (white on the neon signs measured; the first stream's blue is the tint
+// palette's column, near 0, and would take the glow's blue away), white
+// where the mesh has none.
+fn emissive_vertex_colour(in: Varyings) -> vec3<f32> {
+    if dot(in.second, in.second) == 0.0 {
+        return vec3<f32>(1.0);
+    }
+    return in.second.rgb;
+}
+
 // The emissive layer's glow (`PS_DeferredTextured` of
-// `standard_emissive_layer`, traced): the emissive map times the first
-// colour stream and the tint, raised to the exponent per channel, times
+// `standard_emissive_layer`, traced): the emissive map times the vertex
+// colour (`emissive_vertex_colour`) and the tint, raised to the exponent per channel, times
 // the day's multiplier (by night the night's, where it states one at 0 or
 // more), faded as the surface turns from the eye (a power, where it
 // states one), and tinted by the albedo by its share. The title then
@@ -418,13 +459,14 @@ fn emissive_layer(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> ve
     let values = flora_row(0u);
     let tint = flora_row(1u).rgb;
     let exponent = flora_row(2u).rgb;
-    var glow = pow(max(t.emissive.rgb * in.stream.rgb * tint, vec3<f32>(0.0)), exponent);
+    let vertex = emissive_vertex_colour(in);
+    var glow = pow(max(t.emissive.rgb * vertex * tint, vec3<f32>(0.0)), exponent);
     let night = values.y >= 0.0 && frame.hour.x > 0.5;
     glow *= select(values.x, values.y, night);
     if values.w > 0.0 {
         glow *= pow(clamp(dot(v, normalize(in.normal)), 0.0, 1.0), values.w);
     }
-    glow *= mix(vec3<f32>(1.0), s.albedo * in.stream.rgb, values.z);
+    glow *= mix(vec3<f32>(1.0), s.albedo * vertex, values.z);
     return glow * EMISSIVE_PER_MULTIPLIER * frame.switches.y;
 }
 
