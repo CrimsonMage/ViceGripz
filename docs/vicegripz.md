@@ -850,10 +850,17 @@ first, with their models. Two things draw them:
   against the camera's planes, mipmapped textures (*Textures in the 3D
   views* below). Models are loaded on
   three threads, nearest first, up to a budget of triangles (set in the
-  window) and of bytes (1 GiB of meshes, 512 MiB of textures; read as
-  pixels at 256 texels a side at most and at half that once half is
-  spent, as stored with room for 1,024 texels a side, a quarter of that
-  once half is spent and the base alone past the budget); what
+  window) and of bytes (1 GiB of meshes; textures a quarter of the
+  video memory, 512 MiB to 4 GiB, from `nvidia-smi` or amdgpu's memory
+  files as wgpu does not tell it, `VG_VIDEO_MIB` to set it; read as
+  pixels at 256 texels a side at most, at half that once half is spent
+  and a quarter past the budget, none past the budget and a half, so
+  the nearest models, loaded first, always get theirs; as stored with
+  room for 1,024 texels a side, a quarter of that once half is spent
+  and the base alone past the budget). When a region is chosen the
+  models no longer drawn go, the farthest first, while meshes take
+  more than half theirs or textures more than half theirs (a texture
+  goes with the last model using it); what
   is loaded goes to the GPU a bounded amount per frame and the copies
   are dropped. The camera orbits a point or flies; wireframe and
   textures are switches.
@@ -931,7 +938,7 @@ pixels as before, their smaller mips made on the GPU.
 part of the database) at first, and makes the texture with room for
 its whole chain from the largest mip it allows: 1,024 texels a side in
 the region view, 2,048 in the Models views; a quarter of that once the
-view's textures take half its budget (512 MiB in the region, 1 GiB in
+view's textures take half its budget (the region's above, 1 GiB in
 the Models views), the base alone past the budget. The texture is
 viewed from its largest mip written, so a mip not there yet is never
 sampled. Every 8 frames (and at once when a texture arrives or grows)

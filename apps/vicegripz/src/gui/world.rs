@@ -33,6 +33,7 @@ mod goto;
 mod inside;
 mod lights;
 mod loading;
+pub(crate) use loading::set_texture_budget;
 mod map;
 mod room_light;
 mod timecycle;
@@ -246,7 +247,7 @@ impl WorldView {
             view: {
                 let view = View3d { palette: named::palette(), sea: true, ..View3d::new() };
                 if let Ok(mut gpu) = view.gpu.lock() {
-                    gpu.set_texture_limits(STREAMED_SIDE, TEXTURE_BYTES as usize);
+                    gpu.set_texture_limits(STREAMED_SIDE, texture_budget() as usize);
                 }
                 view
             },
@@ -531,7 +532,7 @@ impl WorldView {
         };
         let (atlases, atlas_bytes) = gpu.imposter_atlases();
         format!(
-            "Region {state} \u{b7} {} of {} models \u{b7} {:.2} M triangles. {} failed; on the GPU {} of meshes, {} of {} textures, {} of {atlases} imposter atlases; last frame {} of {} placements in view, {:.2} M triangles. {world}",
+            "Region {state} \u{b7} {} of {} models \u{b7} {:.2} M triangles. {} failed; on the GPU {} of meshes, {} of {} textures (budget {}; {} read smaller, {} left out), {} of {atlases} imposter atlases; last frame {} of {} placements in view, {:.2} M triangles. {world}",
             shown.loaded + shown.already,
             loading.region.models.len(),
             loading.triangles.load(Ordering::Relaxed) as f64 / 1e6,
@@ -539,6 +540,9 @@ impl WorldView {
             size_text(gpu.model_bytes as u64),
             size_text(gpu.texture_bytes as u64),
             gpu.textures(),
+            size_text(texture_budget()),
+            loading.textures_smaller.load(Ordering::Relaxed),
+            loading.textures_left.load(Ordering::Relaxed),
             size_text(atlas_bytes as u64),
             self.view.seen.0,
             self.view.seen.1,

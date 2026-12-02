@@ -15,10 +15,58 @@ pub(super) struct IndexTask {
 /// [`STREAMED_SIDE`], the larger read as the camera comes near.
 pub(super) const TEXTURE_SIDE: u32 = 256;
 pub(super) const STREAMED_SIDE: u32 = 1024;
-/// Bytes of textures a region takes at most; past half of it textures
-/// are read at half the side (pixels) or made with room for a quarter
-/// of it (plain mips, `gpu/stream.rs`).
-pub(super) const TEXTURE_BYTES: u64 = 512 << 20;
+/// Bytes of textures the world's view keeps on the GPU, from the video
+/// memory ([`set_texture_budget`]): past half of it textures are read at
+/// half the side, past all of it at a quarter (so a near tree still gets
+/// its colours, read first as the nearest models load first), past half
+/// as much again none. When a region is chosen the models no longer
+/// drawn are dropped, the farthest first, while textures take more than
+/// half of it (their textures go with the last model using them).
+pub(super) fn texture_budget() -> u64 {
+    *TEXTURE_BUDGET.get().unwrap_or(&FALLBACK_BUDGET)
+}
+
+static TEXTURE_BUDGET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+/// Without a known video memory (or before the GPU is set up).
+const FALLBACK_BUDGET: u64 = 512 << 20;
+/// The share of the video memory textures may take, and the bounds.
+const VIDEO_SHARE: u64 = 4;
+const BUDGET_FEWEST: u64 = 512 << 20;
+const BUDGET_MOST: u64 = 4 << 30;
+
+/// Sets the world's texture budget from the adapter's video memory: a
+/// quarter of it, within 512 MiB and 4 GiB. The memory is
+/// `VG_VIDEO_MIB` if set, else what the driver reports outside wgpu
+/// (which does not say): `nvidia-smi` for NVIDIA, the amdgpu memory
+/// files for AMD; else 1 GiB of budget on a discrete GPU, 512 MiB
+/// otherwise.
+pub(crate) fn set_texture_budget(info: &eframe::egui_wgpu::wgpu::AdapterInfo) {
+    let budget = video_memory(info).map_or_else(
+        || if info.device_type == eframe::egui_wgpu::wgpu::DeviceType::DiscreteGpu { 1 << 30 } else { FALLBACK_BUDGET },
+        |bytes| (bytes / VIDEO_SHARE).clamp(BUDGET_FEWEST, BUDGET_MOST),
+    );
+    let _ = TEXTURE_BUDGET.set(budget);
+}
+
+/// The adapter's video memory in bytes, where it can be told.
+fn video_memory(info: &eframe::egui_wgpu::wgpu::AdapterInfo) -> Option<u64> {
+    let mib = |text: &str| text.trim().lines().next()?.trim().parse::<u64>().ok().map(|m| m << 20);
+    if let Some(m) = std::env::var("VG_VIDEO_MIB").ok().as_deref().and_then(mib) {
+        return Some(m);
+    }
+    const NVIDIA: u32 = 0x10de;
+    const AMD: u32 = 0x1002;
+    match info.vendor {
+        NVIDIA => {
+            let out = std::process::Command::new("nvidia-smi").args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"]).output().ok()?;
+            mib(std::str::from_utf8(&out.stdout).ok()?)
+        }
+        AMD => std::fs::read_dir("/sys/class/drm").ok()?.flatten().find_map(|card| {
+            std::fs::read_to_string(card.path().join("device/mem_info_vram_total")).ok()?.trim().parse().ok()
+        }),
+        _ => None,
+    }
+}
 /// Bytes of vertices and indices a region takes at most.
 pub(super) const MODEL_BYTES: u64 = 1 << 30;
 /// Threads that load a region's models.
@@ -93,6 +141,10 @@ pub(super) struct Loading {
     pub(super) triangles: AtomicU64,
     pub(super) model_bytes: AtomicU64,
     pub(super) texture_bytes: AtomicU64,
+    /// Textures read smaller than asked for, and left out, past the
+    /// texture budget (shown in the region's line).
+    pub(super) textures_smaller: AtomicU64,
+    pub(super) textures_left: AtomicU64,
     pub(super) budget: u64,
     pub(super) asked: Mutex<HashSet<u64>>,
     /// Models on the GPU already: not loaded again.
@@ -184,12 +236,26 @@ impl Loading {
         {
             return false;
         }
-        let ids: Vec<u64> = looks.iter().flat_map(vg_content::look::Look::ids).filter(first).collect();
-        let taken = self.texture_bytes.load(Ordering::Relaxed);
-        if ids.is_empty() || taken >= TEXTURE_BYTES {
+        // Past the budget and a half no texture is read; one left out is
+        // not marked asked, so a later region may read it.
+        let (taken, budget) = (self.texture_bytes.load(Ordering::Relaxed), texture_budget());
+        if taken >= budget + budget / 2 {
+            let left = looks.iter().flat_map(vg_content::look::Look::ids).filter(|id| self.asked.lock().is_ok_and(|asked| !asked.contains(id))).count();
+            self.textures_left.fetch_add(left as u64, Ordering::Relaxed);
             return true;
         }
-        let side = if taken >= TEXTURE_BYTES / 2 { TEXTURE_SIDE / 2 } else { TEXTURE_SIDE };
+        let ids: Vec<u64> = looks.iter().flat_map(vg_content::look::Look::ids).filter(first).collect();
+        if ids.is_empty() {
+            return true;
+        }
+        let side = match taken {
+            t if t >= budget => TEXTURE_SIDE / 4,
+            t if t >= budget / 2 => TEXTURE_SIDE / 2,
+            _ => TEXTURE_SIDE,
+        };
+        if side < TEXTURE_SIDE {
+            self.textures_smaller.fetch_add(ids.len() as u64, Ordering::Relaxed);
+        }
         for (id, decoded) in view_textures::decode_all(&ids, |id| view_textures::decode(library, id, side, Reach::Base)) {
             self.texture_bytes.fetch_add(decoded.gpu_bytes() as u64, Ordering::Relaxed);
             if out.send(Loaded::Texture(id, decoded)).is_err() {

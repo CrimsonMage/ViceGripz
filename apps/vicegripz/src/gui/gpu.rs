@@ -36,6 +36,7 @@ mod rooms;
 pub mod device;
 mod draw;
 mod imposter;
+pub mod phases;
 mod light_grid;
 mod shadow;
 mod stream;

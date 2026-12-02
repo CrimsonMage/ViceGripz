@@ -23,7 +23,7 @@ use vg_content::scene::{self, Region, Rule};
 use vg_content::world::{FINEST, Placement};
 
 use super::{
-    CpuModel, Data, FOLLOW_SLACK, FOLLOW_STEP, Instance, Loading, loaders, MARKER, MARKER_SIZE, MODEL_BYTES, Mode, POINT_BASE, POINT_RANGE, Shown,
+    CpuModel, Data, FOLLOW_SLACK, FOLLOW_STEP, Instance, Loading, loaders, MARKER, MARKER_SIZE, MODEL_BYTES, Mode, POINT_BASE, POINT_RANGE, Shown, texture_budget,
     WorldView, ground, key, named,
 };
 
@@ -319,6 +319,8 @@ impl WorldView {
             triangles: AtomicU64::new(0),
             model_bytes: AtomicU64::new(0),
             texture_bytes: AtomicU64::new(texture_bytes),
+            textures_smaller: AtomicU64::new(0),
+            textures_left: AtomicU64::new(0),
             budget: (self.budget * 1e6) as u64,
             asked: Mutex::new(asked),
             present,
@@ -369,7 +371,8 @@ impl WorldView {
     }
 
     /// Drops the models on the GPU no longer wanted, the farthest from
-    /// the eye first, while it holds more than half of what it may: the
+    /// the eye first, while it holds more than half of the model or the
+    /// texture bytes it may: the
     /// models present, the textures asked for, their bytes, how many
     /// were dropped.
     fn make_room(&self, wanted: &HashSet<u64>, eye: [f32; 3]) -> (HashSet<u64>, HashSet<u64>, u64, usize) {
@@ -392,13 +395,21 @@ impl WorldView {
             .map(|(k, bytes)| (near.get(&k).copied().unwrap_or(f32::MAX), k, bytes))
             .collect();
         unwanted.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // While models take more than half their bytes, or textures more
+        // than half theirs (a dropped model's textures go with the last
+        // model that uses them, so how much is freed is not known here:
+        // dropping goes on while the models dropped hold as many bytes as
+        // textures are over).
         let mut held = gpu.model_bytes;
+        let texture_over = (gpu.texture_bytes as u64).saturating_sub(texture_budget() / 2) as usize;
+        let mut freed = 0;
         let mut dropped = Vec::new();
         for (_, k, bytes) in unwanted {
-            if held <= MODEL_BYTES as usize / 2 {
+            if held <= MODEL_BYTES as usize / 2 && freed >= texture_over {
                 break;
             }
             held -= bytes;
+            freed += bytes;
             dropped.push(k);
         }
         let count = dropped.len();
