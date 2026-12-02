@@ -7,6 +7,7 @@
 //! Collision needs the owner's reader of the archives' native tables
 //! (`VG_RPF9_WORKSPACE`); without it the simulation runs on nothing.
 
+mod broken;
 mod dynamic;
 
 use std::collections::{HashMap, HashSet};
@@ -471,7 +472,18 @@ impl WorldView {
         let (Some(dynamic), Some(shown)) = (&mut self.physics.dynamic, &mut self.shown) else {
             return;
         };
-        dynamic.draw_moved(&self.physics.physics, &shown.placements, &mut shown.instances);
+        let gpu = &self.view.gpu;
+        let on_gpu = |key: u64| gpu.lock().is_ok_and(|g| g.has_or_waits(key));
+        let (posed, evict) = dynamic.draw_moved(&self.physics.physics, &shown.placements, &mut shown.instances, &on_gpu);
+        if posed.is_empty() && evict.is_empty() {
+            return;
+        }
+        if let Ok(mut gpu) = self.view.gpu.lock() {
+            gpu.evict(evict);
+            for (key, model) in posed {
+                gpu.add_model(key, model);
+            }
+        }
     }
 
     /// A click in the view with Shove or Break on: the prop under the
@@ -498,6 +510,21 @@ impl WorldView {
         let broke = *break_by_click && dynamic.break_apart(physics, origin, direction);
         let shoved = *shove_by_click && dynamic.shove(physics, origin, direction, *shove_speed);
         broke || shoved
+    }
+
+    /// Turns the view to the prop nearest the eye (the self-test's
+    /// `lookprop`).
+    fn look_at_prop(&mut self) {
+        let eye = self.view.eye;
+        let Some(at) = self.physics.dynamic.as_ref().and_then(|d| d.nearest(&self.physics.physics, eye)) else {
+            eprintln!("physics: lookprop found no prop");
+            return;
+        };
+        let d = [at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]];
+        // Turned about the up axis from north (+y) toward east (+x), tilted down.
+        self.view.turn = d[0].atan2(d[1]);
+        self.view.tilt = (-d[2]).atan2(d[0].hypot(d[1])).clamp(-1.55, 1.55);
+        eprintln!("physics: lookprop at {at:?}, {:.1} m away", (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt());
     }
 
     /// The ray from the eye through the middle of the view.
@@ -528,7 +555,8 @@ impl WorldView {
 
     /// The self-test's physics steps: `freeze`, `unfreeze`, `step:<n>`
     /// (fixed steps by hand), `walk`, `walk:off`, `solid:on|off`,
-    /// `stroll:<m/s>:<seconds>` (a steady walk ahead), `waitcollision`
+    /// `stroll:<m/s>:<seconds>` (a steady walk ahead), `lookprop` (turn to
+    /// the nearest prop), `waitcollision`
     /// (until the collision about the eye is in), `where` (the eye, the
     /// walker and the simulation to the error stream). Whether the step
     /// is one of them.
@@ -565,6 +593,7 @@ impl WorldView {
                 eprintln!("physics: break {}", if done { "parted a prop" } else { "met no prop with groups" });
             }
             ["waitprops"] => {}
+            ["lookprop"] => self.look_at_prop(),
             _ => return false,
         }
         true

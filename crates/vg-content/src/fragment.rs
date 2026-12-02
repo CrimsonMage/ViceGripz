@@ -16,7 +16,10 @@
 //!
 //! The groups (what breaks off together) lie in place at +0x20 of the
 //! root, 0x70 bytes each, their number at +0x34 (16 bits): +0x08 the
-//! hash of the group's name, +0x16 its parent group (0xffff: none),
+//! hash of the group's name, +0x10 its bone (a number into the
+//! drawable's skeleton, whose vertices the group's pieces carry: the
+//! skin's bone numbers or the rigid bones of the drawable's meshes),
+//! +0x16 its parent group (0xffff: none),
 //! +0x1a its first piece and +0x1c the piece after its last, +0x28 its
 //! strength as a half float (-1: it never breaks off). The halves after
 //! the strength (force carried up and down, joint stiffness, the soft
@@ -50,6 +53,9 @@ pub struct Piece {
 pub struct Group {
     /// The hash of its name.
     pub name: u32,
+    /// Its bone in the drawable's skeleton: the vertices that move with
+    /// it.
+    pub bone: u16,
     /// The group it hangs on; `None` for the root.
     pub parent: Option<u16>,
     /// Its pieces, by number.
@@ -142,6 +148,7 @@ fn groups(bytes: &[u8]) -> Option<Vec<Group>> {
             let parent = u16_at(bytes, g + 0x16)?;
             Some(Group {
                 name: u32_at(bytes, g + 0x08)?,
+                bone: u16_at(bytes, g + 0x10)?,
                 parent: (parent != u16::MAX).then_some(parent),
                 pieces: u16_at(bytes, g + 0x1a)?..u16_at(bytes, g + 0x1c)?,
                 strength: half(u16_at(bytes, g + 0x28)?),
@@ -193,6 +200,7 @@ mod tests {
         put(&mut b, 0x616, &[0xff, 0xff, 1, 0, 0, 0, 1, 0]);
         put(&mut b, 0x628, &0xbc00u16.to_le_bytes());
         put(&mut b, 0x678, &0x1234_5678u32.to_le_bytes());
+        put(&mut b, 0x680, &3u16.to_le_bytes());
         put(&mut b, 0x686, &[0, 0, 0, 0, 1, 0, 1, 0]);
         put(&mut b, 0x698, &0x5640u16.to_le_bytes());
         put(&mut b, 0x10, &(SYSTEM_BASE + 0x100).to_le_bytes());
@@ -227,7 +235,7 @@ mod tests {
         assert_eq!(physics.groups.len(), 2);
         assert_eq!((physics.groups[0].parent, physics.groups[0].strength), (None, -1.0));
         let second = &physics.groups[1];
-        assert_eq!((second.name, second.parent, second.pieces.clone(), second.strength), (0x1234_5678, Some(0), 1..1, 100.0));
+        assert_eq!((second.name, second.bone, second.parent, second.pieces.clone(), second.strength), (0x1234_5678, 3, Some(0), 1..1, 100.0));
     }
 
     #[test]
