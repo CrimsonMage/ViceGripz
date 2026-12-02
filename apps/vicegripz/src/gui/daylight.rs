@@ -27,11 +27,16 @@ pub struct Daylight {
     off: bool,
     /// The conditions last made, and for what (weather, hour's bits).
     made: Option<(String, u32, Conditions)>,
+    /// The timecycle's modifiers, and the one that applies where the eye
+    /// is (an interior room's, by the hash of its name; 0 for none): its
+    /// exposure curve takes the place of the cycle's.
+    modifiers: Arc<vg_content::timecycle::Modifiers>,
+    pub modifier: u32,
 }
 
 impl Default for Daylight {
     fn default() -> Daylight {
-        Daylight { cycles: Arc::default(), hour: FIRST_HOUR, weather: FIRST_WEATHER.to_string(), off: false, made: None }
+        Daylight { cycles: Arc::default(), hour: FIRST_HOUR, weather: FIRST_WEATHER.to_string(), off: false, made: None, modifiers: Arc::default(), modifier: 0 }
     }
 }
 
@@ -40,6 +45,11 @@ impl Daylight {
     pub fn set_cycles(&mut self, cycles: Arc<Vec<Cycle>>) {
         self.cycles = cycles;
         self.made = None;
+    }
+
+    /// Takes the timecycle's modifiers read from the dump.
+    pub fn set_modifiers(&mut self, modifiers: Arc<vg_content::timecycle::Modifiers>) {
+        self.modifiers = modifiers;
     }
 
     /// Whether the timecycle is there to light the view.
@@ -58,13 +68,16 @@ impl Daylight {
             return None;
         }
         let key = self.hour.to_bits();
+        let curve = self.modifiers.exposure_curve(self.modifier);
         if let Some((weather, hour, conditions)) = &self.made
             && *weather == self.weather
             && *hour == key
+            && conditions.exposure.curve == curve
         {
             return Some(*conditions);
         }
-        let conditions = Conditions::new(self.cycle()?, "GLOBAL", self.hour, SUMMER_DAY, LATITUDE);
+        let mut conditions = Conditions::new(self.cycle()?, "GLOBAL", self.hour, SUMMER_DAY, LATITUDE);
+        conditions.exposure.curve = curve;
         self.made = Some((self.weather.clone(), key, conditions));
         Some(conditions)
     }

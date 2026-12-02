@@ -405,6 +405,10 @@ impl WorldView {
         let gizmo = self.last_rect.and_then(|rect| self.gizmo(ui, rect));
         if let (Some(data), Some(shown)) = (&self.data, &self.shown) {
             self.timecycle.feed(&mut self.view, (&self.root, &self.cache), &data.world.water, ui.ctx());
+            self.view.indoors = self.inside.is_some();
+            // The room the eye stands in sets the exposure's curve (its
+            // timecycle modifier's).
+            self.view.daylight.modifier = data.world.room_at(self.view.camera().eye).map_or(0, |r| r.timecycle);
             self.lights.feed(&mut self.view, data, &self.cache, shown.circle, ui.ctx());
         }
         let Some(response) = self.show_region_layers(ui) else {

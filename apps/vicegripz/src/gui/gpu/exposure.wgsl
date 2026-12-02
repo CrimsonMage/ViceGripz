@@ -91,8 +91,52 @@ fn trimmed_mean() -> f32 {
     return sum / max(weight, 1.0);
 }
 
+// The control point `k` of the modifier's compensation curve.
+fn curve_point(k: u32) -> vec2<f32> {
+    let v = air.exposure_points[k / 2u];
+    return select(v.xy, v.zw, k % 2u == 1u);
+}
+
+// The point at `t` along the modifier's curve, its control points read
+// as a Bezier curve's (de Casteljau's halving: `modifiers.rs`).
+fn curve_along(t: f32) -> vec2<f32> {
+    var p: array<vec2<f32>, 7>;
+    for (var k = 0u; k < 7u; k++) {
+        p[k] = curve_point(k);
+    }
+    for (var level = 6u; level > 0u; level--) {
+        for (var k = 0u; k < level; k++) {
+            p[k] = mix(p[k], p[k + 1u], t);
+        }
+    }
+    return p[0];
+}
+
+// The modifier's compensation at `ev` stops: the curve's x met by halving.
+fn modifier_compensation(ev: f32) -> f32 {
+    let x = clamp(ev, curve_point(0u).x, curve_point(6u).x);
+    var low = 0.0;
+    var high = 1.0;
+    for (var i = 0; i < 32; i++) {
+        let middle = 0.5 * (low + high);
+        if curve_along(middle).x < x {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    return curve_along(0.5 * (low + high)).y;
+}
+
+fn has_modifier_curve() -> bool {
+    return air.exposure_points[3].z > 0.5;
+}
+
 // The timecycle's compensation for a scene of `ev` stops on its curve.
 fn compensation_at(ev: f32) -> f32 {
+    if has_modifier_curve() {
+        return modifier_compensation(ev);
+    }
     let range = air.exposure_curve.z - air.exposure_curve.y;
     let t = clamp((ev - air.exposure_curve.y) / range, 0.0, 1.0);
     return air.exposure_curve.w + (air.exposure_more.x - air.exposure_curve.w) * pow(t, air.exposure_more.y);
@@ -101,7 +145,10 @@ fn compensation_at(ev: f32) -> f32 {
 @compute @workgroup_size(1, 1, 1)
 fn cs_adapt() {
     let scene = trimmed_mean();
-    let compensation = clamp(compensation_at(scene - CURVE_OFFSET), COMPENSATION_FLOOR, COMPENSATION_CEILING);
+    // A modifier's curve is the title's own and taken whole; the cycle's
+    // power curve is held to the stops above.
+    let curve_compensation = compensation_at(scene - CURVE_OFFSET);
+    let compensation = select(clamp(curve_compensation, COMPENSATION_FLOOR, COMPENSATION_CEILING), curve_compensation, has_modifier_curve());
     // The scene's stops after the compensation and the fixed shift,
     // within the timecycle's limits (read as EV at ISO 100: log2 of the
     // luminance times 100 / 12.5).

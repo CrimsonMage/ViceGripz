@@ -156,6 +156,12 @@ pub struct View3d {
     /// The rooms of the indoor instances (`Instance::room`), lit through
     /// their openings.
     pub rooms: Arc<Vec<super::gpu::RoomLight>>,
+    /// Which of `rooms` (from 1) each interior's room is, by its interior
+    /// instance and room: the room a light stands in (`Light::room`).
+    pub room_numbers: Arc<std::collections::HashMap<(u32, u16), u16>>,
+    /// The eye stands in an interior: its rooms' lights are lit by day
+    /// too (the outside's only at night).
+    pub indoors: bool,
     /// From inside an interior: the part of the screen the world about it
     /// is seen through, and the first of the layers drawn that is of that
     /// world (`Frame::outside_clip`); `None` draws every layer whole.
@@ -502,6 +508,8 @@ impl View3d {
             water: Vec::new(),
             wind: super::wind::Wind::default(),
             rooms: Arc::default(),
+            room_numbers: Arc::default(),
+            indoors: false,
             outside_cut: None,
         }
     }
@@ -772,7 +780,7 @@ impl View3d {
     /// At night, the lights near the eye and in view (`lamps.rs`), chosen
     /// again only when the eye, the view or what is chosen from changed.
     fn light_frame(&mut self, frame: &mut Frame, planes: &[[f32; 4]; 6]) {
-        if !self.night || self.lights.is_empty() {
+        if !(self.night || self.indoors) || self.lights.is_empty() {
             return;
         }
         let hour = self.daylight.hour as u32;
@@ -780,15 +788,27 @@ impl View3d {
         let steps = |v: f32, step: f32| (v / step).round() as i64;
         let mut key: Vec<i64> = frame.eye.iter().map(|&v| steps(v, 0.25)).collect();
         key.extend(planes.iter().flatten().map(|&v| steps(v, 1e-3)));
-        key.extend([i64::from(hour), self.lights.len() as i64, self.windows.len() as i64, steps(brightness, 1e-3)]);
-        let (lights, windows, eye) = (&self.lights, &self.windows, frame.eye);
+        key.extend([i64::from(hour), self.lights.len() as i64, self.windows.len() as i64, steps(brightness, 1e-3), Arc::as_ptr(&self.room_numbers) as i64, i64::from(self.night)]);
+        let (lights, windows, eye, numbers, night) = (&self.lights, &self.windows, frame.eye, &self.room_numbers, self.night);
         frame.lights = self
             .chosen
             .for_key(key, || {
                 // A light just out of view still lights what is in it.
                 let near_view = |p: [f32; 3]| planes.iter().all(|q| q[0] * p[0] + q[1] * p[1] + q[2] * p[2] + q[3] >= -40.0 * (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt());
-                let mut chosen = super::lamps::near(lights, (eye, hour), near_view);
-                chosen.extend(super::lamps::windows_near(windows, (eye, brightness), near_view));
+                let room_of = |l: &vg_content::lights::Light| match l.room {
+                    (0, _) | (_, 0) => super::lamps::OUTSIDE,
+                    key => numbers.get(&key).copied().unwrap_or(super::lamps::UNNUMBERED),
+                };
+                // By day only the rooms' lights (the eye stands indoors).
+                let mut chosen = if night {
+                    super::lamps::near(lights, (eye, hour), near_view, room_of)
+                } else {
+                    let indoor: Vec<vg_content::lights::Light> = lights.iter().filter(|l| room_of(l) != super::lamps::OUTSIDE).copied().collect();
+                    super::lamps::near(&indoor, (eye, hour), near_view, room_of)
+                };
+                if night {
+                    chosen.extend(super::lamps::windows_near(windows, (eye, brightness), near_view));
+                }
                 chosen
             });
         frame.lit_by = super::lamps::LIT_BY;

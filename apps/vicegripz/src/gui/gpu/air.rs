@@ -8,8 +8,8 @@ use vg_content::timecycle::Conditions;
 use super::shadow::Cascade;
 
 /// Bytes of the shared uniforms (`Air`): 17 vectors, 2 matrices, 2
-/// vectors, 3 matrices, 7 vectors.
-pub const AIR_BYTES: u64 = 17 * 16 + 2 * 64 + 2 * 16 + 3 * 64 + 7 * 16;
+/// vectors, 3 matrices, 7 vectors, the exposure curve's 4 vectors.
+pub const AIR_BYTES: u64 = 17 * 16 + 2 * 64 + 2 * 16 + 3 * 64 + 7 * 16 + 4 * 16;
 
 /// The exposure's scale before the tone curve. With the compensation
 /// (`exposure.wgsl`) a sunlit scene's mean comes to the curve at about
@@ -108,6 +108,11 @@ fn air_grading(out: &mut Vec<f32>, c: &Conditions) {
     let t = &c.tonemap;
     out.extend([t.a, t.b, t.c, t.d]);
     out.extend([t.e, t.f, t.w, TONEMAP_BIAS]);
+    // A modifier's compensation curve: its seven points two to a vector,
+    // the last vector's z 1 when there is one.
+    let points = e.curve.unwrap_or([[0.0; 2]; 7]);
+    out.extend(points.iter().flatten());
+    out.extend([f32::from(u8::from(e.curve.is_some())), 0.0]);
 }
 
 /// The shared uniforms of a frame.
@@ -164,6 +169,11 @@ mod tests {
         let view = View { eye: [0.0, 0.0, 50.0], forward: [0.0, 1.0, 0.0], unclip: &unclip, clip: &unclip, size: [640, 480], cascades: &[], number: 3, sea: Some(0.0), quads: false };
         let floats = air_floats(&conditions(12.0), &view);
         assert_eq!(floats.len() * 4, AIR_BYTES as usize);
+        let mut curved = conditions(12.0);
+        curved.exposure.curve = Some(std::array::from_fn(|k| [k as f32, -(k as f32)]));
+        let with_curve = air_floats(&curved, &view);
+        assert_eq!(with_curve.len(), floats.len());
+        assert_eq!(&with_curve[with_curve.len() - 4..], &[6.0, -6.0, 1.0, 0.0]);
         // The eye's height in km, the screen's inverse width.
         assert!((floats[2] - 0.05).abs() < 1e-6);
         assert_eq!(tables_key(&floats), tables_key(&air_floats(&conditions(18.0), &view)));

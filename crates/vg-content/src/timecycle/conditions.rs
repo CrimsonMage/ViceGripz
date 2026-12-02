@@ -99,6 +99,9 @@ pub struct Exposure {
     pub shift: f32,
     /// How fast it adapts (a share of the way a step).
     pub adaptation: f32,
+    /// A modifier's compensation curve, in place of the power curve
+    /// above where one applies (`modifiers.rs`: an interior room's).
+    pub curve: Option<[[f32; 2]; super::modifiers::CURVE_POINTS]>,
 }
 
 impl Atmosphere {
@@ -143,6 +146,9 @@ impl Atmosphere {
 impl Exposure {
     /// The correction in stops for a scene of `ev` stops.
     pub fn compensation_at(&self, ev: f32) -> f32 {
+        if let Some(points) = &self.curve {
+            return super::modifiers::curve_at(points, ev);
+        }
         let t = ((ev - self.input.0) / (self.input.1 - self.input.0)).clamp(0.0, 1.0);
         self.compensation.0 + (self.compensation.1 - self.compensation.0) * t.powf(self.power)
     }
@@ -336,6 +342,7 @@ fn exposure(at: &At) -> Exposure {
         power: at.get("postfx_exposure_compensation_curve_exp", 0.25),
         shift: at.get("postfx_exposure", 0.0) + at.get("postfx_exposure_tweak", 0.0),
         adaptation: at.get("postfx_exposure_adaption_step_mult", 0.65),
+        curve: None,
     }
 }
 

@@ -75,6 +75,9 @@ struct Air {
     tonemap: vec4<f32>,
     // e, f, the white point, the exposure's bias.
     tonemap_more: vec4<f32>,
+    // A modifier's compensation curve (`exposure.wgsl`): seven control
+    // points two to a vector, the last vector's z 1 when there is one.
+    exposure_points: array<vec4<f32>, 4>,
 }
 
 @group(0) @binding(0) var<uniform> air: Air;
