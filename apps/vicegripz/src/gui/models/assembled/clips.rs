@@ -8,6 +8,10 @@
 //! of the character's sex (`female_...` or `male_...`), the character's
 //! own (its name a word of the dictionary's) first, then the generic
 //! ones; transitions, turns, glances, slopes and walls are left out.
+//! An animal's are those of the creature whose plain idle
+//! (`gameplay@creatures@...@<species>[@<size>...]@normal@idle`) fits its
+//! skeleton best (`Rig::misfit`: the bones' lengths), not found by its
+//! name (a `cattle` model plays the `cow`'s clips).
 
 use std::path::Path;
 
@@ -73,6 +77,35 @@ impl Clips {
     pub fn offer(&self, person: &str) -> Vec<Offered> {
         let mut ranked: Vec<(u8, &str, u32)> = self.dictionaries.iter().filter_map(|(item, name)| Some((rank(name, person)?, name.as_str(), *item))).collect();
         ranked.sort_by_key(|&(r, name, _)| (r, !name.ends_with("@standing@idle"), name.len(), name));
+        self.read_offers(&ranked)
+    }
+
+    /// The idle clips offered to an animal of skeleton `rig`: those of
+    /// the creature whose plain idle fits it best, the plain one first.
+    pub fn offer_animal(&self, rig: &vg_content::pose::Rig) -> Vec<Offered> {
+        let misfit = |item: u32| {
+            let (system, d) = self.read(item)?;
+            let clip = d.clips.iter().find(|c| c.duration >= 1.0)?;
+            rig.misfit(&anim::pose(&system, clip, 0.0))
+        };
+        let best = self
+            .dictionaries
+            .iter()
+            .filter_map(|(item, name)| Some((name.strip_prefix(CREATURES)?.strip_suffix(PLAIN_IDLE)?, *item)))
+            .filter(|(creature, _)| !creature.split('@').any(|w| w == "sit"))
+            .filter_map(|(creature, item)| Some((misfit(item)?, creature)))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, creature)) = best else {
+            return Vec::new();
+        };
+        let mut ranked: Vec<(u8, &str, u32)> = self.dictionaries.iter().filter_map(|(item, name)| Some((animal_rank(name, creature)?, name.as_str(), *item))).collect();
+        ranked.sort_by_key(|&(r, name, _)| (r, name.len(), name));
+        self.read_offers(&ranked)
+    }
+
+    /// The clips of the dictionaries `ranked` (by rank), up to
+    /// [`OFFERED`] of them from the first [`READ`].
+    fn read_offers(&self, ranked: &[(u8, &str, u32)]) -> Vec<Offered> {
         let mut out = Vec::new();
         for &(_, name, item) in ranked.iter().take(READ) {
             let Some((_, d)) = self.read(item) else {
@@ -98,12 +131,13 @@ impl Clips {
     }
 }
 
+/// The creatures' dictionaries begin so, and their plain idles end so.
+const CREATURES: &str = "gameplay@creatures@";
+const PLAIN_IDLE: &str = "@normal@idle";
+
 /// How a dictionary ranks for `person`: 0 its own standing idle, 1 a
 /// generic one of its sex; `None` if it is none of those.
 fn rank(dictionary: &str, person: &str) -> Option<u8> {
-    if person.starts_with("cr") && !person.contains(' ') {
-        return animal_rank(dictionary, person);
-    }
     let words: Vec<&str> = dictionary.split('@').collect();
     let standing_idle = words.windows(2).any(|w| w[0] == "standing" && w[1].starts_with("idle"));
     const LEFT_OUT: [&str; 12] = ["trans", "turn", "glance", "meander", "intro", "outro", "react", "to_", "scanning", "slope", "wall", "facing"];
@@ -153,13 +187,19 @@ impl super::Assembled {
         if self.offered_for == Some(ped) {
             return;
         }
-        let Some(person) = self.catalog.as_ref().and_then(|c| c.peds.get(ped)).map(|p| p.name.clone()) else {
+        let Some((person, animal, skeleton)) = self.catalog.as_ref().and_then(|c| c.peds.get(ped)).map(|p| (p.name.clone(), p.animal, p.skeleton)) else {
             return;
         };
-        self.offered = clips.offer(&person);
+        self.offered = if animal {
+            let rig = skeleton.and_then(|m| super::build::skeleton_of(cx.data, m)).map(|s| vg_content::pose::Rig::of(&s, 0.0));
+            rig.map(|r| clips.offer_animal(&r)).unwrap_or_default()
+        } else {
+            clips.offer(&person)
+        };
         self.offered_for = Some(ped);
         if !self.stance_by_hand {
-            let first = if self.offered.is_empty() { vg_content::pose::Stance::Relaxed } else { vg_content::pose::Stance::Clip(0) };
+            let rest = if animal { vg_content::pose::Stance::Bind } else { vg_content::pose::Stance::Relaxed };
+            let first = if self.offered.is_empty() { rest } else { vg_content::pose::Stance::Clip(0) };
             if first != self.stance {
                 self.stance = first;
                 self.stale = true;
@@ -199,19 +239,18 @@ impl super::Assembled {
     }
 }
 
-/// How a dictionary ranks for the animal `animal`
-/// (`cr<x>_<species>_<kind>_<sex>_<NN>`): a creature's standing idle
-/// whose words name its species (`...@mammal@cat@normal@idle`), the plain
-/// idle first, then its variations; no transition, turn or alert.
-fn animal_rank(dictionary: &str, animal: &str) -> Option<u8> {
-    let species = animal.split('_').nth(1)?;
-    let words: Vec<&str> = dictionary.split('@').collect();
+/// How a dictionary ranks for the creature `creature` (its plain idle's
+/// name between [`CREATURES`] and [`PLAIN_IDLE`],
+/// `land@mammal@dog@medium@generic`): 0 its plain idle, 1 its idles'
+/// variations (`...@normal@idle@variation@idle_a`); no transition, turn,
+/// alert or sitting, nor another creature's.
+fn animal_rank(dictionary: &str, creature: &str) -> Option<u8> {
+    let rest = dictionary.strip_prefix(CREATURES)?.strip_prefix(creature)?.strip_prefix(PLAIN_IDLE)?;
     const LEFT_OUT: [&str; 8] = ["trans", "turn", "alerted", "getup", "interaction", "intro", "outro", "to_"];
-    let creature = words.contains(&"creatures") && words.contains(&species) && words.last().is_some_and(|w| w.starts_with("idle"));
-    if !creature || words.iter().any(|w| LEFT_OUT.iter().any(|l| w.contains(l))) || words.contains(&"sit") {
+    if rest.split('@').any(|w| w == "sit" || LEFT_OUT.iter().any(|l| w.contains(l))) {
         return None;
     }
-    Some(if words.windows(2).any(|w| w == ["normal", "idle"]) { 0 } else { 1 })
+    Some(if rest.is_empty() { 0 } else { 1 })
 }
 
 #[cfg(test)]
@@ -219,12 +258,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_animal_takes_its_species_idles() {
-        let cat = "crm_cat_shorthairamerican_m_00";
-        assert_eq!(rank("gameplay@creatures@land@mammal@cat@normal@idle", cat), Some(0));
-        assert_eq!(rank("gameplay@creatures@land@mammal@dog@normal@idle", cat), None);
-        assert_eq!(rank("gameplay@creatures@land@mammal@cat@normal@idle@turn", cat), None);
-        assert_eq!(rank("gameplay@creatures@land@mammal@cat@alerted@idle", cat), None);
+    fn an_animal_takes_its_creatures_idles() {
+        let cat = "land@mammal@cat";
+        assert_eq!(animal_rank("gameplay@creatures@land@mammal@cat@normal@idle", cat), Some(0));
+        assert_eq!(animal_rank("gameplay@creatures@land@mammal@cat@normal@idle@variation@idle_a", cat), Some(1));
+        assert_eq!(animal_rank("gameplay@creatures@land@mammal@dog@normal@idle", cat), None);
+        assert_eq!(animal_rank("gameplay@creatures@land@mammal@cat@normal@idle@turn", cat), None);
+        assert_eq!(animal_rank("gameplay@creatures@land@mammal@cat@alerted@idle", cat), None);
+        assert_eq!(animal_rank("gameplay@creatures@land@mammal@cat@sit@normal@idle", cat), None);
     }
 
     #[test]

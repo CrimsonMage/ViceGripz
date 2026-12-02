@@ -196,6 +196,8 @@ fn grow_layer(data: &Data, entry: &groom::Entry, growth: &Growth, rig: &Rig, (st
 /// tenth of a square metre of scalp in all), each ribbon far wider than a
 /// hair.
 const STRANDS_PER_SQUARE_METRE: f32 = 300_000.0;
+/// The fewest strands a layer grows about each of its guides.
+const STRANDS_PER_GUIDE: usize = 16;
 
 /// Each layer's own budget: as many strands as its scalp's area holds
 /// ([`STRANDS_PER_SQUARE_METRE`]), all cut down alike where the style's
@@ -204,7 +206,15 @@ const STRANDS_PER_SQUARE_METRE: f32 = 300_000.0;
 /// a few strands: a bare patch.)
 fn layer_budgets<'a>(layers: &'a [(groom::Entry, groom::Groom)], growth: &Growth) -> Vec<(&'a (groom::Entry, groom::Groom), Growth)> {
     let points = |g: &groom::Groom| if growth.styling && !g.curls.is_empty() { g.points_per_guide.max(growth.styled_points) } else { g.points_per_guide };
-    let strands: Vec<f32> = layers.iter().map(|(_, g)| (g.scalp_area() * STRANDS_PER_SQUARE_METRE).clamp(2_000.0, 120_000.0)).collect();
+    // A layer rooted on a small scalp but of many guides (a ponytail's
+    // tail, rooted in the tie) grows a few strands about each guide.
+    let strands: Vec<f32> = layers
+        .iter()
+        .map(|(_, g)| {
+            let guides = g.points.len() / g.points_per_guide.max(1);
+            (g.scalp_area() * STRANDS_PER_SQUARE_METRE).max((guides * STRANDS_PER_GUIDE) as f32).clamp(2_000.0, 120_000.0)
+        })
+        .collect();
     let segments: f32 = layers.iter().zip(&strands).map(|((_, g), n)| n * points(g).saturating_sub(1) as f32).sum();
     let scale = (STYLE_SEGMENTS as f32 / segments.max(1.0)).min(1.0);
     layers

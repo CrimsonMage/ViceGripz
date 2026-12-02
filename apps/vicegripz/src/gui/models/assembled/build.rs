@@ -463,7 +463,7 @@ pub struct Request {
     pub textures_on_gpu: HashSet<u64>,
 }
 
-fn skeleton_of(data: &Data, model: u32) -> Option<Skeleton> {
+pub(super) fn skeleton_of(data: &Data, model: u32) -> Option<Skeleton> {
     let entry = data.world.index.models.get(model as usize)?;
     let archive = data.archives.get(usize::from(entry.archive))?;
     let system = vg_content::image::load_system(archive.file.bytes(), &archive.items, entry.item as usize).ok()??;

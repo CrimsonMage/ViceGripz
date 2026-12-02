@@ -253,6 +253,9 @@ fn vs_main(v: Vertex, i: Instance) -> Varyings {
     out.normal = moved.normal;
     out.tangent = moved.tangent;
     if v.shade.x < 0.0 {
+        // A strand keeps its direction for the hair's lighting
+        // (`families/hair.wgsl`).
+        out.tangent = vec4<f32>(normalize(out.normal), STRAND_MARK);
         let faced = facing_strand(world, out.normal, v.uv2.x, normalize(frame.eye.xyz - world));
         world = faced[0];
         out.normal = faced[1];
@@ -632,15 +635,6 @@ fn strand_direction(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32
     return normalize(along);
 }
 
-// Kajiya and Kay's strand highlight about tangent `t` shifted along the
-// normal by `shift`.
-fn strand_highlight(t: vec3<f32>, n: vec3<f32>, h: vec3<f32>, shift: f32, power: f32) -> f32 {
-    let shifted = normalize(t + n * shift);
-    let toh = dot(shifted, h);
-    let sinth = sqrt(max(0.0, 1.0 - toh * toh));
-    return smoothstep(-1.0, 0.0, toh) * pow(sinth, power);
-}
-
 // The tint palette's colour for the colour stream's blue `blue` and the
 // placement's row `row`, as the title's mesh program (`MS_VS_Transform`)
 // reads it: the palette's width tells its shape (the low three bits k:
@@ -872,7 +866,7 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
                 albedo = tint * (0.35 + 0.9 * luminance(albedo));
             }
             if strands {
-                albedo *= cover.y * mix(0.7, 1.0, in.uv.y);
+                albedo = hair_strand_colour(albedo, in.uv.y, cover.y);
             } else if !textured {
                 // A shell under the cards: the hair's colour in shadow.
                 albedo *= 0.55;
@@ -1020,14 +1014,13 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
         ambient += s.albedo * frame.sun_colour.rgb * frame.sun.w * (1.0 - frame.lights.w) * INDOOR_BOUNCE / PI * occlusion;
     }
 
-    // Hair: two highlights along the strands, the second tinted.
-    if f == HAIR {
-        let strand = strand_direction(s.normal, dp1, dp2, duv1, duv2);
-        let h = normalize(l + v);
-        let primary = strand_highlight(strand, s.normal, h, 0.12, 120.0);
-        let secondary = strand_highlight(strand, s.normal, h, -0.08, 30.0);
-        let nol = clamp(dot(geometric, l) * 0.5 + 0.5, 0.0, 1.0);
-        direct += (vec3<f32>(0.05) * primary + albedo * 0.6 * secondary) * sun * shadow * nol;
+    // Strands and cards are lit as fibres along their direction
+    // (`families/hair.wgsl`); shells and textured fur as surfaces.
+    if f == HAIR && strands {
+        let strand = hair_direction(in.tangent, strand_direction(s.normal, dp1, dp2, duv1, duv2));
+        let hair = hair_light(s.albedo, strand, v, l, in.world, shadow, occlusion, sky);
+        direct = hair.direct;
+        ambient = hair.ambient;
     }
 
     var lit = direct + ambient + s.emissive;
