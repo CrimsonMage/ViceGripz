@@ -369,11 +369,49 @@ impl<'a> Targets<'a> {
     }
 }
 
+/// How near a coarse list's instance and a placement must be, each way,
+/// for the instance to stand in for the placement ([`start_on_placements`]).
+const COINCIDENT: f32 = 0.1;
+
+/// Where the coarse lists (a level outside [`crate::world::FINEST`]) that
+/// nothing links to are drawn from: as far as the placements under their
+/// instances are drawn (the farthest, where several share a place), else
+/// from the eye. Measured over the world: 94,053 coarse lists had no link;
+/// 93,251 had every instance on a placement (within 0.1 m), 93% of them
+/// an interior's (whose entities state no stand-in), and 92% of the lists
+/// are named after that placement with a suffix (`_batchlod` 164,192 of
+/// the instances, `_batch_slod`, `_batch_lod`, ...). Drawn from the eye,
+/// a room's sofa, chairs and lamps had their batched stand-ins over them.
+fn start_on_placements(world: &World, near: &mut [Vec<f32>]) {
+    for (store, near) in world.props.iter().zip(near.iter_mut()) {
+        for (n, list) in store.lists().iter().enumerate() {
+            if near[n] > 0.0 || crate::world::FINEST.contains(&list.level) {
+                continue;
+            }
+            near[n] = store.props(n as u32).map(|prop| drawn_under(world, list.archetype, &prop.matrix)).fold(0.0, f32::max);
+        }
+    }
+}
+
+/// How far the finest placements at the place of an instance of the model
+/// `archetype` (its matrix `at`) are drawn, the farthest; 0 for none.
+fn drawn_under(world: &World, archetype: u32, at: &[[f32; 4]; 3]) -> f32 {
+    let placements = &world.index.placements;
+    world
+        .within([at[0][3], at[1][3]], COINCIDENT)
+        .into_iter()
+        .map(|i| &placements[i as usize])
+        .filter(|p| p.model != archetype && crate::world::FINEST.contains(&p.level) && (p.position[2] - at[2][3]).abs() <= COINCIDENT)
+        .map(|p| world.distance(p))
+        .fold(0.0, f32::max)
+}
+
 /// Links the world's levels of detail by the maps of each archive
 /// (`maps[k]` the maps of the world's archive `k`): each placement's
 /// stand-in ([`World::stand_ins`]), and where each instance list is drawn
 /// from (`List::near`: as far as the lists and placements it stands in
-/// for are drawn; 0 for one that stands in for none).
+/// for are drawn; a coarse list nothing links to from where the
+/// placements under it end, [`start_on_placements`]; else 0).
 pub fn link(world: &mut World, maps: &[HashMap<u32, MapInfo>]) {
     let targets = Targets::new(world, maps);
     let stand_ins: Vec<u32> = world
@@ -408,6 +446,7 @@ pub fn link(world: &mut World, maps: &[HashMap<u32, MapInfo>]) {
     for (p, &word) in world.index.placements.iter().zip(&stand_ins) {
         stretch(StandIn::of_word(word), world.distance(p));
     }
+    start_on_placements(world, &mut near);
     for (store, near) in world.props.iter_mut().zip(near) {
         store.set_near(&near);
     }

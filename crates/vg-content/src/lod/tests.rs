@@ -85,6 +85,24 @@ fn a_coarser_list_is_drawn_from_where_the_finer_list_of_its_instances_ends() {
 }
 
 #[test]
+fn a_coarse_list_nothing_links_to_starts_where_the_placements_under_it_end() {
+    // An interior's sofa (no stated stand-in) at 4,4,1 drawn to 60 m, and
+    // a lamp at 6,6,1 drawn to 20 m; a batched list over the sofa only, a
+    // finest list over the lamp, and a batched list over empty ground.
+    let mut sofa = placed(10, 0, 5, -1);
+    (sofa.position, sofa.distance, sofa.model, sofa.inside) = ([4.0, 4.0, 1.0], 60.0, 2, 1);
+    let mut lamp = placed(10, 1, 5, -1);
+    (lamp.position, lamp.distance, lamp.model) = ([6.0, 6.0, 1.0], 20.0, 3);
+    let mut world = World::new(Index { placements: vec![sofa, lamp], ..Index::default() });
+    let batched = List { archetype: 9, ..list_of(20, 0, 1, 80.0) };
+    let finest = List { archetype: 8, ..list_of(20, 1, 0, 80.0) };
+    world.props = vec![crate::instanced::store_with_props_for_tests(&[(batched, vec![[4.0, 4.0, 1.0]]), (finest, vec![[6.0, 6.0, 1.0]]), (batched, vec![[2.0, 8.0, 1.0]])], 0)];
+    link(&mut world, &[HashMap::new()]);
+    let near: Vec<f32> = world.props[0].lists().iter().map(|l| l.near).collect();
+    assert_eq!(near, vec![60.0, 0.0, 0.0]);
+}
+
+#[test]
 fn stand_ins_keep_placements_and_lists_apart() {
     for stand_in in [StandIn::Placement(5), StandIn::List { store: 3, list: 70_000 }] {
         assert_eq!(StandIn::of_word(stand_in.word().unwrap()), Some(stand_in));
