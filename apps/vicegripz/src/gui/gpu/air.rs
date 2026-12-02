@@ -13,9 +13,9 @@ pub const AIR_BYTES: u64 = 17 * 16 + 2 * 64 + 2 * 16 + 3 * 64 + 7 * 16;
 
 /// The exposure's scale before the tone curve. With the compensation
 /// (`exposure.wgsl`) a sunlit scene's mean comes to the curve at about
-/// 0.75, which the timecycle's Hable curve puts at a middle grey (the
+/// 0.6, which the timecycle's Hable curve puts at a middle grey (the
 /// title's own curve, a table made from these parameters, is not read).
-pub const TONEMAP_BIAS: f32 = 0.6;
+pub const TONEMAP_BIAS: f32 = 0.7;
 /// How far the sky stands for the fog (metres).
 pub const SKY_DISTANCE: f32 = 20_000.0;
 /// How far the fog's light is followed through the shadows (metres).

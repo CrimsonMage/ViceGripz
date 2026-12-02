@@ -2067,7 +2067,8 @@ scale that makes the files' defaults Earth's measured ones (Rayleigh
 The World view reads the weathers once on a thread (under a second;
 `VG_TIMECYCLE=off` keeps the fixed day and night); its toolbar then has
 an hour slider (default 16:00) and a weather list, and the self-test
-the steps `time:<hour>` and `weather:<name>`. The Models view keeps the
+the steps `time:<hour>`, `weather:<name>` and `timecycle:off` or `on`
+(the fixed light in the same run, to compare). The Models view keeps the
 fixed light.
 
 **The frame under the timecycle** (`gui/gpu/atmosphere.rs`, `air.rs`,
@@ -2084,8 +2085,8 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
   latitude-longitude table, times the timecycle's sky light, made into
   the view's own irradiance and prefiltered cubes (as `ibl.wgsl` makes
   the procedural ones) whenever the hour, the weather or the eye's height
-  (by 50 m) changes. Indoors (a placement put through an interior's
-  instance) a sixth of that sky light is taken, plus 0.6% of the direct
+  (by 50 m) changes. Indoors (a placement in a room of a placed
+  interior, `Placement::indoors`) a sixth of that sky light is taken, plus 0.6% of the direct
   light bounced (the title's probes do this for real).
 - *The direct light*: the sun through the air (its transmittance at the
   eye's height, so a low sun comes out orange) times the timecycle's tint
@@ -2109,17 +2110,20 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
   pixel each way), the mean between the timecycle's shares left out, taken
   to its key, corrected by its compensation curve (its input's scale is
   not known: the scene's log2 luminance less 13 is used, and the
-  correction never darkens below the key alone, else a
+  correction never darkens below the key alone nor brightens beyond 2.2
+  stops, else a
   moonlit street falls into the curve's toe), within its limits read as
   EV at ISO 100; the exposure moves 8% of the way a frame, and the next
   frame is drawn with it (copied into the scene's uniforms on the GPU).
-- *The tone curve*: the timecycle's Hable curve over the light times 0.6
+- *The tone curve*: the timecycle's Hable curve over the light times 0.7
   (the title's curve is a table made from these parameters and not read;
-  0.6 puts a sunlit scene's mean at a middle grey).
+  0.7 puts a sunlit scene's mean at a middle grey).
 
 Lamps and signs are emissive at 25 cd/m² per unit of their emissive
 colour times multiplier, always on (the sun outshines them by day); the
 world's lights light the surfaces at 50 cd per unit of their colour.
+A material that states a `translucency` lets the sun through from behind
+by that share (leaves by at least 0.35), in every view.
 
 **The world's lights at night** (a first pass: `vg_content::lights`,
 `gui/lamps.rs`, `gui/world/lights.rs`). The maps list their lights for

@@ -30,6 +30,9 @@ const CURVE_OFFSET: f32 = 13.0;
 // black, where the title's nights (lit by far more lamps and its probes'
 // bounced light) are seen.
 const COMPENSATION_CEILING: f32 = 0.0;
+// Nor brightens one beyond this many stops: the curve's bright end (four
+// stops more) whitened a view into a hazy morning sky.
+const COMPENSATION_FLOOR: f32 = -2.2;
 // EV at ISO 100 less the log2 luminance (cd/m²).
 const EV100: f32 = 3.0;
 // The share of the way to the target exposure a frame moves.
@@ -98,7 +101,7 @@ fn compensation_at(ev: f32) -> f32 {
 @compute @workgroup_size(1, 1, 1)
 fn cs_adapt() {
     let scene = trimmed_mean();
-    let compensation = min(compensation_at(scene - CURVE_OFFSET), COMPENSATION_CEILING);
+    let compensation = clamp(compensation_at(scene - CURVE_OFFSET), COMPENSATION_FLOOR, COMPENSATION_CEILING);
     // The scene's stops after the compensation and the fixed shift,
     // within the timecycle's limits (read as EV at ISO 100: log2 of the
     // luminance times 100 / 12.5).
