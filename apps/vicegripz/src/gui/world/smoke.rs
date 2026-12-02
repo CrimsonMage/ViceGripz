@@ -40,11 +40,14 @@ impl WorldView {
         ctx.request_repaint();
     }
 
-    /// The next step waits: during a steady flight, and at `waitnames`
-    /// while the names are not there.
+    /// The next step waits: during a steady flight, at `waitnames`
+    /// while the names are not there, and at a picture while the lights
+    /// or the timecycle are being read or the exposure adapts.
     fn waiting(&self, ctx: &egui::Context) -> bool {
         let names = self.naming.is_some() || (self.gathered.is_none() && !self.naming_failed);
-        let waiting = self.cruise.is_some() || (self.smoke.first().is_some_and(|s| s == "waitnames") && names);
+        let lit = self.lights.settled(self.view.night) && self.timecycle.settled() && (self.tab != Tab::Region || self.view.steady());
+        let picture = self.smoke.first().is_some_and(|s| crate::gui::snap::name(s).is_some());
+        let waiting = self.cruise.is_some() || (self.smoke.first().is_some_and(|s| s == "waitnames") && names) || (picture && !lit);
         if waiting {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }

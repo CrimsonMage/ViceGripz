@@ -20,8 +20,8 @@ pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 11;
 /// Bytes of a light (`PointLight` in the shader), and the lights a view
 /// holds at most (the nearest first: those that light surfaces, then
 /// those only drawn as glows).
-pub const LIGHT_BYTES: u64 = 48;
-pub const MAX_LIGHTS: u64 = 8192;
+pub const LIGHT_BYTES: u64 = 64;
+pub const MAX_LIGHTS: u64 = 65536;
 /// Vectors of four floats the rooms' light takes at most (`rooms` of the
 /// shader: two per room, four per opening).
 pub const ROOM_VECTORS: u64 = 1 << 16;
@@ -477,6 +477,13 @@ fn frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 binding: 10,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(16) },
+                count: None,
+            },
+            // The lights' grid (`light_grid.rs`).
+            wgpu::BindGroupLayoutEntry {
+                binding: 11,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(4) },
                 count: None,
             },
         ],

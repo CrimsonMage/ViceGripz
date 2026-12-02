@@ -35,6 +35,7 @@ mod cubes;
 mod rooms;
 pub mod device;
 mod draw;
+mod light_grid;
 mod shadow;
 mod stream;
 mod timer;
@@ -314,9 +315,10 @@ pub struct Frame {
     pub sea: Option<f32>,
     /// The lights near the eye, the nearest first (`PointLight` of
     /// `scene.wgsl`: the place and reach in metres, the colour as linear
-    /// light at a metre, the kind, a spot's direction and cone), each drawn as a glow; the first
+    /// light at a metre, the kind, a spot's direction and cone, what its
+    /// glow is drawn with: `lamps.rs`), each drawn as a glow; the first
     /// `lit_by` light the surfaces too.
-    pub lights: Vec<[f32; 12]>,
+    pub lights: Vec<[f32; 16]>,
     pub lit_by: u32,
     /// The timecycle's weather at an hour: the sky, the sun or the moon,
     /// the fog and the exposure are its (`atmosphere.rs`); `None` keeps

@@ -2429,10 +2429,10 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
 - *The exposure*: a histogram of the frame's log luminance (every second
   pixel each way), the mean between the timecycle's shares left out, taken
   to its key, corrected by its compensation curve (its input's scale is
-  not known: the scene's log2 luminance less 13 is used, and the
-  correction never darkens below the key alone nor brightens beyond 2.2
-  stops, else a
-  moonlit street falls into the curve's toe), within its limits read as
+  not known: the scene's log2 luminance less 13 is used; the correction
+  darkens a dark scene by as much as the curve's dark end, four stops, so
+  a lamp-lit night keeps a dark sky with its lamps bright, and brightens
+  by 2.2 stops at most, else a bright view whitens), within its limits read as
   EV at ISO 100; the exposure moves 8% of the way a frame, and the next
   frame is drawn with it (copied into the scene's uniforms on the GPU).
 - *The tone curve*: the timecycle's Hable curve over the light times 0.7
@@ -2441,7 +2441,7 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
 
 Lamps and signs are emissive at 25 cd/m² per unit of their emissive
 colour times multiplier, always on (the sun outshines them by day); the
-world's lights light the surfaces at 120 cd per unit of their colour.
+world's lights light the surfaces at their intensity taken as candela.
 The timecycle's weather also says how wet the world is: the weathers'
 file's `Rain` (`CContentsOfWeatherXmlFile`: drizzle 0.4, rain 0.6) as
 the wetness it settles at (2.5 times the rain) and the soak (1.6 times),
@@ -2452,22 +2452,64 @@ materials to take.
 A material that states a `translucency` lets the sun through from behind
 by that share (leaves by at least 0.35), in every view.
 
-**The world's lights at night** (a first pass: `vg_content::lights`,
-`gui/lamps.rs`, `gui/world/lights.rs`). The maps list their lights for
-the distance in a map's `DistantLODLightsSOA`: arrays of `position`,
-`RGB` (red in the top byte), `intensity` and `lightType` (1 a point, 2 a
-spot, 4 a capsule), in maps that hold no entities. Measured: the levels'
-archive holds 492,298 (129,503 points, 236,388 spots, 119,994 capsules,
-6,413 of type 32), about 9,400 within 300 m of the self-test's middle;
-the first pass over its directories takes 33 s, then the list is kept in
-the cache folder (`<archive>.lights`). At night the World view hands the
-view those about the region; each frame the nearest lit ones in view (up
-to 8,192, within 2 km) are drawn as glows (a square facing the eye,
-added to the colour, at least four pixels high) and the nearest 64
-light the surfaces (inverse square, eased to nothing at a reach of 3 to
-40 m by the fourth root of the intensity), spots and capsules as points.
-The intensity's unit is not known: the light at a metre is taken as its
-colour times the intensity times 0.02, a guess to the eye.
+**The world's lights at night** (`vg_content::lights`, `gui/lamps.rs`,
+`gui/world/lights.rs`). The maps list their lights for the distance in a
+map's `DistantLODLightsSOA` (`CDistantLODLight`): arrays of `position`,
+`RGB` (red in the low byte; read the other way the street lamps came out
+magenta; the top byte is 255 or 254, which the title's program reads as
+an index into a table of directions, 255 none), `intensity` and
+`lightType` (1 a point, 2 a spot, 4 a capsule), and one `category` (a u16:
+0 small, 1 medium, 2 large) for the map, in maps that hold no entities.
+Measured: the levels' archive holds 492,298 (381,582 of category 0,
+70,985 of 1, 39,731 of 2); the first pass over its directories takes
+about 35 s, then the list is kept in the cache folder (`<archive>.lights`).
+A map's `LODLightsSOA` (`CLODLight`: `direction`, `falloff`,
+`falloffExponent`, `coneInnerAngle`, `coneOuterAngleOrCapExt`) is in
+another map whose `parent` is the distant lights' map, one entry per
+distant light in the same order (68 and 68, 191 and 191 in the
+samples); every one of the 492,298 pairs so (`lights::lod`). A distant
+light takes its LOD light's reach (`falloff`: the middle 1.75 m, one in
+ten 10 m and more, a street lamp's 15 m), direction (a street lamp's
+straight down) and, for a spot, its cone: the outer cone byte taken as
+the half angle in 255ths of half a turn (a street lamp's 99: 70
+degrees; a reading of the samples, not confirmed).
+
+At night the World view hands the view the distant lights within 3 km of
+the region's circle and the light effects within 500 m, each once (some
+maps place the same model twice at one place: its lights counted four
+and five times); each frame the nearest lit ones in view are drawn (up to
+65,536: the distant ones within 4 km, the light effects with a corona
+within 300 m and the others within 150 m). The nearest 8,192 of them
+light the surfaces, through a grid of the view (`gui/gpu/light_grid.rs`:
+16 by 9 tiles and 24 slices along the depth, the first to 2 m and the
+others even in the logarithm of the depth to 2 km; each cell lists the
+lights whose reach meets it, made on the CPU each frame, and a surface
+takes the lights of its cell): inverse square of the distance, eased to
+nothing at the reach (a light's own, else 3 to 40 m by the fourth root
+of its intensity), spots in their cone, capsules as points. Hair takes
+the nearest 64. The intensity is
+taken as candela: the distant lists' middle light 45 and one in ten 1,600,
+the light effects' middle 30 and one in ten 413 (lamps of tens and
+hundreds of candela).
+
+Every light is drawn as the title draws it (`vs_glow` of `scene.wgsl`):
+a distant light as its program `VS_DistantLights3d`/`PS_DistantLights`
+does, with the constants the title sets from `visualsettings.dat`'s
+`distantlights.*`: a point 0.625% of the view's width across (8 pixels
+at 2560), as bright as its colour (the bytes over 255, not decoded from
+sRGB) times its intensity times 156 over its depth along the view, times
+e^(-0.0007 depth), times the street lights' HDR intensity 20, its fade
+in by category (from 30 to 37 m, 37 to 100 m, 70 to 150 m) squared, its
+falloff squared across the point, twinkling beyond 100 m (by a noise over
+the world drifting with time, between 0.15 and 1.85 times; the title's
+noise texture is not read), added to what is in front of it. A light
+effect with a corona (`coronaSize` and `coronaIntensity` above 0; most
+have none) is drawn as a corona: a square of 0.85% of the view's height
+per unit of its size, or its size times 0.35 m where that is larger,
+its colour times its intensity times 375 (`misc.coronas`:
+`intensityScaleGlobal` 2.5, `constantSizeIntensityGlobal` 150), faded
+out from 200 to 300 m; the title's corona sizing is done on the CPU and
+not read, and its occlusion test is the depth test here.
 
 **The light effects** (`vg_content::lights::effects`). Every
 `CLightAttrDef` of the levels' archive (672 bytes, 1,182,018 records) is
@@ -2475,28 +2517,34 @@ in the array `instances` of a `CExtensionDefLightEffect` (141,315, each
 with an `offsetPosition`), on an entity or an archetype. Its members
 are found by their names (the files' hashes of `posn`, `colour`,
 `intensity`, `falloff`, `timeFlags`, `direction`, `coneInnerAngle`,
-`coneOuterAngle`, `falloffExponent`, `tangent`, `lightType`): in the
-samples an intensity of 1, a falloff (its reach) of 1 to 2 m, cones of 10
-and 25 degrees. A light within 0.25 m of its model's origin is left out:
-it stands on a bone (a street lamp's head) whose place is not read, and
-drawn at the origin it lit the foot of the pole. The same pass as the distant lights
-reads them (kept in the same cache file): a map entity's lights placed
-by its record, an archetype's kept in its space and placed at its
-placements about the region. They are drawn as the distant lights are,
-their own reach, their intensity times 12 (a guess: an effect's 1 as a
-dim street lamp), and only at the hours their `timeFlags` give. Not
-read yet: the maps' `LODLightsSOA` (directions and cones of the distant
-lights), the models' own lights (if their drawables hold any), the interiors' entities'
-effects; capsules are lit as points. A light effect's members are all
-read by their names but its type's (`colour` is the third of its three
-colours, an orange in the sample above, not the first); a spot (type 2)
-shines along its `direction` within its `coneOuterAngle`, softened over
-the cone's last fifth; a spot whose direction lies within 0.3 of level is
-lit as a point (the street lamps' spots point along their arms as read,
-their pools cut in half: the frame of `direction` is not understood). The
-distant lists' `RGB` is red in the low byte (read the other way the street
-lamps came out magenta). A picture of the night waits for the lights to
-be read.
+`coneOuterAngle`, `falloffExponent`, `tangent`, `lightType`, `boneId`,
+`coronaSize`, `coronaIntensity`). A light may hang on a bone of its model:
+`boneId` (+604) is the hash of the bone's name in lower case (checked
+against the skeletons of a dozen lamps), and its `posn`
+is in that bone's space. Of the levels' archetypes' 128,352 lights,
+83,172 hang on bones (most of a street lamp's, on its head); the model's
+skeleton (`vg_content::skeleton`) is read for each such archetype when
+the lights are read (all but 4 found, in 0.65 s) and the light placed by
+the bone's frame (`lights::on_bones`). A map entity's lights on a bone
+are left out (its skeleton is not read there), and so is a light on no
+bone within 0.25 m of its model's origin. The same pass as the distant
+lights reads them (kept in the same cache file): a map entity's lights
+placed by its record, an archetype's kept in its space and placed at its
+placements about the region, lit at the hours their `timeFlags` give.
+Not read yet: the models' own lights (if their drawables hold any), the
+interiors' entities' effects; capsules are lit as points. A light
+effect's `colour` is the third of its three colours (an orange in the
+sample), not the first; a spot (type 2) shines along its `direction`
+within its `coneOuterAngle`, softened over the cone's last fifth; a spot
+whose direction lies within 0.3 of level is lit as a point (the street
+lamps' spots point along their arms as read, their pools cut in half: the
+frame of `direction` is not understood).
+
+A picture the self-test asks for (`snap:`) waits until the lights and
+the timecycle are read and the view's light has not changed for 60
+frames (the exposure moves 8% of the way a frame): before, a night
+picture could be taken before the lights were there, the night left
+without its lamps.
 
 **Which program draws a character's material.** A material names its
 shader by the hash of its name (`ped_standard_head` 379efcef,

@@ -31,9 +31,10 @@ struct FrameUniforms {
     screen: vec4<f32>,
     // xyz the direction looked in, w the ambient occlusion's strength.
     forward: vec4<f32>,
-    // x the lights that light surfaces (the first of `lights`), y the
-    // lights drawn as glows (all of them), z what their colours are
-    // multiplied by (1, or candela per unit under the timecycle), w the
+    // x the lights that light hair (the first of `lights`; surfaces take
+    // those of their cell of `light_grid`), y the
+    // lights drawn as glows (all of them), z what their colours (candela)
+    // are multiplied by (1 under the timecycle), w the
     // share of the sky's light that reaches what stands indoors (1 under
     // the fixed day and night).
     lights: vec4<f32>,
@@ -56,6 +57,10 @@ struct PointLight {
     // A spot's direction, and the cosine of its cone's half angle (-1:
     // all round).
     cone: vec4<f32>,
+    // What its glow is drawn with (`lamps.rs`, `vs_glow`): rgb the
+    // colour, w what is drawn: a distant list's point by its category (0
+    // to 2), a corona (GLOW_CORONA plus its size), or nothing (below 0).
+    glow: vec4<f32>,
 }
 
 // What changes per drawn part.
@@ -87,6 +92,10 @@ struct PartUniforms {
 @group(0) @binding(7) var env_lut: texture_2d<f32>;
 @group(0) @binding(8) var ambient_occlusion: texture_2d<f32>;
 @group(0) @binding(9) var<storage, read> lights: array<PointLight>;
+// Which lights reach which part of the view (`light_grid.rs`): per cell
+// the first of its lights in the list after the cells and how many,
+// then the list of the lights' numbers.
+@group(0) @binding(11) var<storage, read> light_grid: array<u32>;
 // The rooms' light (`gpu/rooms.rs`): per room two vectors (where its
 // openings start and how many; the sun's light bounced about it, lux),
 // then per opening its four corners (the first's w its weight).
@@ -439,14 +448,37 @@ fn sun_light(s: Surface, l: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>) -> Lobes {
     return out;
 }
 
-// The nearest lights on a surface, each through the same lobes as the
-// sun, falling off as the inverse square of the distance, eased to
-// nothing at the light's reach.
-fn point_lights(s: Surface, world: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>) -> vec3<f32> {
+// The cells of the lights' grid (`light_grid.rs`): tiles across and
+// down, and slices along the depth, the first to GRID_NEAR metres, the
+// others even in the logarithm of the depth to GRID_FAR.
+const GRID_TILES = vec2<u32>(16u, 9u);
+const GRID_SLICES = 24u;
+const GRID_NEAR = 2.0;
+const GRID_FAR = 2000.0;
+
+// The cell of the lights' grid a point of the surface at pixel `pixel`
+// and depth `depth` along the view lies in.
+fn grid_cell(pixel: vec2<f32>, depth: f32) -> u32 {
+    let tile = min(vec2<u32>(pixel * frame.screen.zw * vec2<f32>(GRID_TILES)), GRID_TILES - 1u);
+    var slice = 0u;
+    if depth >= GRID_NEAR {
+        let t = log(depth / GRID_NEAR) / log(GRID_FAR / GRID_NEAR);
+        slice = min(1u + u32(t * f32(GRID_SLICES - 1u)), GRID_SLICES - 1u);
+    }
+    return (slice * GRID_TILES.y + tile.y) * GRID_TILES.x + tile.x;
+}
+
+// The lights that reach a surface (those its grid cell lists), each
+// through the same lobes as the sun, falling off as the inverse square
+// of the distance, eased to nothing at the light's reach.
+fn point_lights(s: Surface, world: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
-    let count = u32(frame.lights.x);
+    let cell = grid_cell(pixel, dot(world - frame.eye.xyz, frame.forward.xyz));
+    let first = light_grid[2u * cell];
+    let count = light_grid[2u * cell + 1u];
+    let listed = 2u * GRID_TILES.x * GRID_TILES.y * GRID_SLICES;
     for (var k = 0u; k < count; k++) {
-        let light = lights[k];
+        let light = lights[light_grid[listed + first + k]];
         let to_light = light.place.xyz - world;
         let d2 = max(dot(to_light, to_light), 0.04);
         let reach = light.place.w;
@@ -1067,7 +1099,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     let nov = clamp(abs(dot(s.normal, v)), 1e-4, 1.0);
     let lobes = sun_light(s, l, v, wrap);
     var direct = (s.albedo * lobes.diffuse + lobes.specular) * sun * shadow;
-    direct += point_lights(s, in.world, v, wrap);
+    direct += point_lights(s, in.world, v, wrap, in.position.xy);
     // Leaves let the sun through from behind, and so does any material
     // that states a translucency (`part.more.w`; a garment's `more.w` is a
     // palette row, so cloth is left out): thin fabric, lampshades.
@@ -1178,35 +1210,103 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
 
 // ---- The lights' glows ----
 
+// The title's distant lights (`VS_DistantLights3d`, `PS_DistantLights`,
+// with its constants as the title sets them from `visualsettings.dat`'s
+// `distantlights.*`): a point of a fixed share of the view (8 pixels
+// across at 2560 by 1440), added to what is in front of it, as bright as
+// its colour times its intensity times BRIGHTNESS_PER_DEPTH over its
+// depth, dimmed by the air, times HDR_INTENSITY, fading in with distance
+// by its category, and twinkling far off.
+const DISTANT_SIZE = vec2<f32>(0.00625, 0.0111111);
+const DISTANT_BRIGHTNESS_PER_DEPTH = 156.0;
+const DISTANT_EXTINCTION = 0.0007;
+const DISTANT_HDR_INTENSITY = 20.0;
+// Where each category's points start and finish fading in (metres).
+const DISTANT_FADE_START = vec3<f32>(30.0, 37.0, 70.0);
+const DISTANT_FADE_END = vec3<f32>(37.0, 100.0, 150.0);
+// The twinkle: none nearer than TWINKLE_FROM, its full amount at
+// TWINKLE_TO, kept between TWINKLE_RANGE's ends.
+const TWINKLE_FROM = 100.0;
+const TWINKLE_TO = 5000.0;
+const TWINKLE_AMOUNT = 100.0;
+const TWINKLE_RANGE = vec2<f32>(0.15, 1.85);
+// A corona (`misc.coronas.*`): its radius a share of the view's height
+// per unit of its size (`constantSizeScaleGlobal`), or its size in metres
+// times `sizeScaleGlobal` where that is larger; its brightness its colour
+// times its intensity times `intensityScaleGlobal` times
+// `constantSizeIntensityGlobal`, faded out toward its range.
+const GLOW_CORONA = 8.0;
+const CORONA_SCREEN = 0.0085;
+const CORONA_SIZE_SCALE = 0.35;
+const CORONA_INTENSITY = 2.5 * 150.0;
+const CORONA_FADE = vec2<f32>(200.0, 300.0);
+
 struct Glow {
     @builtin(position) clip: vec4<f32>,
-    // The corner of the square (-1 to 1) and the light's colour.
+    // The corner of the square (-1 to 1), the light's colour, and 1 for
+    // a distant point, 0 for a corona.
     @location(0) corner: vec2<f32>,
     @location(1) colour: vec3<f32>,
+    @location(2) @interpolate(flat) point: f32,
 }
 
-// A square about light `index`, facing the eye: as wide as the light's
-// glow in metres, and never under a few pixels, so a far light still
-// shows as a point.
+// A smooth noise of `p` (value noise on a unit grid), 0 to 1.
+fn noise2(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let h = vec4<f32>(dot(cell, vec2(127.1, 311.7)), dot(cell + vec2(1.0, 0.0), vec2(127.1, 311.7)), dot(cell + vec2(0.0, 1.0), vec2(127.1, 311.7)), dot(cell + vec2(1.0, 1.0), vec2(127.1, 311.7)));
+    let r = fract(sin(h) * 43758.5453);
+    return mix(mix(r.x, r.y, u.x), mix(r.z, r.w, u.x), u.y);
+}
+
+// The brightness of distant light `light` at `distance` and `depth`
+// along the view (before its colour): its fade by category, the air,
+// and its twinkle (the title's noise over the world, drifting with
+// time).
+fn distant_brightness(light: PointLight, distance: f32, depth: f32) -> f32 {
+    let category = u32(clamp(light.glow.w, 0.0, 2.0));
+    let starts = DISTANT_FADE_START;
+    let ends = DISTANT_FADE_END;
+    let fade = clamp((distance - starts[category]) / (ends[category] - starts[category]), 0.0, 1.0);
+    let far = clamp((depth - TWINKLE_FROM) / (TWINKLE_TO - TWINKLE_FROM), 0.0, 1.0);
+    let wobble = noise2(light.place.xy / 8.0 + vec2<f32>(frame.wind.z * 0.064)) - 0.5;
+    let twinkle = clamp(1.0 + far * wobble * TWINKLE_AMOUNT, TWINKLE_RANGE.x, TWINKLE_RANGE.y);
+    return fade * fade * DISTANT_BRIGHTNESS_PER_DEPTH / max(depth, 1e-4) * exp(-DISTANT_EXTINCTION * depth) * DISTANT_HDR_INTENSITY * twinkle;
+}
+
+// A square about light `index`, facing the eye: a distant point of a
+// fixed share of the view, or a corona.
 @vertex
 fn vs_glow(@builtin(vertex_index) corner_index: u32, @builtin(instance_index) index: u32) -> Glow {
     let corners = array<vec2<f32>, 6>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
     let light = lights[index];
     let corner = corners[corner_index];
     var out: Glow;
-    let centre = frame.clip * vec4<f32>(light.place.xyz, 1.0);
-    // The projection's vertical scale: 1 / tan(half the vertical angle).
-    let focal = length(vec3<f32>(frame.clip[0][1], frame.clip[1][1], frame.clip[2][1]));
-    let metres = clamp(0.6 * pow(max(luminance(light.colour.rgb), 1e-4), 0.33), 0.3, 4.0);
-    let fewest = 4.0 * frame.screen.w * centre.w;
-    let half_height = max(metres * focal, fewest);
-    out.clip = centre + vec4<f32>(corner.x * half_height * frame.screen.y * frame.screen.z, corner.y * half_height, 0.0, 0.0);
     out.corner = corner;
-    // Faint and bright lights nearer one another than their light is.
-    let strength = max(luminance(light.colour.rgb), 1e-4);
-    // Under the timecycle a glow grows with the root of the lights' scale
-    // only (a stand-in for the lamp's own small, bright surface).
-    out.colour = light.colour.rgb / strength * clamp(2.0 * sqrt(strength), 0.5, 6.0) * sqrt(frame.lights.z);
+    let centre = frame.clip * vec4<f32>(light.place.xyz, 1.0);
+    let to_light = light.place.xyz - frame.eye.xyz;
+    let distance = length(to_light);
+    let depth = dot(to_light, frame.forward.xyz);
+    out.point = 1.0;
+    var half_size = 0.5 * DISTANT_SIZE * centre.w;
+    var colour = light.glow.rgb * distant_brightness(light, distance, depth);
+    if light.glow.w >= GLOW_CORONA {
+        out.point = 0.0;
+        let size = light.glow.w - GLOW_CORONA;
+        // The projection's vertical scale: 1 / tan(half the vertical angle).
+        let focal = length(vec3<f32>(frame.clip[0][1], frame.clip[1][1], frame.clip[2][1]));
+        let half_height = max(2.0 * CORONA_SCREEN * size * centre.w, size * CORONA_SIZE_SCALE * focal);
+        half_size = vec2<f32>(half_height * frame.screen.y * frame.screen.z, half_height);
+        let fade = 1.0 - smoothstep(CORONA_FADE.x, CORONA_FADE.y, distance);
+        colour = light.glow.rgb * CORONA_INTENSITY * fade;
+    }
+    if light.glow.w < 0.0 || depth <= 0.0 {
+        colour = vec3<f32>(0.0);
+        half_size = vec2<f32>(0.0);
+    }
+    out.clip = centre + vec4<f32>(corner * half_size, 0.0, 0.0);
+    out.colour = colour;
     return out;
 }
 
@@ -1216,7 +1316,9 @@ fn fs_glow(in: Glow) -> @location(0) vec4<f32> {
     if r2 >= 1.0 {
         discard;
     }
-    // A bright core in a soft halo, by the frame's exposure.
-    let shape = exp(-r2 * 9.0) + 0.15 * exp(-r2 * 2.5);
-    return vec4<f32>(in.colour * shape * 0.5 * frame.eye.w, 0.0);
+    // A distant point: its sprite's falloff squared, as the title squares
+    // its sprite texture; a corona: a bright core in a soft halo.
+    let falloff = 1.0 - sqrt(r2);
+    let shape = select(exp(-r2 * 9.0) + 0.15 * exp(-r2 * 2.5), falloff * falloff, in.point > 0.5);
+    return vec4<f32>(in.colour * shape * frame.eye.w, 0.0);
 }
