@@ -38,6 +38,7 @@ mod draw;
 mod imposter;
 pub mod phases;
 mod light_grid;
+mod materials;
 mod shadow;
 mod stream;
 mod timer;
@@ -419,7 +420,7 @@ pub struct Gpu {
     view: Option<draw::ViewTargets>,
     /// The textures' bind groups by the ids of the textures bound (0 for
     /// none).
-    materials: HashMap<draw::MaterialKey, wgpu::BindGroup>,
+    materials: materials::Materials,
     /// Everything is to be dropped at the next frame.
     clear: bool,
     /// Models to drop at the next frame (with the textures no other
@@ -601,7 +602,7 @@ impl Gpu {
         if gone.is_empty() {
             return;
         }
-        self.materials.retain(|bound, _| !gone.iter().any(|&id| bound.binds(id)));
+        self.materials.retain(|bound| !gone.iter().any(|&id| bound.binds(id)));
         for id in gone {
             if let Some(texture) = self.textures.remove(&id) {
                 self.texture_bytes -= texture.bytes;
