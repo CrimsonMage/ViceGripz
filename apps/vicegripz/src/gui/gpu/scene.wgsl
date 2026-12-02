@@ -801,6 +801,9 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     let dp2 = dpdy(in.world);
     let duv1 = dpdx(in.uv);
     let duv2 = dpdy(in.uv);
+    // An interior window's room place (`families/interior.wgsl`).
+    let place_dx = dpdx(in.uv2);
+    let place_dy = dpdy(in.uv2);
     let ao_texel = textureLoad(ambient_occlusion, vec2<i32>(in.position.xy), 0).r;
 
     let tinted = part.tint.a > 0.5;
@@ -1049,6 +1052,14 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     s.albedo = albedo * (1.0 - metal);
     s.f0 = mix(dielectric_f0(albedo, part.values.z, part.values.y), albedo, metal);
     s.roughness = roughness;
+    // An interior's window: its colour covers the glass by its alpha, the
+    // room behind shows through the rest (`families/interior.wgsl`).
+    if has_room() {
+        let window = interior_window(in, select(1.0, colour.a, textured), t.emissive, geometric, v, dp1, dp2, place_dx, place_dy);
+        s.albedo *= window.cover;
+        s.emissive += window.emissive;
+        s.occlusion = 1.0;
+    }
 
     let l = normalize(frame.sun.xyz);
     let sun = frame.sun_colour.rgb * frame.sun.w;

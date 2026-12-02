@@ -112,6 +112,20 @@ impl Part {
 }
 
 /// The middle of the box about `points`.
+/// `look` on `mesh`: an interior's room is kept where the mesh has its
+/// room's streams, else the part draws without it. The room takes the
+/// place of a second layer's coordinates, share and blend stream, so a
+/// two-layer interior draws its first layer alone under its room.
+fn with_room(look: Look, mesh: &vg_content::mesh::Mesh) -> Look {
+    let points = mesh.points.len();
+    let fits = mesh.uvs_extra.len() == points && mesh.colours3.len() == points;
+    match look.room {
+        Some(_) if !fits => Look { room: None, cubes: [None; 2], ..look },
+        Some(_) => Look { layer: None, layer_blend: None, layer_tints: None, layer_masks: None, ..look },
+        None => look,
+    }
+}
+
 fn centre(points: &[[f32; 3]]) -> [f32; 3] {
     let mut low = [f32::MAX; 3];
     let mut high = [f32::MIN; 3];
@@ -146,7 +160,7 @@ impl CpuModel {
         };
         for (n, part) in model.parts.iter().enumerate() {
             let mesh = &part.mesh;
-            let look = looks.get(n).copied().unwrap_or_default();
+            let look = with_room(looks.get(n).copied().unwrap_or_default(), mesh);
             let base = (out.vertices.len() / VERTEX) as u32;
             let first = out.indices.len() as u32;
             let set = |s: u8| if s == 1 && !mesh.uvs2.is_empty() { &mesh.uvs2 } else { &mesh.uvs };
@@ -167,6 +181,16 @@ impl CpuModel {
                 let t = mesh.tangents.get(i).copied().unwrap_or([0.0; 4]);
                 let colour = f32::from_bits(u32::from_le_bytes(mesh.colours.get(i).copied().unwrap_or([255; 4])));
                 let second = f32::from_bits(u32::from_le_bytes(mesh.blend.get(i).copied().unwrap_or([0; 4])));
+                // An interior's window carries its room where a plain
+                // part has its second coordinates, its layer's share and
+                // occlusion, and its second colour stream (`families/interior.wgsl`).
+                let (uv2, [share, open], second) = match look.room {
+                    Some(room) => {
+                        let point = room.point(mesh.uvs_extra[i], mesh.colours3[i]);
+                        (point.place, point.size, f32::from_bits(u32::from_le_bytes(point.codes)))
+                    }
+                    None => (uv2, [share, open], second),
+                };
                 out.vertices.extend_from_slice(&[
                     p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], uv2[0], uv2[1], share, open, t[0], t[1], t[2], t[3], colour, second,
                 ]);
@@ -681,6 +705,26 @@ mod tests {
         // A picture without holes is left to the driver's mips.
         let solid = Image { width: 2, height: 2, rgba: vec![255; 16] };
         assert!(!cuts_holes(&solid));
+    }
+
+    #[test]
+    fn a_window_carries_its_room_where_its_mesh_has_the_streams() {
+        let mut mesh = Mesh::plain(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], vec![[0, 1, 2]]);
+        mesh.uvs = vec![[0.0, 0.0]; 3];
+        let room = vg_content::look::room::Room { cubes: [Some(5), None], ..Default::default() };
+        let look = Look { colour: Some(7), layer: Some(8), room: Some(room), cubes: room.cubes, ..Look::default() };
+        // Without the streams: no room, no cubes, the second layer kept.
+        let plain = with_room(look, &mesh);
+        assert_eq!((plain.room, plain.cubes, plain.layer), (None, [None; 2], Some(8)));
+        mesh.uvs_extra = vec![[0.25, 0.5, 1.0, -3.0]; 3];
+        mesh.colours3 = vec![[3, 102, 30, 26]; 3];
+        let model = Loaded { parts: vec![Part { mesh, material: 0 }], ..Loaded::default() };
+        let cpu = CpuModel::new(&model, &[look]);
+        // The room takes the second layer's place.
+        assert_eq!((cpu.parts[0].look.room, cpu.parts[0].look.layer), (Some(room), None));
+        // The place, the height (one less -3) and depth over height, the codes.
+        assert_eq!(&cpu.vertices[8..12], &[0.25, 0.5, 4.0, 1.0]);
+        assert_eq!(cpu.vertices[17].to_bits().to_le_bytes(), [3, 102, 30, 26]);
     }
 
     #[test]

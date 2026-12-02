@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
-use vg_content::look::{Family, HEIGHT_SLOT, LAYER_MASK_SLOTS, tint};
+use vg_content::look::{Family, HEIGHT_SLOT, LAYER_MASK_SLOTS, ROOM_ATLAS_SLOT, tint};
 use vg_content::pixels::Image;
 use wgpu::util::DeviceExt as _;
 
@@ -276,6 +276,7 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 // | 23 | the four layers' parallax (four-layer parts only) | 14-15 | renderer |
 // | 24 | a batched prop's lowest level | 13 (unused by non-layered parts) | xlate (translated families) |
 // | 25-28, 29 | a plant, cable, emissive-layer, glass or liquid program (`look::flora`) and its wind; the extras are off for it | 0-6 | flora |
+// | 30 | a translated program, its number in row 13's w (`XLATE_*`): an interior's room behind its windows (`look::room`, `families/interior.wgsl`; slot 9 its card atlas) | 4-5, 12-13: a decal's (bits 16, 20) and a prop's (24), such a part is neither; clear of a vehicle's 0-2 (bit 31, never an interior); flora's 0-6 overlap but a flora part takes no extras, and the program tests bit 30 only without a flora program | xlate (translated families) |
 // | 31 | a vehicle's or weapon's material (`families/vehicle.wgsl`; its kind a sub-mode in row 0) | 0-2 (bits 12 and 14 cleared for it) | veh |
 //
 // The hair's lighting (`families/hair.wgsl`, peds) takes no bit or row:
@@ -284,6 +285,25 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 // Rows of a four-layer part are its own (bit 11); the rows of the other
 // features are those of a part without layers. `part.more.w` is the
 // translucency (every part but a garment).
+
+/// What a part without four layers keeps in the four-layer slots: a
+/// height-blended decal its height texture, a two-layer material its
+/// masks, an interior its card atlas.
+struct KeptSlots {
+    height: bool,
+    masks: bool,
+    room: bool,
+}
+
+impl KeptSlots {
+    fn keeps(&self, slot: usize) -> bool {
+        (self.height && slot == HEIGHT_SLOT) || (self.masks && LAYER_MASK_SLOTS.contains(&slot)) || (self.room && slot == ROOM_ATLAS_SLOT)
+    }
+}
+
+/// The translated programs of bit 30, by their number in row 13's w
+/// (`families/interior.wgsl`).
+const XLATE_ROOM: f32 = 1.0;
 
 /// Whether the cut-outs' test makes holes by the colour's alpha
 /// (cut-out shaders, leaves and hair; others are drawn whole, as the
@@ -354,6 +374,12 @@ fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::T
     // four-layer switches' row (a prop has no layers).
     if let Some(row) = look.prop.filter(|_| look.family == Family::Prop) {
         put(24, &[(13, row)]);
+    }
+    // 30: a translated program, in a decal's and a prop's rows (such a
+    // part is neither), its number last.
+    if let Some(room) = look.room.filter(|_| !matches!(look.family, Family::Decal | Family::Prop)) {
+        let [r, g, b, _] = room.rows[3];
+        put(30, &[(4, room.rows[0]), (5, room.rows[1]), (12, room.rows[2]), (13, [r, g, b, XLATE_ROOM.to_bits()])]);
     }
     // 21: a two-layer material's masks (the last word whether the blend
     // mask is there).
@@ -722,9 +748,9 @@ impl Gpu {
         // mask's slots.
         let masks = part.look.layer_masks.filter(|_| uber.is_none() && ids[1].is_some());
         if uber.is_none() {
-            let keep = |slot: usize| (slot == HEIGHT_SLOT && height.is_some()) || (masks.is_some() && LAYER_MASK_SLOTS.contains(&slot));
+            let kept = KeptSlots { height: height.is_some(), masks: masks.is_some(), room: part.look.room.is_some() };
             for (slot, id) in ids.iter_mut().enumerate().skip(9) {
-                if !keep(slot) {
+                if !kept.keeps(slot) {
                     *id = None;
                 }
             }

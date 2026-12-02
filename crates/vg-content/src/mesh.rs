@@ -80,6 +80,15 @@ pub struct Mesh {
     /// The second colour stream per point, which layered materials have
     /// (red: how much of the second layer shows); empty if none.
     pub blend: Vec<[u8; 4]>,
+    /// The third colour stream per point ([`slot::COLOUR3`]); empty if
+    /// none. An interior's windows keep their room's codes there
+    /// (`look::room`).
+    pub colours3: Vec<[u8; 4]>,
+    /// The texture coordinates of [`slot::UV_EXTRA`] and of the slot
+    /// after it per point (x and y of each), where the block has both;
+    /// empty otherwise. An interior's windows keep the place on their
+    /// room's front and the room's size there (`look::room`).
+    pub uvs_extra: Vec<[f32; 4]>,
     /// The skin per point: up to eight bones (numbers into the part's
     /// palette, `model::palette`) and their weights out of 255 that add
     /// up to 255; empty for a mesh that is not skinned.
@@ -107,6 +116,8 @@ impl Mesh {
             uvs2: block.uvs(1).unwrap_or_default(),
             colours: block.colours().unwrap_or_default(),
             blend: block.colours_in(slot::COLOUR2).unwrap_or_default(),
+            colours3: block.colours_in(slot::COLOUR3).unwrap_or_default(),
+            uvs_extra: extra_uvs(block),
             skin: block.skin().unwrap_or_default(),
             bones: Vec::new(),
             points,
@@ -240,6 +251,11 @@ pub mod slot {
     pub const UV: usize = 3;
     /// A second colour stream (layered materials have it).
     pub const COLOUR2: usize = 12;
+    /// A third colour stream (an interior's windows have it).
+    pub const COLOUR3: usize = 13;
+    /// Two more sets of texture coordinates, this slot and the next (an
+    /// interior's windows have them).
+    pub const UV_EXTRA: usize = 14;
     /// The skin's weights: four bytes per point out of 255, four more in
     /// the slot after (eight bones in all, the weights adding up to 255).
     pub const WEIGHTS: usize = 6;
@@ -504,7 +520,11 @@ impl<'a> Block<'a> {
     /// is -1) times the block's scale ([`Block::uv_scale`]), as the mesh
     /// programs read them.
     pub fn uvs(&self, set: usize) -> Option<Vec<[f32; 2]>> {
-        let slot = slot::UV + set;
+        self.uvs_in(slot::UV + set)
+    }
+
+    /// Texture coordinates in `slot`, read as [`Block::uvs`] reads them.
+    pub fn uvs_in(&self, slot: usize) -> Option<Vec<[f32; 2]>> {
         if let Some(floats) = self.stream::<8>(slot, tag::WIDE) {
             let f = |v: &[u8; 8], at: usize| f32::from_le_bytes([v[at], v[at + 1], v[at + 2], v[at + 3]]);
             return Some(floats.map(|v| [f(&v, 0), f(&v, 4)]).collect());
@@ -603,6 +623,15 @@ impl<'a> Block<'a> {
     /// [`slot::COLOUR2`] and the slot after it).
     pub fn colours_in(&self, slot: usize) -> Option<Vec<[u8; 4]>> {
         Some(self.stream::<4>(slot, tag::COLOUR)?.collect())
+    }
+}
+
+/// The two extra sets of texture coordinates of `block` side by side
+/// ([`Mesh::uvs_extra`]); empty unless it has both.
+fn extra_uvs(block: &Block) -> Vec<[f32; 4]> {
+    match (block.uvs_in(slot::UV_EXTRA), block.uvs_in(slot::UV_EXTRA + 1)) {
+        (Some(first), Some(second)) => first.iter().zip(&second).map(|(a, b)| [a[0], a[1], b[0], b[1]]).collect(),
+        _ => Vec::new(),
     }
 }
 
