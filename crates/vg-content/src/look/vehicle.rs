@@ -103,11 +103,16 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// The kind a shader's name says (lower case), if it is a vehicle's
-    /// or a weapon's; decals and adverts keep their family and are none.
+    /// The kind a shader's name says (lower case) on a vehicle or a
+    /// weapon; decals and adverts keep their family and are none. A
+    /// vehicle's lamps are drawn by `standard_emissive*` shaders too
+    /// (`standard_emissive_animated_bones`: lit by their bones).
     pub fn of_shader(name: &str) -> Option<Kind> {
         if name.starts_with("weapon") {
             return Some(if name.starts_with("weapon_standard") { Kind::WeaponStandard } else { Kind::WeaponRegions });
+        }
+        if name.starts_with("standard_emissive") {
+            return Some(Kind::Lamp);
         }
         if !name.contains("vehicle") || ["decal", "licenseplate", "advert", "signs", "clip_wind"].iter().any(|w| name.contains(w)) {
             return None;
@@ -225,6 +230,7 @@ mod tests {
         assert_eq!(Kind::of_shader("standard_vehicle_glass"), Some(Kind::Glass));
         assert_eq!(Kind::of_shader("standard_vehicle_emissive_animated_bones"), Some(Kind::Lamp));
         assert_eq!(Kind::of_shader("standard_vehicle_alpha"), Some(Kind::Lens));
+        assert_eq!(Kind::of_shader("standard_emissive_animated_bones"), Some(Kind::Lamp));
         assert_eq!(Kind::of_shader("weapon"), Some(Kind::WeaponRegions));
         assert_eq!(Kind::of_shader("weapon_standard_dirt"), Some(Kind::WeaponStandard));
         assert_eq!(Kind::of_shader("standard_vehicle_2lyr_decal"), None);

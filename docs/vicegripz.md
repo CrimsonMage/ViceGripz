@@ -2177,7 +2177,11 @@ the bone most of their points ride on, as the title switches each light
 by its bone: `headlight`, `taillight`, `brakelight`, `indicator`,
 `reversinglight`, any other (an interior's, a siren's); the paint panel
 has a switch for each (head, tail and other lit by default) and a lamp
-whose light is off does not glow. The assembled view's self-test has
+whose light is off does not glow. A lamp's bone is its points' rigid
+bone, else a skinned lamp's first influence through its part's mask of
+bones; on the `akane` the lamps' meshes carry neither, so all its lamps
+are of the other light (switched together; `standard_emissive*` lamps,
+the day lights, included). The assembled view's self-test has
 `night`, `lamps:<head+tail+brake+indicator+reverse+other|all|none>`
 and, for weapons, `finish:<rrggbb>`.
 

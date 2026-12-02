@@ -5,7 +5,8 @@
 
 use vg_content::look::vehicle::{Kind, LampGroup, Shading};
 use vg_content::look::{Family, Look, Role, shader_families};
-use vg_content::model;
+use vg_content::mesh::Mesh;
+use vg_content::model::{self, PartBones};
 use vg_content::skeleton::Skeleton;
 
 use super::super::super::world::Data;
@@ -60,15 +61,31 @@ pub(super) fn shaded(mut look: Look, material: &model::Material, data: &Data) ->
 }
 
 /// A lamp's look with the light it belongs to: the bone most of its
-/// points ride on (`bones`, one a point, in `body`'s order) names it
-/// ([`LampGroup::of_bone`]); others as they are.
-pub(super) fn with_lamp_group(mut look: Look, bones: &[u16], body: Option<&Skeleton>) -> Look {
+/// points ride on names it ([`LampGroup::of_bone`]); others as they are.
+/// A point's bone is its rigid bone, else (a skinned lamp, as
+/// `standard_emissive_animated_bones` draws) its first influence through
+/// the part's bones (`part_bones`, a vehicle's a mask of the skeleton's
+/// bones in `body`'s order).
+pub(super) fn with_lamp_group(mut look: Look, mesh: &Mesh, part_bones: impl FnOnce() -> Option<PartBones>, body: Option<&Skeleton>) -> Look {
     let Some(shading) = look.vehicle.filter(|s| s.kind == Kind::Lamp) else {
         return look;
     };
-    let name = most_common(bones).and_then(|b| body?.bones.get(usize::from(b))?.name.as_deref());
+    let bones = point_bones(mesh, part_bones);
+    let name = most_common(&bones).and_then(|b| body?.bones.get(usize::from(b))?.name.as_deref());
     look.vehicle = Some(shading.of_lamp_group(name.map_or(LampGroup::Other, LampGroup::of_bone)));
     look
+}
+
+/// The skeleton's bone each point of `mesh` rides on (its rigid bone, or
+/// its first influence through the part's mask of bones).
+fn point_bones(mesh: &Mesh, part_bones: impl FnOnce() -> Option<PartBones>) -> Vec<u16> {
+    if !mesh.bones.is_empty() {
+        return mesh.bones.clone();
+    }
+    let Some(PartBones::Mask(mask)) = part_bones() else {
+        return Vec::new();
+    };
+    mesh.skin.iter().filter_map(|influences| mask.get(usize::from(influences[0])).and_then(|&b| u16::try_from(b).ok())).collect()
 }
 
 /// The value most of `values` hold.
@@ -83,6 +100,14 @@ fn most_common(values: &[u16]) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skinned_lamps_bones_go_through_the_parts_mask() {
+        let mut mesh = Mesh { skin: vec![[1; 16], [0; 16], [1; 16]], ..Mesh::default() };
+        assert_eq!(point_bones(&mesh, || Some(PartBones::Mask(vec![7, 40]))), vec![40, 7, 40]);
+        mesh.bones = vec![3, 3, 3];
+        assert_eq!(point_bones(&mesh, || None), vec![3, 3, 3]);
+    }
 
     #[test]
     fn the_bone_most_points_ride_on_wins() {
