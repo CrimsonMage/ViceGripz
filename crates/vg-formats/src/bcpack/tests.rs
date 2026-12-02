@@ -567,3 +567,9 @@ fn wide_and_plain_lanes_agree() {
         assert_eq!(wide, plain);
     }
 }
+
+#[test]
+fn the_built_in_tables_are_whole() {
+    assert_eq!(super::BUILTIN.len(), FILE_SIZE);
+    assert!(Tables::builtin().is_ok());
+}

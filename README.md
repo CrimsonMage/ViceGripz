@@ -122,11 +122,12 @@ are saved as patch files in the folder named in **Patches in**.
   game. The asset policy is in `CONTRIBUTING.md`, checked on every commit
   by `cargo xtask policy`, and at run time by refusing to write indexes or
   exports inside the source tree.
-- **No game or console files at all**, not even format constants: the
-  BCPack texture compression's constant tables are read at run time from
-  your machine (`~/.local/share/vicegripz/bcpack-tables.bin`, or the path
-  in `VG_BCPACK_TABLES`). Without them BCPack textures (about one chunk in
-  ten) show an error and everything else works.
+- **One format file is the exception:** the BCPack texture compression's
+  constant tables (`crates/vg-formats/src/bcpack/bcpack-tables.bin`,
+  about 78 KB) ship built in, by the project owner's decision. They
+  cannot be derived and are part of the format, not our work; this
+  repository's licence does not cover them. `VG_BCPACK_TABLES` names
+  another copy to use instead.
 
 ## Credits
 

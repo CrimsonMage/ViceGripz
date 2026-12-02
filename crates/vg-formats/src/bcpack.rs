@@ -16,9 +16,12 @@
 //!   deltas too.
 //!
 //! Some of the format's constants (code tables, the history that stands
-//! in for the blocks before a chunk) are not in this repository: they are
-//! read at run time from a file the user supplies ([`Tables::from_bytes`]; the
-//! caller finds and reads the file, and its layout is in `tables`).
+//! in for the blocks before a chunk) cannot be derived. They ship as
+//! `bcpack/bcpack-tables.bin`, built in ([`Tables::builtin`]), by the
+//! project owner's decision (2026-12-01); a caller may read another copy
+//! instead ([`Tables::from_bytes`]). The file's layout is in `tables`.
+//! The tables are part of the format, not this project's work, and the
+//! repository's licence does not cover them.
 //!
 //! The record format, the rANS coder, the model law, the scheduler and the
 //! BC1 block layout are as described in Tim0219800's `bcpack-decoder`
@@ -81,7 +84,15 @@ pub struct Tables {
     bc7: bc7::Bc7Tables,
 }
 
+/// The table file built into the program (see the module note).
+const BUILTIN: &[u8] = include_bytes!("bcpack/bcpack-tables.bin");
+
 impl Tables {
+    /// The tables built into the program.
+    pub fn builtin() -> Result<Tables, Error> {
+        Tables::from_bytes(BUILTIN)
+    }
+
     /// The tables from the table file's bytes.
     pub fn from_bytes(file: &[u8]) -> Result<Tables, Error> {
         let models = Models::new();

@@ -34,8 +34,12 @@ Allowed:
 - the project's own artwork, listed by path in `xtask/src/policy.rs`
   (today only the README banner, `docs/assets/vicegripz-banner.webp`): pictures
   we made, never anything from a game, as WebP within the size limit;
-- no exceptions: the BCPack format's constant tables are read at run time
-  from the user's machine and are never committed.
+- one format file, by the project owner's decision (2026-12-01): the
+  BCPack format's constant tables,
+  `crates/vg-formats/src/bcpack/bcpack-tables.bin`, allowed in
+  `xtask/src/policy.rs` by exact path and size. They cannot be derived;
+  they are part of the format, not our work, and the licence does not
+  cover them. Nothing else of this kind is accepted.
 
 Enforcement:
 

@@ -43,6 +43,12 @@ const ALLOWED_NAMES: &[&str] = &[
 /// `MAX_BYTES`; nothing else about it is checked.
 const OWN_ARTWORK: &[&str] = &["docs/assets/vicegripz-banner.webp"];
 
+/// The one game-format file allowed, by exact path and exact size: the
+/// BCPack format's constant tables, which cannot be derived and ship by
+/// the project owner's decision (2026-12-01). Nothing else of this kind
+/// is accepted.
+const FORMAT_TABLES: (&str, usize) = ("crates/vg-formats/src/bcpack/bcpack-tables.bin", 77_982);
+
 /// Leading bytes of formats that are never allowed: the title's
 /// containers and common media, archive and executable formats.
 const SIGNATURES: &[(&[u8], &str)] = &[
@@ -93,7 +99,13 @@ pub fn run(root: &Path, staged: bool) -> Result<()> {
 /// (added, copied, changed or renamed).
 pub fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
     let args: &[&str] = if staged {
-        &["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"]
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "--diff-filter=ACMR",
+            "-z",
+        ]
     } else {
         &["ls-files", "-z"]
     };
@@ -134,6 +146,9 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     if OWN_ARTWORK.contains(&path) {
         return check_own_artwork(content);
     }
+    if path == FORMAT_TABLES.0 {
+        return check_format_tables(content);
+    }
     let mut problems = Vec::new();
     if !allowed_type(path) {
         problems.push("a file type the policy does not allow".to_owned());
@@ -141,7 +156,10 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     if content.len() > MAX_BYTES {
         problems.push(format!("larger than {} KiB", MAX_BYTES / 1024));
     }
-    if let Some((_, what)) = SIGNATURES.iter().find(|(magic, _)| content.starts_with(magic)) {
+    if let Some((_, what)) = SIGNATURES
+        .iter()
+        .find(|(magic, _)| content.starts_with(magic))
+    {
         problems.push(format!("starts like {what}"));
     }
     let text = match std::str::from_utf8(content) {
@@ -157,7 +175,9 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     }
     let hashes = distinct_hashes(text);
     if hashes > MAX_HASHES {
-        problems.push(format!("a list of hashes ({hashes} distinct hash-sized numbers)"));
+        problems.push(format!(
+            "a list of hashes ({hashes} distinct hash-sized numbers)"
+        ));
     }
     let names = name_lines(text);
     if names > MAX_NAME_LINES {
@@ -177,6 +197,18 @@ fn check_own_artwork(content: &[u8]) -> Vec<String> {
         problems.push(format!("larger than {} KiB", MAX_BYTES / 1024));
     }
     problems
+}
+
+/// [`FORMAT_TABLES`]: the BCPack table file, at exactly its size.
+fn check_format_tables(content: &[u8]) -> Vec<String> {
+    if content.len() == FORMAT_TABLES.1 {
+        Vec::new()
+    } else {
+        vec![format!(
+            "the BCPack tables must be exactly {} bytes",
+            FORMAT_TABLES.1
+        )]
+    }
 }
 
 fn allowed_type(path: &str) -> bool {
@@ -229,7 +261,10 @@ fn name_lines(text: &str) -> usize {
 }
 
 fn is_name_line(line: &str) -> bool {
-    let item = line.trim().trim_end_matches(',').trim_matches(|c| c == '"' || c == '\'');
+    let item = line
+        .trim()
+        .trim_end_matches(',')
+        .trim_matches(|c| c == '"' || c == '\'');
     let (stem, extension) = item.split_once('.').unwrap_or((item, ""));
     let name_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
     let stem_ok = stem.len() >= 3 && stem.contains('_') && stem.chars().all(name_char);
@@ -250,7 +285,13 @@ mod tests {
     #[test]
     fn source_and_documents_pass() {
         assert!(check("crates/x/src/lib.rs", b"//! A module.\npub fn f() {}\n").is_empty());
-        assert!(check("docs/notes.md", "# Notes\n\nPlain text, \u{e9}.\n".as_bytes()).is_empty());
+        assert!(
+            check(
+                "docs/notes.md",
+                "# Notes\n\nPlain text, \u{e9}.\n".as_bytes()
+            )
+            .is_empty()
+        );
         assert!(check(".githooks/pre-commit", b"#!/bin/sh\n").is_empty());
     }
 
@@ -272,6 +313,14 @@ mod tests {
     }
 
     #[test]
+    fn only_the_bcpack_tables_may_be_a_format_file() {
+        let tables = vec![7u8; FORMAT_TABLES.1];
+        assert!(check(FORMAT_TABLES.0, &tables).is_empty());
+        assert!(!check(FORMAT_TABLES.0, &tables[1..]).is_empty());
+        assert!(!check("crates/vg-formats/src/other-tables.bin", &tables).is_empty());
+    }
+
+    #[test]
     fn encoded_data_in_text_fails() {
         let blob = format!("const BLOB: &str = \"{}\";\n", "QUJD".repeat(200));
         assert!(!check("blob.rs", blob.as_bytes()).is_empty());
@@ -284,7 +333,11 @@ mod tests {
         (0..n)
             .map(|i| {
                 let value = u64::from(i).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                format!("0x{:0width$x},\n", value >> (64 - 4 * digits), width = digits)
+                format!(
+                    "0x{:0width$x},\n",
+                    value >> (64 - 4 * digits),
+                    width = digits
+                )
             })
             .collect()
     }
@@ -300,7 +353,9 @@ mod tests {
 
     #[test]
     fn lists_of_names_fail() {
-        let names: String = (0..101).map(|i| format!("\"prop_thing_{i:03}\",\n")).collect();
+        let names: String = (0..101)
+            .map(|i| format!("\"prop_thing_{i:03}\",\n"))
+            .collect();
         assert!(!check("names.rs", names.as_bytes()).is_empty());
         let files: String = (0..101).map(|i| format!("v_room_{i}.ydr\n")).collect();
         assert!(!check("names.txt", files.as_bytes()).is_empty());

@@ -73,7 +73,9 @@ file should be able to follow it without the author.
 
 - **No game data in the repository:** no game files, extracted or converted
   assets, pictures of the game, decompiled or disassembled shader text,
-  extracted tables (the BCPack tables are read at run time), lists of names
+  extracted tables (the one exception: the BCPack format's constant
+  tables, `crates/vg-formats/src/bcpack/bcpack-tables.bin`, by the
+  owner's decision), lists of names
   or hashes, or coordinates. Generated output (caches, indexes, exports, screenshots) lives
   outside the tree; `cargo xtask policy` enforces this.
 - **Ported shaders:** WGSL ports of the title's shaders may be committed

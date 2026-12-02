@@ -43,6 +43,8 @@ window-state
 
 # The title's files and other binary data.
 *.bin
+# The one allowed format file (see CONTRIBUTING.md).
+!crates/vg-formats/src/bcpack/bcpack-tables.bin
 *.dat
 *.pak
 *.rpf
@@ -74,8 +76,6 @@ window-state
 *.bik
 *.bk2
 
-# The BCPack tables are read from the user's machine, never committed.
-crates/vg-formats/src/bcpack-tables.bin
 
 # Editors and systems.
 .idea/
