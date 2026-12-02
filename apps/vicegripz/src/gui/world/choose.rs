@@ -295,6 +295,7 @@ impl WorldView {
         let outgoing = self.outgoing(&numbers);
         let (present, asked, texture_bytes, dropped) = self.make_room(&wanted, eye);
         let new = wanted.iter().filter(|k| !present.contains(k) && **k != MARKER).count();
+        let already = region.models.iter().filter(|m| present.contains(&key(m))).count();
         let point_count = numbers.iter().filter(|&&n| n >= POINT_BASE).count();
         self.message = format!(
             "{} placements, {} scattered props and {point_count} scenario points of {} models ({} on the GPU already, {new} to load, {dropped} dropped); not drawn: {} whose model no image names, {} of other levels of detail.",
@@ -338,6 +339,7 @@ impl WorldView {
             chosen_at: eye,
             circle,
             loaded: 0,
+            already,
             failed: 0,
             outgoing,
             props,
