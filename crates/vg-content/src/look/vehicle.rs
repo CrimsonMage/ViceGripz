@@ -65,6 +65,21 @@ impl LampGroup {
         words.iter().find(|(w, _)| b.contains(w)).map_or(LampGroup::Other, |(_, g)| *g)
     }
 
+    /// The light a lamp whose bone says nothing is taken for by where it
+    /// stands along the vehicle (`along`: its middle's place on the
+    /// vehicle's length, -1 the back, 1 the front; the title's vehicles
+    /// face +y): headlights at the front, tail lights at the back, others
+    /// (an interior's, a dashboard's) between. A guess by position.
+    pub fn by_place(along: f32) -> LampGroup {
+        if along > 0.4 {
+            LampGroup::Head
+        } else if along < -0.4 {
+            LampGroup::Tail
+        } else {
+            LampGroup::Other
+        }
+    }
+
     /// Its name as the view's switches and the self-test say it.
     pub fn name(self) -> &'static str {
         match self {
@@ -206,9 +221,21 @@ impl Shading {
         self
     }
 
-    /// The light a lamp belongs to ([`Shading::of_lamp_group`]).
-    pub fn lamp_group(&self) -> LampGroup {
-        LampGroup::ALL.get(f32::from_bits(self.values[2][2]) as usize).copied().unwrap_or(LampGroup::Other)
+    /// The light a lamp belongs to ([`Shading::of_lamp_group`]); `None`
+    /// for a lamp told apart pixel by pixel ([`Shading::lamp_by_place`]).
+    pub fn lamp_group(&self) -> Option<LampGroup> {
+        LampGroup::ALL.get(f32::from_bits(self.values[2][2]) as usize).copied()
+    }
+
+    /// As a lamp whose light is told by where each of its pixels stands
+    /// along the vehicle ([`LampGroup::by_place`], one mesh may hold the
+    /// head and the tail lights): in the second row (a lamp has no coat)
+    /// the vehicle's back and front on its long axis and that axis (0 x,
+    /// 1 y); the group past the lights'.
+    pub fn lamp_by_place(mut self, back: f32, front: f32, axis: u8) -> Shading {
+        self.values[2][2] = f32::from(LampGroup::ALL.len() as u8).to_bits();
+        self.values[1] = [back, front, f32::from(axis), 0.0].map(f32::to_bits);
+        self
     }
 
     /// The colour texture's share against the paint.
@@ -247,9 +274,12 @@ mod tests {
         assert_eq!(LampGroup::of_bone("indicator_lf"), LampGroup::Indicator);
         assert_eq!(LampGroup::of_bone("reversinglight_l"), LampGroup::Reverse);
         assert_eq!(LampGroup::of_bone("interiorlight"), LampGroup::Other);
+        assert_eq!((LampGroup::by_place(0.9), LampGroup::by_place(-0.8), LampGroup::by_place(0.1)), (LampGroup::Head, LampGroup::Tail, LampGroup::Other));
         let lamp = Shading::of("standard_vehicle_emissive_layer", &Material::default(), false).unwrap();
-        assert_eq!(lamp.lamp_group(), LampGroup::Other);
-        assert_eq!(lamp.of_lamp_group(LampGroup::Brake).lamp_group(), LampGroup::Brake);
+        assert_eq!(lamp.lamp_group(), Some(LampGroup::Other));
+        assert_eq!(lamp.of_lamp_group(LampGroup::Brake).lamp_group(), Some(LampGroup::Brake));
+        let placed = lamp.lamp_by_place(-2.0, 2.0, 1);
+        assert_eq!((placed.lamp_group(), f32::from_bits(placed.values[1][1])), (None, 2.0));
     }
 
     #[test]

@@ -2179,9 +2179,17 @@ by its bone: `headlight`, `taillight`, `brakelight`, `indicator`,
 has a switch for each (head, tail and other lit by default) and a lamp
 whose light is off does not glow. A lamp's bone is its points' rigid
 bone, else a skinned lamp's first influence through its part's mask of
-bones; on the `akane` the lamps' meshes carry neither, so all its lamps
-are of the other light (switched together; `standard_emissive*` lamps,
-the day lights, included). The assembled view's self-test has
+bones. Where no bone names a light, or one mesh reaches across most of
+the vehicle (the `akane`'s reflectors, the head and tail lamps of both
+ends on one bone), each pixel takes its light by where it stands along
+the vehicle: headlights in the front fifth, tail lights in the back
+fifth, the rest other (the vehicle's long axis and the way it faces from
+its `bumper_f`/`bumper_r`, `bonnet`/`boot` or light bones). Tail and
+brake lights glow red, indicators amber, the rest white: the lamps'
+emissive colour multiplier is white and their emissive maps are
+stand-ins, so the colour (from the lens or per-light data, not traced)
+is a guess by the light; the multiplier (1 to 30) is held to 4, past
+which the tone curve washes a coloured light out to white. The assembled view's self-test has
 `night`, `lamps:<head+tail+brake+indicator+reverse+other|all|none>`
 and, for weapons, `finish:<rrggbb>`.
 

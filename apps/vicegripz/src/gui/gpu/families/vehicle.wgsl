@@ -15,6 +15,10 @@
 //
 // A lamp glows by `part.more.x`, its emissive multiplier, which the view
 // sets to 0 where its light is switched off (`draw.rs`, `lamp_switched`).
+// A lamp whose bones name no light (group 6) is told apart pixel by pixel
+// by where it stands along the vehicle (`uber.transform_b.xy` the
+// vehicle's back and front on its long axis, `.z` that axis, 0 x or 1 y;
+// the switches in `part.more.y`).
 //
 // Read from the title's programs (`standard_vehicle_2lyr`'s vehicle
 // variation pixel program, `weapon`'s deferred pixel program):
@@ -96,6 +100,32 @@ fn weapon_region(region: u32, finish: vec3<f32>) -> vec4<f32> {
     }
 }
 
+// A light's colour (`look::vehicle::LampGroup` in `uber.uv_set.z`): tail
+// and brake lights red, indicators amber, the rest white. The title's
+// emissive colour multiplier is white on the lamps read and their
+// emissive maps are stand-ins; the colour comes from the lens or per-light
+// data not traced, so this is a guess by the light.
+fn lamp_colour(group: f32) -> vec3<f32> {
+    switch u32(group + 0.5) {
+        case 1u, 2u: { return vec3<f32>(1.0, 0.03, 0.02); }
+        case 3u: { return vec3<f32>(1.0, 0.42, 0.04); }
+        default: { return vec3<f32>(1.0); }
+    }
+}
+
+// The light a lamp's pixel belongs to: its group, or for a lamp told
+// apart by place (group 6) head at the front, tail at the back, other
+// between (`LampGroup::by_place`).
+fn lamp_group_at(world: vec3<f32>) -> u32 {
+    if uber.uv_set.z < 5.5 {
+        return u32(uber.uv_set.z + 0.5);
+    }
+    let place = select(world.x, world.y, uber.transform_b.z > 0.5);
+    let span = uber.transform_b.y - uber.transform_b.x;
+    let along = (place - uber.transform_b.x) / select(span, 0.5, abs(span) < 0.5) * 2.0 - 1.0;
+    return select(select(5u, 1u, along < -0.4), 0u, along > 0.4);
+}
+
 fn vehicle_surface(t: Sampled, base: vec3<f32>, tint: vec3<f32>, tinted: bool, textured: bool, world: vec3<f32>, n: vec3<f32>, footprint: f32) -> VehicleSurface {
     let coverage = t.colour.a;
     var out: VehicleSurface;
@@ -157,8 +187,12 @@ fn vehicle_surface(t: Sampled, base: vec3<f32>, tint: vec3<f32>, tinted: bool, t
     } else if kind == VEHICLE_LAMP {
         out.roughness = select(0.2, out.roughness, mapped);
         if frame.switches.y > 0.0 {
-            let glow = select(base, to_linear(t.emissive.rgb), has(5u));
-            out.emissive = glow * 12.0 * max(part.more.x, 0.0) * frame.switches.y;
+            let group = lamp_group_at(world);
+            let lit = select(1.0, f32((u32(part.more.y) >> group) & 1u), uber.uv_set.z > 5.5);
+            let glow = select(base, to_linear(t.emissive.rgb), has(5u)) * lamp_colour(f32(group)) * lit;
+            // The multiplier (1 to 30 on the lamps read) is held to 4: past
+            // that the tone curve washes a red or amber light out to white.
+            out.emissive = glow * clamp(part.more.x, 0.0, 4.0) * frame.switches.y;
         }
     } else if kind == WEAPON_REGIONS {
         // The region id in the specular map's red; the finish's colour.

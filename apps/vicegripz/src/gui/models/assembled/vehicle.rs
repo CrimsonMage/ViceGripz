@@ -61,19 +61,55 @@ pub(super) fn shaded(mut look: Look, material: &model::Material, data: &Data) ->
 }
 
 /// A lamp's look with the light it belongs to: the bone most of its
-/// points ride on names it ([`LampGroup::of_bone`]); others as they are.
-/// A point's bone is its rigid bone, else (a skinned lamp, as
-/// `standard_emissive_animated_bones` draws) its first influence through
-/// the part's bones (`part_bones`, a vehicle's a mask of the skeleton's
-/// bones in `body`'s order).
+/// points ride on names it ([`LampGroup::of_bone`]); where no bone names
+/// one, or the mesh reaches across most of the vehicle, each pixel by
+/// where it stands along the vehicle
+/// ([`LampGroup::by_place`]; the vehicle's length from `body`'s bones). A point's bone is its rigid
+/// bone, else (a skinned lamp, as `standard_emissive_animated_bones`
+/// draws) its first influence through the part's bones (`part_bones`, a
+/// vehicle's a mask of the skeleton's bones in `body`'s order).
 pub(super) fn with_lamp_group(mut look: Look, mesh: &Mesh, part_bones: impl FnOnce() -> Option<PartBones>, body: Option<&Skeleton>) -> Look {
     let Some(shading) = look.vehicle.filter(|s| s.kind == Kind::Lamp) else {
         return look;
     };
     let bones = point_bones(mesh, part_bones);
-    let name = most_common(&bones).and_then(|b| body?.bones.get(usize::from(b))?.name.as_deref());
-    look.vehicle = Some(shading.of_lamp_group(name.map_or(LampGroup::Other, LampGroup::of_bone)));
+    let named = most_common(&bones).and_then(|b| body?.bones.get(usize::from(b))?.name.as_deref()).map(LampGroup::of_bone);
+    let length = body.and_then(length_of);
+    // One mesh may hold the lamps of both ends (the akane's reflectors, on
+    // one bone): across most of the vehicle it is told apart by place.
+    let spans_vehicle = length.is_some_and(|(back, front, axis)| spans(mesh, usize::from(axis)) > 0.6 * (front - back).abs());
+    look.vehicle = Some(match (named, length) {
+        (Some(group), _) if group != LampGroup::Other && !spans_vehicle => shading.of_lamp_group(group),
+        (_, Some((back, front, axis))) => shading.lamp_by_place(back, front, axis),
+        _ => shading.of_lamp_group(LampGroup::Other),
+    });
     look
+}
+
+/// How far `mesh`'s points reach along `axis`.
+fn spans(mesh: &Mesh, axis: usize) -> f32 {
+    let (lo, hi) = mesh.points.iter().map(|p| p[axis]).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    (hi - lo).max(0.0)
+}
+
+/// Bones at a vehicle's front and back, the first pair a skeleton has
+/// telling which way it faces.
+const FRONT_AND_BACK: [(&str, &str); 3] = [("bumper_f", "bumper_r"), ("bonnet", "boot"), ("headlight_l", "taillight_l")];
+
+/// The vehicle's back and front on its long axis (0 x, 1 y) and the axis,
+/// from its skeleton: the axis and the way it faces from a front bone and
+/// a back bone ([`FRONT_AND_BACK`]), the ends from all its bones (none
+/// for a skeleton without such bones or under half a metre long).
+fn length_of(body: &Skeleton) -> Option<(f32, f32, u8)> {
+    let at = |name: &str| body.bones.iter().find(|b| b.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name))).map(|b| b.at);
+    let (front, back) = FRONT_AND_BACK.iter().find_map(|(f, b)| Some((at(f)?, at(b)?)))?;
+    let axis = usize::from((front[1] - back[1]).abs() >= (front[0] - back[0]).abs());
+    let (lo, hi) = body.bones.iter().map(|b| b.at[axis]).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    if hi - lo < 0.5 {
+        return None;
+    }
+    let ends = if front[axis] > back[axis] { (lo, hi) } else { (hi, lo) };
+    Some((ends.0, ends.1, axis as u8))
 }
 
 /// The skeleton's bone each point of `mesh` rides on (its rigid bone, or
@@ -107,6 +143,22 @@ mod tests {
         assert_eq!(point_bones(&mesh, || Some(PartBones::Mask(vec![7, 40]))), vec![40, 7, 40]);
         mesh.bones = vec![3, 3, 3];
         assert_eq!(point_bones(&mesh, || None), vec![3, 3, 3]);
+    }
+
+    #[test]
+    fn a_vehicles_length_runs_from_its_back_bone_to_its_front_bone() {
+        let bone = |name: &str, x: f32| vg_content::skeleton::Bone { name: Some(name.to_owned()), parent: None, at: [x, 0.1, 0.0], turn: [0.0, 0.0, 0.0, 1.0] };
+        // Facing -x: the front bone at the low end.
+        let body = Skeleton { bones: vec![bone("bumper_f", -2.0), bone("chassis", 0.0), bone("bumper_r", 2.0)], signature: 0 };
+        assert_eq!(length_of(&body), Some((2.0, -2.0, 0)));
+        assert_eq!(length_of(&Skeleton { bones: vec![bone("chassis", 0.1)], signature: 0 }), None);
+    }
+
+    #[test]
+    fn a_mesh_reaches_across_its_points() {
+        let mesh = Mesh { points: vec![[0.0, -1.5, 0.0], [0.0, 1.8, 0.0]], ..Mesh::default() };
+        assert!((spans(&mesh, 1) - 3.3).abs() < 1e-6);
+        assert_eq!(spans(&Mesh::default(), 0), 0.0);
     }
 
     #[test]

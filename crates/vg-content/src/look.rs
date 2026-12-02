@@ -581,7 +581,7 @@ impl Look {
     }
 
     /// The look without its textures (a mesh without coordinates): the
-    /// family, tint, values and flora program stay, and so do a batched prop's lowest
+    /// family, tint, values, flora program and vehicle shading stay, and so do a batched prop's lowest
     /// level's palette (read by the colour stream, not by coordinates),
     /// its values and surface terms.
     pub fn untextured(&self) -> Look {
@@ -591,6 +591,7 @@ impl Look {
             tint: self.tint,
             values: self.values,
             flora: self.flora,
+            vehicle: self.vehicle,
             palette: self.palette.filter(|_| lowest),
             prop: self.prop.filter(|_| lowest),
             surface: self.surface.filter(|_| lowest),

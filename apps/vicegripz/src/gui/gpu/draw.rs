@@ -357,9 +357,15 @@ fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::T
 
 /// A vehicle's lamp's last four values with its emissive multiplier 0
 /// where its light is not among `lamps` (`look::vehicle::LampGroup`).
+/// A lamp told apart pixel by pixel takes the switches in `more.y`.
 fn lamp_switched(mut more: [f32; 4], part: &Part, lamps: u32) -> [f32; 4] {
-    if part.look.vehicle.is_some_and(|v| v.kind == vg_content::look::vehicle::Kind::Lamp && lamps & 1 << v.lamp_group() as u32 == 0) {
-        more[0] = 0.0;
+    let Some(lamp) = part.look.vehicle.filter(|v| v.kind == vg_content::look::vehicle::Kind::Lamp) else {
+        return more;
+    };
+    match lamp.lamp_group() {
+        Some(group) if lamps & 1 << group as u32 == 0 => more[0] = 0.0,
+        Some(_) => {}
+        None => more[1] = lamps as f32,
     }
     more
 }
