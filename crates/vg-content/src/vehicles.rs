@@ -58,6 +58,15 @@ pub mod member {
     pub const SUSPENSION_AXLES: u32 = 0xa749_4918;
     /// A vehicle model set's size of its vehicles (metres).
     pub const SET_SIZE: u32 = 0xfc79_a4b6;
+    /// Read by their values only (untraced): beside `fOilVolume`, the
+    /// engine's torque in newton metres and its highest revolutions a
+    /// minute (akane 230 and 9,000, bison 400 and 6,200, bus 1,230 and
+    /// 1,600); beside `fGearRatios`, the final drive's ratio (3.6, 3.5,
+    /// 3.1) and the top speed in metres a second (63.2, 55.8, 40.9).
+    pub const ENGINE_TORQUE: u32 = 0x81b3_22e1;
+    pub const ENGINE_RPM: u32 = 0x17c1_8a65;
+    pub const FINAL_DRIVE: u32 = 0x50fe_e6c4;
+    pub const TOP_SPEED: u32 = 0xb52d_7a76;
 }
 
 /// Member types of the payloads.
@@ -111,6 +120,12 @@ pub struct Handling {
     pub drive_bias_rear: f32,
     /// The first ratio is reverse's (negative), then the forward gears.
     pub gear_ratios: Vec<f32>,
+    /// Untraced readings (see [`member::ENGINE_TORQUE`]): newton metres,
+    /// revolutions a minute, the final drive's ratio, metres a second.
+    pub engine_torque: f32,
+    pub engine_rpm: f32,
+    pub final_drive: f32,
+    pub top_speed: f32,
     pub axles: Vec<Axle>,
 }
 
@@ -140,8 +155,9 @@ struct Entry {
 enum Part {
     Body { mass: f32, drag: f32, centre_of_mass: [f32; 3], inertia: [f32; 3] },
     Steering { lock: f32, brake: f32, hand_brake: f32, bias: [f32; 2], grip: Vec<(u32, f32, f32)> },
-    Transmission { ratios: Vec<f32>, bias: [f32; 2] },
+    Transmission { ratios: Vec<f32>, bias: [f32; 2], final_drive: f32, top_speed: f32 },
     Suspension(Vec<Axle>),
+    Engine { torque: f32, rpm: f32 },
 }
 
 impl Part {
@@ -151,6 +167,7 @@ impl Part {
             Part::Steering { .. } => 1,
             Part::Transmission { .. } => 2,
             Part::Suspension(_) => 3,
+            Part::Engine { .. } => 4,
         }
     }
 }
@@ -180,7 +197,7 @@ impl Vehicles {
     /// The handling of `name` with its classes' parts where it lacks
     /// them; `None` without an entry.
     pub fn handling(&self, name: u32) -> Option<Handling> {
-        let mut chosen: [Option<&Part>; 4] = [None; 4];
+        let mut chosen: [Option<&Part>; 5] = [None; 5];
         let mut at = name;
         for _ in 0..32 {
             let Some(entry) = self.entries.get(&at) else {
@@ -365,9 +382,13 @@ fn part(pso: &Pso, at: usize) -> Option<Part> {
         let grip = by_hash(s, member::TRACTION_AXLES).map(|m| pointed(pso, s, m, at).into_iter().map(|(t, p)| grip_of(pso, t, p)).collect()).unwrap_or_default();
         return Some(Part::Steering { lock, brake: f("fBrakeForce").unwrap_or(0.0), hand_brake: f("fHandBrakeForce").unwrap_or(0.0), bias, grip });
     }
+    let by_value = |name: u32| by_hash(s, name).filter(|m| m.kind == kind::F32).and_then(|m| f32_at(pso, at + m.offset)).unwrap_or(0.0);
     if let Some(ratios) = s.member("fGearRatios") {
         let ratios = elements(pso, at + ratios.offset, ratios.kind, 4).into_iter().filter_map(|e| f32_at(pso, e)).collect();
-        return Some(Part::Transmission { ratios, bias });
+        return Some(Part::Transmission { ratios, bias, final_drive: by_value(member::FINAL_DRIVE), top_speed: by_value(member::TOP_SPEED) });
+    }
+    if f("fOilVolume").is_some() {
+        return Some(Part::Engine { torque: by_value(member::ENGINE_TORQUE), rpm: by_value(member::ENGINE_RPM) });
     }
     let axles = by_hash(s, member::SUSPENSION_AXLES)?;
     let axles: Vec<Axle> = pointed(pso, s, axles, at).into_iter().filter_map(|(t, p)| suspension_of(pso, t, p)).collect();
@@ -399,9 +420,9 @@ fn suspension_of(pso: &Pso, s: &Struct, at: usize) -> Option<Axle> {
     })
 }
 
-/// The handling the chosen parts give: the body, steering, transmission
-/// and suspension slots (see [`Part::slot`]).
-fn assemble(chosen: &[Option<&Part>; 4]) -> Handling {
+/// The handling the chosen parts give: the body, steering, transmission,
+/// suspension and engine slots (see [`Part::slot`]).
+fn assemble(chosen: &[Option<&Part>; 5]) -> Handling {
     let mut h = Handling { inertia: [1.0; 3], ..Handling::default() };
     if let Some(Part::Body { mass, drag, centre_of_mass, inertia }) = chosen[0] {
         (h.mass, h.drag, h.centre_of_mass, h.inertia) = (*mass, *drag, *centre_of_mass, *inertia);
@@ -412,14 +433,18 @@ fn assemble(chosen: &[Option<&Part>; 4]) -> Handling {
         (h.drive_bias_front, h.drive_bias_rear) = (bias[0], bias[1]);
         grip = g;
     }
-    if let Some(Part::Transmission { ratios, bias }) = chosen[2] {
+    if let Some(Part::Transmission { ratios, bias, final_drive, top_speed }) = chosen[2] {
         h.gear_ratios = ratios.clone();
+        (h.final_drive, h.top_speed) = (*final_drive, *top_speed);
         if h.drive_bias_front + h.drive_bias_rear == 0.0 {
             (h.drive_bias_front, h.drive_bias_rear) = (bias[0], bias[1]);
         }
     }
     if let Some(Part::Suspension(axles)) = chosen[3] {
         h.axles = axles.clone();
+    }
+    if let Some(Part::Engine { torque, rpm }) = chosen[4] {
+        (h.engine_torque, h.engine_rpm) = (*torque, *rpm);
     }
     for axle in &mut h.axles {
         if let Some((_, max, min)) = grip.iter().find(|g| g.0 & axle.mask != 0) {

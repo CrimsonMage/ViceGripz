@@ -5,17 +5,22 @@
 //! there). Cars drive on the right of a two-way link. Nothing here knows
 //! the window: the World view moves the cars by the physics' fixed steps,
 //! so a frozen world holds them.
+//!
+//! The roads, lanes and speed limits are the title's; how the cars gain
+//! and lose speed and the gaps they keep are UNTRACED stand-ins (the
+//! title's traffic code is not among the data): the constants below.
 
 use vg_content::roads::{Link, Roads, Way};
 
-/// How fast a car gains speed and loses it (metres a second each second).
+/// How fast a car gains speed and loses it (metres a second each second;
+/// UNTRACED).
 const ACCELERATION: f32 = 2.5;
 const BRAKING: f32 = 7.0;
 /// The gap kept to the car ahead: this much standing, plus this many
-/// seconds of the speed.
+/// seconds of the speed (UNTRACED).
 const STANDING_GAP: f32 = 3.0;
 const HEADWAY: f32 = 1.4;
-/// The speed of a node whose limit reads 0 (30 miles an hour).
+/// The speed of a node whose limit reads 0 (30 miles an hour; UNTRACED).
 const DEFAULT_SPEED: f32 = 13.41;
 
 /// A car on the roads.

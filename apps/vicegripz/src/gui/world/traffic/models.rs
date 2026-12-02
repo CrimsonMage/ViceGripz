@@ -109,9 +109,11 @@ impl Shop {
             any = true;
             self.pending.remove(&name);
             let Some((assembled, built)) = read else {
+                eprintln!("traffic: {name} did not assemble");
                 self.failed.insert(name);
                 continue;
             };
+            eprintln!("traffic: {name} assembled, {} pieces, {} wheels", assembled.pieces.len(), assembled.wheels.len());
             if let Ok(mut gpu) = gpu.lock() {
                 for (id, decoded) in built.textures {
                     self.textures_on_gpu.insert(id);

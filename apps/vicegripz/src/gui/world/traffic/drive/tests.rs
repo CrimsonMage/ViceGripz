@@ -59,15 +59,15 @@ fn at_a_roads_end_a_car_turns_back() {
 #[test]
 fn a_car_keeps_its_distance_to_the_car_ahead() {
     let roads = roads();
-    let mut cars = vec![car(0, 0, 0.0, 10.0), car(0, 0, 8.0, 0.0)];
-    for _ in 0..60 {
-        let stopped = cars[1].speed;
-        step(&roads, &mut cars, 0.1);
-        cars[1].speed = stopped;
-        cars[1].along = 8.0;
+    // A car stands 30 m ahead on the same link; the one behind comes on
+    // at 10 m/s.
+    let mut cars = vec![car(0, 0, 0.0, 10.0), car(0, 0, 30.0, 0.0)];
+    for _ in 0..200 {
+        step(&roads, &mut cars, 0.05);
+        (cars[1].along, cars[1].speed) = (30.0, 0.0);
     }
-    assert!(cars[0].along < 8.0 - 4.0, "behind the car ahead: {}", cars[0].along);
-    assert!(cars[0].speed < 1.0);
+    assert!(cars[0].along <= 30.0 - 4.0 - STANDING_GAP + 0.5, "behind the car ahead: {}", cars[0].along);
+    assert!(cars[0].along > 15.0 && cars[0].speed < 0.5);
 }
 
 #[test]

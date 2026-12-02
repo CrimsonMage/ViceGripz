@@ -169,3 +169,21 @@ fn a_payload_of_other_types_adds_nothing() {
     v.add(b"not a payload");
     assert_eq!((v.handling_entries(), v.sets.len(), v.spawn_types.len()), (0, 0, 0));
 }
+
+#[test]
+fn the_engine_is_read_by_its_values_beside_the_oil() {
+    let engine = 0x88d3_a1a3;
+    let structs = vec![
+        (ENTRY, 32, vec![(member::ENTRY_NAME, 8, kind::U32, 0), (member::ENTRY_PARENT, 12, kind::U32, 0), (ELEMENT, 0, kind::POINTER, 0), (hash("HandlingData"), 16, kind::ARRAY_COUNTED, 0)]),
+        (engine, 16, vec![(hash("fOilVolume"), 0, kind::F32, 0), (member::ENGINE_TORQUE, 4, kind::F32, 0), (member::ENGINE_RPM, 8, kind::F32, 0)]),
+    ];
+    let mut entry = vec![0u8; 32];
+    put(&mut entry, 8, &hash("bus").to_le_bytes());
+    put(&mut entry, 16, &1u32.to_le_bytes());
+    put(&mut entry, 24, &reference(3, 0).to_le_bytes());
+    let bytes = payload(&structs, &[(ENTRY, entry), (engine, floats(&[5.0, 1230.0, 1600.0, 0.0])), (0x7, reference(2, 0).to_le_bytes().to_vec())]);
+    let mut v = Vehicles::default();
+    v.add(&bytes);
+    let h = v.handling(hash("bus")).unwrap();
+    assert_eq!((h.engine_torque, h.engine_rpm), (1230.0, 1600.0));
+}

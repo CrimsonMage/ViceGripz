@@ -21,12 +21,14 @@ use super::Data;
 use super::named::Gathered;
 use crate::gui::gpu::Gpu;
 use crate::gui::view3d::Instance;
-use crate::physics::Physics;
+use crate::physics::vehicle::Vehicle;
+use crate::physics::{Physics, Pose, groups};
 
 mod drive;
 mod facts;
 mod models;
 mod panel;
+mod physical;
 
 use drive::Car;
 use facts::{Facts, Parked};
@@ -59,6 +61,17 @@ const REPLAN: f32 = 40.0;
 /// start nearer).
 const FAR: f32 = 1.4;
 
+/// A vehicle driven on the physics: its body and wheels, its handling,
+/// what its driver does, and for how many seconds more a self-test's
+/// driver holds the controls (none: the keys drive).
+struct Driven {
+    vehicle: Vehicle,
+    name: String,
+    handling: vg_content::vehicles::Handling,
+    driver: physical::Driver,
+    held: Option<f32>,
+}
+
 /// The vehicles of the World view.
 #[derive(Default)]
 pub(super) struct Traffic {
@@ -80,6 +93,8 @@ pub(super) struct Traffic {
     car_names: Vec<String>,
     shop: Shop,
     instances: Vec<Instance>,
+    /// The vehicle driven by hand (or by the self-test), on the physics.
+    driven: Option<Driven>,
     /// Steps the traffic was moved by (the self-test counts them).
     pub steps: u64,
     pub message: String,
@@ -99,8 +114,8 @@ impl Traffic {
     /// Once a frame: reads what is missing, chooses the parked vehicles
     /// about `eye`, starts and ends cars, assembles the vehicles wanted
     /// and lays out the instances.
-    pub fn update(&mut self, ctx: &egui::Context, data: &Arc<Data>, names: Option<&Arc<Gathered>>, (root, cache): (&std::path::Path, &std::path::Path), gpu: &std::sync::Mutex<Gpu>, eye: [f32; 3]) {
-        if !self.wanted() {
+    pub fn update(&mut self, ctx: &egui::Context, data: &Arc<Data>, names: Option<&Arc<Gathered>>, (root, cache): (&std::path::Path, &std::path::Path), (gpu, physics): (&std::sync::Mutex<Gpu>, &Physics), eye: [f32; 3]) {
+        if !self.wanted() && self.driven.is_none() {
             self.instances.clear();
             return;
         }
@@ -119,7 +134,7 @@ impl Traffic {
         if self.shop.poll(gpu) || self.shop.pending() > 0 {
             ctx.request_repaint();
         }
-        self.lay_out(&facts);
+        self.lay_out(&facts, physics);
     }
 
     fn read_facts(&mut self, ctx: &egui::Context, data: &Arc<Data>, names: &Arc<Gathered>, root: &std::path::Path, cache: &std::path::Path) {
@@ -136,11 +151,13 @@ impl Traffic {
                         facts.spawns.len(),
                         facts.roads.nodes.len()
                     );
+                    eprintln!("traffic: {}", self.message);
                     self.facts = Some(Arc::new(facts));
                     self.reading = None;
                 }
                 Ok(Err(e)) => {
                     self.message = format!("Vehicle data not read: {e}");
+                    eprintln!("traffic: {}", self.message);
                     self.reading = None;
                 }
                 Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
@@ -166,6 +183,8 @@ impl Traffic {
         if let Some(planning) = &self.planning
             && let Ok(parked) = planning.try_recv()
         {
+            let kinds = facts::local_mix(&parked, self.budget.types);
+            eprintln!("traffic: {} parked vehicles about {:.0},{:.0}; kinds {kinds:?}", parked.len(), centre[0], centre[1]);
             self.parked = parked;
             self.planning = None;
         }
@@ -223,18 +242,76 @@ impl Traffic {
         }
     }
 
-    /// The physics' fixed step: the traffic drives on by `dt` seconds.
-    pub fn step(&mut self, _physics: &mut Physics, dt: f32) {
+    /// The physics' fixed step: the traffic drives on by `dt` seconds;
+    /// the driven vehicle's wheels push its body (before the solver's
+    /// step).
+    pub fn step(&mut self, physics: &mut Physics, dt: f32) {
         let Some(facts) = self.facts.clone() else {
             return;
         };
         self.steps += 1;
         drive::step(&facts.roads, &mut self.cars, dt);
+        let Some(d) = &mut self.driven else {
+            return;
+        };
+        if let Some(left) = &mut d.held {
+            *left -= dt;
+            if *left <= 0.0 {
+                d.held = None;
+                d.driver = physical::Driver { brake: 1.0, ..physical::Driver::default() };
+            }
+        }
+        let radius = self.shop.ready.get(&d.name).map_or(0.33, |a| a.wheel_radius);
+        let controls = physical::controls(&d.handling, d.driver, d.vehicle.speed(), radius, d.vehicle.wheels().len(), dt);
+        d.vehicle.update(physics, controls, dt);
     }
 
-    /// The instances of every vehicle whose model is assembled.
-    fn lay_out(&mut self, facts: &Facts) {
+    /// Starts driving vehicle `name` (else the first kind assembled with
+    /// a handling entry) on the road nearest `near`, facing along it; the
+    /// road must have collision under it.
+    pub fn start_driving(&mut self, physics: &mut Physics, near: [f32; 3], name: Option<&str>) -> Result<(), String> {
+        let facts = self.facts.clone().ok_or("the vehicle data is not read yet")?;
+        let names: Vec<String> = name.map(str::to_owned).into_iter().chain(self.kinds()).collect();
+        let (name, assembled, handling) = names
+            .iter()
+            .find_map(|n| Some((n.clone(), self.shop.ready.get(n)?.clone(), facts.vehicles.handling(vg_content::schema::hash_lower(n))?)))
+            .ok_or("no vehicle with a handling entry is assembled yet")?;
+        let roads = &facts.roads;
+        let (node, link) = drive::starts(roads, [near[0], near[1]], 80.0, 64, 0.0, 1)
+            .into_iter()
+            .min_by(|a, b| distance(roads.nodes[a.0 as usize].position, near).total_cmp(&distance(roads.nodes[b.0 as usize].position, near)))
+            .ok_or("no road near")?;
+        let car = Car { model: 0, length: 0.0, from: node, link, along: 0.0, speed: 0.0, seed: 0 };
+        let stand = drive::stand(roads, &car).ok_or("no road near")?;
+        let p = stand.position;
+        let hit = physics.cast_ray([p[0], p[1], p[2] + 20.0], [0.0, 0.0, -1.0], 60.0, groups::STATIC_WORLD, None).ok_or("no collision under the road yet")?;
+        let yaw = (-stand.forward[0]).atan2(stand.forward[1]);
+        let lift = -assembled.low[2] + 0.15;
+        let pose = Pose { position: [p[0], p[1], hit.point[2] + lift], rotation: [0.0, 0.0, (yaw * 0.5).sin(), (yaw * 0.5).cos()] };
+        if let Some(old) = self.driven.take() {
+            old.vehicle.remove(physics);
+        }
+        let vehicle = Vehicle::add(physics, &physical::spec(&handling, &assembled, pose));
+        self.driven = Some(Driven { vehicle, name, handling, driver: physical::Driver::default(), held: None });
+        Ok(())
+    }
+
+    /// Stops driving: the vehicle leaves the world.
+    pub fn stop_driving(&mut self, physics: &mut Physics) {
+        if let Some(d) = self.driven.take() {
+            d.vehicle.remove(physics);
+        }
+    }
+
+    /// The instances of every vehicle whose model is assembled; the
+    /// driven one where its body stands in `physics`.
+    fn lay_out(&mut self, facts: &Facts, physics: &Physics) {
         self.instances.clear();
+        if let Some(d) = &self.driven
+            && let (Some(pose), Some(a)) = (d.vehicle.pose(physics), self.shop.ready.get(&d.name))
+        {
+            push_posed(&mut self.instances, a, posed(pose));
+        }
         if self.parked_on {
             for p in self.parked.iter().take(self.budget.parked) {
                 let Some(a) = self.shop.ready.get(&p.name) else {
@@ -276,7 +353,26 @@ pub fn frame(a: &Assembled, ground: [f32; 3], forward: [f32; 3]) -> Matrix {
 
 /// The instances of vehicle `a` standing at `ground` facing `forward`.
 fn push_vehicle(out: &mut Vec<Instance>, a: &Assembled, ground: [f32; 3], forward: [f32; 3]) {
-    let whole = frame(a, ground, forward);
+    push_posed(out, a, frame(a, ground, forward));
+}
+
+/// A body's pose as a frame: its turn's matrix and its place.
+fn posed(pose: Pose) -> Matrix {
+    let [x, y, z, w] = pose.rotation;
+    let p = pose.position;
+    [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w), p[0]],
+        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w), p[1]],
+        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y), p[2]],
+    ]
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+/// The instances of vehicle `a` in the frame `whole`.
+fn push_posed(out: &mut Vec<Instance>, a: &Assembled, whole: Matrix) {
     for (matrix, subs) in &a.pieces {
         let m = assembly::mul(&whole, matrix);
         for sub in subs {
