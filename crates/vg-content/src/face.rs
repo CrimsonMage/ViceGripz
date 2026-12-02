@@ -210,36 +210,23 @@ pub fn paint(head: &Mesh, stand_in: &Mesh, picture: &Image, size: u32) -> Option
 fn grow(rgba: &mut [u8], painted: &mut [bool], n: usize) {
     for _ in 0..GROW {
         let before = painted.to_vec();
-        for y in 0..n {
-            for x in 0..n {
-                if before[y * n + x] {
-                    continue;
-                }
-                let mut sum = [0u32; 3];
-                let mut count = 0;
-                for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
-                    let (nx, ny) = (x as i64 + dx, y as i64 + dy);
-                    if nx < 0 || ny < 0 || nx >= n as i64 || ny >= n as i64 || !before[ny as usize * n + nx as usize] {
-                        continue;
-                    }
-                    let at = 4 * (ny as usize * n + nx as usize);
-                    for k in 0..3 {
-                        sum[k] += u32::from(rgba[at + k]);
-                    }
-                    count += 1;
-                }
-                if count == 0 {
-                    continue;
-                }
-                let at = 4 * (y * n + x);
-                for k in 0..3 {
-                    rgba[at + k] = (sum[k] / count) as u8;
-                }
-                rgba[at + 3] = 255;
-                painted[y * n + x] = true;
+        for k in (0..n * n).filter(|&k| !before[k]) {
+            if let Some(colour) = neighbours_mean(rgba, &before, n, k) {
+                rgba[4 * k..4 * k + 4].copy_from_slice(&[colour[0], colour[1], colour[2], 255]);
+                painted[k] = true;
             }
         }
     }
+}
+
+/// The mean colour of the painted texels beside texel `k` (of an `n`
+/// square), if any are.
+fn neighbours_mean(rgba: &[u8], painted: &[bool], n: usize, k: usize) -> Option<[u8; 3]> {
+    let (x, y) = (k % n, k / n);
+    let beside = [(x > 0).then(|| k - 1), (x + 1 < n).then(|| k + 1), (y > 0).then(|| k - n), (y + 1 < n).then(|| k + n)];
+    let found: Vec<usize> = beside.into_iter().flatten().filter(|&j| painted[j]).collect();
+    let count = u32::try_from(found.len()).ok().filter(|&c| c > 0)?;
+    Some(std::array::from_fn(|c| (found.iter().map(|&j| u32::from(rgba[4 * j + c])).sum::<u32>() / count) as u8))
 }
 
 #[cfg(test)]

@@ -214,6 +214,9 @@ fn character_parts_go_to_slots_by_their_words() {
     let (owner, _, garment, number, rest) = split_part("cs_someone_head_mr1_abc_001_m_full").unwrap();
     assert_eq!((owner.as_str(), garment.as_str(), number.as_str(), rest.as_str()), ("cs_someone", "head", "001 abc", "m_full"));
     assert!(split_part("prop_bin_01").is_none());
+    let (owner, body, garment, _, _) = split_part("player_story000_00_head_fr1_lat_000_m").unwrap();
+    assert_eq!((owner.as_str(), body, garment.as_str()), ("player_story000_00", "fr1", "head"));
+    assert!(!left_out("player_story000_00_head_fr1_lat_000_m") && left_out("player_zero"));
     let entries = [
         entry(0, "head_mr1_abc_000_m_full.#dr", 40, false),
         entry(1, "tshirtcrewneck_mr1_000_slim_cull_00.#dr", 9, false),

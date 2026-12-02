@@ -795,7 +795,7 @@ pub fn split_part(stem: &str) -> Option<(String, &str, String, String, String)> 
     let digits = |n: &&str| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit());
     let k = (at + 1..(at + 3).min(words.len())).find(|&k| digits(&words[k]))?;
     let number = if k == at + 1 { words[k].to_owned() } else { format!("{} {}", words[k], words[at + 1..k].join(" ")) };
-    let named = matches!(words[0], "cs" | "hc");
+    let named = matches!(words[0], "cs" | "hc") || player_owner(stem).is_some();
     let (owner, garment) = if named && at >= 3 { (words[..at - 1].join("_"), words[at - 1].to_owned()) } else { (String::new(), words[..at].join("_")) };
     if named && owner.is_empty() {
         return None;
@@ -805,7 +805,19 @@ pub fn split_part(stem: &str) -> Option<(String, &str, String, String, String)> 
 
 /// Parts of a character that are physics or stand-ins, not drawn.
 fn left_out(stem: &str) -> bool {
-    ["char_", "slod_", "gore", "player_", "defaultmale", "defaultfemale", "a_head_base", "mannequin"].iter().any(|p| stem.starts_with(p))
+    let player_story = player_owner(stem).is_some();
+    ["char_", "slod_", "gore", "player_", "defaultmale", "defaultfemale", "a_head_base", "mannequin"].iter().any(|p| stem.starts_with(p)) && !player_story
+}
+
+/// The player character a part is of (`player_story000_00_head_fr1_...`
+/// → `player_story000_00`): the story's protagonists' own parts, their
+/// heads shaped to their likeness (the template moved by their face's
+/// offsets) and their wardrobes.
+fn player_owner(stem: &str) -> Option<&str> {
+    let rest = stem.strip_prefix("player_story")?;
+    let digits = |s: &str, n: usize| s.len() >= n && s.as_bytes()[..n].iter().all(u8::is_ascii_digit);
+    // `storyNNN_NN_`: three digits, an underscore, two digits, an underscore.
+    (digits(rest, 3) && rest.as_bytes().get(3) == Some(&b'_') && digits(&rest[4..], 2) && rest.as_bytes().get(6) == Some(&b'_')).then(|| &stem[..stem.len() - rest.len() + 6])
 }
 
 /// An animal's name and part: `crm_goat_wild_f_00_body_00` →
