@@ -10,7 +10,7 @@
 //! head's map takes the colour of the stand-in's surface nearest the
 //! point of the head it covers.
 
-use crate::mesh::Mesh;
+use crate::mesh::{Influences, Mesh};
 use crate::pixels::Image;
 
 /// The cell of the grid the stand-in's triangles are kept in (metres).
@@ -108,6 +108,15 @@ impl<'a> Surface<'a> {
     /// texture coordinates: of the triangles of the cells about it, else
     /// of the whole surface.
     fn nearest(&self, p: Point) -> Option<(f32, [f32; 2])> {
+        let m = self.mesh;
+        let (d, k, w) = self.nearest_on(p)?;
+        let [a, b, c] = m.triangles[k].map(|i| i as usize);
+        Some((d, blend(w, m.uvs[a], m.uvs[b], m.uvs[c])))
+    }
+
+    /// The squared distance to the surface's point nearest `p`, its
+    /// triangle and the corners' weights there.
+    fn nearest_on(&self, p: Point) -> Option<(f32, usize, [f32; 3])> {
         let c = cell(p);
         let mut near: Vec<usize> = Vec::new();
         for r in 1..=2 {
@@ -132,10 +141,86 @@ impl<'a> Surface<'a> {
                 let w = nearest_on_triangle(p, m.points[a], m.points[b], m.points[c]);
                 let q = blend(w, m.points[a], m.points[b], m.points[c]);
                 let d = sub(p, q);
-                (dot(d, d), blend(w, m.uvs[a], m.uvs[b], m.uvs[c]))
+                (dot(d, d), k, w)
             })
             .min_by(|x, y| x.0.total_cmp(&y.0))
     }
+}
+
+/// A finer mesh's skin taken from a coarser one of the same part where
+/// the coarser one's skin moves: the title skins its coarser heads to the
+/// face rig's bones (`FB_Retargeting_*`, moved by the face rig programs,
+/// `anim::rig`) and moves its detailed heads otherwise (a learned shape
+/// model, not read). Each point of `fine` within `reach` metres of
+/// `coarse`'s surface whose nearest point there has weight on a bone
+/// `moving` names (by the hash of its name in `coarse_palette`) takes
+/// that point's skin: its triangle's corners' bones blended by the
+/// point's place on it, the eight heaviest kept, out of 255; the other
+/// points keep their own. A derived skin, not the title's: the detailed
+/// head then moves as the coarser one does.
+///
+/// The skin returned names bones of the palette returned: `fine`'s own,
+/// then `coarse_palette`'s.
+pub fn carry_skin(fine: &Mesh, fine_palette: &[u32], coarse: &Mesh, coarse_palette: &[u32], moving: &dyn Fn(u32) -> bool, reach: f32) -> (Vec<Influences>, Vec<u32>) {
+    let palette: Vec<u32> = fine_palette.iter().chain(coarse_palette).copied().collect();
+    let offset = fine_palette.len();
+    let source = SkinSource::of(coarse);
+    let carried = |p: Point| -> Option<Influences> {
+        let mut shares = source.shares(p, reach).filter(|s| s.iter().any(|&(b, w)| w > 0.0 && coarse_palette.get(b).is_some_and(|&h| moving(h))))?;
+        Some(influences(&mut shares, offset))
+    };
+    let skin = fine.points.iter().enumerate().map(|(i, &p)| carried(p).unwrap_or_else(|| fine.skin.get(i).copied().unwrap_or_default())).collect();
+    (skin, palette)
+}
+
+/// A skinned mesh's surface, to read its skin at the nearest point.
+pub struct SkinSource<'a> {
+    surface: Surface<'a>,
+}
+
+impl<'a> SkinSource<'a> {
+    pub fn of(mesh: &'a Mesh) -> SkinSource<'a> {
+        SkinSource { surface: Surface::of(mesh) }
+    }
+
+    /// The skin at the surface's point nearest `p`, within `reach`
+    /// metres: its triangle's corners' bones (numbers into the mesh's
+    /// palette) and their shares, blended by the point's place on it.
+    pub fn shares(&self, p: Point, reach: f32) -> Option<Vec<(usize, f32)>> {
+        let mesh = self.surface.mesh;
+        let (_, k, w) = self.surface.nearest_on(p).filter(|(d, _, _)| *d <= reach * reach)?;
+        let mut shares: Vec<(usize, f32)> = Vec::new();
+        for (corner, weight) in mesh.triangles[k].iter().zip(w) {
+            let skin = mesh.skin.get(*corner as usize)?;
+            let total: f32 = skin[8..].iter().map(|&v| f32::from(v)).sum::<f32>().max(1.0);
+            for j in (0..8).filter(|&j| skin[8 + j] > 0) {
+                let share = weight * f32::from(skin[8 + j]) / total;
+                match shares.iter_mut().find(|(b, _)| *b == usize::from(skin[j])) {
+                    Some(s) => s.1 += share,
+                    None => shares.push((usize::from(skin[j]), share)),
+                }
+            }
+        }
+        Some(shares)
+    }
+}
+
+/// The eight heaviest of `shares` (bone, weight) as influences out of
+/// 255, the bones offset by `offset` in the palette.
+fn influences(shares: &mut [(usize, f32)], offset: usize) -> Influences {
+    shares.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let kept = &shares[..shares.len().min(8)];
+    let total: f32 = kept.iter().map(|s| s.1).sum::<f32>().max(1e-9);
+    let mut out: Influences = [0; 16];
+    let mut given = 0u16;
+    for (j, &(bone, share)) in kept.iter().enumerate() {
+        out[j] = (bone + offset) as u16;
+        out[8 + j] = (share / total * 255.0).round() as u16;
+        given += out[8 + j];
+    }
+    // Rounding: the heaviest takes what is left over, so the sum is 255.
+    out[8] = (i32::from(out[8]) + 255 - i32::from(given)).clamp(0, 255) as u16;
+    out
 }
 
 /// A texture coordinate in 0 to 1 as it is, else repeated into it.
@@ -327,6 +412,26 @@ mod tests {
         without_eye_whites(&mut rgba, &[true; 5]);
         assert_eq!(&rgba[12..15], [160, 110, 85], "skin stays");
         assert_ne!(&rgba[16..19], [230, 228, 225], "the white goes");
+    }
+
+    #[test]
+    fn a_finer_mesh_takes_the_coarser_ones_moving_skin_where_it_moves() {
+        // The coarse square: its left edge on bone 0 (still), its right
+        // edge on bone 1 (moving).
+        let mut coarse = square([[0.0, 0.0]; 4], 0.0);
+        coarse.skin = vec![[0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0]];
+        // Fine points: one at the still corner, one inside the first
+        // triangle (half on the still corner), one far off.
+        let fine = Mesh { points: vec![[0.0, 0.0, 0.0], [0.03, 0.001, 0.02], [0.05, 2.0, 0.05]], skin: vec![[0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0]; 3], ..Mesh::default() };
+        let (skin, palette) = carry_skin(&fine, &[100], &coarse, &[200, 201], &|h| h == 201, 0.01);
+        assert_eq!(palette, vec![100, 200, 201]);
+        assert_eq!(skin[0][8], 255, "still: its own skin");
+        assert_eq!(skin[0][0], 0);
+        let middle = skin[1];
+        assert_eq!(middle[8..].iter().sum::<u16>(), 255);
+        let on = |b: u16| (0..8).filter(|&j| middle[j] == b).map(|j| middle[8 + j]).sum::<u16>();
+        assert!(on(2) > 100 && on(1) > 100, "{middle:?}");
+        assert_eq!(skin[2], fine.skin[2], "out of reach: its own");
     }
 
     #[test]

@@ -29,6 +29,8 @@
 //! The names asked for are the public names of the engine's track kinds;
 //! a dictionary's and a clip's names are read from the dictionary.
 
+pub mod facial;
+pub mod rig;
 mod sequence;
 
 pub use sequence::{Channel, Kind, Sequence, deltas};
@@ -331,9 +333,7 @@ pub fn pose(system: &[u8], clip: &Clip, time: f32) -> Pose {
         let Some(animation) = Animation::read(system, played.animation) else {
             continue;
         };
-        let local = (played.start + time * played.rate.max(1e-6)).clamp(0.0, animation.duration.max(0.0));
-        let frame = if animation.duration > 0.0 { (local / animation.duration * (animation.frames.saturating_sub(1)) as f32).round() as usize } else { 0 };
-        let Some(values) = animation.values(system, frame) else {
+        let Some(values) = animation.values(system, frame_at(&animation, played, time)) else {
             continue;
         };
         for (track, value) in animation.tracks.iter().zip(values) {
@@ -349,6 +349,40 @@ pub fn pose(system: &[u8], clip: &Clip, time: f32) -> Pose {
         }
     }
     out
+}
+
+/// The facial controls a face clip sets at `time` seconds into it
+/// (clamped): its `facialtranslation` tracks by the hash of the
+/// control's name, each a number (format 4) or a pair (format 3) in the
+/// first components. What they move is a rig program's ([`rig`]).
+pub fn controls(system: &[u8], clip: &Clip, time: f32) -> rig::Controls {
+    let facial = hash_lower("facialtranslation");
+    let mut out = rig::Controls::new();
+    let time = time.clamp(0.0, clip.duration.max(0.0));
+    for played in &clip.played {
+        let Some(animation) = Animation::read(system, played.animation) else {
+            continue;
+        };
+        if !animation.tracks.iter().any(|t| t.kind == facial) {
+            continue;
+        }
+        let Some(values) = animation.values(system, frame_at(&animation, played, time)) else {
+            continue;
+        };
+        for (track, value) in animation.tracks.iter().zip(values) {
+            if track.kind == facial && track.format != QUATERNION && value.iter().all(|v| v.is_finite()) {
+                out.insert(track.bone, value);
+            }
+        }
+    }
+    out
+}
+
+/// The frame of `animation` nearest `time` seconds into the clip that
+/// plays it as `played`.
+fn frame_at(animation: &Animation, played: &Played, time: f32) -> usize {
+    let local = (played.start + time * played.rate.max(1e-6)).clamp(0.0, animation.duration.max(0.0));
+    if animation.duration > 0.0 { (local / animation.duration * (animation.frames.saturating_sub(1)) as f32).round() as usize } else { 0 }
 }
 
 /// Clip dictionaries among an archive's images: each image start whose
@@ -406,6 +440,11 @@ mod tests {
     /// sequences of three frames each (five frames in all): a bone turned
     /// about z from 0 to 90 degrees, rebuilt from x, y and w stored.
     fn dictionary() -> crate::image::Image {
+        dictionary_of("bonerotation", "bonetranslation")
+    }
+
+    /// [`dictionary`] with its two tracks of the kinds named.
+    fn dictionary_of(turn_kind: &str, place_kind: &str) -> crate::image::Image {
         let mut b = Builder::default();
         let root = b.reserve(0x80);
         string(&mut b, root + 0x38, "move_test@idle");
@@ -433,8 +472,8 @@ mod tests {
         b.point(animation + 0x60, tracks);
         b.put(animation + 0x68, &2u16.to_le_bytes());
         let words = |v: [u32; 3]| v.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
-        b.put(tracks, &words([hash_lower("skel_spine0"), hash_lower("bonerotation"), QUATERNION]));
-        b.put(tracks + 12, &words([hash_lower("skel_spine0"), hash_lower("bonetranslation"), VECTOR]));
+        b.put(tracks, &words([hash_lower("skel_spine0"), hash_lower(turn_kind), QUATERNION]));
+        b.put(tracks + 12, &words([hash_lower("skel_spine0"), hash_lower(place_kind), VECTOR]));
         // z per frame (x and y constant, w rebuilt): the turn about z
         // from 0 to 90 degrees.
         let angle = |f: usize| (f as f32) * std::f32::consts::FRAC_PI_2 / 4.0;
@@ -478,6 +517,20 @@ mod tests {
         let mut bad = image.system.clone();
         bad[0x68] ^= 1;
         assert!(Dictionary::read(&bad).is_none());
+    }
+
+    #[test]
+    fn a_face_clip_gives_its_controls_and_no_bones() {
+        let image = dictionary_of("bonerotation", "facialtranslation");
+        let d = Dictionary::read(&image.system).unwrap();
+        let controls = controls(&image.system, &d.clips[0], 0.0);
+        assert_eq!(controls.len(), 1);
+        assert_eq!(controls[&hash_lower("skel_spine0")], [0.1, 0.2, 0.3, 0.0]);
+        // The pose takes no facial track as a bone's place.
+        assert_eq!(pose(&image.system, &d.clips[0], 0.0)[&hash_lower("skel_spine0")].place, None);
+        // A body clip has no controls.
+        let body = dictionary();
+        assert!(super::controls(&body.system, &Dictionary::read(&body.system).unwrap().clips[0], 0.0).is_empty());
     }
 
     #[test]

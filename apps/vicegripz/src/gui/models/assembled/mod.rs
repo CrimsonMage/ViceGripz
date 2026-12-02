@@ -7,6 +7,7 @@
 
 pub(in crate::gui) mod build;
 mod clips;
+mod face;
 mod hair;
 mod smoke;
 mod vehicle;
@@ -221,6 +222,8 @@ pub struct Assembled {
     own_face: bool,
     /// The picture a self-test step waits for (`snap.rs`).
     pub snap: Option<String>,
+    /// The face in motion (`face.rs`).
+    face: face::FaceState,
 }
 
 fn identity() -> Matrix {
@@ -300,6 +303,7 @@ impl Assembled {
             stance_by_hand: false,
             own_face: true,
             snap: None,
+            face: face::FaceState::new(),
         }
     }
 
@@ -545,6 +549,7 @@ impl Assembled {
         };
         let stance = self.stance;
         let clip = self.clip_asked();
+        let face_motion = if kind == Kind::Ped { self.face.request() } else { None };
         let shells_skeleton = match self.kind {
             Kind::Ped => self.ped.and_then(|p| self.catalog.as_ref()?.peds.get(p)?.shells_skeleton),
             _ => None,
@@ -574,7 +579,7 @@ impl Assembled {
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
             let (placed, slot_tints, skeleton, found) = plan(&data);
-            let request = build::Request { kind, placed, low, slot_tints, palette_rows, skeleton, stance, clip, shells_skeleton, face, hair, panels, hidden_extras, on_gpu, textures_on_gpu };
+            let request = build::Request { kind, placed, low, slot_tints, palette_rows, skeleton, stance, clip, shells_skeleton, face, face_motion, hair, panels, hidden_extras, on_gpu, textures_on_gpu };
             let built = build::read(&data, &cache, &request);
             let _ = send.send((built, found));
             ctx2.request_repaint();
@@ -613,6 +618,7 @@ impl Assembled {
         self.families = built.families;
         self.head_styles = built.styles;
         self.strands = built.strands;
+        self.face_built(built.face);
         if first {
             self.started = std::time::Instant::now();
             self.frame();
@@ -652,6 +658,7 @@ impl Assembled {
         }
         self.poll();
         self.clips_tick(cx, &ctx);
+        self.face_tick(&ctx);
         self.smoke_step(cx, state, &ctx);
         self.rebuild(cx, &ctx);
         if let Ok(mut gpu) = self.view.gpu.lock() {
@@ -1093,6 +1100,7 @@ impl Assembled {
 
     /// A person's strands and dress.
     fn person_controls(&mut self, ui: &mut egui::Ui) {
+        self.face_controls(ui);
         self.strands_row(ui);
         if kit::toggle(ui, &mut self.own_face, "", "Own face picture", "A named cutscene character's head painted from the picture of its face its low-detail head (`legacyheadcs`) carries: its brows, eyes, lips and skin, in place of the picked tone") {
             self.stale = true;

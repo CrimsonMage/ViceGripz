@@ -71,6 +71,8 @@ pub struct Piece {
     pub skeleton: Option<Skeleton>,
     /// Geometries whose buffers did not read.
     pub unread: usize,
+    /// Its geometries that follow the face rig (`super::face`).
+    pub face_parts: Vec<super::face::FacePart>,
 }
 
 /// An assembly read: its pieces, what goes to the GPU, and how many
@@ -89,6 +91,10 @@ pub struct Built {
     /// The roots of the strands' style's guides, in the bind pose: where
     /// the head's scalp is capped in the hair's colour.
     pub cap_roots: Vec<[f32; 3]>,
+    /// The face, ready to move (`super::face`), and the face grooms that
+    /// follow it (`super::hair::grow_face_hair`).
+    pub face: Option<super::face::FaceAnim>,
+    pub face_strands: Vec<super::face::FaceStrands>,
 }
 
 /// A character's pose for its parts: the rig, each bone's move from the
@@ -179,6 +185,8 @@ struct Posing {
     stance: Stance,
     /// The skin of the body sections, for garments to follow.
     body: pose::SkinField,
+    /// The frames before the face rig's pose (the face moves over them).
+    body_posed: Vec<vg_content::assembly::Matrix>,
 }
 
 /// Decoded textures kept between assemblies, the least recently used
@@ -460,6 +468,8 @@ pub struct Request {
     /// The low-detail heads whose pictures of the face may be painted
     /// onto the worn head (`vg_content::face`), the nearest in shape taken.
     pub face: Vec<u32>,
+    /// The face in motion, at the time asked (`super::face`).
+    pub face_motion: Option<super::face::FaceRequest>,
     /// The hair as strands (`super::hair`): the grooms, the style asked
     /// for, its hidden layers, the curls.
     pub hair: super::hair::HairRequest,
@@ -484,10 +494,11 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     let images: Vec<Option<Loaded3>> = request.placed.iter().map(|p| load(data, p.model)).collect();
     let materials: Vec<&model::Material> = images.iter().flatten().filter(|_| request.kind == Kind::Vehicle).flat_map(|(_, d, _)| &d.materials).collect();
     let paint = paint_slots(&materials, data);
-    let mut built = Built { pieces: Vec::new(), gpu: Vec::new(), textures: Vec::new(), families: HashMap::new(), skeleton: None, styles: Vec::new(), strands: None, cap_roots: Vec::new() };
+    let mut built = Built { pieces: Vec::new(), gpu: Vec::new(), textures: Vec::new(), families: HashMap::new(), skeleton: None, styles: Vec::new(), strands: None, cap_roots: Vec::new(), face: None, face_strands: Vec::new() };
     let whole = request.skeleton.and_then(|m| skeleton_of(data, m));
     let posing = whole.as_ref().filter(|_| matches!(request.kind, Kind::Ped | Kind::Animal)).map(|s| posing(s, request, &images));
     let rigid = if request.kind == Kind::Vehicle { rigid(request, &images).filter(|r| !r.is_rest()) } else { None };
+    let follow = face_setup(data, request, posing.as_ref());
     if let Some(p) = posing.as_ref().filter(|_| request.kind == Kind::Ped) {
         let hair_name = request.placed.iter().zip(&images).find(|(placed, _)| placed.role == Role::Part("hair".into())).and_then(|(_, found)| {
             let (image, drawable, _) = found.as_ref()?;
@@ -495,6 +506,7 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
         });
         let scalp = scalp_of(request, &images, &p.rig);
         super::hair::grow_style(data, &request.hair, &p.rig, (p.stance, &p.skins), hair_name.as_deref(), &scalp, &request.on_gpu, &mut built);
+        super::hair::grow_face_hair(data, &request.hair, &p.rig, (p.stance, &p.skins), follow.as_ref(), &request.on_gpu, &mut built);
     }
     let strands_drawn = built.strands.is_some();
     let cap_roots = std::mem::take(&mut built.cap_roots);
@@ -511,7 +523,7 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
         let slot_tint = request.slot_tints.get(n).copied().unwrap_or(tint::NONE);
         let rigid = rigid.as_ref().filter(|_| placed.role == Role::Body || is_damage(&placed.role));
         let palette_rows = request.palette_rows.get(&slot_tint).copied();
-        let shade = Shade { data, request, paint: &paint, slot_tint, palette_rows, posing: posing.as_ref(), rigid, cap_roots: &cap_roots, face };
+        let shade = Shade { data, request, paint: &paint, slot_tint, palette_rows, posing: posing.as_ref(), rigid, cap_roots: &cap_roots, face, follow: follow.as_ref() };
         let piece = read_piece(&shade, placed, found, &mut built.gpu, &mut ids);
         for sub in &piece.subs {
             *built.families.entry(sub.family).or_default() += 1;
@@ -523,6 +535,11 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
         let fur: Vec<String> = built.pieces.iter().filter_map(|p| p.name.clone()).filter(|n| n.contains("_fur_")).collect();
         let fur_posing = posing.as_ref().map(|p| (&p.rig, p.stance, p.skins.as_slice()));
         super::hair::grow_fur(data, &request.hair, &fur, fur_posing, &request.on_gpu, &mut built);
+    }
+    let face_parts: Vec<super::face::FacePart> = built.pieces.iter_mut().flat_map(|p| std::mem::take(&mut p.face_parts)).collect();
+    let face_strands = std::mem::take(&mut built.face_strands);
+    if let Some(p) = posing.as_ref().filter(|_| !face_parts.is_empty() || !face_strands.is_empty()) {
+        built.face = Some(super::face::FaceAnim { rig: p.rig.clone(), posed: p.body_posed.clone(), parts: face_parts, strands: face_strands });
     }
     built.skeleton = match &posing {
         Some(p) => Some(p.rig.skeleton(&p.posed)),
@@ -592,7 +609,13 @@ fn note_place(data: &Data, e: &vg_content::world::ModelEntry) {
 /// The pose of a character's parts: the rig, the bones' moves, and the
 /// body sections' skin (from `images`, as read for `request.placed`).
 fn posing(whole: &Skeleton, request: &Request, images: &[Option<Loaded3>]) -> Posing {
-    let rig = Rig::of(whole, 0.0);
+    let mut rig = Rig::of(whole, 0.0);
+    // The face rig (the eyes' own skeleton: eyeballs and `FB_Retargeting_*`)
+    // hangs from the head, so the face's bones pose and skin as the body's.
+    let face_rig = images.iter().flatten().filter_map(|(image, drawable, _)| vg_content::skeleton::read(&image.system, drawable.at)).find(|s| s.find("FB_RetargetingRoot").is_some());
+    if let Some(face_rig) = face_rig.filter(|_| request.kind == Kind::Ped) {
+        rig.attach(&face_rig, "SKEL_Head");
+    }
     // A clip stance stands in its clip's first frame; where the clip does
     // not read, relaxed.
     let clip_pose = match (request.stance, &request.clip) {
@@ -603,6 +626,11 @@ fn posing(whole: &Skeleton, request: &Request, images: &[Option<Loaded3>]) -> Po
         (Some(pose), _) => rig.posed_by(pose),
         (None, Stance::Clip(_)) => rig.posed(Stance::Relaxed),
         (None, stance) => rig.posed(stance),
+    };
+    let body_posed = posed.clone();
+    let posed = match &request.face_motion {
+        Some(f) => rig.reposed(&posed, &f.plan.pose(&rig, &f.plan.controls(f.time, f.blink))),
+        None => posed,
     };
     let skins = rig.skins(&posed);
     let mut body = pose::SkinField::default();
@@ -626,7 +654,16 @@ fn posing(whole: &Skeleton, request: &Request, images: &[Option<Loaded3>]) -> Po
         (None, _) if matches!(request.stance, Stance::Clip(_)) => Stance::Relaxed,
         _ => request.stance,
     };
-    Posing { rig, posed, skins, stance, body }
+    Posing { rig, posed, skins, stance, body, body_posed }
+}
+
+/// What the head and eye cap follow the face rig by: the coarser head of
+/// the worn head (`super::face::coarse_head`), when the face moves.
+fn face_setup(data: &Data, request: &Request, posing: Option<&Posing>) -> Option<super::face::Setup> {
+    let motion = request.face_motion.as_ref().filter(|_| posing.is_some())?;
+    let head = request.placed.iter().find(|p| p.role == Role::Part("head".into()))?;
+    let coarse = super::face::coarse_head(data, head.model, &motion.plan.moving)?;
+    Some(super::face::Setup { coarse, moving: motion.plan.moving.clone(), route: motion.route })
 }
 
 /// Whether a character's piece is a section of the body itself (skin).
@@ -650,6 +687,8 @@ struct Shade<'a> {
     cap_roots: &'a [[f32; 3]],
     /// The worn head's painted colour map (`face_map`), by its id.
     face: Option<u64>,
+    /// What the head and eye cap follow the face rig by, when it moves.
+    follow: Option<&'a super::face::Setup>,
 }
 
 /// A mesh as an assembly draws it: no vertex colours as occlusion (the
@@ -787,6 +826,10 @@ struct At<'a> {
     drawable: &'a model::Drawable,
     level: usize,
     k: usize,
+    /// Its mark in the GPU's key where it follows the face rig (bits 22
+    /// and 23, above the levels' two: it moves, and by the coarser head),
+    /// so a face that moves is never taken for one that does not.
+    face_mark: u64,
 }
 
 /// One placed model's geometries at the level asked for: its subs, and
@@ -799,6 +842,7 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
         subs: Vec::new(),
         skeleton: vg_content::skeleton::read(&image.system, drawable.at),
         unread: 0,
+        face_parts: Vec::new(),
     };
     let level = level_of(&drawable.levels, shade.request.low);
     for (k, geometry) in drawable.levels[level].iter().enumerate() {
@@ -806,34 +850,53 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
             piece.unread += 1;
             continue;
         };
-        let at = At { placed, image, drawable, level, k };
+        let follows = matches!(&placed.role, Role::Part(r) if r == "head" || r == "eyecap");
+        let face_mark = shade.follow.filter(|_| follows).map_or(0, |f| 1 << 23 | u64::from(f.route == super::face::Route::Coarse) << 22);
+        let at = At { placed, image, drawable, level, k, face_mark };
         let shell = placed.role == Role::Part("hair shell".into());
         let mut cards = None;
         if shell && let Some(p) = shade.posing {
             mesh = hair_over_shell(shade, p, mesh, piece.name.as_deref().unwrap_or_default(), &mut cards);
         }
-        if let Some(p) = shade.posing {
-            pose_geometry(shade, p, &at, geometry, &mut mesh, &mut cards, &mut piece, gpu);
-        }
+        let face_bind = shade.posing.and_then(|p| pose_geometry(shade, p, &at, geometry, &mut mesh, &mut cards, &mut piece, gpu));
         if let Some(cards) = cards {
             push_cards(shade, placed, level, k, cards, &mut piece, gpu);
         }
         if let Some(r) = shade.rigid {
             mesh = r.pose(&mesh, placed);
         }
-        push_geometry(shade, &at, geometry, mesh, &mut piece, gpu, ids);
+        let (key, loaded, looks) = push_geometry(shade, &at, geometry, mesh, &mut piece, gpu, ids);
+        if let Some((bind, map)) = face_bind {
+            piece.face_parts.push(super::face::FacePart { key, bind, map, loaded, looks });
+        }
     }
     piece
 }
 
 /// A geometry (and the hair cards over it) skinned to the pose; a worn
-/// head's scalp capped where the hair grows.
+/// head's scalp capped where the hair grows. A geometry that follows the
+/// face rig (`super::face::follow`) gives back its mesh before posing and
+/// its palette on the rig, to move again over time.
 #[allow(clippy::too_many_arguments)]
-fn pose_geometry(shade: &Shade, p: &Posing, at: &At, geometry: &model::Geometry, mesh: &mut vg_content::mesh::Mesh, cards: &mut Option<vg_content::mesh::Mesh>, piece: &mut Piece, gpu: &mut Vec<(u64, CpuModel)>) {
+fn pose_geometry(
+    shade: &Shade,
+    p: &Posing,
+    at: &At,
+    geometry: &model::Geometry,
+    mesh: &mut vg_content::mesh::Mesh,
+    cards: &mut Option<vg_content::mesh::Mesh>,
+    piece: &mut Piece,
+    gpu: &mut Vec<(u64, CpuModel)>,
+) -> Option<(vg_content::mesh::Mesh, Vec<Option<usize>>)> {
     // A garment's own bones follow the body's skin beneath where there
     // is a body, else the main bone their name or their points say.
     let under = Some(&p.body).filter(|f| !f.is_empty() && !is_body_section(&at.placed.role));
-    let palette = model::palette(&at.image.system, at.drawable.at, at.level, geometry.part);
+    let mut palette = model::palette(&at.image.system, at.drawable.at, at.level, geometry.part);
+    let role = match &at.placed.role {
+        Role::Part(r) => r.as_str(),
+        _ => "",
+    };
+    let follows = shade.follow.is_some_and(|f| super::face::follow(f, role, mesh, &mut palette));
     let mut map = pose::map_palette(&p.rig, &palette, piece.skeleton.as_ref(), under.is_none());
     if under.is_none() {
         pose::settle_by_place(&mut map, &p.rig, mesh);
@@ -848,11 +911,12 @@ fn pose_geometry(shade: &Shade, p: &Posing, at: &At, geometry: &model::Geometry,
     {
         push_cap(shade, at.placed, at.level, at.k, cap, piece, gpu);
     }
+    follows.then_some((bind, map))
 }
 
 /// A geometry's sub, and its model (with its looks' texture ids) for the
 /// GPU where it is not there already.
-fn push_geometry(shade: &Shade, at: &At, geometry: &model::Geometry, mesh: vg_content::mesh::Mesh, piece: &mut Piece, gpu: &mut Vec<(u64, CpuModel)>, ids: &mut Vec<u64>) {
+fn push_geometry(shade: &Shade, at: &At, geometry: &model::Geometry, mesh: vg_content::mesh::Mesh, piece: &mut Piece, gpu: &mut Vec<(u64, CpuModel)>, ids: &mut Vec<u64>) -> (u64, Loaded, Vec<Look>) {
     let (placed, drawable) = (at.placed, at.drawable);
     let data = shade.data;
     let own = data.world.index.models.get(placed.model as usize).and_then(|e| data.archives.get(usize::from(e.archive))).map(|a| a.path.clone());
@@ -871,7 +935,7 @@ fn push_geometry(shade: &Shade, at: &At, geometry: &model::Geometry, mesh: vg_co
     let key = key | u64::from(palette.is_some()) << 61;
     // A head painted with its character's face is another model (sub bit 17).
     let face = shade.face.filter(|_| placed.role == Role::Part("head".into()));
-    let key = key | u64::from(face.is_some()) << 17;
+    let key = key | u64::from(face.is_some()) << 17 | at.face_mark;
     let looks: Vec<Look> = vg_content::scene::part_looks(&loaded, shade.data.library.as_ref())
         .into_iter()
         .map(|l| assembled_look(l, &material, shade.request.kind, &placed.role, shade.paint, shade.slot_tint, shade.data))
@@ -885,6 +949,7 @@ fn push_geometry(shade: &Shade, at: &At, geometry: &model::Geometry, mesh: vg_co
         ids.extend(looks.iter().flat_map(Look::ids));
         gpu.push((key, CpuModel::new(&loaded, &looks)));
     }
+    (key, loaded, looks)
 }
 
 /// The texels a side of a painted face's colour map.
