@@ -94,8 +94,9 @@ file should be able to follow it without the author.
 ## Working on this machine
 
 - **Never open a window on the user's desktop.** Run the window headless in
-  a nested compositor (`kwin_wayland --virtual`) for self-tests and
-  screenshots.
+  a nested compositor (`kwin_wayland --virtual --no-lockscreen`) for
+  self-tests and screenshots. Without `--no-lockscreen` the nested session
+  locks with the desktop and the window never draws.
 - Heavy jobs (builds, tests, headless window runs, bulk tools) run one at a
   time behind `flock /tmp/claude-1000/victory-heavy.lock`, memory-capped with
   `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0`; cargo

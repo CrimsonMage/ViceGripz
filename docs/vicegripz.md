@@ -1177,9 +1177,11 @@ vehicle, animal, other, unnamed. For example
 --smoke flymap,next:timed,hour:3 --screenshot <png>`.
 
 The self-test opens a window; to keep it off a desktop it can run in a
-headless nested compositor, e.g. `kwin_wayland --virtual --socket vg-test
---exit-with-session <script>` with the viewer run by the script with
-`WAYLAND_DISPLAY=vg-test` and `DISPLAY` unset.
+headless nested compositor, e.g. `kwin_wayland --virtual --no-lockscreen
+--socket vg-test --exit-with-session <script>` with the viewer run by the
+script with `WAYLAND_DISPLAY=vg-test` and `DISPLAY` unset. Without
+`--no-lockscreen` the nested session locks while the desktop is locked, its
+windows are hidden and the viewer never draws a frame.
 
 **Keeping a flight fluid.** Choosing what is drawn over the 3.7 million
 placements (the region about the eye, each placement's category, the
