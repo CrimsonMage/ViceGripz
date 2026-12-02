@@ -2387,8 +2387,10 @@ Traced in the title's tiled lighting program for skin
   table (scattering distances 1.0, 0.35 and 0.2 mm, the thickness
   range), the lobes' roughnesses (0.5 and 0.3) and mix (0.15) (the
   skin's specular maps and a material table give them), the lighting's
-  falloff table (read at the signed root of N·L: N·L for the diffuse,
-  `(1 - N·L) / 2` for the transmission), the garments' sheen (roughness
+  falloff table (read at the signed root of N·L and a second coordinate
+  skin always sets to 1: here the diffusion's sphere is held to at most
+  1 cm, the table's tightest curve as read, and `(1 - N·L) / 2` for the
+  transmission), the garments' sheen (roughness
   0.5, a half of the albedo's root: the fabric library's records). The
   title's pores are a hex-tiled detail normal map from a per-character
   descriptor (not identified); here they stay a noise.
