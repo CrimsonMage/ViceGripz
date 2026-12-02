@@ -560,10 +560,15 @@ impl super::Assembled {
     /// its own (the first time, the rig dictionaries are listed), and
     /// takes it when found.
     fn face_plan_tick(&mut self, ctx: &egui::Context) {
-        if let Some(found) = self.face.planning.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.face.plan = found.map(Arc::new);
-            self.face.planning = None;
-            self.stale = true;
+        match self.face.planning.as_ref().map(std::sync::mpsc::Receiver::try_recv) {
+            Some(Ok(found)) => {
+                self.face.plan = found.map(Arc::new);
+                self.face.planning = None;
+                self.stale = true;
+            }
+            // The thread ended without a plan (it failed): no face.
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => self.face.planning = None,
+            _ => {}
         }
         let (Some(clips), Some(ped)) = (self.clips.clone(), self.ped) else {
             return;
