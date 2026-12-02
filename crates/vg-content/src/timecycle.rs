@@ -28,7 +28,7 @@ mod conditions;
 pub mod modifiers;
 mod sun;
 
-pub use conditions::{Atmosphere, Conditions, Exposure, Fog, Tonemap};
+pub use conditions::{Atmosphere, Conditions, Exposure, Fog, SkyLook, Tonemap};
 pub use modifiers::Modifiers;
 pub use sun::{LATITUDE, SUMMER_DAY, moon_direction, sun_direction};
 

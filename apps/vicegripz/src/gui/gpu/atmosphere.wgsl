@@ -14,7 +14,6 @@
 @group(0) @binding(5) var depth: texture_depth_multisampled_2d;
 @group(0) @binding(6) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(7) var shadow_compare: sampler_comparison;
-@group(0) @binding(8) var sky_table: texture_2d<f32>;
 @group(0) @binding(9) var irradiance: texture_cube<f32>;
 @group(0) @binding(10) var<storage, read> exposure_state: ExposureState;
 @group(0) @binding(11) var lit_out: texture_storage_2d<rgba16float, write>;
@@ -52,8 +51,26 @@ const WET_DARKENING: f32 = 0.45;
 // Steps through the shadows near the eye, and beyond them.
 const NEAR_STEPS: u32 = 24u;
 const FAR_STEPS: u32 = 8u;
-// The sun's angular radius (radians); the timecycle scales it.
-const SUN_RADIUS: f32 = 0.00465;
+
+// Stand-ins for what the title's sky composite takes from its own data
+// (its constants are filled by the title's code, not read here, and its
+// stars and air-glow textures are not found): how much darker the sun's
+// limb is, the cells of the dense and the sparse stars across a cube
+// face, how high above the horizon the stars twinkle (by the sine of
+// their height) and fade in, the milky way's and the stars' bands'
+// sharpness, the twinkle's blink scale and bias, the tilt of the milky
+// way's plane, and the mean of the air glow's texture.
+const SUN_LIMB: f32 = 0.6;
+const DENSE_CELLS: f32 = 384.0;
+const SPARSE_CELLS: f32 = 96.0;
+const TWINKLE_HEIGHT: f32 = 0.5;
+const STARS_FADE_HEIGHT: f32 = 0.1;
+const MILKY_WAY_BAND: f32 = 1.2;
+const DENSE_BAND: f32 = 1.0;
+const BLINK_SCALE: f32 = 0.5;
+const BLINK_BIAS: f32 = 0.5;
+const GALACTIC_TILT: f32 = 1.05;
+const AIR_GLOW_TEXTURE: f32 = 0.5;
 
 fn world_at(p: vec2<f32>, d: f32) -> vec3<f32> {
     let ndc = vec2<f32>(p.x * air.screen.z * 2.0 - 1.0, 1.0 - p.y * air.screen.w * 2.0);
@@ -184,24 +201,124 @@ fn through_the_air(view: vec3<f32>, distance: f32, start: f32, with_air: bool) -
     return out;
 }
 
-// The sky toward `view` with the sun's and the moon's discs (cd/m²).
-fn sky_toward(view: vec3<f32>) -> vec3<f32> {
-    let r = air.planet.x + max(air.planet.z, 0.005);
-    var c = bilinear(sky_table, sky_uv(view, r)).rgb + vec3<f32>(air.moon_light.w);
-    let disc = SUN_RADIUS * air.sun.w;
-    let solid = PI * disc * disc;
-    let to_sun = acos(clamp(dot(view, air.sun.xyz), -1.0, 1.0));
-    if to_sun < disc {
-        // Darker toward the limb.
-        let mu = sqrt(max(1.0 - (to_sun / disc) * (to_sun / disc), 0.0));
-        let limb = 1.0 - 0.6 * (1.0 - mu);
-        c += air.sun_light.rgb * transmittance(r, air.sun.z) / solid * limb;
+// The title's hash of a point (its stars' twinkle).
+fn hash(p: vec2<f32>) -> f32 {
+    return min(fract(43758.547 * sin(dot(p, vec2<f32>(12.9898, 78.233)))), 0.99999994);
+}
+
+// `v` turned by `angle` about unit `axis`.
+fn turned(v: vec3<f32>, axis: vec3<f32>, angle: f32) -> vec3<f32> {
+    let c = cos(angle);
+    let s = sin(angle);
+    return v * c + cross(axis, v) * s + axis * dot(axis, v) * (1.0 - c);
+}
+
+// A world direction among the stars: turned with the hour about the
+// celestial pole (north up at the timecycle's latitude), the milky way's
+// plane tilted from the pole's.
+fn among_the_stars(d: vec3<f32>) -> vec3<f32> {
+    let latitude = air.stars.w;
+    let pole = vec3<f32>(0.0, cos(latitude), sin(latitude));
+    let turning = turned(d, pole, air.air_glow_base.w / 24.0 * 2.0 * PI);
+    return normalize(turned(turning, vec3<f32>(1.0, 0.0, 0.0), GALACTIC_TILT));
+}
+
+// The title's cube-face coordinates of `s` (the face itself left out: one
+// tiling texture serves every face).
+fn cube_face_uv(s: vec3<f32>) -> vec2<f32> {
+    let a = abs(s);
+    if a.z >= a.x && a.z >= a.y {
+        let inv = 1.0 / (2.0 * a.z);
+        return vec2<f32>(0.5 + inv * select(s.x, -s.x, s.z < 0.0), 0.5 - inv * s.y);
     }
-    let to_moon = acos(clamp(dot(view, air.moon.xyz), -1.0, 1.0));
-    if to_moon < disc {
-        c += air.moon_light.rgb * transmittance(r, air.moon.z) / solid;
+    if a.y >= a.x {
+        let inv = 1.0 / (2.0 * a.y);
+        return vec2<f32>(0.5 + inv * s.x, 0.5 + inv * select(s.z, -s.z, s.y < 0.0));
     }
-    return c;
+    let inv = 1.0 / (2.0 * a.x);
+    return vec2<f32>(0.5 + inv * select(-s.z, s.z, s.x < 0.0), 0.5 - inv * s.y);
+}
+
+// A stand-in for a layer of the title's stars texture: in each cell of
+// `cells` across, one star at a place and of a brightness of its own,
+// most of them faint.
+fn star_layer(uv: vec2<f32>, cells: f32, seed: f32) -> f32 {
+    let p = uv * cells;
+    let cell = floor(p);
+    let place = vec2<f32>(hash(cell + seed), hash(cell + seed + 17.0)) * 0.7 + 0.15;
+    let brightness = pow(hash(cell + seed + 31.0), 12.0);
+    return brightness * clamp(1.0 - length(p - cell - place) / 0.2, 0.0, 1.0);
+}
+
+// A stand-in for the milky way's panorama: soft value noise across it.
+fn milky_way_texture(s: vec3<f32>) -> f32 {
+    let p = vec2<f32>(atan2(s.x, s.y) / PI + 0.5, 0.5 * s.z + 0.5) * vec2<f32>(24.0, 12.0);
+    let cell = floor(p);
+    let f = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), p - cell);
+    let a = hash(cell);
+    let b = hash(cell + vec2<f32>(1.0, 0.0));
+    let c = hash(cell + vec2<f32>(0.0, 1.0));
+    let d = hash(cell + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// The title's night layer toward `view` (cd/m²): the milky way's glow,
+// the dense stars in it and the sparse stars all over, twinkling near the
+// horizon, faded in above it, none behind the moon.
+fn night_sky(view: vec3<f32>, screen: vec2<f32>) -> vec3<f32> {
+    let k = clamp(1.0 - view.z / TWINKLE_HEIGHT, 0.0, 1.0);
+    let twinkle = 1.0 + k * k * (abs(sin(PI * hash(screen) + air.eye.w * 0.05)) - 1.0);
+    let s = among_the_stars(view);
+    let uv = cube_face_uv(s);
+    let dense = star_layer(uv, DENSE_CELLS, 0.0);
+    let sparse = star_layer(uv, SPARSE_CELLS, 101.0);
+    let band = 1.0 - abs(s.z);
+    let milky_way = clamp(MILKY_WAY_BAND * band, 0.0, 1.0) * milky_way_texture(s);
+    let dense_term = dense * dense * twinkle * milky_way * clamp(DENSE_BAND * band, 0.0, 1.0);
+    let sparse_term = sparse * sparse * clamp((2.0 * twinkle - 1.0) * BLINK_SCALE + BLINK_BIAS, 0.0, 1.0);
+    let layers = air.stars.xyz * air.air_glow.w;
+    let lit = layers.x * milky_way * milky_way * milky_way + layers.y * dense_term + layers.z * sparse_term;
+    let fade = clamp(view.z / STARS_FADE_HEIGHT, 0.0, 1.0);
+    let behind_moon = dot(air.moon.xyz, view) > cos(air.moon_look.w);
+    return vec3<f32>(select(lit * fade * fade, 0.0, behind_moon));
+}
+
+// The sun's disc toward `view` (cd/m²): the sun's light through the air
+// by the title's disc brightness, darker toward the limb.
+fn sun_disc(view: vec3<f32>, r: f32) -> vec3<f32> {
+    let radius = air.sky_tint.w;
+    let off = acos(clamp(dot(view, air.sun.xyz), -1.0, 1.0)) / radius;
+    if off >= 1.0 {
+        return vec3<f32>(0.0);
+    }
+    let limb = clamp(1.0 - SUN_LIMB * (1.0 - sqrt(1.0 - off * off)), 0.0, 1.0);
+    return air.sun_light.rgb * transmittance(r, air.sun.z) * air.sky_look.z * limb;
+}
+
+// The moon's disc toward `view` (cd/m²): a sphere lit by the sun (its
+// phase), its colour and brightness the timecycle's, seen through the
+// air (the title's moon texture is not found: an even grey stands in).
+fn moon_disc(view: vec3<f32>, r: f32) -> vec3<f32> {
+    let m = air.moon.xyz;
+    let across = (view - m * dot(view, m)) / sin(air.moon_look.w);
+    let off = dot(across, across);
+    if dot(view, m) <= 0.0 || off >= 1.0 {
+        return vec3<f32>(0.0);
+    }
+    let normal = across - m * sqrt(1.0 - off);
+    let lit = max(dot(normal, air.sun.xyz), 0.0);
+    return air.moon_look.rgb * lit * transmittance(r, m.z);
+}
+
+// The title's sky toward `view` from the eye, not exposed (cd/m²): the
+// sky tables lit by the sun and the moon, the night layer, the air's
+// glow, a fill toward the sun's side and the two discs. `screen` is the
+// pixel (the stars' twinkle).
+fn sky_toward(view: vec3<f32>, screen: vec2<f32>) -> vec3<f32> {
+    let r = eye_radius();
+    let fill = air.fog_ambient.rgb * air.sky_look.w * clamp((1.2 + dot(air.sun.xyz, view)) / 2.2, 0.0, 1.0);
+    let glow = air.air_glow.rgb * AIR_GLOW_TEXTURE + air.air_glow_base.rgb;
+    return sky_radiance(view) + night_sky(view, screen) + glow + fill + sun_disc(view, r) + moon_disc(view, r);
 }
 
 // The water's surface normal: a few waves, each faded out where it is
@@ -244,7 +361,7 @@ fn water_light(at: vec3<f32>, view: vec3<f32>, under: vec3<f32>, path: f32, dept
     let refracted = under * through + lit_below * exposure * (vec3<f32>(1.0) - through);
     // The sky in the mirror direction, and the sun's glint (a GGX lobe).
     let r = reflect(view, n);
-    var reflected = bilinear(sky_table, sky_uv(normalize(vec3<f32>(r.xy, max(r.z, 0.01))), air.planet.x + max(air.planet.z, 0.005))).rgb;
+    var reflected = sky_radiance(normalize(vec3<f32>(r.xy, max(r.z, 0.01))));
     let toward = toward_light;
     let h = normalize(toward - view);
     let a = 0.06 * 0.06;
@@ -387,7 +504,7 @@ fn cs_atmosphere(@builtin(global_invocation_id) id: vec3<u32>) {
     let gathered = upsampled(p, seen.distance);
     var light = solid * gathered.through + gathered.light * exposure * coverage;
     if coverage < 1.0 {
-        let sky = sky_toward(view) * gathered.through + gathered.light;
+        let sky = sky_toward(view, centre * air.screen.zw) * gathered.through + gathered.light;
         light += min(sky * exposure, vec3<f32>(60000.0)) * (1.0 - coverage);
     }
     textureStore(lit_out, p, vec4<f32>(light, 1.0));

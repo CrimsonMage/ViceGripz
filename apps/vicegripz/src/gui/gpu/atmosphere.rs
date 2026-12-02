@@ -29,8 +29,8 @@ pub const WATER_QUAD: usize = 8;
 const WATER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 
 /// The tables' sizes: the transmittance, the light scattered more than
-/// once, the sky about the eye, the surroundings for the light on
-/// surfaces.
+/// once, the sky about the eye (each the title's), the surroundings for
+/// the light on surfaces.
 const TRANSMITTANCE: [u32; 2] = [256, 64];
 const MULTISCATTER: [u32; 2] = [32, 32];
 const SKY: [u32; 2] = [192, 108];
@@ -60,7 +60,11 @@ pub struct Programs {
     pub grade: wgpu::RenderPipeline,
     grade_layout: wgpu::BindGroupLayout,
     water: wgpu::RenderPipeline,
+    /// Bilinear, wrapping across (the surroundings' bearing).
     sampler: wgpu::Sampler,
+    /// Bilinear, clamped at the edges (the sky's tables, as the title
+    /// reads them).
+    table_sampler: wgpu::Sampler,
 }
 
 impl Programs {
@@ -100,6 +104,7 @@ impl Programs {
                 address_mode_u: wgpu::AddressMode::Repeat,
                 ..Default::default()
             }),
+            table_sampler: device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }),
         }
     }
 }
@@ -205,7 +210,9 @@ pub struct Atmosphere {
     air: wgpu::Buffer,
     transmittance: wgpu::TextureView,
     multiscatter: wgpu::TextureView,
-    sky_table: wgpu::TextureView,
+    /// The sky about the eye per lux of the sun's and of the moon's light.
+    sky_sun: wgpu::TextureView,
+    sky_moon: wgpu::TextureView,
     surroundings: wgpu::TextureView,
     irradiance: wgpu::Texture,
     prefiltered: wgpu::Texture,
@@ -246,7 +253,8 @@ impl Atmosphere {
             air: device.create_buffer(&wgpu::BufferDescriptor { label: Some("air"), size: AIR_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
             transmittance: view_of(&table(device, "transmittance", TRANSMITTANCE, device::HDR)),
             multiscatter: view_of(&table(device, "multiple scattering", MULTISCATTER, device::HDR)),
-            sky_table: view_of(&table(device, "sky about the eye", SKY, wgpu::TextureFormat::Rgba32Float)),
+            sky_sun: view_of(&table(device, "sky about the eye (sun)", SKY, device::HDR)),
+            sky_moon: view_of(&table(device, "sky about the eye (moon)", SKY, device::HDR)),
             surroundings: view_of(&table(device, "surroundings", SURROUNDINGS, device::HDR)),
             irradiance,
             prefiltered,
@@ -291,21 +299,21 @@ impl Atmosphere {
         if self.tables_made.as_ref() != Some(&tables_key) {
             let bind = Self::bind(device, &programs.transmittance, &[(0, air()), (4, R::TextureView(&self.transmittance))]);
             Self::run(encoder, &programs.transmittance, &bind, Self::groups(TRANSMITTANCE));
-            let entries = [(0, air()), (1, R::TextureView(&self.transmittance)), (3, R::Sampler(&programs.sampler)), (5, R::TextureView(&self.multiscatter))];
+            let entries = [(0, air()), (1, R::TextureView(&self.transmittance)), (3, R::Sampler(&programs.table_sampler)), (5, R::TextureView(&self.multiscatter))];
             let bind = Self::bind(device, &programs.multiscatter, &entries);
             Self::run(encoder, &programs.multiscatter, &bind, Self::groups(MULTISCATTER));
             self.tables_made = Some(tables_key);
         }
-        let read_tables = [(0, air()), (1, R::TextureView(&self.transmittance)), (2, R::TextureView(&self.multiscatter)), (3, R::Sampler(&programs.sampler))];
+        let read_tables = [(0, air()), (1, R::TextureView(&self.transmittance)), (2, R::TextureView(&self.multiscatter)), (3, R::Sampler(&programs.table_sampler))];
         let mut entries = read_tables.to_vec();
-        entries.push((6, R::TextureView(&self.sky_table)));
+        entries.extend([(6, R::TextureView(&self.sky_sun)), (9, R::TextureView(&self.sky_moon))]);
         let bind = Self::bind(device, &programs.sky, &entries);
         Self::run(encoder, &programs.sky, &bind, Self::groups(SKY));
         let surroundings_key = air::surroundings_key(floats);
         if self.surroundings_made.as_ref() != Some(&surroundings_key) {
             // No light scattered more than once is read here.
             let mut entries: Vec<_> = read_tables.iter().filter(|(binding, _)| *binding != 2).cloned().collect();
-            entries.extend([(7, R::TextureView(&self.sky_table)), (8, R::TextureView(&self.surroundings))]);
+            entries.extend([(20, R::TextureView(&self.sky_sun)), (21, R::TextureView(&self.sky_moon)), (8, R::TextureView(&self.surroundings))]);
             let bind = Self::bind(device, &programs.surroundings, &entries);
             Self::run(encoder, &programs.surroundings, &bind, Self::groups(SURROUNDINGS));
             self.bake_cubes(device, encoder, programs);
@@ -379,7 +387,7 @@ impl Atmosphere {
             (0, air()),
             (1, R::TextureView(&self.transmittance)),
             (2, R::TextureView(&self.multiscatter)),
-            (3, R::Sampler(&programs.sampler)),
+            (3, R::Sampler(&programs.table_sampler)),
             (5, R::TextureView(targets.depth)),
             (6, R::TextureView(targets.shadow)),
             (7, R::Sampler(targets.compare)),
@@ -392,18 +400,19 @@ impl Atmosphere {
         let entries = [
             (0, air()),
             (1, R::TextureView(&self.transmittance)),
-            (3, R::Sampler(&programs.sampler)),
+            (3, R::Sampler(&programs.table_sampler)),
             (4, R::TextureView(targets.resolved)),
             (5, R::TextureView(targets.depth)),
             (6, R::TextureView(targets.shadow)),
             (7, R::Sampler(targets.compare)),
-            (8, R::TextureView(&self.sky_table)),
             (9, R::TextureView(&self.sky.irradiance)),
             (10, R::Buffer(self.exposure.as_entire_buffer_binding())),
             (11, R::TextureView(&lit)),
             (14, R::TextureView(&water_surface)),
             (17, R::TextureView(&air_light)),
             (18, R::TextureView(&air_through)),
+            (20, R::TextureView(&self.sky_sun)),
+            (21, R::TextureView(&self.sky_moon)),
         ];
         let atmosphere = Self::bind(device, &programs.atmosphere, &entries);
         let histogram_entries = [(10, R::Buffer(self.exposure.as_entire_buffer_binding())), (12, R::TextureView(&lit)), (13, R::Buffer(self.histogram.as_entire_buffer_binding()))];

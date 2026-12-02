@@ -112,6 +112,27 @@ pub fn parse(bytes: &[u8]) -> Vec<(u32, Modifier)> {
 }
 
 impl Modifiers {
+    /// Every variable the modifier named by `name` (a hash) sets: its
+    /// submodifiers' first, in their order and followed in turn, then its
+    /// own over them (empty for a name not read).
+    pub fn values(&self, name: u32) -> HashMap<String, f32> {
+        let mut out = HashMap::new();
+        self.gather(name, DEPTH, &mut out);
+        out
+    }
+
+    fn gather(&self, name: u32, depth: usize, out: &mut HashMap<String, f32>) {
+        let Some(modifier) = self.0.get(&name) else {
+            return;
+        };
+        if let Some(depth) = depth.checked_sub(1) {
+            for &sub in &modifier.submodifiers {
+                self.gather(sub, depth, out);
+            }
+        }
+        out.extend(modifier.values.iter().map(|(k, v)| (k.clone(), *v)));
+    }
+
     /// The compensation curve the modifier named by `name` (a hash) gives:
     /// its own seven control points, else the first of its submodifiers'
     /// (in their order, followed in turn).
@@ -197,6 +218,18 @@ mod tests {
         assert_eq!(curve[0], [-12.0, 2.0]);
         assert_eq!(curve[6], [12.0, -4.0]);
         assert_eq!(modifiers.exposure_curve(crate::schema::hash_lower("Sub_PostFx")), None);
+    }
+
+    #[test]
+    fn a_modifiers_values_take_its_submodifiers_under_its_own() {
+        let mut modifiers = Modifiers(parse(sample().as_bytes()).into_iter().collect());
+        let cells = crate::schema::hash_lower("Room_Cells");
+        let values = modifiers.values(cells);
+        assert_eq!(values.get("postfx_exposure_max"), Some(&3.0));
+        assert_eq!(values.get("postfx_exposure_compensation_ev_cp6_x"), Some(&12.0));
+        modifiers.0.get_mut(&cells).unwrap().values.insert("postfx_exposure_max".into(), 5.0);
+        assert_eq!(modifiers.values(cells).get("postfx_exposure_max"), Some(&5.0));
+        assert!(modifiers.values(7).is_empty());
     }
 
     #[test]
