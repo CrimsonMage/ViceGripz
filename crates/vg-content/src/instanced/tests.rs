@@ -6,13 +6,18 @@ use crate::schema::{hash, synthetic_directory_of};
 
 /// An instance at `position`, turned a quarter about up and scaled 2.
 fn prop(position: [f32; 3], tint: u8) -> Prop {
-    Prop { matrix: [[0.0, -2.0, 0.0, position[0]], [2.0, 0.0, 0.0, position[1]], [0.0, 0.0, 2.0, position[2]]], tint }
+    Prop { matrix: [[0.0, -2.0, 0.0, position[0]], [2.0, 0.0, 0.0, position[1]], [0.0, 0.0, 2.0, position[2]]], tint, colour: [0; 4] }
+}
+
+/// The `Tint` word of `p`: its palette row, or its colour.
+fn tint_word(p: &Prop) -> u32 {
+    if p.colour[3] > 0 { u32::from_le_bytes([p.colour[0], p.colour[1], p.colour[2], 0xff]) } else { u32::from(p.tint) << 24 }
 }
 
 fn instance_bytes(p: &Prop) -> Vec<u8> {
     let mut out: Vec<u8> = p.matrix.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
     out.extend_from_slice(&1.0f32.to_le_bytes());
-    out.extend_from_slice(&(u32::from(p.tint) << 24).to_le_bytes());
+    out.extend_from_slice(&tint_word(p).to_le_bytes());
     out.resize(64, 0);
     out
 }
@@ -59,7 +64,7 @@ fn a_list_reads_its_instances_from_the_graphics_segment() {
 fn kept_lists_are_found_near_a_point_and_give_their_instances_back() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("x.props");
-    let near = [prop([10.0, 20.0, 3.0], 2), prop([14.0, 18.0, 4.0], 0)];
+    let near = [prop([10.0, 20.0, 3.0], 2), Prop { colour: [0x44, 0x5b, 0x16, 255], ..prop([14.0, 18.0, 4.0], 0) }];
     let far = [prop([5000.0, 5000.0, 0.0], 1)];
     let read = |archetype: u32, distance: f32, props: &[Prop]| Read { archetype, distance, near: 0.0, level: 0, record: 0, props: props.to_vec() };
     let mut writer = Writer::create(&path).unwrap();
@@ -79,11 +84,21 @@ fn kept_lists_are_found_near_a_point_and_give_their_instances_back() {
     assert_eq!(store.near([0.0, 0.0], 10.0), Vec::<u32>::new());
     let back: Vec<Prop> = store.props(0).collect();
     for (b, p) in back.iter().zip(&near) {
-        assert_eq!(b.tint, p.tint);
+        assert_eq!((b.tint, b.colour), (p.tint, p.colour));
         for (row_b, row_p) in b.matrix.iter().zip(&p.matrix) {
             for (x, y) in row_b.iter().zip(row_p) {
                 assert!((x - y).abs() < 1e-3, "{:?} against {:?}", b.matrix, p.matrix);
             }
         }
     }
+}
+
+#[test]
+fn a_tint_word_is_a_palette_row_or_a_colour_and_its_share() {
+    assert_eq!((tint_row(0x0700_0000), tint_colour(0x0700_0000)), (7, [0; 4]));
+    assert_eq!((tint_row(0xff16_5b44), tint_colour(0xff16_5b44)), (0, [0x44, 0x5b, 0x16, 255]));
+    // Bit 31 with 64 of 127 (129 of 255); without bit 31, all of it.
+    assert_eq!(tint_colour(0xc010_2030)[3], 129);
+    assert_eq!(tint_colour(0x0010_2030)[3], 255);
+    assert_eq!(tint_colour(0), [0; 4]);
 }

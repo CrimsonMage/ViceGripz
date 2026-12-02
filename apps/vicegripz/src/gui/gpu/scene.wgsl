@@ -223,6 +223,9 @@ struct Instance {
     @location(6) row1: vec4<f32>,
     @location(7) row2: vec4<f32>,
     @location(8) colour: vec4<f32>,
+    // The colour a scattered prop's leaves are tinted toward and how much
+    // (zero for none; `families/flora.wgsl`).
+    @location(15) tint: vec4<f32>,
 }
 
 struct Varyings {
@@ -247,6 +250,8 @@ struct Varyings {
     @location(10) room_place: vec2<f32>,
     @location(11) room_size: vec2<f32>,
     @location(12) room_codes: vec4<f32>,
+    // The instance's tint colour and how much (`Instance::tint`).
+    @location(13) @interpolate(flat) tint: vec4<f32>,
 }
 
 fn place(i: Instance, p: vec3<f32>) -> vec3<f32> {
@@ -306,6 +311,7 @@ fn vs_main(v: Vertex, i: Instance) -> Varyings {
     out.shade = vec2<f32>(max(v.shade.x, 0.0), v.shade.y);
     out.world = world;
     out.colour = i.colour;
+    out.tint = i.tint;
     out.position = frame.clip * vec4<f32>(world, 1.0);
     // An outer garment is drawn as if 6 mm nearer per layer (the depth
     // is reversed: nearer is greater).
@@ -339,6 +345,7 @@ fn vs_shadow(v: Vertex, i: Instance) -> Varyings {
     out.shade = vec2<f32>(max(v.shade.x, 0.0), v.shade.y);
     out.world = world;
     out.colour = i.colour;
+    out.tint = i.tint;
     out.position = frame.shadow[min(part.pass_, 2u)] * vec4<f32>(world, 1.0);
     return out;
 }
@@ -357,6 +364,7 @@ fn vs_points(@location(0) position: vec3<f32>, i: Instance) -> Varyings {
     out.shade = vec2<f32>(1.0);
     out.world = world;
     out.colour = i.colour;
+    out.tint = i.tint;
     out.position = frame.clip * vec4<f32>(world, 1.0);
     return out;
 }
