@@ -726,10 +726,12 @@ pub struct Ped {
     /// the same people (`lat`, `afr`, ...), else of its first head. The
     /// eyes sit in the shared skeleton's sockets, so they fit any head.
     pub spare_eyes: Option<u32>,
-    /// A named character's low-detail head of its own
-    /// (`cs_<name>_legacyheadcs_...`), whose colour map is a picture of
-    /// its face (`face::paint`); not worn.
-    pub face_stand_in: Option<u32>,
+    /// The low-detail heads whose colour maps are pictures of this
+    /// character's face (`face::paint`), not worn: a named character's
+    /// own (`cs_<name>_legacyheadcs_...`); for a story player, every
+    /// named character's of its body type, the one nearest its head's
+    /// shape to be taken (its cutscene self).
+    pub face_stand_ins: Vec<u32>,
 }
 
 /// The eyes a head drawable carries: its variant whose words name the
@@ -955,10 +957,17 @@ pub fn peds(entries: &[Entry]) -> Vec<Ped> {
     for ((owner, body), slots) in &gathered.people {
         let mut slots = slots.clone();
         // A named character wears the body type's parts where it has none
-        // of its own (hands, feet, eyes, teeth).
+        // of its own (hands, feet, eyes, teeth), and may wear the body
+        // type's garments beside its own (a story player's wardrobe has
+        // no boiler suit); its head stays its own.
         if let Some(base) = generic.get(body).filter(|_| !owner.is_empty()) {
             for (slot, drawables) in *base {
-                slots.entry(*slot).or_insert_with(|| drawables.clone());
+                let own = slots.entry(*slot).or_default();
+                if own.is_empty() || *slot != Slot::Head {
+                    for (label, variants) in drawables {
+                        own.entry(label.clone()).or_insert_with(|| variants.clone());
+                    }
+                }
             }
         }
         let name = if owner.is_empty() { body.clone() } else { format!("{owner} {body}") };
@@ -972,12 +981,16 @@ pub fn peds(entries: &[Entry]) -> Vec<Ped> {
         let heads = |slots: &[PedSlot]| slots.iter().find(|s| s.slot == Slot::Head).map(|s| s.drawables.clone()).unwrap_or_default();
         let generic_heads = generic.get(body).map(|s| heads(&ped_slots((*s).clone()))).unwrap_or_default();
         let spare_eyes = spare_eyes(&heads(&slots), &generic_heads);
-        let face_stand_in = gathered.stand_ins.get(&(owner.clone(), body.clone())).copied();
-        out.push(Ped { name, animal: false, slots, skeleton: gathered.holders.get(skeleton_name(body)).copied(), hair_shells, shells_skeleton, spare_eyes, face_stand_in });
+        let face_stand_ins: Vec<u32> = if owner.starts_with("player_story") {
+            gathered.stand_ins.iter().filter(|((_, b), _)| b == body).map(|(_, &m)| m).collect()
+        } else {
+            gathered.stand_ins.get(&(owner.clone(), body.clone())).copied().into_iter().collect()
+        };
+        out.push(Ped { name, animal: false, slots, skeleton: gathered.holders.get(skeleton_name(body)).copied(), hair_shells, shells_skeleton, spare_eyes, face_stand_ins });
     }
     for (base, parts) in gathered.animals {
         let skeleton = parts.get("base").and_then(|v| v.first()).map(|(_, m)| *m);
-        out.push(Ped { name: base, animal: true, slots: animal_slots(parts), skeleton, hair_shells: Vec::new(), shells_skeleton: None, spare_eyes: None, face_stand_in: None });
+        out.push(Ped { name: base, animal: true, slots: animal_slots(parts), skeleton, hair_shells: Vec::new(), shells_skeleton: None, spare_eyes: None, face_stand_ins: Vec::new() });
     }
     out
 }

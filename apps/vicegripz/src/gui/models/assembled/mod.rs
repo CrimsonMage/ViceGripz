@@ -550,8 +550,8 @@ impl Assembled {
             _ => None,
         };
         let face = match self.kind {
-            Kind::Ped if self.own_face => self.ped.and_then(|p| self.catalog.as_ref()?.peds.get(p)?.face_stand_in),
-            _ => None,
+            Kind::Ped if self.own_face => self.ped.and_then(|p| Some(self.catalog.as_ref()?.peds.get(p)?.face_stand_ins.clone())).unwrap_or_default(),
+            _ => Vec::new(),
         };
         let hair = hair::HairRequest {
             grooms: if matches!(kind, Kind::Ped | Kind::Animal) { self.catalog.as_ref().map(|c| c.grooms.clone()).unwrap_or_default() } else { Vec::new() },

@@ -99,9 +99,15 @@ impl<'a> Surface<'a> {
         Surface { mesh, cells }
     }
 
-    /// The texture coordinates of the surface's point nearest `p`: the
-    /// triangles of the cells about it, else of the whole surface.
+    /// The texture coordinates of the surface's point nearest `p`.
     fn uv_nearest(&self, p: Point) -> Option<[f32; 2]> {
+        self.nearest(p).map(|(_, uv)| uv)
+    }
+
+    /// The squared distance to the surface's point nearest `p` and its
+    /// texture coordinates: of the triangles of the cells about it, else
+    /// of the whole surface.
+    fn nearest(&self, p: Point) -> Option<(f32, [f32; 2])> {
         let c = cell(p);
         let mut near: Vec<usize> = Vec::new();
         for r in 1..=2 {
@@ -129,13 +135,23 @@ impl<'a> Surface<'a> {
                 (dot(d, d), blend(w, m.uvs[a], m.uvs[b], m.uvs[c]))
             })
             .min_by(|x, y| x.0.total_cmp(&y.0))
-            .map(|(_, uv)| uv)
     }
 }
 
 /// A texture coordinate in 0 to 1 as it is, else repeated into it.
 fn wrapped(u: f32) -> f32 {
     if (0.0..=1.0).contains(&u) { u } else { u.rem_euclid(1.0) }
+}
+
+/// How far `head` is from the surface of `stand_in`: the mean distance
+/// of a sample of the head's points (one in 16) to its nearest point.
+pub fn misfit(head: &Mesh, stand_in: &Mesh) -> f32 {
+    if stand_in.triangles.is_empty() {
+        return f32::MAX;
+    }
+    let surface = Surface::of(stand_in);
+    let gaps: Vec<f32> = head.points.iter().step_by(16).filter_map(|&p| surface.nearest(p).map(|(d2, _)| d2.sqrt())).collect();
+    if gaps.is_empty() { f32::MAX } else { gaps.iter().sum::<f32>() / gaps.len() as f32 }
 }
 
 /// The picture's colour at `uv` (repeating), read bilinearly.

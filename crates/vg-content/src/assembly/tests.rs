@@ -225,6 +225,7 @@ fn character_parts_go_to_slots_by_their_words() {
         entry(4, "hand_mr1_000_nude_cull.#dr", 20, false),
         entry(5, "cs_bob_head_mr1_abc_000_m_full.#dr", 40, false),
         entry(12, "cs_bob_legacyheadcs_mr1_001_regular_ws00_full.#dr", 40, false),
+        entry(13, "player_story000_01_head_mr1_abc_000_m.#dr", 40, false),
         entry(6, "char_bipedbounds_male.#ft", 10, true),
         entry(11, "armor_helmettactical_mr1_002_large_ws00_full.#ft", 2, true),
         entry(10, "ambient_malebody.#ft", 560, true),
@@ -235,7 +236,7 @@ fn character_parts_go_to_slots_by_their_words() {
     ];
     let peds = peds(&entries);
     let names: Vec<_> = peds.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, ["mr1", "cs_bob mr1", "crm_goat_wild_f_00"]);
+    assert_eq!(names, ["mr1", "cs_bob mr1", "player_story000_01 mr1", "crm_goat_wild_f_00"]);
     let mr1 = &peds[0];
     let top = mr1.slots.iter().find(|s| s.slot == Slot::Top).unwrap();
     assert_eq!(top.drawables[0].label, "tshirtcrewneck 000");
@@ -245,11 +246,13 @@ fn character_parts_go_to_slots_by_their_words() {
     assert_eq!(mr1.skeleton, Some(10));
     assert_eq!((skeleton_name("fr1"), skeleton_name("mb1"), skeleton_name("mk1")), ("ambient_femalebody", "ambient_malebb", "ambient_kidbody"));
     let bob = &peds[1];
-    assert_eq!(bob.face_stand_in, Some(12), "the low-detail head is kept for the face, not worn");
+    let player = peds.iter().find(|p| p.name == "player_story000_01 mr1").expect("the story player is a character");
+    assert_eq!(player.face_stand_ins, [12], "a story player may take any named character's face of its body type");
+    assert_eq!(bob.face_stand_ins, [12], "the low-detail head is kept for the face, not worn");
     assert!(bob.slots.iter().all(|s| s.drawables.iter().all(|d| !d.label.starts_with("legacy"))));
     let slots: Vec<_> = bob.slots.iter().map(|s| (s.slot, s.drawables[0].variants[0].1)).collect();
     assert!(slots.contains(&(Slot::Head, 5)) && slots.contains(&(Slot::Hands, 4)));
-    let deer = &peds[2];
+    let deer = &peds[3];
     assert_eq!(deer.skeleton, Some(7));
     let parts: Vec<_> = deer.slots.iter().map(|s| s.label.as_str()).collect();
     assert_eq!(parts, ["base", "body", "fur_body"]);
@@ -281,7 +284,7 @@ fn an_animal_takes_a_grown_ones_part_without_accessories_at_first() {
         hair_shells: Vec::new(),
         shells_skeleton: None,
         spare_eyes: None,
-        face_stand_in: None,
+        face_stand_ins: Vec::new(),
     };
     assert_eq!(first_choice(&ped), [None, Some((0, 0)), Some((1, 0)), None]);
     assert!(animal_young("fur_body_baby") && !animal_young("fur_body_short"));
