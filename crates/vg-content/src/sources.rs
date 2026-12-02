@@ -52,15 +52,24 @@ use crate::textures::Library;
 /// The bit that marks a key as a dictionary texture's.
 pub const DICTIONARY_KEY: u64 = 1 << 63;
 
-/// What marks the key of a texture a model's image holds, found by the
-/// hash of its name ([`Library::adopt`]): models give their own tint
-/// palettes one id, each palette named apart, so the id alone finds
-/// whichever model's palette was kept first.
+/// What marks the id of a texture a model's image holds, scoped to that
+/// model ([`held_id`]).
 pub const HELD_KEY: u64 = 1 << 62;
 
-/// The key a held texture named `name_hash` is kept under.
-fn held_key(name_hash: u32) -> u64 {
-    HELD_KEY | u64::from(name_hash)
+/// The id a texture a model's image holds goes by, and its materials name
+/// it by (`scene::drawable_level`): its own id mixed with the hash of the
+/// model's name (a 64-bit finaliser) into the bits below [`HELD_KEY`].
+/// Models' own textures (tint palettes) can share an id, so kept by the id
+/// alone every model drew with whichever came first; a reference's name
+/// does not tell them apart either (materials name a model's one palette
+/// by many names, none of them the palette's own, and other models' by the
+/// same ones: by the name, a stand-in found another model's texture).
+pub fn held_id(id: u64, model: u32) -> u64 {
+    let mut x = id ^ (u64::from(model) << 32 | u64::from(model));
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    HELD_KEY | (x & (HELD_KEY - 1))
 }
 
 /// The archives in a dump's folder whose dictionaries every model's
@@ -204,11 +213,7 @@ impl Library {
         }
         let Ok(mut held) = self.in_image.lock() else { return };
         for texture in textures.iter().filter(|t| self.find(t.id).is_none()) {
-            let kept = Arc::new(texture.clone());
-            if texture.texture.name_hash != 0 {
-                held.entry(held_key(texture.texture.name_hash)).or_insert_with(|| kept.clone());
-            }
-            held.entry(texture.id).or_insert(kept);
+            held.entry(texture.id).or_insert_with(|| Arc::new(texture.clone()));
         }
     }
 
@@ -236,11 +241,6 @@ impl Library {
     /// a dictionary key ([`DICTIONARY_KEY`]); `None` where it is found
     /// nowhere.
     pub fn key(&self, reference: &TextureRef, own: Option<&Path>) -> Option<u64> {
-        // A held texture by its name first: the id of a model's own
-        // palette is shared by many models' palettes ([`HELD_KEY`]).
-        if let Some(key) = reference.name_hash.map(held_key).filter(|&key| self.held_in_image(key).is_some()) {
-            return Some(key);
-        }
         if self.find(reference.id).is_some() || self.held_in_image(reference.id).is_some() {
             return Some(reference.id);
         }

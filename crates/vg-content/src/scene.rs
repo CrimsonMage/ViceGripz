@@ -94,13 +94,13 @@ pub fn drawable(image: &image::Image, at: usize) -> Option<Loaded> {
 /// level it lacks.
 pub fn drawable_level(image: &image::Image, at: usize, level: Option<usize>) -> Option<Loaded> {
     let drawable = model::drawable(&image.system, at)?;
-    let in_image = own_textures(image, &drawable);
-    let mut out = Loaded {
-        materials: drawable.materials.clone(),
-        name: model::drawable_name(&image.system, at),
-        in_image,
-        ..Loaded::default()
-    };
+    let name = model::drawable_name(&image.system, at);
+    let mut in_image = own_textures(image, &drawable);
+    let mut materials = drawable.materials.clone();
+    if let Some(model) = name.as_deref().map(crate::schema::hash) {
+        scope_held(&mut in_image, &mut materials, model);
+    }
+    let mut out = Loaded { materials, name, in_image, ..Loaded::default() };
     let geometries = match level {
         Some(level) => drawable.levels.get(level).map_or(&[][..], Vec::as_slice),
         None => drawable.finest(),
@@ -115,6 +115,18 @@ pub fn drawable_level(image: &image::Image, at: usize, level: Option<usize>) -> 
         }
     }
     Some(out)
+}
+
+/// Gives the textures a model's image holds, and its materials' references
+/// to them, ids of the model's own ([`crate::sources::held_id`]).
+fn scope_held(in_image: &mut [crate::dictionary::InImage], materials: &mut [model::Material], model: u32) {
+    let held: std::collections::HashSet<u64> = in_image.iter().map(|t| t.id).collect();
+    for texture in in_image.iter_mut() {
+        texture.id = crate::sources::held_id(texture.id, model);
+    }
+    for reference in materials.iter_mut().flat_map(|m| m.textures.iter_mut()).filter(|r| held.contains(&r.id)) {
+        reference.id = crate::sources::held_id(reference.id, model);
+    }
 }
 
 /// The textures a drawable's image holds itself that its materials name,
