@@ -12,6 +12,9 @@
 //!   its direction and strength in target5.xy, from a texture read at the
 //!   coordinates scaled by a tiling (its blue the strength) and a turn of
 //!   the tangent in half turns.
+//! * Iridescence (`standard_iridescence*`): a thin film, its thickness a
+//!   texture's red raised to an exponent times a thickness, its index
+//!   handed over as (index - 1) / 2.
 //!
 //! The values' names are not known: they are found by the hashes of
 //! their names as the material lists them.
@@ -27,12 +30,18 @@ const MASK_THRESHOLD: u32 = 0x3819_99f3;
 const ANISOTROPY_MAP: u32 = 0x2559_8509;
 const ANISOTROPY_TURN: u32 = 0x38a8_69cc;
 const ANISOTROPY_TILING: u32 = 0x4823_f23b;
+/// The thin film's thickness map, its exponent, thickness and index.
+const FILM_MAP: u32 = 0x4a96_01ba;
+const FILM_EXPONENT: u32 = 0x44ca_7f19;
+const FILM_THICKNESS: u32 = 0x9e64_d03b;
+const FILM_INDEX: u32 = 0xe299_0fcc;
 
 /// Which special look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Retroreflection,
     Anisotropy,
+    Iridescence,
 }
 
 /// A material's special look.
@@ -42,8 +51,9 @@ pub struct Lobe {
     /// Its texture (a key), if it names one that is found.
     pub texture: Option<u64>,
     /// As f32 bits, the GPU's row: a retroreflector's mask bias and
-    /// threshold, 0; an anisotropy's turn and tiling xy; last whether the
-    /// texture is named (1).
+    /// threshold, 0; an anisotropy's turn and tiling xy; a film's
+    /// thickness, exponent and index; last whether the texture is named
+    /// (1).
     pub row: [u32; 4],
 }
 
@@ -88,6 +98,20 @@ impl Lobe {
                 row: row.map(f32::to_bits),
             });
         }
+        if shader.contains("iridescence") {
+            let texture = key(FILM_MAP);
+            let row = [
+                one(FILM_THICKNESS, 0.0),
+                one(FILM_EXPONENT, 1.0),
+                one(FILM_INDEX, 1.5),
+                named(texture),
+            ];
+            return Some(Lobe {
+                kind: Kind::Iridescence,
+                texture,
+                row: row.map(f32::to_bits),
+            });
+        }
         None
     }
 }
@@ -124,6 +148,22 @@ mod tests {
         assert_eq!(lobe.row.map(f32::from_bits), [0.1, 0.5, 0.0, 1.0]);
         let unmasked = Lobe::of("prop_batch_retroreflection", &material, |_| None).unwrap();
         assert_eq!(f32::from_bits(unmasked.row[3]), 0.0);
+    }
+
+    #[test]
+    fn a_film_takes_its_thickness_exponent_and_index() {
+        let one = |parameter: u32, v: f32| value(parameter, [v, 0.0, 0.0, 0.0], 1);
+        let material = Material {
+            values: vec![
+                one(FILM_THICKNESS, 1.5),
+                one(FILM_EXPONENT, 2.0),
+                one(FILM_INDEX, 1.7),
+            ],
+            ..Material::default()
+        };
+        let lobe = Lobe::of("standard_iridescence_dirt", &material, |_| None).unwrap();
+        assert_eq!((lobe.kind, lobe.texture), (Kind::Iridescence, None));
+        assert_eq!(lobe.row.map(f32::from_bits), [1.5, 2.0, 1.7, 0.0]);
     }
 
     #[test]

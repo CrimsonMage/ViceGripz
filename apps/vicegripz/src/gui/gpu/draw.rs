@@ -318,7 +318,7 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 // | 23 | the four layers' parallax (four-layer parts only) | 14-15 | renderer |
 // | 24 | a batched prop's lowest level | 13 (unused by non-layered parts) | xlate (translated families) |
 // | 25-28, 29 | a plant, cable, emissive-layer, glass or liquid program (`look::flora`) and its wind; the extras are off for it | 0-6 | flora |
-// | 30 | a translated program, its number in row 13's w (`XLATE_*`): 1 an interior's room behind its windows (`look::room`, `families/interior.wgsl`; slot 9 its card atlas), 2 a retroreflector, 3 an anisotropy (`look::lobe`, `families/lobes.wgsl`; row 4 their terms, slot 13 their texture) | 4-5, 12-13 (a lobe 4 and 13): a decal's (bits 16, 20) and a prop's (24), such a part is neither (a retroreflecting decal, a road marking, takes 4 and 13 where it has no height blend: bit 16's rows); clear of a vehicle's 0-2 (bit 31, never an interior); flora's 0-6 overlap but a flora part takes no extras, and the program tests bit 30 only without a flora program | xlate (translated families) |
+// | 30 | a translated program, its number in row 13's w (`XLATE_*`): 1 an interior's room behind its windows (`look::room`, `families/interior.wgsl`; slot 9 its card atlas), 2 a retroreflector, 3 an anisotropy, 4 a thin film (`look::lobe`, `families/lobes.wgsl`; row 4 their terms, slot 13 their texture) | 4-5, 12-13 (a lobe 4 and 13): a decal's (bits 16, 20) and a prop's (24), such a part is neither (a retroreflecting decal, a road marking, takes 4 and 13 where it has no height blend: bit 16's rows); clear of a vehicle's 0-2 (bit 31, never an interior); flora's 0-6 overlap but a flora part takes no extras, and the program tests bit 30 only without a flora program | xlate (translated families) |
 // | 31 | a vehicle's or weapon's material (`families/vehicle.wgsl`; its kind a sub-mode in row 0) | 0-2 (bits 12 and 14 cleared for it) | veh |
 //
 // The hair's lighting (`families/hair.wgsl`, peds) takes no bit or row:
@@ -349,6 +349,7 @@ impl KeptSlots {
 const XLATE_ROOM: f32 = 1.0;
 const XLATE_RETROREFLECTION: f32 = 2.0;
 const XLATE_ANISOTROPY: f32 = 3.0;
+const XLATE_IRIDESCENCE: f32 = 4.0;
 
 /// Whether the cut-outs' test makes holes by the colour's alpha
 /// (cut-out shaders, leaves and hair; others are drawn whole, as the
@@ -431,6 +432,7 @@ fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::T
         let program = match lobe.kind {
             Kind::Retroreflection => XLATE_RETROREFLECTION,
             Kind::Anisotropy => XLATE_ANISOTROPY,
+            Kind::Iridescence => XLATE_IRIDESCENCE,
         };
         put(30, &[(4, lobe.row), (13, [0, 0, 0, program.to_bits()])]);
     }

@@ -15,11 +15,15 @@
 
 const XLATE_RETROREFLECTION: u32 = 2u;
 const XLATE_ANISOTROPY: u32 = 3u;
+const XLATE_IRIDESCENCE: u32 = 4u;
 
 // What the lobes take per pixel: the retroreflector's mask, the
 // anisotropy's strength and direction (0 where the part has none).
 struct LobeState {
     retroreflection: f32,
+    // A thin film's thickness in nanometres (0 none) and index.
+    film: f32,
+    film_index: f32,
     anisotropy: f32,
     // The direction the highlight stretches along (a unit vector square
     // to the normal) and the one across it.
@@ -67,6 +71,7 @@ fn lobes_begin(input: LobeInput) {
     let scale = select(vec2<f32>(1.0), terms.yz, xlate_program() == XLATE_ANISOTROPY);
     let texel = textureSample(t_normal0, linear_repeat, input.uv * scale);
     lobe_state.retroreflection = retroreflection_mask(texel, input.packed_alpha);
+    iridescence_begin(texel);
     anisotropy_begin(texel, input.normal, input.tangent);
 }
 
@@ -157,10 +162,95 @@ fn lobes_light(standard: Lobes, s: Surface, l: vec3<f32>, v: vec3<f32>) -> Lobes
     if lobe_state.anisotropy != 0.0 {
         out.specular = anisotropic_specular(s, l, v);
     }
+    if lobe_state.film > 0.0 {
+        out.specular = iridescent_specular(s, l, v);
+    }
     if lobe_state.retroreflection > 0.0 {
         out.specular += lobe_state.retroreflection * retroreflection_lobe(s, l, v);
     }
     return out;
+}
+
+// A thin film over the surface (traced in `standard_iridescence`'s
+// deferred program: the thickness its texture's red raised to an
+// exponent times a thickness, the film's index handed over as (index -
+// 1) / 2). Row 4: the thickness (in hundreds of nanometres, our reading of
+// its scale), the exponent, the index, whether the texture is named.
+fn iridescence_begin(texel: vec4<f32>) {
+    lobe_state.film = 0.0;
+    if xlate_program() != XLATE_IRIDESCENCE {
+        return;
+    }
+    let terms = uber.contrast;
+    let named = terms.w > 0.5 && textureDimensions(t_normal0).x > 1u;
+    let map = select(1.0, pow(max(texel.r, 1e-4), terms.y), named);
+    lobe_state.film = max(terms.x * map * 100.0, 0.0);
+    lobe_state.film_index = max(terms.z, 1.0);
+}
+
+// Belcour and Barla's thin-film interference (2017): the response of the
+// eye's three cones to a path difference `opd` (nanometres) shifted by
+// `shift`, as linear sRGB (their Gaussian fit of the CIE functions).
+fn film_sensitivity(opd: f32, shift: vec3<f32>) -> vec3<f32> {
+    let phase = 2.0 * PI * opd * 1e-9;
+    let value = vec3<f32>(5.4856e-13, 4.4201e-13, 5.2481e-13);
+    let place = vec3<f32>(1.6810e+06, 1.7953e+06, 2.2084e+06);
+    let spread = vec3<f32>(4.3278e+09, 9.3046e+09, 6.6121e+09);
+    var xyz = value * sqrt(2.0 * PI * spread) * cos(place * phase + shift) * exp(-phase * phase * spread);
+    xyz.x += 9.7470e-14 * sqrt(2.0 * PI * 4.5282e+09) * cos(2.2399e+06 * phase + shift.x) * exp(-4.5282e+09 * phase * phase);
+    xyz /= 1.0685e-7;
+    let to_srgb = mat3x3<f32>(
+        vec3<f32>(3.2404542, -0.9692660, 0.0556434),
+        vec3<f32>(-1.5371385, 1.8760108, -0.2040259),
+        vec3<f32>(-0.4985314, 0.0415560, 1.0572252),
+    );
+    return to_srgb * xyz;
+}
+
+// The reflectance of a film of `thickness` nm and index `film_index` in air
+// over a base of reflectance `f0`, at the cosine `cos_air` (Belcour and
+// Barla: Airy's sum to the second order, the interfaces by Schlick).
+fn film_fresnel(cos_air: f32, thickness: f32, film_index: f32, f0: vec3<f32>) -> vec3<f32> {
+    // The film fades out below 30 nm.
+    let index = mix(1.0, film_index, smoothstep(0.0, 30.0, thickness));
+    let sin2_film = (1.0 - cos_air * cos_air) / (index * index);
+    if sin2_film >= 1.0 {
+        return vec3<f32>(1.0);
+    }
+    let cos_film = sqrt(1.0 - sin2_film);
+    let r0_top = ((index - 1.0) / (index + 1.0)) * ((index - 1.0) / (index + 1.0));
+    let r_top = r0_top + (1.0 - r0_top) * pow(1.0 - cos_air, 5.0);
+    let t_top = 1.0 - r_top;
+    let root = sqrt(clamp(f0, vec3<f32>(0.0), vec3<f32>(0.99)));
+    let base_index = (1.0 + root) / (1.0 - root);
+    let r0_base = ((base_index - index) / (base_index + index)) * ((base_index - index) / (base_index + index));
+    let r_base = r0_base + (1.0 - r0_base) * pow(1.0 - cos_film, 5.0);
+    // Phase: a half turn for light inside the film off its upper side
+    // (Belcour and Barla's pi - phi12), another off the base where the
+    // base's index is higher than the film's.
+    let shift = vec3<f32>(PI) + select(vec3<f32>(0.0), vec3<f32>(PI), base_index > vec3<f32>(index));
+    let opd = 2.0 * index * thickness * cos_film;
+    let r_both = clamp(r_top * r_base, vec3<f32>(1e-5), vec3<f32>(0.9999));
+    let r_root = sqrt(r_both);
+    let once = t_top * t_top * r_base / (1.0 - r_both);
+    var sum = r_top + once;
+    var order = once - t_top;
+    for (var m = 1; m <= 2; m++) {
+        order *= r_root;
+        sum += order * 2.0 * film_sensitivity(f32(m) * opd, f32(m) * shift);
+    }
+    return max(sum, vec3<f32>(0.0));
+}
+
+// The standard GGX lobe with the film's reflectance in place of Schlick's.
+fn iridescent_specular(s: Surface, l: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let n = s.normal;
+    let nol = clamp(dot(n, l), 0.0, 1.0);
+    let nov = clamp(abs(dot(n, v)), 1e-4, 1.0);
+    let h = normalize(l + v);
+    let a = max(0.001, s.roughness * s.roughness);
+    let f = film_fresnel(clamp(dot(v, h), 0.0, 1.0), lobe_state.film, lobe_state.film_index, s.f0);
+    return f * d_ggx(clamp(dot(n, h), 0.0, 1.0), a) * v_smith(nov, nol, a) * nol;
 }
 
 // A clear coat's reflectance at normal incidence, as the scene drew it

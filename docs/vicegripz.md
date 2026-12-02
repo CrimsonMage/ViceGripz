@@ -2158,7 +2158,7 @@ in the part's material uniform):
   emissive map's turn.
 - **Special lobes** (`look/lobe.rs` reads them, `gpu/families/lobes.wgsl`
   draws them through one hook at the end of `sun_light`, so the sun and
-  the point lights both take them; part bit 30 with program 2 or 3, row 4
+  the point lights both take them; part bit 30 with program 2 to 4, row 4
   the terms, slot 13 the texture). The title lights these looks by tiled
   lighting programs of their own, picked by a material id in the G-buffer.
   A **retroreflector** (`*retroreflection*`: signs, road markings, the
@@ -2171,11 +2171,15 @@ in the part's material uniform):
   the anisotropic GGX lobe in place of the standard one, along the tangent
   turned by the material's turn (half turns), its strength the texture's
   blue at the coordinates times the tiling (the G-buffer's encoding of the
-  direction not followed). The characters' lobes (skin, eyes, hair,
+  direction not followed). **Iridescence** (`*iridescence*`, program
+  4): Belcour and Barla's thin-film interference in place of Schlick's
+  reflectance, the film's thickness its texture's red raised to an
+  exponent times a thickness (read as hundreds of nanometres: our reading
+  of the scale), its index the material's. The characters' lobes (skin, eyes, hair,
   garments' sheen) are the character shaders'. The **clear coat**
   (paint, a cornea, `*clearcoat*`) is `coat_over`, laid over the lit
   colour as before (reflectance 0.02; the CLEARCOAT program's own terms
-  not traced). Not drawn yet: iridescence, diffraction, haze, glints.
+  not traced). Not drawn yet: diffraction, haze, glints.
 
 **Plants, cables and emissive layers** (`look/flora.rs` chooses the
 program and reads its values; `gpu/families/flora.wgsl` draws it; bits
