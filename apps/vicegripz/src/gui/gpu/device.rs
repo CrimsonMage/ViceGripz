@@ -650,6 +650,11 @@ pub fn install(state: &eframe::egui_wgpu::RenderState) {
     let info = state.adapter.get_info();
     eprintln!("wgpu: {} ({:?}, {:?}), window format {:?}", info.name, info.backend, info.device_type, state.target_format);
     let shared = Shared::new(&state.device, &state.queue, state.target_format);
+    // Glass and liquids keep the background per channel only where the
+    // device blends by two sources (`Pass::Transmit`).
+    let dual = state.device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING);
+    let made = shared.full.transmit.is_some();
+    eprintln!("glass: dual-source blending {}, transmit pipeline {}", if dual { "on" } else { "off" }, if made { "made (per-channel transmission)" } else { "not made (the mean)" });
     state.renderer.write().callback_resources.insert(shared);
 }
 
