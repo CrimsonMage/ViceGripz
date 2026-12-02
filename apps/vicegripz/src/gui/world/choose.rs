@@ -69,6 +69,8 @@ pub(super) struct Plan {
     numbers: Vec<u32>,
     /// The props of instance lists (`props.rs`).
     props: Vec<Instance>,
+    /// The rooms of the indoor placements (`room_light.rs`).
+    rooms: Vec<crate::gui::gpu::RoomLight>,
 }
 
 /// A plan being made on a thread of its own.
@@ -128,6 +130,7 @@ impl Snapshot {
                 (instance, placement)
             })
             .collect();
+        let rooms = super::room_light::assign(world, &mut placed, |n| self.effective(n));
         // Scenario points about the eye (or the middle), as markers.
         let (from, range) = if self.by_distance {
             (self.eye, (self.radius * 4.0).min(POINT_RANGE))
@@ -151,7 +154,7 @@ impl Snapshot {
         placed.sort_by_key(|(i, _)| i.model);
         let (instances, numbers) = placed.into_iter().unzip();
         let props = super::props::instances(&region);
-        Plan { eye: self.eye, circle, region, instances, numbers, props }
+        Plan { eye: self.eye, circle, region, instances, numbers, props, rooms }
     }
 }
 
@@ -264,7 +267,8 @@ impl WorldView {
         if self.view.streamer.is_none() {
             self.view.streamer = Some(crate::gui::view_textures::streamer(Arc::clone(&data), ctx));
         }
-        let Plan { eye, circle, region, instances, numbers, props } = plan;
+        let Plan { eye, circle, region, instances, numbers, props, rooms } = plan;
+        self.view.rooms = std::sync::Arc::new(rooms);
         if instances.iter().any(|i| i.model == MARKER)
             && let Ok(mut gpu) = self.view.gpu.lock()
             && !gpu.has_or_waits(MARKER)

@@ -53,6 +53,7 @@ pub struct Programs {
     surroundings: wgpu::ComputePipeline,
     irradiance: wgpu::ComputePipeline,
     prefilter: wgpu::ComputePipeline,
+    air: wgpu::ComputePipeline,
     atmosphere: wgpu::ComputePipeline,
     histogram: wgpu::ComputePipeline,
     adapt: wgpu::ComputePipeline,
@@ -86,6 +87,7 @@ impl Programs {
             surroundings: device::compute(device, &sky, "cs_surroundings"),
             irradiance: device::compute(device, &ibl, "cs_irradiance_table"),
             prefilter: device::compute(device, &ibl, "cs_prefilter_table"),
+            air: device::compute(device, &atmosphere, "cs_air"),
             atmosphere: device::compute(device, &atmosphere, "cs_atmosphere"),
             histogram: device::compute(device, &exposure, "cs_histogram"),
             adapt: device::compute(device, &exposure, "cs_adapt"),
@@ -190,6 +192,9 @@ struct Sized {
     water_surface: wgpu::TextureView,
     water_depth: wgpu::TextureView,
     water: wgpu::BindGroup,
+    /// The air on the half-sized grid (`cs_air`), and its size.
+    air: wgpu::BindGroup,
+    half: [u32; 2],
     atmosphere: wgpu::BindGroup,
     histogram: wgpu::BindGroup,
     grade: wgpu::BindGroup,
@@ -365,11 +370,28 @@ impl Atmosphere {
         };
         let water_surface = target("water surface", WATER_FORMAT);
         let water_depth = target("water depth", device::DEPTH);
+        let half = targets.size.map(|v| v.div_ceil(2));
+        let half_texture = |label: &str| view_of(&table(device, label, half, device::HDR));
+        let (air_light, air_through) = (half_texture("air light"), half_texture("air through"));
         let air = || R::Buffer(self.air.as_entire_buffer_binding());
-        let entries = [
+        // Each pass binds exactly what its entry point reads.
+        let air_entries = [
             (0, air()),
             (1, R::TextureView(&self.transmittance)),
             (2, R::TextureView(&self.multiscatter)),
+            (3, R::Sampler(&programs.sampler)),
+            (5, R::TextureView(targets.depth)),
+            (6, R::TextureView(targets.shadow)),
+            (7, R::Sampler(targets.compare)),
+            (9, R::TextureView(&self.sky.irradiance)),
+            (14, R::TextureView(&water_surface)),
+            (15, R::TextureView(&air_light)),
+            (16, R::TextureView(&air_through)),
+        ];
+        let air_bind = Self::bind(device, &programs.air, &air_entries);
+        let entries = [
+            (0, air()),
+            (1, R::TextureView(&self.transmittance)),
             (3, R::Sampler(&programs.sampler)),
             (4, R::TextureView(targets.resolved)),
             (5, R::TextureView(targets.depth)),
@@ -380,6 +402,8 @@ impl Atmosphere {
             (10, R::Buffer(self.exposure.as_entire_buffer_binding())),
             (11, R::TextureView(&lit)),
             (14, R::TextureView(&water_surface)),
+            (17, R::TextureView(&air_light)),
+            (18, R::TextureView(&air_through)),
         ];
         let atmosphere = Self::bind(device, &programs.atmosphere, &entries);
         let histogram_entries = [(10, R::Buffer(self.exposure.as_entire_buffer_binding())), (12, R::TextureView(&lit)), (13, R::Buffer(self.histogram.as_entire_buffer_binding()))];
@@ -394,7 +418,7 @@ impl Atmosphere {
             layout: &programs.water.get_bind_group_layout(0),
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: air() }, wgpu::BindGroupEntry { binding: 5, resource: R::TextureView(targets.depth) }],
         });
-        self.sized = Some(Sized { size: targets.size, water_surface, water_depth, water, atmosphere, histogram, grade });
+        self.sized = Some(Sized { size: targets.size, water_surface, water_depth, water, air: air_bind, half, atmosphere, histogram, grade });
     }
 
     /// The water quads' surfaces where nothing solid is nearer.
@@ -441,6 +465,7 @@ impl Atmosphere {
         let Some(sized) = &self.sized else {
             return;
         };
+        Self::run(encoder, &programs.air, &sized.air, Self::groups(sized.half));
         Self::run(encoder, &programs.atmosphere, &sized.atmosphere, Self::groups(targets.size));
         let half = [targets.size[0].div_ceil(2), targets.size[1].div_ceil(2)];
         Self::run(encoder, &programs.histogram, &sized.histogram, [half[0].div_ceil(16), half[1].div_ceil(16), 1]);

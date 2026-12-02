@@ -1,9 +1,12 @@
 // A frame's atmosphere, after its colour pass (`air.wgsl` comes before
-// this file): for each pixel, the fog near the ground and the haze of the
-// air between the eye and what the pixel shows (or the sky behind it),
+// this file): on a half-sized grid (`cs_air`), the fog near the ground and
+// the haze of the air between the eye and what the pixel shows (or the
+// sky behind it),
 // followed through the sun's shadow cascades so that the light in the
-// fog falls in shafts; then the sky with the sun's and the moon's discs
-// where nothing is drawn. What it writes is the frame's light, exposed,
+// fog falls in shafts; then for each pixel (`cs_atmosphere`) that air
+// taken up to the full size by distance, the water over what lies under
+// it, and the sky with the sun's and the moon's discs where nothing is
+// drawn. What it writes is the frame's light, exposed,
 // before its tone curve (`grade.wgsl`); the exposure comes from the last
 // frame's (`exposure.wgsl`).
 
@@ -17,6 +20,11 @@
 @group(0) @binding(11) var lit_out: texture_storage_2d<rgba16float, write>;
 // The water quads' surfaces: height and kind plus one (`water.wgsl`).
 @group(0) @binding(14) var water_surface: texture_2d<f32>;
+// The air on a half-sized grid (`cs_air`), written then read.
+@group(0) @binding(15) var air_light_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(16) var air_through_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(17) var air_light: texture_2d<f32>;
+@group(0) @binding(18) var air_through: texture_2d<f32>;
 
 // The exposure carried from frame to frame (`exposure.wgsl`).
 struct ExposureState {
@@ -257,6 +265,98 @@ fn wet_shore(colour: vec3<f32>, height: f32) -> vec3<f32> {
     return colour * mix(WET_DARKENING, 1.0, smoothstep(0.0, WET_SHORE, above));
 }
 
+// What a pixel shows the air: how far the view goes (to what is drawn,
+// the water's surface or the sky's distance), whether a surface ends it,
+// and where the water's surface is when one lies in front (its distance
+// and height; -1 for none).
+struct Seen {
+    distance: f32,
+    surface: bool,
+    // The distance to what is drawn (-1 for nothing), and to the water.
+    solid: f32,
+    water: f32,
+    water_height: f32,
+}
+
+fn seen_at(p: vec2<i32>, view: vec3<f32>) -> Seen {
+    var out: Seen;
+    out.distance = air.fog_ambient.a;
+    out.surface = false;
+    out.solid = -1.0;
+    out.water = -1.0;
+    let centre = vec2<f32>(p) + 0.5;
+    let d = nearest_depth(p);
+    if d > 0.0 {
+        out.distance = length(world_at(centre, d) - air.eye.xyz);
+        out.surface = true;
+        out.solid = out.distance;
+    } else if air.water.y < 0.5 && air.fog_direct.w > -1e8 && view.z < -1e-4 && air.eye.z > air.fog_direct.w {
+        // The flat sea (drawn, not in the depth buffer): where the view meets it.
+        out.distance = (air.eye.z - air.fog_direct.w) / -view.z;
+        out.surface = true;
+    }
+    // A water quad's surface in front of what the pixel shows.
+    let water = textureLoad(water_surface, p, 0).rg;
+    if water.y > 0.5 && view.z < -1e-4 && air.eye.z > water.x {
+        let to_surface = (air.eye.z - water.x) / -view.z;
+        if !out.surface || to_surface < out.distance {
+            out.water = to_surface;
+            out.water_height = water.x;
+            out.distance = to_surface;
+            out.surface = true;
+        }
+    }
+    return out;
+}
+
+// The air between the eye and what each pixel of a half-sized grid shows
+// (its top-left pixel of four): the light it scatters (alpha the distance,
+// for the upsampling) and the share that comes through.
+@compute @workgroup_size(8, 8, 1)
+fn cs_air(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(air_light_out);
+    if id.x >= size.x || id.y >= size.y {
+        return;
+    }
+    let full = vec2<i32>(air.screen.xy);
+    let p = min(vec2<i32>(id.xy) * 2, full - 1);
+    let centre = vec2<f32>(p) + 0.5;
+    let view = normalize(world_at(centre, 1.0) - air.eye.xyz);
+    let seen = seen_at(p, view);
+    let gathered = through_the_air(view, seen.distance, noise(vec2<f32>(id.xy) + 0.5), seen.surface);
+    textureStore(air_light_out, id.xy, vec4<f32>(gathered.light, seen.distance));
+    textureStore(air_through_out, id.xy, vec4<f32>(gathered.through, 0.0));
+}
+
+// The half-sized grid's air at full-sized pixel `p` whose view goes
+// `distance`: its four nearest samples, each weighted by how near it is
+// and by how alike its distance is, so the air does not bleed across an
+// edge between near and far.
+fn upsampled(p: vec2<i32>, distance: f32) -> Gathered {
+    let size = vec2<i32>(textureDimensions(air_light));
+    let at = vec2<f32>(p) * 0.5;
+    let base = vec2<i32>(floor(at));
+    let f = at - floor(at);
+    var light = vec3<f32>(0.0);
+    var through = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2<i32>(k & 1, k >> 1);
+        let q = clamp(base + o, vec2<i32>(0), size - 1);
+        let sample_light = textureLoad(air_light, q, 0);
+        let bilinear = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
+        let alike = 1.0 / (1e-3 + abs(sample_light.a - distance) / max(distance, 1.0));
+        let weight = (bilinear + 1e-3) * alike;
+        light += sample_light.rgb * weight;
+        through += textureLoad(air_through, q, 0).rgb * weight;
+        total += weight;
+    }
+    var out: Gathered;
+    out.light = light / max(total, 1e-6);
+    out.through = through / max(total, 1e-6);
+    return out;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_atmosphere(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = vec2<u32>(air.screen.xy);
@@ -268,45 +368,26 @@ fn cs_atmosphere(@builtin(global_invocation_id) id: vec3<u32>) {
     let exposure = exposure_state.exposure;
     let picture = textureLoad(colour, p, 0);
     let view = normalize(world_at(centre, 1.0) - air.eye.xyz);
-    let d = nearest_depth(p);
-    var distance = air.fog_ambient.a;
-    var surface = false;
+    let seen = seen_at(p, view);
     var solid = picture.rgb;
     var coverage = clamp(picture.a, 0.0, 1.0);
-    if d > 0.0 {
-        let world = world_at(centre, d);
-        distance = length(world - air.eye.xyz);
-        surface = true;
-        solid = wet_shore(solid, world.z);
-    } else if air.water.y < 0.5 && air.fog_direct.w > -1e8 && view.z < -1e-4 && air.eye.z > air.fog_direct.w {
-        // The flat sea (drawn, not in the depth buffer): where the view meets it.
-        distance = (air.eye.z - air.fog_direct.w) / -view.z;
-        surface = true;
+    if seen.solid > 0.0 {
+        solid = wet_shore(solid, air.eye.z + view.z * seen.solid);
     }
-    // A water quad's surface in front of what the pixel shows: the water
-    // over it, seen from where the view meets the surface.
-    let water = textureLoad(water_surface, p, 0).rg;
-    if water.y > 0.5 && view.z < -1e-4 && air.eye.z > water.x {
-        let to_surface = (air.eye.z - water.x) / -view.z;
-        if !surface || to_surface < distance {
-            let at = air.eye.xyz + view * to_surface;
-            let path = select(1e4, distance - to_surface, surface);
-            let depth = select(1e4, path * -view.z, surface);
-            let footprint = to_surface * air.screen.w * 2.0;
-            solid = water_light(at, view, solid, path, depth, footprint);
-            coverage = 1.0;
-            distance = to_surface;
-            surface = true;
-        }
+    if seen.water > 0.0 {
+        // The water over what lies under it, seen from where the view
+        // meets its surface.
+        let at = air.eye.xyz + view * seen.water;
+        let path = select(1e4, seen.solid - seen.water, seen.solid > 0.0);
+        let depth = select(1e4, path * -view.z, seen.solid > 0.0);
+        let footprint = seen.water * air.screen.w * 2.0;
+        solid = water_light(at, view, solid, path, depth, footprint);
+        coverage = 1.0;
     }
-    let gathered = through_the_air(view, distance, noise(centre), surface);
+    let gathered = upsampled(p, seen.distance);
     var light = solid * gathered.through + gathered.light * exposure * coverage;
     if coverage < 1.0 {
-        var behind = gathered;
-        if surface {
-            behind = through_the_air(view, air.fog_ambient.a, noise(centre), false);
-        }
-        let sky = sky_toward(view) * behind.through + behind.light;
+        let sky = sky_toward(view) * gathered.through + gathered.light;
         light += min(sky * exposure, vec3<f32>(60000.0)) * (1.0 - coverage);
     }
     textureStore(lit_out, p, vec4<f32>(light, 1.0));

@@ -50,11 +50,13 @@ pub struct Region {
     pub values: HashMap<String, [f32; KEYFRAMES]>,
 }
 
-/// A weather's cycle: its name and regions.
+/// A weather's cycle: its name and regions, and how hard it rains in it
+/// (the weathers' file, `CContentsOfWeatherXmlFile`: `Rain`, 0 to 1).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Cycle {
     pub name: String,
     pub regions: Vec<Region>,
+    pub rain: f32,
 }
 
 /// Where `hour` falls among the keyframes: the keyframe before it, the
@@ -144,7 +146,30 @@ pub fn parse(bytes: &[u8]) -> Option<Cycle> {
         regions.push(Region { name: region_name, values: variables(body) });
         at = after;
     }
-    Some(Cycle { name, regions })
+    Some(Cycle { name, regions, rain: 0.0 })
+}
+
+/// The weathers' file (`CContentsOfWeatherXmlFile`): each weather's
+/// timecycle name (`TimeCycleName`) and its `Rain`.
+pub fn rains(bytes: &[u8]) -> Vec<(String, f32)> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    if !text.contains("<CContentsOfWeatherXmlFile") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some((start, end)) = between(text, at, "<Item>", "</Item>") {
+        let item = &text[start..end];
+        let rain = between(item, 0, "<Rain value=\"", "\"").and_then(|(s, e)| item[s..e - 1].parse::<f32>().ok());
+        let name = between(item, 0, "<TimeCycleName>", "</TimeCycleName>").map(|(s, e)| item[s..e - "</TimeCycleName>".len()].trim().to_string());
+        if let (Some(name), Some(rain)) = (name, rain) {
+            out.push((name, rain));
+        }
+        at = end;
+    }
+    out
 }
 
 /// The bytes of an XML payload read before deciding whether it is a cycle.
@@ -156,6 +181,7 @@ const LIMIT: usize = 8 << 20;
 /// under `cache`), by name; archives not scanned are passed over.
 pub fn load(cache: &Path, dump: &Path) -> Result<Vec<Cycle>, Error> {
     let mut cycles = Vec::new();
+    let mut weathers = Vec::new();
     for entry in std::fs::read_dir(dump)? {
         let path = entry?.path();
         if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("rpf")) {
@@ -167,6 +193,9 @@ pub fn load(cache: &Path, dump: &Path) -> Result<Vec<Cycle>, Error> {
         let file = crate::map::Mapped::open(&path)?;
         for item in index.items.iter().filter(|i| i.kind == Kind::Xml) {
             let head = scan::start(file.bytes(), item, HEAD)?;
+            if head.windows(26).any(|w| w == b"<CContentsOfWeatherXmlFile") {
+                weathers.extend(rains(&scan::read(file.bytes(), item, LIMIT)?));
+            }
             if !head.windows(24).any(|w| w == b"<timecycle_keyframe_data") {
                 continue;
             }
@@ -174,6 +203,9 @@ pub fn load(cache: &Path, dump: &Path) -> Result<Vec<Cycle>, Error> {
                 cycles.push(cycle);
             }
         }
+    }
+    for cycle in &mut cycles {
+        cycle.rain = weathers.iter().find(|(n, _)| n.eq_ignore_ascii_case(&cycle.name)).map_or(0.0, |w| w.1);
     }
     cycles.sort_by_key(|c| c.name.to_lowercase());
     cycles.dedup_by(|a, b| a.name == b.name);
@@ -237,6 +269,13 @@ mod tests {
         let cycles = load(&scan::default_cache().unwrap(), &dump).unwrap();
         assert!(cycles.len() > 5);
         assert!(cycles.iter().all(|c| c.region("GLOBAL").is_some_and(|r| r.values.contains_key("light_dir_col_r"))));
+    }
+
+    #[test]
+    fn the_weathers_file_gives_each_cycle_its_rain() {
+        let xml = "<CContentsOfWeatherXmlFile><WeatherTypeDatas><Item><Name>Rain</Name><Rain value=\"0.600000\" /><TimeCycleName>RAIN</TimeCycleName></Item><Item><Name>SUNNY</Name><Rain value=\"0.0\" /><TimeCycleName>SUNNY</TimeCycleName></Item></WeatherTypeDatas></CContentsOfWeatherXmlFile>";
+        assert_eq!(rains(xml.as_bytes()), vec![("RAIN".to_string(), 0.6), ("SUNNY".to_string(), 0.0)]);
+        assert!(rains(b"<other/>").is_empty());
     }
 
     #[test]

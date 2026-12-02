@@ -4,13 +4,17 @@
 //! bytes each; 1,182,018 of them in the levels' archive, in 141,315
 //! extensions), each a light in its owner's space.
 //!
-//! Of a `CLightAttrDef` the files name `posn` (three floats), `timeFlags`
-//! (the low 24 bits the hours it is lit), `falloffExponent` and the
-//! cone's `coneInnerAngle` and `coneOuterAngle`; the members read here
-//! whose names the files do not give are found by their hashes, their
-//! meaning read from the values: the colour (three bytes, white in most),
-//! the intensity (1 in most), the falloff (its reach in metres, 1 to 2
-//! for most) and the type (1 a point, 2 a spot, 4 a capsule).
+//! A `CLightAttrDef`'s members are found by their names: `posn` (three
+//! floats), `colour` (three bytes), `intensity` (1 in most), `falloff`
+//! (its reach in metres, 1 to 2 for most), `timeFlags` (the low 24 bits
+//! the hours it is lit), `direction` and the cone's `coneOuterAngle`
+//! (degrees), `lightType` (1 a point, 2 a spot, 4 a capsule; 1 in the
+//! samples).
+//!
+//! A light whose place is within [`AT_ORIGIN`] of its model's origin is
+//! left out: such lights (most of a street lamp's) stand on a bone of the
+//! model (the lamp's head), whose place is not read here, and drawn at
+//! the origin they lit the foot of the pole.
 //!
 //! An entity's lights are placed by its record (position and turn) when
 //! its directory is a map's (it has a `CMapData`); an archetype's are
@@ -21,12 +25,10 @@ use crate::world::Fields;
 
 use super::Light;
 
-/// The hashes of the members of `CLightAttrDef` whose names the files do
-/// not give (see the module's comment).
-const COLOUR: u32 = 0x8822_fbce;
-const INTENSITY: u32 = 0xefcd_993d;
-const FALLOFF: u32 = 0xcc68_06e8;
-const LIGHT_TYPE: u32 = 0xced2_2a4c;
+/// Lights nearer than this to their model's origin are on a bone (metres).
+const AT_ORIGIN: f32 = 0.25;
+/// The type of a spot light.
+const SPOT: u8 = 2;
 
 /// What a directory's light effects hold.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -47,6 +49,8 @@ struct Layout {
     falloff: usize,
     light_type: usize,
     hours: Option<usize>,
+    direction: Option<usize>,
+    cone: Option<usize>,
 }
 
 fn offset_of(s: &Struct, name: u32) -> Option<usize> {
@@ -58,11 +62,13 @@ impl Layout {
         Some(Layout {
             size: s.size as usize,
             position: offset_of(s, schema::hash("posn"))?,
-            colour: offset_of(s, COLOUR)?,
-            intensity: offset_of(s, INTENSITY)?,
-            falloff: offset_of(s, FALLOFF)?,
-            light_type: offset_of(s, LIGHT_TYPE)?,
+            colour: offset_of(s, schema::hash("colour"))?,
+            intensity: offset_of(s, schema::hash("intensity"))?,
+            falloff: offset_of(s, schema::hash("falloff"))?,
+            light_type: offset_of(s, schema::hash("lightType"))?,
             hours: offset_of(s, schema::hash("timeFlags")),
+            direction: offset_of(s, schema::hash("direction")),
+            cone: offset_of(s, schema::hash("coneOuterAngle")),
         })
     }
 
@@ -70,16 +76,26 @@ impl Layout {
     fn read(&self, system: &[u8], at: usize, offset: [f32; 3]) -> Option<Light> {
         let record = system.get(at..at + self.size)?;
         let float = |at: usize| Some(f32::from_le_bytes(record.get(at..at + 4)?.try_into().ok()?));
-        let position = [float(self.position)? + offset[0], float(self.position + 4)? + offset[1], float(self.position + 8)? + offset[2]];
+        let local = [float(self.position)?, float(self.position + 4)?, float(self.position + 8)?];
+        if local.iter().map(|v| v * v).sum::<f32>() < AT_ORIGIN * AT_ORIGIN {
+            return None;
+        }
+        let position = [local[0] + offset[0], local[1] + offset[1], local[2] + offset[2]];
         let colour = [*record.get(self.colour)?, *record.get(self.colour + 1)?, *record.get(self.colour + 2)?];
         let hours = self.hours.and_then(|h| Some(u32::from_le_bytes(record.get(h..h + 4)?.try_into().ok()?)));
+        let kind = *record.get(self.light_type)?;
+        let direction = self.direction.and_then(|d| Some([float(d)?, float(d + 4)?, float(d + 8)?])).unwrap_or([0.0, 0.0, -1.0]);
+        // A spot's cone as the cosine of its half angle; others none.
+        let cone = self.cone.and_then(float).filter(|_| kind == SPOT).map_or(-1.0, |degrees| degrees.clamp(1.0, 89.0).to_radians().cos());
         let light = Light {
             position,
             colour,
             intensity: float(self.intensity)?,
-            kind: *record.get(self.light_type)?,
+            kind,
             reach: float(self.falloff)?.max(0.0),
             hours: hours.map_or(crate::marks::ALWAYS, |h| h & crate::marks::ALWAYS),
+            direction,
+            cone,
         };
         light.position.iter().all(|v| v.is_finite() && v.abs() < 1e5).then_some(light)
     }
@@ -205,6 +221,8 @@ mod tests {
         out.extend_from_slice(&0x00ff_ff00u32.to_le_bytes());
         out.extend_from_slice(&kind_of.to_le_bytes());
         out.extend_from_slice(&colour);
+        out.push(0);
+        out.extend(floats(&[0.0, 1.0, 0.0, 60.0]));
         out.resize(0x30, 0);
         out
     }
@@ -231,11 +249,13 @@ mod tests {
                 0x30,
                 vec![
                     (hash("posn"), 0x00, 0x50, 0, 0),
-                    (INTENSITY, 0x0c, kind::F32, 0, 0),
-                    (FALLOFF, 0x10, kind::F32, 0, 0),
+                    (hash("intensity"), 0x0c, kind::F32, 0, 0),
+                    (hash("falloff"), 0x10, kind::F32, 0, 0),
                     (hash("timeFlags"), 0x14, kind::U32, 0, 0),
-                    (LIGHT_TYPE, 0x18, kind::U32, 0, 0),
-                    (COLOUR, 0x1c, 0x50, 0, 0),
+                    (hash("lightType"), 0x18, kind::U8, 0, 0),
+                    (hash("colour"), 0x1c, 0x50, 0, 0),
+                    (hash("direction"), 0x20, 0x50, 0, 0),
+                    (hash("coneOuterAngle"), 0x2c, kind::F32, 0, 0),
                 ],
             ),
             (hash("CBaseArchetypeDef"), 0x20, vec![(hash("name"), 0x00, kind::NAME, 0, 0), (0x100, 0, kind::POINTER, 0, 0), (hash("extensions"), 0x10, kind::ARRAY, 1, 0)]),
@@ -269,5 +289,9 @@ mod tests {
         assert_eq!(found.archetypes[0].0, 0x5678);
         assert_eq!(found.archetypes[1].1.position, [1.0, 2.0, 5.0]);
         assert_eq!(found.archetypes[1].1.kind, 2);
+        // A spot keeps its direction and cone; a point has none.
+        assert_eq!(found.archetypes[1].1.direction, [0.0, 1.0, 0.0]);
+        assert!((found.archetypes[1].1.cone - 0.5).abs() < 1e-5);
+        assert_eq!(found.placed[0].cone, -1.0);
     }
 }

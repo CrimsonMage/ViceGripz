@@ -36,7 +36,7 @@ const NIGHT: Daylight = Daylight { sun: 0.12, colour: [0.55, 0.65, 1.0], sky: 0.
 /// Under the timecycle: candela per unit of a light's colour, and
 /// cd/m² per unit of an emissive material's (`light_scale`,
 /// `emissive_scale`).
-const LIGHT_CANDELA: f32 = 50.0;
+const LIGHT_CANDELA: f32 = 120.0;
 const EMISSIVE_NITS: f32 = 25.0;
 /// Under the timecycle, the share of the sky's light that reaches what
 /// stands indoors (the rest is cut off by the walls the title's probes
@@ -102,6 +102,8 @@ pub struct ViewTargets {
     instances: wgpu::Buffer,
     /// The lights near the eye (`Frame::lights`).
     lights: wgpu::Buffer,
+    /// The rooms' light (`Frame::rooms`, `rooms_bytes`).
+    rooms: wgpu::Buffer,
     frames: u32,
 }
 
@@ -131,7 +133,7 @@ fn uniform(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
 }
 
-fn frame_bind(device: &wgpu::Device, shared: &Shared, sky: &Sky, (frame, lights): (&wgpu::Buffer, &wgpu::Buffer), shadow: &wgpu::TextureView, occlusion: &wgpu::TextureView) -> wgpu::BindGroup {
+fn frame_bind(device: &wgpu::Device, shared: &Shared, sky: &Sky, (frame, lights, rooms): (&wgpu::Buffer, &wgpu::Buffer, &wgpu::Buffer), shadow: &wgpu::TextureView, occlusion: &wgpu::TextureView) -> wgpu::BindGroup {
     use wgpu::BindingResource as R;
     let entries = [
         wgpu::BindGroupEntry { binding: 0, resource: frame.as_entire_binding() },
@@ -144,6 +146,7 @@ fn frame_bind(device: &wgpu::Device, shared: &Shared, sky: &Sky, (frame, lights)
         wgpu::BindGroupEntry { binding: 7, resource: R::TextureView(&sky.table) },
         wgpu::BindGroupEntry { binding: 8, resource: R::TextureView(occlusion) },
         wgpu::BindGroupEntry { binding: 9, resource: lights.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 10, resource: rooms.as_entire_binding() },
     ];
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("frame"), layout: &shared.frame_layout, entries: &entries })
 }
@@ -205,12 +208,19 @@ impl ViewTargets {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let rooms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rooms"),
+            size: 16 * device::ROOM_VECTORS,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         ViewTargets {
-            frame_bind: frame_bind(device, shared, sky, (&frame, &lights), &shadow_all, &ao),
-            frame_bare: frame_bind(device, shared, sky, (&frame, &lights), &shared.no_shadow, &shared.no_occlusion),
+            frame_bind: frame_bind(device, shared, sky, (&frame, &lights, &rooms), &shadow_all, &ao),
+            frame_bare: frame_bind(device, shared, sky, (&frame, &lights, &rooms), &shared.no_shadow, &shared.no_occlusion),
             shadow_all,
             timecycle_sky: timecycle_sky.is_some(),
             lights,
+            rooms,
             size,
             colour,
             resolved,
@@ -435,8 +445,9 @@ fn daylight_of(frame: &Frame) -> Daylight {
     Daylight { sun: 1.0, colour: direct.light, sky: 1.0, exposure: 1e-4 }
 }
 
-/// The frame's values for the program (`FrameUniforms`).
-fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], size: [u32; 2], occlusion: f32) -> Vec<u8> {
+/// The frame's values for the program (`FrameUniforms`); `rooms` the
+/// rooms the rooms' buffer holds.
+fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], (size, rooms): ([u32; 2], u32), occlusion: f32) -> Vec<u8> {
     let sun = light_direction(frame);
     let mut floats: Vec<f32> = columns(&reversed(&frame.clip)).collect();
     for k in 0..CASCADES as usize {
@@ -458,12 +469,13 @@ fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], size: [u
     floats.extend([frame.lit_by.min(lights as u32) as f32, lights as f32, light_scale(frame), indoor_sky]);
     floats.extend(frame.wind);
     floats.extend([f32::from(u8::from(frame.night)), 0.0, 0.0, 0.0]);
+    floats.extend([rooms as f32, 0.0, frame.wetness[0], frame.wetness[1]]);
     bytes_of(&floats).to_vec()
 }
 
 /// What the lights' colours (`lamps.rs`: light at a metre in the fixed
 /// day's units) are multiplied by: 1, or under the timecycle candela per
-/// unit (a street lamp of the maps' middle intensity some 45 cd).
+/// unit (a street lamp of the maps' middle intensity some 110 cd).
 fn light_scale(frame: &Frame) -> f32 {
     if frame.daylight.is_some() { LIGHT_CANDELA } else { 1.0 }
 }
@@ -487,6 +499,17 @@ fn air_floats(conditions: &vg_content::timecycle::Conditions, frame: &Frame, cas
     let clip: [f32; 16] = clip.try_into().unwrap_or([0.0; 16]);
     let view = super::air::View { eye: frame.eye, forward: frame.axes[2], unclip: &unclip, clip: &clip, size, cascades, number, sea: frame.sea, quads: !frame.water.is_empty() };
     super::air::air_floats(conditions, &view)
+}
+
+/// Writes the rooms' light of `frame` into `buffer` (with the timecycle's
+/// direct light for the bounce); the rooms it holds.
+fn write_rooms(queue: &wgpu::Queue, buffer: &wgpu::Buffer, frame: &Frame) -> u32 {
+    let direct = frame.daylight.as_ref().map(|c| super::air::direct(c, frame.eye[2])).map(|d| (d.toward, d.light));
+    let (vectors, rooms) = super::rooms::vectors(&frame.rooms, direct, device::ROOM_VECTORS as usize);
+    if !vectors.is_empty() {
+        queue.write_buffer(buffer, 0, bytes_of(vectors.as_flattened()));
+    }
+    rooms
 }
 
 /// The ambient occlusion's values (`Params` of `ssao.wgsl`).
@@ -1009,7 +1032,8 @@ impl Gpu {
         let occlusion = studio && frame.occlusion_radius > 0.0;
         let lamps = self.shading.lights || frame.night;
         let switches = [f32::from(u8::from(studio)), emissive_scale(frame, lamps), self.shading.dirt, f32::from(u8::from(frame.flat))];
-        queue.write_buffer(&view.frame, 0, &frame_bytes(frame, &cascades, switches, view.size, if occlusion { 1.0 } else { 0.0 }));
+        let rooms = write_rooms(queue, &view.rooms, frame);
+        queue.write_buffer(&view.frame, 0, &frame_bytes(frame, &cascades, switches, (view.size, rooms), if occlusion { 1.0 } else { 0.0 }));
         queue.write_buffer(&view.occlusion, 0, &occlusion_bytes(frame, view.size, view.frames));
         let mut bytes = bytes_of(&frame.instances).to_vec();
         bytes.extend_from_slice(bytes_of(&extra));

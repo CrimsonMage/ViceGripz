@@ -32,6 +32,7 @@ use vg_content::scene::Loaded;
 mod air;
 mod atmosphere;
 mod cubes;
+mod rooms;
 pub mod device;
 mod draw;
 mod shadow;
@@ -289,9 +290,9 @@ pub struct Frame {
     pub sea: Option<f32>,
     /// The lights near the eye, the nearest first (`PointLight` of
     /// `scene.wgsl`: the place and reach in metres, the colour as linear
-    /// light at a metre, the kind), each drawn as a glow; the first
+    /// light at a metre, the kind, a spot's direction and cone), each drawn as a glow; the first
     /// `lit_by` light the surfaces too.
-    pub lights: Vec<[f32; 8]>,
+    pub lights: Vec<[f32; 12]>,
     pub lit_by: u32,
     /// The timecycle's weather at an hour: the sky, the sun or the moon,
     /// the fog and the exposure are its (`atmosphere.rs`); `None` keeps
@@ -304,6 +305,20 @@ pub struct Frame {
     /// The wind (`wind::Wind::uniform`): its direction by its strength,
     /// the seconds, 1 when on.
     pub wind: [f32; 4],
+    /// The rooms of the indoor instances (an instance's palette row says
+    /// which: `view3d.rs`), lit through their openings.
+    pub rooms: std::sync::Arc<Vec<RoomLight>>,
+    /// How wet the world is, and how soaked (0 to 1; the timecycle's rain).
+    pub wetness: [f32; 2],
+}
+
+/// A room's openings onto the world (their corners in the world and a
+/// weight: 1 for its own windows and doors, less for a neighbour's) and
+/// the area of its faces, for the light that comes in (`gpu/rooms.rs`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RoomLight {
+    pub openings: Vec<([[f32; 3]; 4], f32)>,
+    pub surface: f32,
 }
 
 /// Bytes uploaded in one frame at most, and the time spent uploading

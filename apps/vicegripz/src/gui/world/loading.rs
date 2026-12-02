@@ -256,7 +256,7 @@ impl WorldView {
         // The tiles shown are drawn (the Map's, or the minimap's).
         let map_shown = self.data.is_some() && (!region || (self.minimap.shown && self.shown.is_some()));
         let tiles = map_shown && self.tiles.pending();
-        self.task.is_none() && self.then_region.is_none() && !loading && uploaded && !stepping && !naming && !tiles && self.lights.settled() && self.timecycle.settled()
+        self.task.is_none() && self.then_region.is_none() && !loading && uploaded && !stepping && !naming && !tiles && self.lights.settled(self.view.night) && self.timecycle.settled()
     }
 
     pub(super) fn poll_index(&mut self) {

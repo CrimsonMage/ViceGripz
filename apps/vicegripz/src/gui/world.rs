@@ -34,6 +34,7 @@ mod inside;
 mod lights;
 mod loading;
 mod map;
+mod room_light;
 mod timecycle;
 mod named;
 mod panel;

@@ -2296,9 +2296,22 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
   latitude-longitude table, times the timecycle's sky light, made into
   the view's own irradiance and prefiltered cubes (as `ibl.wgsl` makes
   the procedural ones) whenever the hour, the weather or the eye's height
-  (by 50 m) changes. Indoors (a placement in a room of a placed
-  interior, `Placement::indoors`) a sixth of that sky light is taken, plus 0.6% of the direct
-  light bounced (the title's probes do this for real).
+  (by 50 m) changes.
+- *Indoors* (a placement in a room of a placed interior,
+  `Placement::indoors`): the light comes in through the room's openings
+  (`rooms::Layout::openings`: its portals to the outside, and at 0.3 those
+  of the rooms its other portals join, placed by the interior's instance;
+  `gui/world/room_light.rs`). Each opening lights a surface by Lambert's
+  formula for a polygon (the irradiance a quad of uniform radiance gives,
+  from the angles its edges subtend) times the surroundings seen through
+  it (the prefiltered sky toward it, blurred), so a wall by the window is
+  lit by the sky and the far corner is not; the sun that comes in lands
+  on the floor through the shadow cascades, and its light (each opening's
+  area times its cosine to the sun) is spread over the room's faces with
+  an albedo of 0.3 again and again (`gpu/rooms.rs`): a room the sun
+  shines into is warm all over, one it does not reach is not. A room
+  whose layout is not known takes a sixth of the sky light and 0.6% of
+  the direct light as before.
 - *The direct light*: the sun through the air (its transmittance at the
   eye's height, so a low sun comes out orange) times the timecycle's tint
   and strength, or after sunset the moon; its shadows are the cascades,
@@ -2310,7 +2323,10 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
   400 m (the haze lit by the sun in shafts, by its Henyey-Greenstein
   phase) and 8 beyond, the air's own scattering (aerial perspective) from
   the same tables; then the sky with the sun's and the moon's discs where
-  nothing is drawn. Water: the sky and the sun's glint reflected by
+  nothing is drawn. The air is marched on a grid of half the size (one
+  pixel of four) and taken up by distance: each pixel takes its four
+  nearest samples weighted by nearness and by how alike their distances
+  are, so it does not bleed across an edge. Water: the sky and the sun's glint reflected by
   Fresnel off a surface of a few waves, over what lies under it seen
   through the water (absorbed by colour on its way down and up, red the
   most) and the water's own scattered light, the reflection fading in
@@ -2332,7 +2348,14 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
 
 Lamps and signs are emissive at 25 cd/m² per unit of their emissive
 colour times multiplier, always on (the sun outshines them by day); the
-world's lights light the surfaces at 50 cd per unit of their colour.
+world's lights light the surfaces at 120 cd per unit of their colour.
+The timecycle's weather also says how wet the world is: the weathers'
+file's `Rain` (`CContentsOfWeatherXmlFile`: drizzle 0.4, rain 0.6) as
+the wetness it settles at (2.5 times the rain) and the soak (1.6 times),
+within the timecycle's `minimum_`/`maximum_wetness` and `_soak`, in the
+frame's uniforms (`indoor.z`, `indoor.w` of `scene.wgsl`) for the
+materials to take.
+
 A material that states a `translucency` lets the sun through from behind
 by that share (leaves by at least 0.35), in every view.
 
@@ -2356,21 +2379,31 @@ colour times the intensity times 0.02, a guess to the eye.
 **The light effects** (`vg_content::lights::effects`). Every
 `CLightAttrDef` of the levels' archive (672 bytes, 1,182,018 records) is
 in the array `instances` of a `CExtensionDefLightEffect` (141,315, each
-with an `offsetPosition`), on an entity or an archetype. The files name
-`posn`, `timeFlags` (the hours it is lit), `falloffExponent`, `tangent`
-and the cone's `coneInnerAngle` and `coneOuterAngle` (10 and 25 degrees
-in the samples); the colour (three bytes at +642, white in most), the
-intensity (+312, 1 in most), the falloff (+328, its reach: 1 to 2 m in
-most) and the type (+600: 2 a spot) are found by their members' hashes,
-their meaning read from the values. The same pass as the distant lights
+with an `offsetPosition`), on an entity or an archetype. Its members
+are found by their names (the files' hashes of `posn`, `colour`,
+`intensity`, `falloff`, `timeFlags`, `direction`, `coneInnerAngle`,
+`coneOuterAngle`, `falloffExponent`, `tangent`, `lightType`): in the
+samples an intensity of 1, a falloff (its reach) of 1 to 2 m, cones of 10
+and 25 degrees. A light within 0.25 m of its model's origin is left out:
+it stands on a bone (a street lamp's head) whose place is not read, and
+drawn at the origin it lit the foot of the pole. The same pass as the distant lights
 reads them (kept in the same cache file): a map entity's lights placed
 by its record, an archetype's kept in its space and placed at its
 placements about the region. They are drawn as the distant lights are,
-their own reach, their intensity times 40 (a guess: an effect's 1 as a
-middle street lamp), and only at the hours their `timeFlags` give. Not
+their own reach, their intensity times 12 (a guess: an effect's 1 as a
+dim street lamp), and only at the hours their `timeFlags` give. Not
 read yet: the maps' `LODLightsSOA` (directions and cones of the distant
 lights), the models' own lights (if their drawables hold any), the interiors' entities'
-effects; spots and capsules are lit as points.
+effects; capsules are lit as points. A light effect's members are all
+read by their names but its type's (`colour` is the third of its three
+colours, an orange in the sample above, not the first); a spot (type 2)
+shines along its `direction` within its `coneOuterAngle`, softened over
+the cone's last fifth; a spot whose direction lies within 0.3 of level is
+lit as a point (the street lamps' spots point along their arms as read,
+their pools cut in half: the frame of `direction` is not understood). The
+distant lists' `RGB` is red in the low byte (read the other way the street
+lamps came out magenta). A picture of the night waits for the lights to
+be read.
 
 **Which program draws a character's material.** A material names its
 shader by the hash of its name (`ped_standard_head` 379efcef,

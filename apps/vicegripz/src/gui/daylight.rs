@@ -147,7 +147,7 @@ mod tests {
         daylight.set_night(false);
         assert!(!daylight.night());
         assert_eq!(daylight.clock(), "13:00");
-        let cycle = |name: &str| Cycle { name: name.to_string(), regions: Vec::new() };
+        let cycle = |name: &str| Cycle { name: name.to_string(), ..Cycle::default() };
         daylight.set_cycles(Arc::new(vec![cycle("Fog"), cycle("Sunny")]));
         assert_eq!(daylight.cycle().unwrap().name, "Fog");
         daylight.weather = "nothing".into();
