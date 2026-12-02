@@ -146,6 +146,8 @@ from their parts (*Assembled models*).
 | Animation clips: clip dictionaries, clips, animations and their sequences (`anim/`); posing by a clip (`pose.rs`) | `crates/vg-content` |
 | Command line and window; the GPU drawing (`gui/gpu.rs`, `gui/view3d.rs`), the World view (`gui/world.rs`), flying the whole map and the categories (`gui/world/fly.rs`), the inventory of types (`types.rs`) | `apps/vicegripz` |
 | The window's look (`gui/theme.rs`); the zoomable map, the minimap and the compass (`gui/world/map.rs`) and the map's tiles (`gui/world/tiles.rs`) | `apps/vicegripz` |
+| Collision bounds (`bounds.rs`) and their index by box (`collision.rs`); fragments' physics (`fragment.rs`); the materials file and the peds' capsules (`physdata.rs`) | `crates/vg-content` |
+| The solver behind a module of our own (`physics/`: bodies, colliders, stepping, the walker, bounds as colliders); the World view's physics (`gui/world/physics.rs`, props `gui/world/physics/dynamic.rs`); `vicegripz collision` (`collision.rs`) | `apps/vicegripz` |
 
 Tests run on made-up data only (`vg_content::synthetic` writes
 texture database files for them).
