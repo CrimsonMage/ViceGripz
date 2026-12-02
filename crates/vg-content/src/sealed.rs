@@ -141,7 +141,7 @@ fn list(cache: &Path, archive: &Path, bytes: &[u8], items: &[Item], table: &Arch
         writeln!(out, "{at} {id} {system}")?;
     }
     std::fs::create_dir_all(cache)?;
-    let temporary = path.with_extension("sealed-new");
+    let temporary = path.with_extension(format!("sealed-new-{}", std::process::id()));
     std::fs::write(&temporary, out)?;
     std::fs::rename(temporary, path)?;
     Ok(Some(rows))

@@ -29,6 +29,7 @@ pub mod image;
 pub mod instanced;
 pub mod interior;
 pub mod lights;
+pub mod lod;
 pub mod look;
 pub mod map;
 pub mod marks;

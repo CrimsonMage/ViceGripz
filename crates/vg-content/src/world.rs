@@ -850,6 +850,13 @@ pub fn open(
     out.world = World::new(index);
     out.world.props = stores;
     out.world.water = crate::water::find(cache, out.archives.iter().map(|a| (a.path.as_path(), a.file.bytes(), a.items.as_slice())));
+    // The maps' links between levels of detail.
+    let mut maps = Vec::new();
+    for archive in &out.archives {
+        let found = crate::lod::maps(cache, archive, &mut |done| progress(&archive.path, done, archive.items.len()))?;
+        maps.push(found.ok_or_else(|| Error::Unsupported("the pass over the maps was stopped".into()))?);
+    }
+    out.world.stand_ins = crate::lod::stand_ins(&out.world, &maps);
     Ok(out)
 }
 
@@ -881,6 +888,9 @@ pub struct World {
     /// number; bits by set number), where one was chosen: the others show
     /// their defaults ([`World::sets_shown`]).
     chosen_sets: std::sync::Mutex<std::collections::HashMap<u32, u64>>,
+    /// Each placement's coarser stand-in, by number ([`crate::lod::NONE`]
+    /// for none); empty where they were not found (`lod.rs`).
+    pub stand_ins: Vec<u32>,
 }
 
 fn cell(position: [f32; 3]) -> (i32, i32) {
@@ -933,7 +943,13 @@ impl World {
             props: Vec::new(),
             water: crate::water::Water::default(),
             chosen_sets: Default::default(),
+            stand_ins: Vec::new(),
         }
+    }
+
+    /// The coarser stand-in of the placement numbered `n`, if found.
+    pub fn stand_in(&self, n: u32) -> Option<u32> {
+        self.stand_ins.get(n as usize).copied().filter(|&s| s != crate::lod::NONE)
     }
 
     /// The optional sets of the interior instance `inside` (as a

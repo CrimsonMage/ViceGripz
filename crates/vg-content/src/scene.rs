@@ -504,12 +504,25 @@ pub fn region(world: &World, centre: [f32; 3], radius: f32, rule: Rule) -> Regio
         let entry = world.model(p.model);
         // A model placed outside the radius may reach into it.
         let reach = entry.map_or(0.0, |m| m.sphere[3] * p.scale[0].abs().max(p.scale[1].abs()));
+        // A placement whose coarser stand-in is known is drawn while the
+        // eye is near enough to the stand-in for its finer pieces, by the
+        // stand-in's distance (`lod.rs`): never with it, and with no gap
+        // between them.
+        // One that has finer pieces of its own gives way to them inside its
+        // child distance, as ever.
+        let by_stand_in = |slack: f32| {
+            world.stand_in(i).map(|s| {
+                let q = &placements[s as usize];
+                let own = p.children > 0 && far < p.child_distance * (1.0 - slack);
+                distance(s) < q.child_distance * (1.0 + slack) && !own
+            })
+        };
         let wanted = match rule {
             Rule::Levels(levels) => levels.contains(&p.level) && far - reach.min(REACH) <= radius,
-            Rule::Distance => far <= radius && world.shown(p, far),
+            Rule::Distance => far <= radius && by_stand_in(0.0).unwrap_or_else(|| world.shown(p, far)),
             Rule::Kept(kept, slack) => {
                 let slack = if kept.contains(&i) { slack } else { 0.0 };
-                far <= radius * (1.0 + slack) && world.shown_with(p, far, slack)
+                far <= radius * (1.0 + slack) && by_stand_in(slack).unwrap_or_else(|| world.shown_with(p, far, slack))
             }
         };
         if !wanted {
