@@ -255,12 +255,14 @@ impl Dynamic {
     /// A broken prop whose model is read is drawn part by part: its model
     /// posed while its parts move, returned to go to the GPU under its own
     /// key (with the keys of posed models no longer wanted).
-    pub(super) fn draw_moved(&mut self, physics: &Physics, numbers: &[u32], instances: &mut [super::super::Instance]) -> (Vec<(u64, CpuModel)>, Vec<u64>) {
+    /// `on_gpu` says whether a posed model is still there (the view evicts
+    /// models its plan does not want): one gone is posed again.
+    pub(super) fn draw_moved(&mut self, physics: &Physics, numbers: &[u32], instances: &mut [super::super::Instance], on_gpu: &dyn Fn(u64) -> bool) -> (Vec<(u64, CpuModel)>, Vec<u64>) {
         let moving: HashSet<BodyId> = physics.moving().map(|(b, _)| b).collect();
         let mut posed = Vec::new();
         for (&n, prop) in &mut self.props {
             prop.moved |= moving.contains(&prop.body);
-            let parts_move = prop.posed_box.is_none() || moving.contains(&prop.body) || prop.parts.iter().any(|b| moving.contains(b));
+            let parts_move = prop.posed_box.is_none() || !on_gpu(posed_key(n)) || moving.contains(&prop.body) || prop.parts.iter().any(|b| moving.contains(b));
             if let (Some(posable), Some(drawn), true) = (&prop.posable, physics.body_pose(prop.body), parts_move) {
                 let poses: Vec<Option<Pose>> = prop.group_bodies.iter().map(|b| b.and_then(|b| physics.body_pose(b))).collect();
                 let (model, low, high) = broken::posed(posable, &broken::group_moves(&drawn, &poses));

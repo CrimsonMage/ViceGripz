@@ -471,7 +471,9 @@ impl WorldView {
         let (Some(dynamic), Some(shown)) = (&mut self.physics.dynamic, &mut self.shown) else {
             return;
         };
-        let (posed, evict) = dynamic.draw_moved(&self.physics.physics, &shown.placements, &mut shown.instances);
+        let gpu = &self.view.gpu;
+        let on_gpu = |key: u64| gpu.lock().is_ok_and(|g| g.has_or_waits(key));
+        let (posed, evict) = dynamic.draw_moved(&self.physics.physics, &shown.placements, &mut shown.instances, &on_gpu);
         if posed.is_empty() && evict.is_empty() {
             return;
         }
