@@ -217,8 +217,32 @@ pub fn paint(head: &Mesh, stand_in: &Mesh, picture: &Image, size: u32) -> Option
             }
         }
     }
+    without_eye_whites(&mut rgba, &painted);
     grow(&mut rgba, &mut painted, n);
     Some(Image { width: size, height: size, rgba })
+}
+
+/// Whether a colour is the white of an eye (bright and grey): the
+/// stand-in has no eyes of its own, so its picture holds them, and the
+/// worn head's eyelids and brow ridge, nearest them, took them as a pale
+/// rim.
+fn eye_white(c: &[u8]) -> bool {
+    let (low, high) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
+    low > 150 && high - low < 40
+}
+
+/// The painted texels of an eye's white take the mean colour of the
+/// other painted texels (the skin's).
+fn without_eye_whites(rgba: &mut [u8], painted: &[bool]) {
+    let skin: Vec<usize> = (0..painted.len()).filter(|&k| painted[k] && !eye_white(&rgba[4 * k..4 * k + 3])).collect();
+    let Some(count) = u64::try_from(skin.len()).ok().filter(|&c| c > 0) else {
+        return;
+    };
+    let mean: [u8; 3] = std::array::from_fn(|c| (skin.iter().map(|&k| u64::from(rgba[4 * k + c])).sum::<u64>() / count) as u8);
+    let whites: Vec<usize> = (0..painted.len()).filter(|&k| painted[k] && eye_white(&rgba[4 * k..4 * k + 3])).collect();
+    for k in whites {
+        rgba[4 * k..4 * k + 3].copy_from_slice(&mean);
+    }
 }
 
 /// Each unpainted texel next to painted ones takes their mean colour,
@@ -276,6 +300,13 @@ mod tests {
         let at = |x: usize, y: usize| &map.rgba[4 * (y * 16 + x)..4 * (y * 16 + x) + 3];
         assert_eq!(at(4, 8), [0, 0, 255], "the head's left covers the square's right: blue");
         assert_eq!(at(11, 8), [255, 0, 0]);
+    }
+
+    #[test]
+    fn an_eyes_white_takes_the_skins_colour() {
+        let mut rgba = vec![150, 100, 80, 255, 230, 228, 225, 255, 150, 100, 80, 255];
+        without_eye_whites(&mut rgba, &[true, true, true]);
+        assert_eq!(&rgba[4..7], [150, 100, 80]);
     }
 
     #[test]
