@@ -74,6 +74,10 @@ pub(super) enum Loaded {
     /// A model: its key, its buffers, the name it states, whether its
     /// meshes cover a terrain tile.
     Model(u64, CpuModel, Option<String>, bool),
+    /// A tree's imposter model: its key, the name it states, and its
+    /// tree's model, which its card's atlas is drawn from
+    /// (`gpu/imposter.rs`).
+    Imposter(u64, Option<String>, Box<CpuModel>, [[f32; 3]; 2]),
     Texture(u64, Decoded),
     /// The title's detail atlas (`view_textures::detail_atlas`).
     Detail(std::sync::Arc<crate::gui::gpu::DetailAtlas>),
@@ -135,6 +139,9 @@ impl Loading {
             self.model_bytes.fetch_add(cpu.bytes() as u64, Ordering::Relaxed);
             return out.send(Loaded::Model(key(entry), cpu, model.name, terrain)).is_ok();
         }
+        if let Some(tree) = model.name.as_deref().and_then(vg_content::look::flora::imposter_of).and_then(|name| data.world.model(name)) {
+            return self.load_imposter(key(entry), model.name.clone(), tree, out);
+        }
         let looks = scene::part_looks(&model, data.library.as_ref());
         if !self.textures(&looks, out) {
             return false;
@@ -143,6 +150,23 @@ impl Loading {
         self.triangles.fetch_add(cpu.triangles() as u64, Ordering::Relaxed);
         self.model_bytes.fetch_add(cpu.bytes() as u64, Ordering::Relaxed);
         out.send(Loaded::Model(key(entry), cpu, model.name, terrain)).is_ok()
+    }
+
+    /// Loads the tree `tree` an imposter model (`key`, named `name`)
+    /// stands in for, with its textures: the imposter is drawn as a card
+    /// over an atlas of it (`gpu/imposter.rs`), not as its own model (a
+    /// stack of squares with placeholder textures).
+    fn load_imposter(&self, key: u64, name: Option<String>, tree: &vg_content::world::ModelEntry, out: &SyncSender<Loaded>) -> bool {
+        let Ok(model) = scene::load(&self.data.archives, tree) else {
+            return out.send(Loaded::Failed).is_ok();
+        };
+        let looks = scene::part_looks(&model, self.data.library.as_ref());
+        if !self.textures(&looks, out) {
+            return false;
+        }
+        let cpu = CpuModel::new(&model, &looks);
+        self.triangles.fetch_add(2, Ordering::Relaxed);
+        out.send(Loaded::Imposter(key, name, Box::new(cpu), [tree.low, tree.high])).is_ok()
     }
 
     /// Reads the textures of `looks` no thread asked for before, several
@@ -352,6 +376,17 @@ impl WorldView {
                     }
                     if !gpu.has_model(key) {
                         gpu.add_model(key, model);
+                    }
+                }
+                Ok(Loaded::Imposter(key, name, tree, tree_box)) => {
+                    shown.loaded += 1;
+                    if let Some(name) = name {
+                        self.names.insert(key, name);
+                    }
+                    self.imposter_boxes.insert(key, tree_box);
+                    super::props::give_box(&mut shown.props, key, tree_box);
+                    if !gpu.has_model(key) {
+                        gpu.add_imposter(key, *tree);
                     }
                 }
                 Ok(Loaded::Texture(id, decoded)) => decoded.give(&mut gpu, id),

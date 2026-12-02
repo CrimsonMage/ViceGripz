@@ -7,7 +7,8 @@
 // `flora_vertex` (the vertex stages: the wind, a cable's thickness),
 // `flora_sample` (where every texture is read, in uniform flow),
 // `flora_cut` (the holes a program makes) and `flora_surface` (what the
-// surface is before it is lit).
+// surface is before it is lit). Tree imposters' cards are drawn here too
+// (`FLORA_IMPOSTER`), over atlases the viewer makes (`gpu/imposter.rs`).
 //
 // What the title reads at run time and the viewer does not have is
 // stood in for, and said so where it is: the wind's field about the
@@ -25,6 +26,7 @@ const FLORA_CABLE: u32 = 4u;
 const FLORA_EMISSIVE: u32 = 5u;
 const FLORA_GLASS: u32 = 6u;
 const FLORA_LIQUID: u32 = 7u;
+const FLORA_IMPOSTER: u32 = 8u;
 
 const FLORA_TAU: f32 = 6.2831853;
 // Cells of the value noise across the unit square the title's noise
@@ -160,13 +162,16 @@ fn instance_seed(i: Instance) -> vec2<f32> {
 // ---- The vertex stages ----
 
 // What a vertex program of these families gives: the place, the normal
-// and tangent, and both sets of coordinates (a cable passes its own).
+// and tangent, both sets of coordinates (a cable passes its own) and
+// the two colour streams (an imposter passes its views in them).
 struct FloraVertex {
     world: vec3<f32>,
     normal: vec3<f32>,
     tangent: vec4<f32>,
     uv: vec2<f32>,
     uv2: vec2<f32>,
+    stream: vec4<f32>,
+    second: vec4<f32>,
 }
 
 // The tangent frame of a vertex in the model: tangent, bitangent,
@@ -341,6 +346,9 @@ fn flora_vertex(base: FloraVertex, v: Vertex, i: Instance, shadow: bool) -> Flor
     if program == FLORA_CABLE {
         return cable_vertex(base, v, shadow);
     }
+    if program == FLORA_IMPOSTER {
+        return imposter_vertex(base, v, i, shadow);
+    }
     if !flora_moving() {
         return out;
     }
@@ -374,6 +382,13 @@ fn flora_sample(t: Sampled, in: Varyings) -> Sampled {
     var out = t;
     if flora_program() == FLORA_EMISSIVE {
         out.emissive = textureSample(t_emissive, linear_repeat, emissive_uv(in.uv, in.uv2));
+    }
+    if flora_program() == FLORA_IMPOSTER {
+        // The atlases hold their values times the coverage.
+        let colour = imposter_texels(t_colour, in);
+        let coverage = max(colour.a, 1e-4);
+        out.colour = vec4<f32>(colour.rgb / coverage, colour.a);
+        out.packed = imposter_texels(t_packed, in) / coverage;
     }
     return out;
 }
@@ -432,6 +447,15 @@ fn flora_cut(alpha: f32, in: Varyings) {
             // The cable's screen door: its coverage and fade (the vertex
             // stage's alpha).
             cover_share(in.uv2.y, in);
+        }
+        case FLORA_IMPOSTER: {
+            // The atlas's coverage, read alike in every pass (the depth
+            // pass's `alpha` is of one view only); nothing before the
+            // atlas is made.
+            if !has(0u) {
+                discard;
+            }
+            cover_share(imposter_texels(t_colour, in).a, in);
         }
         default: {}
     }
@@ -565,6 +589,9 @@ fn flora_surface(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> Flo
         case FLORA_EMISSIVE: {
             out.emissive = emissive_layer(s, t, in, v);
         }
+        case FLORA_IMPOSTER: {
+            out = imposter_surface(s, t, in);
+        }
         case FLORA_GLASS, FLORA_LIQUID: {
             // The colour texture is what the forward pass lights (glass's
             // family stands a dark colour in for it).
@@ -637,3 +664,187 @@ fn flora_blend(lit: vec3<f32>, s: Surface, colour: vec4<f32>, in: Varyings, v: v
 // `flora_blend`; the second blend source's pass returns them).
 var<private> transmitted_light: vec3<f32> = vec3<f32>(0.0);
 var<private> transmitted_kept: vec3<f32> = vec3<f32>(1.0);
+
+// ---- Tree imposters ----
+//
+// A forest's far trees are cards (the instanced lists' coarser level);
+// the title draws each over an atlas of the tree it renders at run time
+// (the cards' own textures are 4x4 placeholders), its octahedral
+// billboard program picking the three of 8 x 8 views nearest the
+// direction the tree is seen from and blending them by that direction's
+// weights among them. Here the viewer makes such an atlas of each tree
+// (`gpu/imposter.rs`): the views on a hemi-octahedron about the tree's
+// middle, a tile each; the colour times the coverage (sRGB, slot 0) and
+// the normal in the model's space with the depth, times the coverage
+// (slot 6). The card is turned to the eye (to the sun in a shadow
+// cascade) and each view read where the ray through the card meets that
+// view's plane through the middle, so the three line up. Values: row 0
+// the tree's middle in its model's space and its radius.
+
+// Views a side of the atlas (as `gpu/imposter.rs` makes them; the size
+// of their tiles is the atlas's own).
+const IMPOSTER_FRAMES: u32 = 8u;
+
+// The unit direction at `uv` (0 to 1 each way) of the hemi-octahedron:
+// the upper half of an octahedron, turned an eighth so that its rim is
+// the square's edge.
+fn imposter_decode(uv: vec2<f32>) -> vec3<f32> {
+    let q = uv * 2.0 - 1.0;
+    let p = vec2<f32>(q.x + q.y, q.x - q.y) * 0.5;
+    return normalize(vec3<f32>(p, 1.0 - abs(p.x) - abs(p.y)));
+}
+
+// Where the unit direction `d` lies on the hemi-octahedron (from below:
+// as from the rim).
+fn imposter_encode(d: vec3<f32>) -> vec2<f32> {
+    let up = vec3<f32>(d.xy, max(d.z, 0.0));
+    let p = up.xy / max(abs(up.x) + abs(up.y) + up.z, 1e-6);
+    return vec2<f32>(p.x + p.y, p.x - p.y) * 0.5 + 0.5;
+}
+
+// The direction view `view` was drawn from.
+fn imposter_frame_direction(view: u32) -> vec3<f32> {
+    let tile = vec2<f32>(f32(view % IMPOSTER_FRAMES), f32(view / IMPOSTER_FRAMES));
+    return imposter_decode(tile / f32(IMPOSTER_FRAMES - 1u));
+}
+
+// The right and up of a view toward `toward` (up the world's up; the
+// model's first axis to the right seen from straight above).
+fn imposter_axes(toward: vec3<f32>) -> array<vec3<f32>, 2> {
+    var right = cross(vec3<f32>(0.0, 0.0, 1.0), toward);
+    if dot(right, right) < 1e-8 {
+        right = vec3<f32>(1.0, 0.0, 0.0);
+    }
+    right = normalize(right);
+    return array<vec3<f32>, 2>(right, cross(toward, right));
+}
+
+// The three views nearest a direction and their weights: the cell of
+// the views' grid it falls in, and the half of that cell (two triangles
+// of three views each).
+struct ImposterViews {
+    frames: vec3<u32>,
+    weights: vec3<f32>,
+}
+
+fn imposter_views(toward: vec3<f32>) -> ImposterViews {
+    let last = f32(IMPOSTER_FRAMES - 1u);
+    let grid = imposter_encode(toward) * last;
+    let cell = min(floor(grid), vec2<f32>(last - 1.0));
+    let f = grid - cell;
+    var corners: array<vec2<f32>, 3>;
+    var out: ImposterViews;
+    if f.x + f.y <= 1.0 {
+        corners = array<vec2<f32>, 3>(cell, cell + vec2<f32>(1.0, 0.0), cell + vec2<f32>(0.0, 1.0));
+        out.weights = vec3<f32>(1.0 - f.x - f.y, f.x, f.y);
+    } else {
+        corners = array<vec2<f32>, 3>(cell + vec2<f32>(1.0, 1.0), cell + vec2<f32>(0.0, 1.0), cell + vec2<f32>(1.0, 0.0));
+        out.weights = vec3<f32>(f.x + f.y - 1.0, 1.0 - f.x, 1.0 - f.y);
+    }
+    for (var k = 0u; k < 3u; k++) {
+        out.frames[k] = u32(corners[k].x) + u32(corners[k].y) * IMPOSTER_FRAMES;
+    }
+    return out;
+}
+
+// Where view `view` is read for the card's corner `corner` (model
+// space): where the ray along `ray` through it meets the view's plane
+// through the middle, across the view's tile (0 to 1).
+fn imposter_view_uv(corner: vec3<f32>, ray: vec3<f32>, centre: vec3<f32>, radius: f32, view: u32) -> vec2<f32> {
+    let toward = imposter_frame_direction(view);
+    let axes = imposter_axes(toward);
+    let across = dot(ray, toward);
+    let along = dot(corner - centre, toward) / select(min(across, -1e-4), max(across, 1e-4), across >= 0.0);
+    let local = corner - ray * along - centre;
+    return vec2<f32>(0.5 + 0.5 * dot(local, axes[0]) / radius, 0.5 - 0.5 * dot(local, axes[1]) / radius);
+}
+
+// A card's corner (the card model's points: -0.5 to 0.5 in x and y) as
+// big as the tree's sphere, turned to the eye (to the sun in a shadow
+// cascade) in the model's space. The three views and where each is read
+// are passed on: the first's coordinates in `uv`, the second's in `uv2`,
+// the third's in the tangent's xy with the three tiles in its z; the
+// model's first two axes in the world (for the atlas's normals) in the
+// streams' xyz, the first two weights in their w.
+fn imposter_vertex(base: FloraVertex, v: Vertex, i: Instance, shadow: bool) -> FloraVertex {
+    var out = base;
+    let sphere = flora_row(0u);
+    let centre = sphere.xyz;
+    let radius = max(sphere.w, 1e-3);
+    let axis_x = vec3<f32>(i.row0.x, i.row1.x, i.row2.x);
+    let axis_y = vec3<f32>(i.row0.y, i.row1.y, i.row2.y);
+    let axis_z = vec3<f32>(i.row0.z, i.row1.z, i.row2.z);
+    let origin = vec3<f32>(i.row0.w, i.row1.w, i.row2.w);
+    // The world into the model's space: the rows of the inverse of the
+    // instance's turn and scale (a vector times this matrix).
+    let det = dot(axis_x, cross(axis_y, axis_z));
+    let to_model = mat3x3<f32>(cross(axis_y, axis_z), cross(axis_z, axis_x), cross(axis_x, axis_y)) * (1.0 / det);
+    let eye = (frame.eye.xyz - origin) * to_model;
+    var toward = normalize(eye - centre);
+    if shadow {
+        toward = normalize(frame.sun.xyz * to_model);
+    }
+    let level = dot(toward.xy, toward.xy) < 1e-8;
+    let seen = select(normalize(vec3<f32>(toward.xy, max(toward.z, 0.0))), vec3<f32>(0.0, 0.0, 1.0), level);
+    let axes = imposter_axes(seen);
+    let corner = centre + (v.position.x * axes[0] + v.position.y * axes[1]) * (2.0 * radius);
+    out.world = place(i, corner);
+    out.normal = normalize(turn(i, seen));
+    let ray = select(corner - eye, toward, shadow);
+    let views = imposter_views(seen);
+    out.uv = imposter_view_uv(corner, ray, centre, radius, views.frames.x);
+    out.uv2 = imposter_view_uv(corner, ray, centre, radius, views.frames.y);
+    let third = imposter_view_uv(corner, ray, centre, radius, views.frames.z);
+    let tiles = views.frames.x + views.frames.y * 64u + views.frames.z * 4096u;
+    out.tangent = vec4<f32>(third, f32(tiles), 0.0);
+    out.stream = vec4<f32>(normalize(axis_x), views.weights.x);
+    out.second = vec4<f32>(normalize(axis_y), views.weights.y);
+    return out;
+}
+
+// The three views' tiles and weights, as the vertex stage passed them.
+fn imposter_frames(in: Varyings) -> vec3<u32> {
+    let tiles = u32(round(in.tangent.z));
+    return vec3<u32>(tiles & 63u, (tiles >> 6u) & 63u, (tiles >> 12u) & 63u);
+}
+
+fn imposter_weights(in: Varyings) -> vec3<f32> {
+    return vec3<f32>(in.stream.w, in.second.w, max(1.0 - in.stream.w - in.second.w, 0.0));
+}
+
+// View `view`'s texel of `atlas` at `uv` across its tile (nothing
+// outside the tile; the filter kept inside it).
+fn imposter_view_texel(atlas: texture_2d<f32>, uv: vec2<f32>, view: u32) -> vec4<f32> {
+    let edge = 0.5 * f32(IMPOSTER_FRAMES) / f32(textureDimensions(atlas).x);
+    let inside = clamp(uv, vec2<f32>(edge), vec2<f32>(1.0 - edge));
+    let tile = vec2<f32>(f32(view % IMPOSTER_FRAMES), f32(view / IMPOSTER_FRAMES));
+    let texel = textureSample(atlas, linear_clamp, (tile + inside) / f32(IMPOSTER_FRAMES));
+    let within = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
+    return select(vec4<f32>(0.0), texel, within);
+}
+
+// `atlas`'s three views blended (values times the coverage).
+fn imposter_texels(atlas: texture_2d<f32>, in: Varyings) -> vec4<f32> {
+    let frames = imposter_frames(in);
+    let w = imposter_weights(in);
+    return imposter_view_texel(atlas, in.uv, frames.x) * w.x + imposter_view_texel(atlas, in.uv2, frames.y) * w.y + imposter_view_texel(atlas, in.tangent.xy, frames.z) * w.z;
+}
+
+// The card's surface: the atlas's colour, and its normal turned from the
+// model's space into the world; no metal, rough as leaves seen from
+// afar, no occlusion of its own.
+fn imposter_surface(s: FloraSurface, t: Sampled, in: Varyings) -> FloraSurface {
+    var out = s;
+    let axis_x = normalize(in.stream.xyz);
+    let axis_y = normalize(in.second.xyz);
+    let modelled = t.packed.xyz * 2.0 - 1.0;
+    let n = axis_x * modelled.x + axis_y * modelled.y + cross(axis_x, axis_y) * modelled.z;
+    if dot(n, n) > 1e-6 {
+        out.normal = normalize(n);
+    }
+    out.albedo = t.colour.rgb;
+    out.metal = 0.0;
+    out.roughness = 0.8;
+    out.occlusion = 1.0;
+    return out;
+}

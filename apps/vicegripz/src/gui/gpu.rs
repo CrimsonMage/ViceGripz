@@ -35,6 +35,7 @@ mod cubes;
 mod rooms;
 pub mod device;
 mod draw;
+mod imposter;
 mod light_grid;
 mod shadow;
 mod stream;
@@ -432,6 +433,8 @@ pub struct Gpu {
     /// group), and one waiting to get there.
     detail: Option<wgpu::TextureView>,
     waiting_detail: Option<std::sync::Arc<DetailAtlas>>,
+    /// The tree imposters' atlases (`imposter.rs`), kept for the session.
+    imposters: imposter::Imposters,
 }
 
 /// The title's microdetail atlas (`view_textures::detail_atlas`): layers
@@ -474,6 +477,19 @@ impl Gpu {
     pub fn add_model(&mut self, key: u64, model: CpuModel) {
         self.uses.add(uses::looks(&model.parts));
         self.waiting_models.push((key, model));
+    }
+
+    /// Has the imposter model `key` drawn as a card from the next frame
+    /// on, over an atlas drawn from `tree` (its tree's model) once the
+    /// tree's textures are there (`imposter.rs`).
+    pub fn add_imposter(&mut self, key: u64, tree: CpuModel) {
+        self.add_model(key, imposter::card(key));
+        self.imposters.add(key, tree);
+    }
+
+    /// Imposter atlases made, and the bytes they take.
+    pub fn imposter_atlases(&self) -> (usize, usize) {
+        (self.imposters.made(), self.imposters.bytes)
     }
 
     pub fn add_texture(&mut self, id: u64, image: Image) {
@@ -547,6 +563,7 @@ impl Gpu {
         self.models.clear();
         self.textures.clear();
         self.materials.clear();
+        self.imposters.forget_waiting();
         (self.model_bytes, self.texture_bytes) = (0, 0);
         self.clear = false;
     }

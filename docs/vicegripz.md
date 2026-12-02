@@ -709,9 +709,14 @@ are per character and not among the plain payloads.
   list's range from the eye (as the title draws one: a list at a time, a
   flight's 3 km took every rock and plant of the lists about the eye and
   spent the cap before the trees), nearest list first, up to 250,000
-  (`scene::Region::props`). The imposters' own program (a card turned to
-  the eye over an atlas) is not drawn: far trees show as pale cards. Drawing the imposters with their models put
-  white cards (a 4x4 placeholder colour) over the coral of the coast. The window draws them as a layer
+  (`scene::Region::props`). The trees' imposter models (`<tree>_imposter`)
+  are a stub, sixteen unit squares with 4x4 placeholder textures (drawn as
+  they are, far trees showed as pale cards): the title renders an atlas of
+  each tree at run time and draws a card turned to the eye over it. The
+  window does the same (`gpu/imposter.rs`, *Tree imposters* below): an
+  imposter's tree, named by the rest of its name, is loaded with it and
+  drawn into an atlas, and the imposter's instances are cards culled by
+  the tree's box. The window draws the props as a layer
   of their own, one instanced draw per model and part, in the category
   *Scattered props*, not picked or edited.
 - **Water** (`water.rs`, `pso.rs`). The level's water is one plain
@@ -2201,6 +2206,31 @@ for and said so:
   the leaves' cavity). The colour stream is the wind's (red a branch,
   green a seed, blue the flutter), not an occlusion. Not drawn: the tint
   toward a per-instance colour, the term against the normal's aliasing.
+- **Tree imposters** (program 8; `gpu/imposter.rs`, `gpu/imposter.wgsl`):
+  the far trees of the instanced forests. The title captures each tree
+  into an atlas at run time (`trees*`'s `VS_PropFoliageDeferredImposter`
+  and `PS_Imposter`, `trunk*`'s `VS_ImposterTransform`: colour, normal,
+  surface and depth) and draws a card over it (`billboard_nobump`'s
+  `VS_Octa` and `PS_Octa`: 8 x 8 views on a hemi-octahedron, the three
+  about the direction seen blended by its weights among them). The
+  window draws each tree's model (read with its imposter) once into an
+  atlas of its own of 8 x 8 views on a hemi-octahedron, without
+  perspective, its sphere filling each tile (64 texels a side for a tree
+  of 6 m radius or more, halved for each halving down to 16): the colour
+  (sRGB) and the normal in the model's space with the depth, both times
+  the coverage, the leaves kept by their own alpha test and scale through
+  a screen door per leaf, the levels below averaging the coverage. The
+  card (one square in place of the stub) is turned to the eye, or to the
+  sun in a shadow cascade; the three views nearest the direction it is
+  seen from (per instance) are each read where the ray through the card
+  meets the view's plane through the tree's middle, blended, the
+  coverage divided out; the normal turned into the world by the
+  instance. The atlases take at most 192 MiB (119 about the forest at
+  -2700, 6700 take 160 MiB): past it those not drawn the longest (none
+  drawn in the last 300 frames), the farthest first, are dropped with
+  their imposter models, which the world view loads again with their
+  trees when it wants them. Not drawn: the title's depth offset between the views, the
+  per-instance tint, the capture's specular terms (a roughness of 0.8).
 - **Coverage for the screen doors**: the leaves', grass's and cables'
   screen doors are averaged by the title's temporal filter; a still
   picture without one showed speckle. Their share is covered with the

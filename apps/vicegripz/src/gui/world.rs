@@ -144,6 +144,9 @@ pub struct WorldView {
     last_rect: Option<egui::Rect>,
     /// Names the loaded models state in their images, by model key.
     names: HashMap<u64, String>,
+    /// The boxes of the trees the loaded imposter models stand in for, by
+    /// the imposters' keys: what their cards are culled by (`props.rs`).
+    imposter_boxes: HashMap<u64, [[f32; 3]; 2]>,
     /// The filter of the model list, the place typed to go to, the
     /// bookmarks and the name for a new one, and per model the last of
     /// its placements flown to.
@@ -260,6 +263,7 @@ impl WorldView {
             dragging: None,
             last_rect: None,
             names: HashMap::new(),
+            imposter_boxes: HashMap::new(),
             filter: String::new(),
             goto: String::new(),
             bookmarks: places::bookmarks_path().map(|p| places::load_bookmarks(&p)).unwrap_or_default(),
@@ -521,8 +525,9 @@ impl WorldView {
         } else {
             "loaded"
         };
+        let (atlases, atlas_bytes) = gpu.imposter_atlases();
         format!(
-            "Region {state} \u{b7} {} of {} models \u{b7} {:.2} M triangles. {} failed; on the GPU {} of meshes, {} of {} textures; last frame {} of {} placements in view, {:.2} M triangles. {world}",
+            "Region {state} \u{b7} {} of {} models \u{b7} {:.2} M triangles. {} failed; on the GPU {} of meshes, {} of {} textures, {} of {atlases} imposter atlases; last frame {} of {} placements in view, {:.2} M triangles. {world}",
             shown.loaded + shown.already,
             loading.region.models.len(),
             loading.triangles.load(Ordering::Relaxed) as f64 / 1e6,
@@ -530,6 +535,7 @@ impl WorldView {
             size_text(gpu.model_bytes as u64),
             size_text(gpu.texture_bytes as u64),
             gpu.textures(),
+            size_text(atlas_bytes as u64),
             self.view.seen.0,
             self.view.seen.1,
             gpu.drawn.0 as f64 / 1e6

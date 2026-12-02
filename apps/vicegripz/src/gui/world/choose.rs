@@ -275,7 +275,10 @@ impl WorldView {
         if self.view.streamer.is_none() {
             self.view.streamer = Some(crate::gui::view_textures::streamer(Arc::clone(&data), ctx));
         }
-        let Plan { eye, circle, region, instances, numbers, props, underlay, rooms } = plan;
+        let Plan { eye, circle, region, instances, numbers, mut props, underlay, rooms } = plan;
+        for (&model, &tree) in &self.imposter_boxes {
+            super::props::give_box(&mut props, model, tree);
+        }
         self.view.rooms = std::sync::Arc::new(rooms);
         if instances.iter().any(|i| i.model == MARKER)
             && let Ok(mut gpu) = self.view.gpu.lock()
