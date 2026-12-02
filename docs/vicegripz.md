@@ -2737,8 +2737,17 @@ type found by its member `groupId` at +24): the window's middle (three
 floats), the half of its width and of its height as two vectors of three
 half floats (a window some 1.4 by 1.3 m), its `groupId`, and a byte
 (0 to 255; a cell of the title's 16 by 16 atlas of window looks is a
-reading); another list holds the groups (112 bytes: a box, the
-building's key, a seed, lists). The levels' archive holds 526,152
+reading); another list holds the groups (112 bytes: a box of two
+vectors, the building's key at +32, a seed at +40, a small number at
++44 (0 to 4 as read), and four 16-byte lists of the group's windows).
+The title's vertex program (`VS_DistantWindowEmissives`) lights a window
+by a per-group record built elsewhere (two brightnesses, the seed, a
+start and a spread in minutes, two colours): its offset is the seed plus
+bits 6 to 11 of the window's word through MurmurHash3's finaliser,
+modulo the spread; the window takes the first state once the time of day
+is past the start plus that offset, else the second (a colour of 0:
+unlit). The start, spread, brightnesses and colours are not in the maps
+nor in `visualsettings.dat`; where they come from is not found. The levels' archive holds 526,152
 windows in 65 maps (35 s for the first pass, kept in the cache folder as
 `<archive>.windows`). At night the windows within 1.5 km of the region's
 circle are handed to the view and the nearest 32,768 lit ones within 2 km
@@ -2746,9 +2755,16 @@ drawn in the glow pass as quads on their glass (lifted 5 cm toward the
 eye, softened at their frame). Which windows are lit and in what colour
 the title chooses on the GPU from a group's seed and a palette that are
 not read, so here a stand-in: four in ten lit, chosen by a hash of each
-window's place, in a warm, neutral or cool white at 12 cd/m² (0.4 to 1.6
+window's place, in a warm, neutral or cool white at 2 cd/m² (0.4 to 1.6
 times, by the hash) times the timecycle's
-`window_emissive_intensity_multiplier`.
+`window_emissive_intensity_multiplier`, times its share by distance as
+the title draws it (`visualsettings.dat` `windowemissives.*`): its quad
+in the frame's surfaces at every distance (`deferredQuadScales` 1), plus
+an added glow fading in from 0 at 80 m through 0.2 at 100 m and 0.5 at
+200 m to 1 at 500 m (`additiveQuadScales`, `additiveQuadDistances`)
+times `additiveQuadIntensityMultiplier` 5: a far window six times as
+bright as a near one (12 cd/m² on the skyline, where 12 looked right;
+the near towers' windows at 12 read as white tiles).
 
 **The interiors' lights.** The entities of an interior's definition
 (`CEntityDef` of a `CMloArchetypeDef`) carry light effects too: they are

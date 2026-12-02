@@ -46,14 +46,24 @@ const WINDOW: f32 = 16.0;
 /// Windows drawn at most, the nearest first, and how far.
 pub const WINDOWS: usize = 32768;
 const WINDOWS_FARTHEST: f32 = 2000.0;
-/// The share of windows lit at night, and a lit window's light (cd/m²,
-/// before the timecycle's `window_emissive_intensity_multiplier`): the
-/// title chooses both on the GPU from data not read (a group's seed and
-/// a palette), so these are stand-ins: a room's walls of a quarter
-/// albedo lit by some 150 lux, seen through its glass (at 30 cd/m² the
-/// towers' windows read as white tiles).
+/// The share of windows lit at night, and a near lit window's light
+/// (cd/m², before the timecycle's `window_emissive_intensity_multiplier`
+/// and the share by distance below): the title chooses both on the GPU
+/// from a group's schedule not read (its seed is in the maps; its start,
+/// spread, brightnesses and colours are not), so these are stand-ins.
 const WINDOWS_LIT: f32 = 0.4;
-const WINDOW_NITS: f32 = 12.0;
+const WINDOW_NITS: f32 = 2.0;
+/// How the title draws a lit window by its distance (`visualsettings.dat`,
+/// `windowemissives.*`): as an emissive quad in the frame's surfaces at
+/// every distance (`deferredQuadScales` 1 throughout), plus an added glow
+/// that fades in from nothing at 80 m to whole at 500 m
+/// (`additiveQuadScales` at `additiveQuadDistances`) times
+/// `additiveQuadIntensityMultiplier`. A far window is so six times as
+/// bright as a near one ([`WINDOW_NITS`] near: 12 cd/m² far, which looked
+/// right on the skyline; the near towers' windows at 12 read as white tiles).
+const ADDITIVE_DISTANCES: [f32; 4] = [80.0, 100.0, 200.0, 500.0];
+const ADDITIVE_SCALES: [f32; 4] = [0.0, 0.2, 0.5, 1.0];
+const ADDITIVE_MULTIPLIER: f32 = 5.0;
 /// The room a light stands in, as the GPU takes it (`PointLight.colour.w`
 /// is its kind plus [`ROOM_STEP`] times this; `scene.wgsl`'s
 /// `light_reaches`): outside, a room of the view's (its number from 1),
@@ -156,9 +166,25 @@ fn hash01(p: [f32; 3], salt: u32) -> f32 {
     (h & 0x00ff_ffff) as f32 / 16_777_216.0
 }
 
+/// The share of a window's light at `distance` metres: its quad's, and
+/// the added glow's by the title's distances ([`ADDITIVE_SCALES`]).
+fn window_distance_scale(distance: f32) -> f32 {
+    let at = ADDITIVE_DISTANCES.iter().position(|&d| distance < d).unwrap_or(ADDITIVE_DISTANCES.len());
+    let additive = match at {
+        0 => ADDITIVE_SCALES[0],
+        n if n == ADDITIVE_DISTANCES.len() => ADDITIVE_SCALES[n - 1],
+        n => {
+            let t = (distance - ADDITIVE_DISTANCES[n - 1]) / (ADDITIVE_DISTANCES[n] - ADDITIVE_DISTANCES[n - 1]);
+            ADDITIVE_SCALES[n - 1] + (ADDITIVE_SCALES[n] - ADDITIVE_SCALES[n - 1]) * t
+        }
+    };
+    1.0 + additive * ADDITIVE_MULTIPLIER
+}
+
 /// A window as the GPU takes it (`PointLight`): its middle (no reach),
-/// the half of its width and of its height as vectors, and its light;
-/// `None` if it is not lit (the stand-in's share).
+/// the half of its width and of its height as vectors, and its light
+/// (`brightness` times its share at its distance); `None` if it is not
+/// lit (the stand-in's share).
 fn window_light(window: &Window, brightness: f32) -> Option<[f32; 16]> {
     if hash01(window.middle, 1) >= WINDOWS_LIT {
         return None;
@@ -183,7 +209,7 @@ pub fn windows_near(windows: &[Window], (eye, brightness): ([f32; 3], f32), in_v
             if d >= far2 || !in_view(w.middle) {
                 return None;
             }
-            window_light(w, brightness).map(|l| (d, l))
+            window_light(w, brightness * window_distance_scale(d.sqrt())).map(|l| (d, l))
         })
         .collect();
     let keep = chosen.len().min(WINDOWS);
@@ -254,6 +280,15 @@ mod tests {
         // An effect without a corona is not drawn as far as one with.
         let far = [Light { position: [200.0, 0.0, 0.0], ..plain }, Light { position: [200.0, 0.0, 0.0], ..effect }];
         assert_eq!(near(&far, ([0.0; 3], 22), |_| true, |_| OUTSIDE).len(), 1);
+    }
+
+    #[test]
+    fn a_far_window_glows_six_times_as_bright_as_a_near_one() {
+        assert_eq!(window_distance_scale(10.0), 1.0);
+        assert_eq!(window_distance_scale(80.0), 1.0);
+        assert!((window_distance_scale(150.0) - (1.0 + 0.35 * ADDITIVE_MULTIPLIER)).abs() < 1e-5);
+        assert_eq!(window_distance_scale(500.0), 6.0);
+        assert_eq!(window_distance_scale(2000.0), 6.0);
     }
 
     #[test]
