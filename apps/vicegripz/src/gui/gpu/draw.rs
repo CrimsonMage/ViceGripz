@@ -1158,7 +1158,9 @@ impl Gpu {
     fn encode(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, shared: &Shared, frame: &Frame) -> (u64, u64) {
         let studio = STUDIO.load(Ordering::Relaxed) && !frame.flat && !frame.wire;
         let lit = studio && frame.tan_half > 0.0;
+        let mut laps = super::phases::Laps::start();
         let (solid, blended) = self.plan(frame, studio);
+        laps.lap(super::phases::Phase::Plan);
         let cascades = if lit {
             let view = shadow::View {
                 eye: frame.eye,
@@ -1175,6 +1177,7 @@ impl Gpu {
         };
         let (lists, extra) = cascade_draws(frame, &cascades, &self.models);
         let shadow_draws = self.shadow_draws(&lists, frame, studio);
+        laps.lap(super::phases::Phase::Shadows);
         // The sea: drawn first of what is blended, its one instance after
         // the cascades'.
         // Under the timecycle the water quads are shaded by the atmosphere
@@ -1189,6 +1192,7 @@ impl Gpu {
         for d in solid.iter().chain(&blended).chain(shadow_draws.iter().flatten()) {
             self.material(device, shared, d.ids);
         }
+        laps.lap(super::phases::Phase::Materials);
         let Some(view) = &mut self.view else {
             return (0, 0);
         };
@@ -1211,6 +1215,7 @@ impl Gpu {
             queue.write_buffer(&view.instances, 0, &bytes);
         }
         send_lights(queue, view, frame);
+        laps.lap(super::phases::Phase::Writes);
         let Some(view) = &self.view else {
             return (0, 0);
         };
@@ -1223,19 +1228,24 @@ impl Gpu {
         if let (Some(floats), Some(atmosphere)) = (&air, self.atmosphere.as_mut()) {
             atmosphere.prepare(device, queue, encoder, &shared.atmosphere, floats, &view.frame);
         }
+        laps.lap(super::phases::Phase::Atmosphere);
         if lit {
             self.shadow_passes(encoder, shared, frame, view, &shadow_draws);
         }
+        laps.lap(super::phases::Phase::ShadowPasses);
         if depth_pass {
             self.depth_and_occlusion(encoder, shared, frame, view, &solid, occlusion);
         }
+        laps.lap(super::phases::Phase::Depth);
         let triangles = self.colour_pass(encoder, shared, frame, view, (&solid, &blended), (depth_pass, air.is_some()));
+        laps.lap(super::phases::Phase::Colour);
         self.graded = false;
         if let (Some(_), Some(atmosphere)) = (&air, self.atmosphere.as_mut()) {
             let targets = super::atmosphere::Targets { size: view.size, resolved: &view.resolved, depth: &view.depth, shadow: &view.shadow_all, compare: &shared.compare };
             atmosphere.after(device, queue, encoder, &shared.atmosphere, &targets, &frame.water);
             self.graded = true;
         }
+        laps.lap(super::phases::Phase::After);
         if let Some(timer) = &shared.timer {
             timer.end(encoder, timed);
         }

@@ -171,6 +171,7 @@ pub fn report(all: &[Record]) -> String {
         let [g50, g95, g99, gmax] = percentiles(&mut gpu, [0.5, 0.95, 0.99, 1.0]);
         out += &format!("gpu (the 3D views' passes, {} frames timed): p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms\n", gpu.len(), ms(g50), ms(g95), ms(g99), ms(gmax));
     }
+    out += &crate::gui::gpu::phases::report();
     let mut worst = measured.clone();
     worst.sort_by_key(|r| std::cmp::Reverse(r.interval_us));
     out += "worst: interval ui choose upload draw take gpu (ms), uploaded bytes\n";

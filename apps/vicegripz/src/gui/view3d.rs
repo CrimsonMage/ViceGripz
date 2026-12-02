@@ -817,7 +817,9 @@ impl View3d {
         if let (Some(streamer), Ok(mut gpu)) = (&self.streamer, self.gpu.lock()) {
             streamer.pump(&mut gpu);
         }
+        let built = std::time::Instant::now();
         let frame = self.frame(layers, rect.width() / rect.height().max(1.0));
+        super::gpu::phases::frame_built(built);
         if self.wind.live() {
             ui.ctx().request_repaint();
         }
