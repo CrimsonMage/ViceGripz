@@ -112,6 +112,31 @@ picture once what is shown has settled (`<name>.png` beside the
 `--screenshot` picture, or a path) and goes on with the next steps, so
 one start of the viewer takes a set of pictures (`gui/snap.rs`).
 
+**The programs at startup** (`gui/gpu/program_cache/`). The running
+viewer never parses WGSL: the build script (`apps/vicegripz/build.rs`)
+parses and validates every program `gui/gpu/sources.rs` lists and embeds
+their naga IR, keyed by a hash of each source, and the views make their
+shader modules from it. The `.wgsl` files stay the source of truth: an
+edit rebuilds the pack, and a program that does not parse stops the
+build with naga's message; a new program goes into `sources.rs`. The
+pipelines are built through wgpu's pipeline cache where the device has
+one (Vulkan): a file per adapter, driver and wgpu version in the cache
+folder's `gpu/`, loaded at start and written back on a thread (a
+temporary file, then a rename) after new pipelines;
+`VG_PIPELINE_CACHE=off` builds without it. The scene's pass pipelines
+and the timecycle's programs are made on threads of their own, all
+before the first frame. `VG_STARTUP=1` prints, at the first frame a 3D
+view draws, the time to it: the window and device, the shared programs
+(and the modules and pipelines in them), and the rest. Measured on an
+RTX 5060 Ti (Models view, headless, three runs each; the medians): the
+modules 30 ms before, 5 ms now; with no compiled pipelines to reuse
+(the first run, a new driver, or a full driver cache) the shared
+programs 2.6 s before, 0.7 to 0.9 s now; warm, about 0.1 s before and
+now (the driver's own disk cache made the old start warm already; the
+file of our own keeps it warm when that cache is full or cleared). The
+time to the first frame is otherwise the dump's reading, not the
+programs.
+
 An archive that is scanned has a third view, **World**: the world of the
 whole folder (every scanned archive's maps and models), as a map of its
 placements seen from above, on which a middle is clicked or typed and a
@@ -146,6 +171,7 @@ from their parts (*Assembled models*).
 | Models put together: grouping by names and bones, the plans of where each stands (`assembly.rs`); the shading families (`look.rs`) | `crates/vg-content` |
 | Animation clips: clip dictionaries, clips, animations and their sequences (`anim/`); posing by a clip (`pose.rs`) | `crates/vg-content` |
 | Command line and window; the GPU drawing (`gui/gpu.rs`, `gui/view3d.rs`), the World view (`gui/world.rs`), flying the whole map and the categories (`gui/world/fly.rs`), the inventory of types (`types.rs`) | `apps/vicegripz` |
+| How the views' programs are made: the build's naga IR pack, the pipeline cache on disk, the startup's times (`gui/gpu/program_cache/`, the sources `gui/gpu/sources.rs`, `build.rs`) | `apps/vicegripz` |
 | The window's look (`gui/theme.rs`); the zoomable map, the minimap and the compass (`gui/world/map.rs`) and the map's tiles (`gui/world/tiles.rs`) | `apps/vicegripz` |
 | Collision bounds (`bounds.rs`) and their index by box (`collision.rs`); fragments' physics (`fragment.rs`); the materials file and the peds' capsules (`physdata.rs`) | `crates/vg-content` |
 | The solver behind a module of our own (`physics/`: bodies, colliders, stepping, the walker, bounds as colliders); the World view's physics (`gui/world/physics.rs`, props `gui/world/physics/dynamic.rs`); `vicegripz collision` (`collision.rs`) | `apps/vicegripz` |
