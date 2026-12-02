@@ -459,7 +459,8 @@ fn sun_light(s: Surface, l: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>) -> Lobes {
     var out: Lobes;
     out.diffuse = diff;
     out.specular = spec;
-    return out;
+    // The special looks' lobes (`families/lobes.wgsl`).
+    return lobes_light(out, s, l, v);
 }
 
 // The cells of the lights' grid (`light_grid.rs`): tiles across and
@@ -1130,6 +1131,8 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         s.emissive += window.emissive;
         s.occlusion = 1.0;
     }
+    // The special looks' lobes for this pixel (`families/lobes.wgsl`).
+    lobes_begin(LobeInput(uv, t.packed.a, s.normal, vec4<f32>(in.tangent.xyz, in.tangent.w * select(-1.0, 1.0, front))));
 
     let l = normalize(frame.sun.xyz);
     let sun = frame.sun_colour.rgb * frame.sun.w;
@@ -1201,17 +1204,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     // A clear coat (paint) or a wet cornea (eyes): a sharp lobe of
     // reflectance 0.02 over what is under it.
     if coat > 0.0 {
-        let h = normalize(l + v);
-        let voh = clamp(dot(v, h), 0.0, 1.0);
-        let fc = 0.02 + 0.98 * pow(1.0 - voh, 5.0);
-        let cn = geometric;
-        let cnol = clamp(dot(cn, l), 0.0, 1.0);
-        let cnov = clamp(abs(dot(cn, v)), 1e-4, 1.0);
-        let a = coat_roughness * coat_roughness;
-        let coat_sun = fc * d_ggx(clamp(dot(cn, h), 0.0, 1.0), a) * v_smith(cnov, cnol, a) * cnol * sun * shadow;
-        let fv = 0.02 + 0.98 * pow(1.0 - cnov, 5.0);
-        let coat_sky = sky_specular(reflect(-v, cn), coat_roughness) * fv * sky * mix(0.5, 1.0, occlusion);
-        lit = lit * (1.0 - fv * coat) + (coat_sun + coat_sky) * coat;
+        lit = coat_over(lit, coat, coat_roughness, geometric, v, l, sun * shadow, sky, occlusion);
     }
 
     var alpha = 1.0;

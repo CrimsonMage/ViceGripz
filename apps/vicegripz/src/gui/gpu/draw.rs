@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
-use vg_content::look::{Family, HEIGHT_SLOT, LAYER_MASK_SLOTS, ROOM_ATLAS_SLOT, tint};
+use vg_content::look::lobe::Kind;
+use vg_content::look::{Family, HEIGHT_SLOT, LAYER_MASK_SLOTS, LOBE_TEXTURE_SLOT, ROOM_ATLAS_SLOT, tint};
 use vg_content::pixels::Image;
 use wgpu::util::DeviceExt as _;
 
@@ -317,7 +318,7 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 // | 23 | the four layers' parallax (four-layer parts only) | 14-15 | renderer |
 // | 24 | a batched prop's lowest level | 13 (unused by non-layered parts) | xlate (translated families) |
 // | 25-28, 29 | a plant, cable, emissive-layer, glass or liquid program (`look::flora`) and its wind; the extras are off for it | 0-6 | flora |
-// | 30 | a translated program, its number in row 13's w (`XLATE_*`): an interior's room behind its windows (`look::room`, `families/interior.wgsl`; slot 9 its card atlas) | 4-5, 12-13: a decal's (bits 16, 20) and a prop's (24), such a part is neither; clear of a vehicle's 0-2 (bit 31, never an interior); flora's 0-6 overlap but a flora part takes no extras, and the program tests bit 30 only without a flora program | xlate (translated families) |
+// | 30 | a translated program, its number in row 13's w (`XLATE_*`): 1 an interior's room behind its windows (`look::room`, `families/interior.wgsl`; slot 9 its card atlas), 2 a retroreflector, 3 an anisotropy (`look::lobe`, `families/lobes.wgsl`; row 4 their terms, slot 13 their texture) | 4-5, 12-13 (a lobe 4 and 13): a decal's (bits 16, 20) and a prop's (24), such a part is neither (a retroreflecting decal, a road marking, takes 4 and 13 where it has no height blend: bit 16's rows); clear of a vehicle's 0-2 (bit 31, never an interior); flora's 0-6 overlap but a flora part takes no extras, and the program tests bit 30 only without a flora program | xlate (translated families) |
 // | 31 | a vehicle's or weapon's material (`families/vehicle.wgsl`; its kind a sub-mode in row 0) | 0-2 (bits 12 and 14 cleared for it) | veh |
 //
 // The hair's lighting (`families/hair.wgsl`, peds) takes no bit or row:
@@ -329,22 +330,25 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 
 /// What a part without four layers keeps in the four-layer slots: a
 /// height-blended decal its height texture, a two-layer material its
-/// masks, an interior its card atlas.
+/// masks, an interior its card atlas, a special look its mask.
 struct KeptSlots {
     height: bool,
     masks: bool,
     room: bool,
+    lobe: bool,
 }
 
 impl KeptSlots {
     fn keeps(&self, slot: usize) -> bool {
-        (self.height && slot == HEIGHT_SLOT) || (self.masks && LAYER_MASK_SLOTS.contains(&slot)) || (self.room && slot == ROOM_ATLAS_SLOT)
+        (self.height && slot == HEIGHT_SLOT) || (self.masks && LAYER_MASK_SLOTS.contains(&slot)) || (self.room && slot == ROOM_ATLAS_SLOT) || (self.lobe && slot == LOBE_TEXTURE_SLOT)
     }
 }
 
 /// The translated programs of bit 30, by their number in row 13's w
-/// (`families/interior.wgsl`).
+/// (`families/interior.wgsl`, `families/lobes.wgsl`).
 const XLATE_ROOM: f32 = 1.0;
+const XLATE_RETROREFLECTION: f32 = 2.0;
+const XLATE_ANISOTROPY: f32 = 3.0;
 
 /// Whether the cut-outs' test makes holes by the colour's alpha
 /// (cut-out shaders, leaves and hair; others are drawn whole, as the
@@ -421,6 +425,14 @@ fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::T
     if let Some(room) = look.room.filter(|_| !matches!(look.family, Family::Decal | Family::Prop)) {
         let [r, g, b, _] = room.rows[3];
         put(30, &[(4, room.rows[0]), (5, room.rows[1]), (12, room.rows[2]), (13, [r, g, b, XLATE_ROOM.to_bits()])]);
+    } else if let Some(lobe) = look.lobe.filter(|_| look.family != Family::Prop && look.height_blend.is_none()) {
+        // Road markings are retroreflecting decals: a decal's rows 4-5
+        // are a height blend's, which such a decal has not.
+        let program = match lobe.kind {
+            Kind::Retroreflection => XLATE_RETROREFLECTION,
+            Kind::Anisotropy => XLATE_ANISOTROPY,
+        };
+        put(30, &[(4, lobe.row), (13, [0, 0, 0, program.to_bits()])]);
     }
     // 21: a two-layer material's masks (the last word whether the blend
     // mask is there).
@@ -804,7 +816,7 @@ impl Gpu {
         // mask's slots.
         let masks = part.look.layer_masks.filter(|_| uber.is_none() && ids[1].is_some());
         if uber.is_none() {
-            let kept = KeptSlots { height: height.is_some(), masks: masks.is_some(), room: part.look.room.is_some() };
+            let kept = KeptSlots { height: height.is_some(), masks: masks.is_some(), room: part.look.room.is_some(), lobe: part.look.lobe.is_some() };
             for (slot, id) in ids.iter_mut().enumerate().skip(9) {
                 if !kept.keeps(slot) {
                     *id = None;

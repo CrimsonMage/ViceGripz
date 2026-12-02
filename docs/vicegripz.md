@@ -2156,6 +2156,26 @@ in the part's material uniform):
   the cube's own metadata texel (a corner of a face that switches modes),
   the light cube's HDR range (read clamped), the card's repeat, the
   emissive map's turn.
+- **Special lobes** (`look/lobe.rs` reads them, `gpu/families/lobes.wgsl`
+  draws them through one hook at the end of `sun_light`, so the sun and
+  the point lights both take them; part bit 30 with program 2 or 3, row 4
+  the terms, slot 13 the texture). The title lights these looks by tiled
+  lighting programs of their own, picked by a material id in the G-buffer.
+  A **retroreflector** (`*retroreflection*`: signs, road markings, the
+  decals among them where they have no height blend): a glass-bead lobe,
+  the light bent into the cover (Snell at 1.5, traced), GGX about the
+  refracted view's mirror, Smith on the refracted directions, the cover's
+  transmittance both ways (traced), by the mask (its texture's red, else
+  the packed map's alpha over a threshold, plus a bias); the title's fits
+  of the multiple scattering left out. **Anisotropy** (`*anisotropy*`):
+  the anisotropic GGX lobe in place of the standard one, along the tangent
+  turned by the material's turn (half turns), its strength the texture's
+  blue at the coordinates times the tiling (the G-buffer's encoding of the
+  direction not followed). The characters' lobes (skin, eyes, hair,
+  garments' sheen) are the character shaders'. The **clear coat**
+  (paint, a cornea, `*clearcoat*`) is `coat_over`, laid over the lit
+  colour as before (reflectance 0.02; the CLEARCOAT program's own terms
+  not traced). Not drawn yet: iridescence, diffraction, haze, glints.
 
 **Plants, cables and emissive layers** (`look/flora.rs` chooses the
 program and reads its values; `gpu/families/flora.wgsl` draws it; bits
