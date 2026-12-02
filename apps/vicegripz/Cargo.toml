@@ -29,7 +29,7 @@ zopfli = { version = "0.8.3", default-features = false, features = ["std", "zlib
 # The window (MIT/Apache-2.0, pure Rust): wgpu (Vulkan, else OpenGL),
 # Wayland and X11. Behind the `gui` feature, so the command line builds
 # without it.
-eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts"], optional = true }
+eframe = { version = "0.38.0", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts"], optional = true }
 
 # Sound output for the window's player (Apache-2.0, pure Rust over the
 # system's audio: ALSA, and PipeWire through it). Behind `gui` too.

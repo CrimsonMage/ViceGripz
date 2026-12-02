@@ -524,8 +524,8 @@ impl Window {
         let (out, done) = (shot.out.clone(), Arc::clone(&shot.done));
         ctx.request_screenshot(move |image| {
             let picture = vg_content::pixels::Image {
-                width: image.size[0] as u32,
-                height: image.size[1] as u32,
+                width: image.resolution()[0] as u32,
+                height: image.resolution()[1] as u32,
                 rgba: image.as_raw().to_vec(),
             };
             if let Err(e) = crate::export::write_png(&out, &picture) {

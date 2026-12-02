@@ -113,7 +113,7 @@ impl Capture {
         };
         ctx.request_screenshot(move |image| {
             let taken = kept.fetch_add(1, Ordering::Relaxed);
-            let _ = send.send((number.unwrap_or(taken), image.size[0], image.size[1], image.as_raw().to_vec()));
+            let _ = send.send((number.unwrap_or(taken), image.resolution()[0], image.resolution()[1], image.as_raw().to_vec()));
         });
     }
 }

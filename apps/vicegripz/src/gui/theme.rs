@@ -268,7 +268,7 @@ pub fn style(style: &mut egui::Style, p: &Palette) {
     v.faint_bg_color = mix(p.panel, p.accent, 0.04);
     v.extreme_bg_color = mix(p.bg, Color32::BLACK, 0.3);
     v.text_edit_bg_color = Some(mix(p.bg, Color32::BLACK, 0.3));
-    v.code_bg_color = mix(p.bg, Color32::BLACK, 0.3);
+    v.code.bg_color = mix(p.bg, Color32::BLACK, 0.3);
     v.warn_fg_color = p.accent_2;
     v.error_fg_color = p.accent;
     v.panel_fill = p.bg;
@@ -281,7 +281,8 @@ pub fn style(style: &mut egui::Style, p: &Palette) {
     v.selection.bg_fill = mix(p.panel, p.accent, 0.32);
     v.selection.stroke = Stroke::new(1.0, p.text);
     v.text_cursor.stroke = Stroke::new(2.0, p.accent);
-    v.striped = true;
+    v.grid.striped = true;
+    v.table.striped = true;
     v.slider_trailing_fill = true;
     v.indent_has_left_vline = true;
     v.collapsing_header_frame = false;

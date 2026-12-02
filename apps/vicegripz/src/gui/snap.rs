@@ -61,8 +61,8 @@ impl Snapping {
         let (out, done) = (self.out.clone(), Arc::clone(&self.done));
         ctx.request_screenshot(move |image| {
             let picture = vg_content::pixels::Image {
-                width: image.size[0] as u32,
-                height: image.size[1] as u32,
+                width: image.resolution()[0] as u32,
+                height: image.resolution()[1] as u32,
                 rgba: image.as_raw().to_vec(),
             };
             match crate::export::write_png(&out, &picture) {
