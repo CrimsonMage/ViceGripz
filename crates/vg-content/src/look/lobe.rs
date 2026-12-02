@@ -51,7 +51,7 @@ pub struct Lobe {
     /// Its texture (a key), if it names one that is found.
     pub texture: Option<u64>,
     /// As f32 bits, the GPU's row: a retroreflector's mask bias and
-    /// threshold, 0; an anisotropy's turn and tiling xy; a film's
+    /// threshold, whether it reflects back whole (a decal); an anisotropy's turn and tiling xy; a film's
     /// thickness, exponent and index; last whether the texture is named
     /// (1).
     pub row: [u32; 4],
@@ -67,11 +67,17 @@ impl Lobe {
         };
         let named = |texture: Option<u64>| if texture.is_some() { 1.0 } else { 0.0 };
         if shader.contains("retroreflection") {
-            let texture = key(RETROREFLECTION_MASK);
+            // A retroreflecting decal (a road marking's paint) reflects
+            // back wherever it is drawn: its own mask texture is not read
+            // (there are hundreds, one a marking, and they crowded the
+            // world's textures out).
+            let decal = shader.contains("decal");
+            let texture = key(RETROREFLECTION_MASK).filter(|_| !decal);
+            let whole = if decal { 1.0 } else { 0.0 };
             let row = [
                 one(MASK_BIAS, 0.0),
                 one(MASK_THRESHOLD, 0.0),
-                0.0,
+                whole,
                 named(texture),
             ];
             return Some(Lobe {
@@ -148,6 +154,15 @@ mod tests {
         assert_eq!(lobe.row.map(f32::from_bits), [0.1, 0.5, 0.0, 1.0]);
         let unmasked = Lobe::of("prop_batch_retroreflection", &material, |_| None).unwrap();
         assert_eq!(f32::from_bits(unmasked.row[3]), 0.0);
+        // A decal's mask texture is not read: it reflects back whole.
+        let decal = Lobe::of(
+            "standard_2lyr_retroreflection_decal_blend",
+            &material,
+            |_| Some(9),
+        )
+        .unwrap();
+        assert_eq!(decal.texture, None);
+        assert_eq!(decal.row.map(f32::from_bits), [0.1, 0.5, 1.0, 0.0]);
     }
 
     #[test]

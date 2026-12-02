@@ -49,13 +49,16 @@ var<private> lobe_state: LobeState;
 // The retroreflector's mask (traced in `standard_retroreflection`'s
 // deferred program, written to the G-buffer's target2.w): its mask
 // texture's red, else the packed map's alpha inverted, over a threshold,
-// plus a bias (row 4: the bias, the threshold, 0, whether the mask
-// texture is named).
+// plus a bias (row 4: the bias, the threshold, whether it reflects back
+// whole, a decal's paint, whether the mask texture is named).
 fn retroreflection_mask(mask: vec4<f32>, packed_alpha: f32) -> f32 {
     if xlate_program() != XLATE_RETROREFLECTION {
         return 0.0;
     }
     let terms = uber.contrast;
+    if terms.z > 0.5 {
+        return 1.0;
+    }
     if terms.w > 0.5 && textureDimensions(t_normal0).x > 1u {
         return mask.r;
     }

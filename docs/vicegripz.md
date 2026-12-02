@@ -2166,7 +2166,9 @@ in the part's material uniform):
   the light bent into the cover (Snell at 1.5, traced), GGX about the
   refracted view's mirror, Smith on the refracted directions, the cover's
   transmittance both ways (traced), by the mask (its texture's red, else
-  the packed map's alpha over a threshold, plus a bias); the title's fits
+  the packed map's alpha over a threshold, plus a bias; a decal's paint
+  reflects back whole, its mask textures, hundreds, one a marking, not
+  read: they crowded the region's texture budget and trees lost theirs); the title's fits
   of the multiple scattering left out. **Anisotropy** (`*anisotropy*`):
   the anisotropic GGX lobe in place of the standard one, along the tangent
   turned by the material's turn (half turns), its strength the texture's
