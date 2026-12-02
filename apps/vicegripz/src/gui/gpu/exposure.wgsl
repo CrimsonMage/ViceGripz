@@ -1,12 +1,25 @@
-// The automatic exposure (`air.wgsl` comes before this file): a
-// histogram of the frame's log luminance, then the mean between the
-// darkest and the brightest shares the timecycle leaves out, taken to its
-// key value and corrected by its compensation curve, the exposure moving
-// toward that a step each frame (the next frame is drawn with it).
+// The automatic exposure (`air.wgsl` comes before this file), as the
+// title's `avgLuminanceCompute` and `CalculateExposure` programs make it:
+// a histogram of the frame's log luminance over the part of the screen
+// the timecycle meters (its spot meter), each pixel counted by its
+// distance where the timecycle weighs them so; the mean luminance of the
+// pixels between the darkest and the brightest shares it leaves out;
+// the log2 exposure from the title's curve of that mean (its
+// visual settings' `Exposure.curve`, a second blended in) or, in the
+// key value's mode, the key over the mean corrected by the compensation
+// curve; within the timecycle's limits (the log2 of what the light is
+// multiplied by), shifted by `postfx_exposure`; the exposure moving
+// toward that a step each frame (the next frame is drawn with it). Then the title's local exposure's bilateral grid: the frame's log
+// luminance by place (64 pixels a cell) and by brightness (32 levels
+// between its darkest and brightest), which the tone curve's pass reads
+// (`grade.wgsl`).
 
+@group(0) @binding(5) var depth: texture_depth_multisampled_2d;
 @group(0) @binding(10) var<storage, read_write> state: ExposureState;
 @group(0) @binding(12) var lit: texture_2d<f32>;
-@group(0) @binding(13) var<storage, read_write> histogram: array<atomic<u32>, 64>;
+@group(0) @binding(13) var<storage, read_write> histogram: Histogram;
+@group(0) @binding(22) var<storage, read_write> grid: array<atomic<i32>>;
+@group(0) @binding(23) var<storage, read_write> cell_means: array<f32>;
 
 struct ExposureState {
     exposure: f32,
@@ -15,61 +28,115 @@ struct ExposureState {
     compensation: f32,
 }
 
+// The pixels counted by brightness, the same counts weighted by their
+// distance (times `WEIGHT_SCALE`), and the frame's darkest and brightest
+// exposed luminance (as their bits: positive floats order as integers;
+// the darkest kept inverted, so that both start from zero).
+struct Histogram {
+    counts: array<atomic<u32>, 64>,
+    weighted: array<atomic<u32>, 64>,
+    brightest: atomic<u32>,
+    darkest_inverted: atomic<u32>,
+}
+
 const BINS: u32 = 64u;
 // The log2 luminances the histogram spans (cd/m²).
 const LOG_LOW: f32 = -14.0;
 const LOG_HIGH: f32 = 18.0;
-// The scene's log2 luminance less this is the compensation curve's
-// input (its stops are of another scale, not known: chosen so that a
-// sunlit street, some 2^11 cd/m², gets close to three stops more light
-// and a room by day two).
-const CURVE_OFFSET: f32 = 13.0;
-// The compensation darkens a dark scene by as much as the curve says
-// (its dark end, four stops): a night street lit by its lamps keeps a
-// dark sky and dark corners with the lamps' pools and points bright, as
-// the title's nights are seen. (Before the world's lamps were drawn at
-// night this was held at 0, as a moonlit street alone went black.)
-const COMPENSATION_CEILING: f32 = 4.0;
-// Nor brightens one beyond this many stops: the curve's bright end (four
-// stops more) whitened a view into a hazy morning sky.
-const COMPENSATION_FLOOR: f32 = -2.2;
-// EV at ISO 100 less the log2 luminance (cd/m²).
-const EV100: f32 = 3.0;
-// The share of the way to the target exposure a frame moves.
+// The share of the way to the target exposure a frame moves (the title
+// moves by its frame time times `Adaptation.step.size.mult` within step
+// limits; the viewer's pictures wait a fixed number of frames, so a fixed
+// share is kept: untraced).
 const STEP: f32 = 0.08;
+// A distance weight's fixed point.
+const WEIGHT_SCALE: f32 = 256.0;
+// The local exposure's grid: pixels a cell a side, brightness levels, and
+// the fixed point its sums are kept in.
+const GRID_CELL: u32 = 64u;
+const GRID_LEVELS: u32 = 32u;
+const GRID_SCALE: f32 = 512.0;
+// The luminance weights the title's exposure programs use.
+const LUMINANCE: vec3<f32> = vec3<f32>(0.2125, 0.7154, 0.0721);
 
 var<workgroup> local_bins: array<atomic<u32>, 64>;
+var<workgroup> local_weighted: array<atomic<u32>, 64>;
 
-// Every second pixel each way into the histogram.
+// The distance (m) to what pixel `p` shows (far for the sky).
+fn distance_at(p: vec2<u32>) -> f32 {
+    var d = 0.0;
+    for (var s = 0; s < 4; s++) {
+        d = max(d, textureLoad(depth, vec2<i32>(p), s));
+    }
+    if d <= 0.0 {
+        return 1e9;
+    }
+    let ndc = vec2<f32>((f32(p.x) + 0.5) * air.screen.z * 2.0 - 1.0, 1.0 - (f32(p.y) + 0.5) * air.screen.w * 2.0);
+    let w = air.unclip * vec4<f32>(ndc, d, 1.0);
+    return length(w.xyz / w.w - air.eye.xyz);
+}
+
+// How much a pixel `distance` metres away counts (the title's: smoothly
+// from the near weight to the middle one, then to the far one).
+fn distance_weight(distance: f32) -> f32 {
+    if air.depth_weights.w < 0.5 {
+        return 1.0;
+    }
+    let near = air.depth_weights.x;
+    let middle = air.depth_weights.y;
+    let far = air.depth_weights.z;
+    let w = air.depth_weight_values;
+    if distance < middle {
+        return mix(w.x, w.y, smoothstep(near, max(middle, near + 1e-3), distance));
+    }
+    return mix(w.y, w.z, smoothstep(middle, max(far, middle + 1e-3), distance));
+}
+
+// Whether pixel `p` of a target `size` lies in the metered part.
+fn metered(p: vec2<u32>, size: vec2<u32>) -> bool {
+    let low = vec2<u32>(floor(air.spot.xy * vec2<f32>(size)));
+    let high = vec2<u32>(floor(air.spot.zw * vec2<f32>(size)));
+    return all(p >= low) && all(p < high);
+}
+
+// Every second pixel each way of the metered part into the histogram,
+// and the frame's brightest and darkest.
 @compute @workgroup_size(16, 16, 1)
 fn cs_histogram(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) index: u32) {
     if index < BINS {
         atomicStore(&local_bins[index], 0u);
+        atomicStore(&local_weighted[index], 0u);
     }
     workgroupBarrier();
     let size = textureDimensions(lit);
     let p = id.xy * 2u;
     if p.x < size.x && p.y < size.y {
-        let c = textureLoad(lit, p, 0).rgb;
-        let luminance = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)) / max(state.exposure, 1e-12);
-        if luminance > 0.0 {
+        let exposed = dot(textureLoad(lit, p, 0).rgb, LUMINANCE);
+        let luminance = exposed / max(state.exposure, 1e-12);
+        if exposed > 0.0 {
+            atomicMax(&histogram.brightest, bitcast<u32>(exposed));
+            atomicMax(&histogram.darkest_inverted, ~bitcast<u32>(exposed));
+        }
+        if luminance > 0.0 && metered(p, size) {
             let t = (log2(luminance) - LOG_LOW) / (LOG_HIGH - LOG_LOW);
             let bin = u32(clamp(t, 0.0, 0.9999) * f32(BINS));
             atomicAdd(&local_bins[bin], 1u);
+            atomicAdd(&local_weighted[bin], u32(distance_weight(distance_at(p)) * WEIGHT_SCALE));
         }
     }
     workgroupBarrier();
     if index < BINS {
-        atomicAdd(&histogram[index], atomicLoad(&local_bins[index]));
+        atomicAdd(&histogram.counts[index], atomicLoad(&local_bins[index]));
+        atomicAdd(&histogram.weighted[index], atomicLoad(&local_weighted[index]));
     }
 }
 
-// The mean log2 luminance of the counted pixels between the shares left
-// out at either end.
+// The mean luminance of the counted pixels between the shares left out
+// at either end (counted as they are; the title's `meanKept`), each bin
+// by its pixels' mean distance weight (the title's way); 0 for none.
 fn trimmed_mean() -> f32 {
     var total = 0u;
     for (var b = 0u; b < BINS; b++) {
-        total += atomicLoad(&histogram[b]);
+        total += atomicLoad(&histogram.counts[b]);
     }
     if total == 0u {
         return 0.0;
@@ -80,15 +147,22 @@ fn trimmed_mean() -> f32 {
     var sum = 0.0;
     var weight = 0.0;
     for (var b = 0u; b < BINS; b++) {
-        let count = f32(atomicLoad(&histogram[b]));
+        let count = f32(atomicLoad(&histogram.counts[b]));
+        let mean_weight = f32(atomicLoad(&histogram.weighted[b])) / WEIGHT_SCALE / max(count, 1.0);
         // The part of this bin's pixels between the two cuts.
-        let kept = max(min(below + count, high) - max(below, low), 0.0);
-        let centre = LOG_LOW + (f32(b) + 0.5) / f32(BINS) * (LOG_HIGH - LOG_LOW);
-        sum += kept * centre;
+        let kept = max(min(below + count, high) - max(below, low), 0.0) * mean_weight;
+        let luminance = exp2(LOG_LOW + (f32(b) + 0.5) / f32(BINS) * (LOG_HIGH - LOG_LOW));
+        sum += kept * luminance;
         weight += kept;
         below += count;
     }
-    return sum / max(weight, 1.0);
+    return sum / max(weight, 1e-6);
+}
+
+// One of the title's exposure curves at mean luminance `l`: the log2
+// exposure.
+fn exposure_curve(curve: vec4<f32>, l: f32) -> f32 {
+    return curve.x * log(max(l + curve.z, 1e-8)) + curve.w * l + curve.y - 10.0;
 }
 
 // The control point `k` of the modifier's compensation curve.
@@ -142,18 +216,29 @@ fn compensation_at(ev: f32) -> f32 {
     return air.exposure_curve.w + (air.exposure_more.x - air.exposure_curve.w) * pow(t, air.exposure_more.y);
 }
 
+// The log2 exposure the title's `CalculateExposure` takes a scene of mean
+// luminance `l` to, before its limits: its curves, or in the key value's
+// mode the key over the mean corrected by the compensation curve at that
+// (its input the exposure itself, within the curve's input range).
+fn exposure_for(l: f32) -> vec2<f32> {
+    if air.exposure_mode.y < 0.5 {
+        return vec2<f32>(mix(exposure_curve(air.exposure_curve_a, l), exposure_curve(air.exposure_curve_b, l), air.exposure_mode.x), 0.0);
+    }
+    let ev = log2(air.exposure.x / max(l, 1e-6));
+    let compensation = compensation_at(ev);
+    return vec2<f32>(ev + compensation, compensation);
+}
+
 @compute @workgroup_size(1, 1, 1)
 fn cs_adapt() {
-    let scene = trimmed_mean();
-    // A modifier's curve is the title's own and taken whole; the cycle's
-    // power curve is held to the stops above.
-    let curve_compensation = compensation_at(scene - CURVE_OFFSET);
-    let compensation = select(clamp(curve_compensation, COMPENSATION_FLOOR, COMPENSATION_CEILING), curve_compensation, has_modifier_curve());
-    // The scene's stops after the compensation and the fixed shift,
-    // within the timecycle's limits (read as EV at ISO 100: log2 of the
-    // luminance times 100 / 12.5).
-    let stops = clamp(scene + compensation - air.exposure_more.z + EV100, air.exposure.w, air.exposure_curve.x) - EV100;
-    let target_log = log2(air.exposure.x) - stops;
+    let mean = trimmed_mean();
+    let ev = exposure_for(mean);
+    // Within the timecycle's limits on the log2 of the multiplier (equal
+    // limits fix the exposure, as a script's modifier does), shifted.
+    let limited = clamp(ev.x, air.exposure.w, air.exposure_curve.x);
+    let target_log = clamp(limited + air.exposure_more.z, air.exposure.w, air.exposure_curve.x);
+    let scene = log2(max(mean, 1e-8));
+    let compensation = ev.y;
     var log_exposure = target_log;
     let started = state.exposure > 0.0 && abs(state.log_exposure - target_log) < 8.0;
     if started {
@@ -164,6 +249,67 @@ fn cs_adapt() {
     state.scene = scene;
     state.compensation = compensation;
     for (var b = 0u; b < BINS; b++) {
-        atomicStore(&histogram[b], 0u);
+        atomicStore(&histogram.counts[b], 0u);
+        atomicStore(&histogram.weighted[b], 0u);
     }
+}
+
+// The cells of the grid across and down for the frame's size.
+fn grid_cells() -> vec2<u32> {
+    return (vec2<u32>(air.screen.xy) + GRID_CELL - 1u) / GRID_CELL;
+}
+
+// The frame's darkest and brightest exposed log2 luminance.
+fn exposed_range() -> vec2<f32> {
+    let brightest = bitcast<f32>(atomicLoad(&histogram.brightest));
+    let darkest = bitcast<f32>(~atomicLoad(&histogram.darkest_inverted));
+    return vec2<f32>(log2(max(darkest, 0.0) + 1e-8), log2(max(brightest, 0.0) + 1e-8));
+}
+
+// The title's bilateral grid: each pixel's log2 luminance (exposed, every
+// second pixel each way) split between the two brightness levels about
+// it in its cell, with its weight, in fixed point.
+@compute @workgroup_size(16, 16, 1)
+fn cs_grid(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(lit);
+    let p = id.xy * 2u;
+    if p.x >= size.x || p.y >= size.y {
+        return;
+    }
+    let range = exposed_range();
+    let log_luminance = log2(dot(textureLoad(lit, p, 0).rgb, LUMINANCE) + 1e-8);
+    let t = clamp((log_luminance - range.x) / max(range.y - range.x, 1e-8), 0.0, 1.0);
+    let level = t * f32(GRID_LEVELS - 1u);
+    let below = u32(floor(level));
+    let above = min(below + 1u, GRID_LEVELS - 1u);
+    let f = level - f32(below);
+    let cells = grid_cells();
+    let cell = (p.y / GRID_CELL) * cells.x + p.x / GRID_CELL;
+    let at_below = (cell * GRID_LEVELS + below) * 2u;
+    let at_above = (cell * GRID_LEVELS + above) * 2u;
+    atomicAdd(&grid[at_below], i32((1.0 - f) * log_luminance * GRID_SCALE));
+    atomicAdd(&grid[at_below + 1u], i32((1.0 - f) * GRID_SCALE));
+    atomicAdd(&grid[at_above], i32(f * log_luminance * GRID_SCALE));
+    atomicAdd(&grid[at_above + 1u], i32(f * GRID_SCALE));
+}
+
+// Each cell's mean log2 luminance over all its levels: the blurred
+// brightness the local exposure falls back on (the title blurs a picture
+// of the log luminance; its blur passes are not traced, the cells' means
+// read bilinearly stand in).
+@compute @workgroup_size(8, 8, 1)
+fn cs_grid_cells(@builtin(global_invocation_id) id: vec3<u32>) {
+    let cells = grid_cells();
+    if id.x >= cells.x || id.y >= cells.y {
+        return;
+    }
+    let cell = id.y * cells.x + id.x;
+    var sum = 0.0;
+    var weight = 0.0;
+    for (var level = 0u; level < GRID_LEVELS; level++) {
+        let at = (cell * GRID_LEVELS + level) * 2u;
+        sum += f32(atomicLoad(&grid[at]));
+        weight += f32(atomicLoad(&grid[at + 1u]));
+    }
+    cell_means[cell] = select(exposed_range().x, sum / weight, weight > 0.0);
 }

@@ -196,6 +196,33 @@ fn read_atlas(library: &Library) -> Option<super::gpu::DetailAtlas> {
     Some(super::gpu::DetailAtlas { width: entry.width, height: entry.height, layers: entry.depth, levels })
 }
 
+/// The title's stars texture (`stars` in a shared dictionary, by the hash
+/// of its name), every level read once (a later call gives the same):
+/// the sky's night layer reads it (`atmosphere.wgsl`). None where the
+/// dump has none.
+pub fn stars(library: &Library) -> Option<Arc<super::gpu::SkyTexture>> {
+    static STARS: std::sync::OnceLock<Option<Arc<super::gpu::SkyTexture>>> = std::sync::OnceLock::new();
+    STARS.get_or_init(|| read_named(library, "stars").map(Arc::new)).clone()
+}
+
+fn read_named(library: &Library, name: &str) -> Option<super::gpu::SkyTexture> {
+    let reference = vg_content::model::TextureRef { parameter: 0, id: 0, name_hash: Some(vg_content::schema::hash_lower(name)) };
+    let key = library.key(&reference, None)?;
+    let top = library.decode(key, u32::MAX).ok()?;
+    let (width, height) = (top.width, top.height);
+    let mut levels = vec![top.rgba];
+    while levels.len() < 16 && (width >> levels.len()) >= 1 && (height >> levels.len()) >= 1 {
+        let side = (width >> levels.len()).max(height >> levels.len());
+        let image = library.decode(key, side).ok()?;
+        if image.width != width >> levels.len() || image.height != height >> levels.len() {
+            break;
+        }
+        levels.push(image.rgba);
+    }
+    eprintln!("sky: texture {name}, {width}x{height}, {} levels", levels.len());
+    Some(super::gpu::SkyTexture { width, height, levels })
+}
+
 fn decode_plain(library: &Library, id: u64, reach: Reach) -> Option<Decoded> {
     let layout = library.bc_layout(id)?;
     let format = plain_format(layout.format)?;

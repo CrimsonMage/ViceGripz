@@ -29,8 +29,8 @@ pub const WATER_QUAD: usize = 8;
 const WATER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 
 /// The tables' sizes: the transmittance, the light scattered more than
-/// once, the sky about the eye, the surroundings for the light on
-/// surfaces.
+/// once, the sky about the eye (each the title's), the surroundings for
+/// the light on surfaces.
 const TRANSMITTANCE: [u32; 2] = [256, 64];
 const MULTISCATTER: [u32; 2] = [32, 32];
 const SKY: [u32; 2] = [192, 108];
@@ -39,8 +39,14 @@ const SURROUNDINGS: [u32; 2] = [128, 64];
 const IRRADIANCE_SIZE: u32 = 32;
 const PREFILTER_SIZE: u32 = 128;
 const PREFILTER_MIPS: u32 = 6;
-/// Bytes of the histogram.
-const HISTOGRAM_BYTES: u64 = 64 * 4;
+/// Bytes of the histogram: 64 counts, 64 weighted counts, the frame's
+/// brightest and darkest (`exposure.wgsl`); where those two lie.
+const HISTOGRAM_BYTES: u64 = 2 * 64 * 4 + 8;
+const HISTOGRAM_RANGE_OFFSET: u64 = 2 * 64 * 4;
+/// The local exposure's grid: pixels a cell a side, brightness levels,
+/// and its two sums a level (`exposure.wgsl`).
+const GRID_CELL: u32 = 64;
+const GRID_LEVELS: u64 = 32;
 /// Where the exposure lies in the scene's frame uniforms (`eye.w` after
 /// the clip matrix and three cascade matrices).
 const FRAME_EXPOSURE_OFFSET: u64 = 64 * 4 + 12;
@@ -57,10 +63,18 @@ pub struct Programs {
     atmosphere: wgpu::ComputePipeline,
     histogram: wgpu::ComputePipeline,
     adapt: wgpu::ComputePipeline,
+    grid: wgpu::ComputePipeline,
+    grid_cells: wgpu::ComputePipeline,
     pub grade: wgpu::RenderPipeline,
     grade_layout: wgpu::BindGroupLayout,
     water: wgpu::RenderPipeline,
+    /// Bilinear, wrapping across (the surroundings' bearing).
     sampler: wgpu::Sampler,
+    /// Bilinear, clamped at the edges (the sky's tables, as the title
+    /// reads them).
+    table_sampler: wgpu::Sampler,
+    /// Trilinear, wrapping (the title's stars texture).
+    stars_sampler: wgpu::Sampler,
 }
 
 impl Programs {
@@ -78,7 +92,14 @@ impl Programs {
             ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(AIR_BYTES) },
             count: None,
         };
-        let grade_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("grade"), entries: &[uniform, device::plain_texture(4)] });
+        let read_storage = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let grade_entries = [uniform, device::plain_texture(4), read_storage(22), read_storage(23), read_storage(24)];
+        let grade_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("grade"), entries: &grade_entries });
         let opaque = wgpu::ColorTargetState { format: target, blend: None, write_mask: wgpu::ColorWrites::ALL };
         Programs {
             transmittance: device::compute(device, &sky, "cs_transmittance"),
@@ -91,6 +112,8 @@ impl Programs {
             atmosphere: device::compute(device, &atmosphere, "cs_atmosphere"),
             histogram: device::compute(device, &exposure, "cs_histogram"),
             adapt: device::compute(device, &exposure, "cs_adapt"),
+            grid: device::compute(device, &exposure, "cs_grid"),
+            grid_cells: device::compute(device, &exposure, "cs_grid_cells"),
             grade: device::fullscreen(device, "grade", &grade, &grade_layout, opaque),
             grade_layout,
             water: water_pipeline(device, &water),
@@ -98,6 +121,15 @@ impl Programs {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
                 address_mode_u: wgpu::AddressMode::Repeat,
+                ..Default::default()
+            }),
+            table_sampler: device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }),
+            stars_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::Repeat,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 ..Default::default()
             }),
         }
@@ -182,6 +214,35 @@ fn quad_buffer(device: &wgpu::Device, quads: u64) -> wgpu::Buffer {
     })
 }
 
+/// A texture of RGBA texels with its levels from the largest.
+fn upload_levels(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, width: u32, height: u32, levels: &[Vec<u8>]) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: levels.len().max(1) as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (level, texels) in levels.iter().enumerate() {
+        let (w, h) = ((width >> level).max(1), (height >> level).max(1));
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            texels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+    }
+    view_of(&texture)
+}
+
+/// The whole of `b` as a binding.
+fn buffer(b: &wgpu::Buffer) -> wgpu::BindingResource<'_> {
+    wgpu::BindingResource::Buffer(b.as_entire_buffer_binding())
+}
+
 fn storage(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::STORAGE | usage, mapped_at_creation: false })
 }
@@ -198,6 +259,12 @@ struct Sized {
     atmosphere: wgpu::BindGroup,
     histogram: wgpu::BindGroup,
     grade: wgpu::BindGroup,
+    /// The local exposure's grid and its cells' means, and the passes
+    /// filling them; the grid's cells across and down.
+    grid: wgpu::Buffer,
+    grid_fill: wgpu::BindGroup,
+    grid_cells: wgpu::BindGroup,
+    cells: [u32; 2],
 }
 
 /// One view's atmosphere: its uniforms, tables, cubes and exposure.
@@ -205,7 +272,9 @@ pub struct Atmosphere {
     air: wgpu::Buffer,
     transmittance: wgpu::TextureView,
     multiscatter: wgpu::TextureView,
-    sky_table: wgpu::TextureView,
+    /// The sky about the eye per lux of the sun's and of the moon's light.
+    sky_sun: wgpu::TextureView,
+    sky_moon: wgpu::TextureView,
     surroundings: wgpu::TextureView,
     irradiance: wgpu::Texture,
     prefiltered: wgpu::Texture,
@@ -218,6 +287,8 @@ pub struct Atmosphere {
     tables_made: Option<Vec<u32>>,
     surroundings_made: Option<Vec<u32>>,
     sized: Option<Sized>,
+    /// The title's stars texture, black until it is read.
+    stars: wgpu::TextureView,
 }
 
 /// What the passes after the colour pass read from the view.
@@ -230,7 +301,7 @@ pub struct Targets<'a> {
 }
 
 impl Atmosphere {
-    pub fn new(device: &wgpu::Device, shared: &device::Shared) -> Atmosphere {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, shared: &device::Shared) -> Atmosphere {
         let irradiance = cube(device, "timecycle irradiance", IRRADIANCE_SIZE, 1);
         let prefiltered = cube(device, "timecycle prefiltered", PREFILTER_SIZE, PREFILTER_MIPS);
         let cube_view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::Cube), ..Default::default() });
@@ -246,18 +317,26 @@ impl Atmosphere {
             air: device.create_buffer(&wgpu::BufferDescriptor { label: Some("air"), size: AIR_BYTES, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
             transmittance: view_of(&table(device, "transmittance", TRANSMITTANCE, device::HDR)),
             multiscatter: view_of(&table(device, "multiple scattering", MULTISCATTER, device::HDR)),
-            sky_table: view_of(&table(device, "sky about the eye", SKY, wgpu::TextureFormat::Rgba32Float)),
+            sky_sun: view_of(&table(device, "sky about the eye (sun)", SKY, device::HDR)),
+            sky_moon: view_of(&table(device, "sky about the eye (moon)", SKY, device::HDR)),
             surroundings: view_of(&table(device, "surroundings", SURROUNDINGS, device::HDR)),
             irradiance,
             prefiltered,
             sky,
             exposure,
-            histogram: storage(device, "histogram", HISTOGRAM_BYTES, wgpu::BufferUsages::empty()),
+            histogram: storage(device, "histogram", HISTOGRAM_BYTES, wgpu::BufferUsages::COPY_DST),
             quads: quad_buffer(device, 256),
             tables_made: None,
             surroundings_made: None,
             sized: None,
+            stars: upload_levels(device, queue, "no stars", 1, 1, &[vec![0; 4]]),
         }
+    }
+
+    /// Takes the title's stars texture (the passes are bound again).
+    pub fn set_stars(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, stars: &super::SkyTexture) {
+        self.stars = upload_levels(device, queue, "stars", stars.width, stars.height, &stars.levels);
+        self.sized = None;
     }
 
     /// A bind group of `pipeline`'s first group from `(binding, resource)`:
@@ -291,21 +370,21 @@ impl Atmosphere {
         if self.tables_made.as_ref() != Some(&tables_key) {
             let bind = Self::bind(device, &programs.transmittance, &[(0, air()), (4, R::TextureView(&self.transmittance))]);
             Self::run(encoder, &programs.transmittance, &bind, Self::groups(TRANSMITTANCE));
-            let entries = [(0, air()), (1, R::TextureView(&self.transmittance)), (3, R::Sampler(&programs.sampler)), (5, R::TextureView(&self.multiscatter))];
+            let entries = [(0, air()), (1, R::TextureView(&self.transmittance)), (3, R::Sampler(&programs.table_sampler)), (5, R::TextureView(&self.multiscatter))];
             let bind = Self::bind(device, &programs.multiscatter, &entries);
             Self::run(encoder, &programs.multiscatter, &bind, Self::groups(MULTISCATTER));
             self.tables_made = Some(tables_key);
         }
-        let read_tables = [(0, air()), (1, R::TextureView(&self.transmittance)), (2, R::TextureView(&self.multiscatter)), (3, R::Sampler(&programs.sampler))];
+        let read_tables = [(0, air()), (1, R::TextureView(&self.transmittance)), (2, R::TextureView(&self.multiscatter)), (3, R::Sampler(&programs.table_sampler))];
         let mut entries = read_tables.to_vec();
-        entries.push((6, R::TextureView(&self.sky_table)));
+        entries.extend([(6, R::TextureView(&self.sky_sun)), (9, R::TextureView(&self.sky_moon))]);
         let bind = Self::bind(device, &programs.sky, &entries);
         Self::run(encoder, &programs.sky, &bind, Self::groups(SKY));
         let surroundings_key = air::surroundings_key(floats);
         if self.surroundings_made.as_ref() != Some(&surroundings_key) {
             // No light scattered more than once is read here.
             let mut entries: Vec<_> = read_tables.iter().filter(|(binding, _)| *binding != 2).cloned().collect();
-            entries.extend([(7, R::TextureView(&self.sky_table)), (8, R::TextureView(&self.surroundings))]);
+            entries.extend([(20, R::TextureView(&self.sky_sun)), (21, R::TextureView(&self.sky_moon)), (8, R::TextureView(&self.surroundings))]);
             let bind = Self::bind(device, &programs.surroundings, &entries);
             Self::run(encoder, &programs.surroundings, &bind, Self::groups(SURROUNDINGS));
             self.bake_cubes(device, encoder, programs);
@@ -379,7 +458,7 @@ impl Atmosphere {
             (0, air()),
             (1, R::TextureView(&self.transmittance)),
             (2, R::TextureView(&self.multiscatter)),
-            (3, R::Sampler(&programs.sampler)),
+            (3, R::Sampler(&programs.table_sampler)),
             (5, R::TextureView(targets.depth)),
             (6, R::TextureView(targets.shadow)),
             (7, R::Sampler(targets.compare)),
@@ -392,33 +471,54 @@ impl Atmosphere {
         let entries = [
             (0, air()),
             (1, R::TextureView(&self.transmittance)),
-            (3, R::Sampler(&programs.sampler)),
+            (3, R::Sampler(&programs.table_sampler)),
             (4, R::TextureView(targets.resolved)),
             (5, R::TextureView(targets.depth)),
             (6, R::TextureView(targets.shadow)),
             (7, R::Sampler(targets.compare)),
-            (8, R::TextureView(&self.sky_table)),
             (9, R::TextureView(&self.sky.irradiance)),
             (10, R::Buffer(self.exposure.as_entire_buffer_binding())),
             (11, R::TextureView(&lit)),
             (14, R::TextureView(&water_surface)),
             (17, R::TextureView(&air_light)),
             (18, R::TextureView(&air_through)),
+            (20, R::TextureView(&self.sky_sun)),
+            (21, R::TextureView(&self.sky_moon)),
+            (25, R::TextureView(&self.stars)),
+            (26, R::Sampler(&programs.stars_sampler)),
         ];
         let atmosphere = Self::bind(device, &programs.atmosphere, &entries);
-        let histogram_entries = [(10, R::Buffer(self.exposure.as_entire_buffer_binding())), (12, R::TextureView(&lit)), (13, R::Buffer(self.histogram.as_entire_buffer_binding()))];
+        let histogram_entries = [
+            (0, air()),
+            (5, R::TextureView(targets.depth)),
+            (10, R::Buffer(self.exposure.as_entire_buffer_binding())),
+            (12, R::TextureView(&lit)),
+            (13, R::Buffer(self.histogram.as_entire_buffer_binding())),
+        ];
         let histogram = Self::bind(device, &programs.histogram, &histogram_entries);
+        let cells = targets.size.map(|v| v.div_ceil(GRID_CELL));
+        let cell_count = u64::from(cells[0]) * u64::from(cells[1]);
+        let grid = storage(device, "local exposure grid", cell_count * GRID_LEVELS * 8, wgpu::BufferUsages::COPY_DST);
+        let cell_means = storage(device, "local exposure cells", cell_count * 4, wgpu::BufferUsages::empty());
+        let grid_fill = Self::bind(device, &programs.grid, &[(0, air()), (12, R::TextureView(&lit)), (13, buffer(&self.histogram)), (22, buffer(&grid))]);
+        let grid_cells = Self::bind(device, &programs.grid_cells, &[(0, air()), (13, buffer(&self.histogram)), (22, buffer(&grid)), (23, buffer(&cell_means))]);
         let grade = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("grade"),
             layout: &programs.grade_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: air() }, wgpu::BindGroupEntry { binding: 4, resource: R::TextureView(&lit) }],
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: air() },
+                wgpu::BindGroupEntry { binding: 4, resource: R::TextureView(&lit) },
+                wgpu::BindGroupEntry { binding: 22, resource: buffer(&grid) },
+                wgpu::BindGroupEntry { binding: 23, resource: buffer(&cell_means) },
+                wgpu::BindGroupEntry { binding: 24, resource: buffer(&self.histogram) },
+            ],
         });
         let water = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("water"),
             layout: &programs.water.get_bind_group_layout(0),
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: air() }, wgpu::BindGroupEntry { binding: 5, resource: R::TextureView(targets.depth) }],
         });
-        self.sized = Some(Sized { size: targets.size, water_surface, water_depth, water, air: air_bind, half, atmosphere, histogram, grade });
+        self.sized = Some(Sized { size: targets.size, water_surface, water_depth, water, air: air_bind, half, atmosphere, histogram, grade, grid, grid_fill, grid_cells, cells });
     }
 
     /// The water quads' surfaces where nothing solid is nearer.
@@ -457,8 +557,8 @@ impl Atmosphere {
     }
 
     /// After the colour pass: the water's surfaces, the atmosphere into
-    /// the frame's light, then its histogram and the next frame's
-    /// exposure.
+    /// the frame's light, then its histogram, the local exposure's grid
+    /// and the next frame's exposure.
     pub fn after(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, programs: &Programs, targets: &Targets, water: &[[f32; WATER_QUAD]]) {
         self.sized(device, programs, targets);
         self.water_pass(device, queue, encoder, programs, water);
@@ -467,8 +567,13 @@ impl Atmosphere {
         };
         Self::run(encoder, &programs.air, &sized.air, Self::groups(sized.half));
         Self::run(encoder, &programs.atmosphere, &sized.atmosphere, Self::groups(targets.size));
+        encoder.clear_buffer(&self.histogram, HISTOGRAM_RANGE_OFFSET, None);
+        encoder.clear_buffer(&sized.grid, 0, None);
         let half = [targets.size[0].div_ceil(2), targets.size[1].div_ceil(2)];
-        Self::run(encoder, &programs.histogram, &sized.histogram, [half[0].div_ceil(16), half[1].div_ceil(16), 1]);
+        let half_groups = [half[0].div_ceil(16), half[1].div_ceil(16), 1];
+        Self::run(encoder, &programs.histogram, &sized.histogram, half_groups);
+        Self::run(encoder, &programs.grid, &sized.grid_fill, half_groups);
+        Self::run(encoder, &programs.grid_cells, &sized.grid_cells, Self::groups(sized.cells));
         let adapt = Self::bind(device, &programs.adapt, &[
             (0, wgpu::BindingResource::Buffer(self.air.as_entire_buffer_binding())),
             (10, wgpu::BindingResource::Buffer(self.exposure.as_entire_buffer_binding())),

@@ -3,7 +3,8 @@
 //! hour and in the weather chosen in the view's toolbar (a slider and a
 //! list) or by the self-test (`time:<hour>`, `weather:<name>`,
 //! `timecycle:off` and `timecycle:on` to compare with the fixed light in
-//! one run). Without the timecycle a view keeps the fixed day and night.
+//! one run, `modifier:<name>` to apply one of the timecycle's modifiers
+//! as a script would, `modifier:off`). Without the timecycle a view keeps the fixed day and night.
 
 use std::sync::Arc;
 
@@ -25,18 +26,25 @@ pub struct Daylight {
     pub weather: String,
     /// Off: the fixed day and night though the timecycle is read.
     off: bool,
-    /// The conditions last made, and for what (weather, hour's bits).
-    made: Option<(String, u32, Conditions)>,
+    /// The conditions last made, and for what (weather, hour's bits, the
+    /// room's and the script's modifiers).
+    made: Option<(String, u32, [u32; 2], Conditions)>,
     /// The timecycle's modifiers, and the one that applies where the eye
     /// is (an interior room's, by the hash of its name; 0 for none): its
-    /// exposure curve takes the place of the cycle's.
+    /// values take the place of the cycle's, its exposure curve the place
+    /// of the cycle's power curve.
     modifiers: Arc<vg_content::timecycle::Modifiers>,
     pub modifier: u32,
+    /// A modifier applied over that one as the title's scripts apply
+    /// theirs (`modifier:<name>`; 0 for none).
+    script: u32,
+    /// The title's visual settings (its stars, its exposure curve).
+    settings: Arc<vg_content::timecycle::VisualSettings>,
 }
 
 impl Default for Daylight {
     fn default() -> Daylight {
-        Daylight { cycles: Arc::default(), hour: FIRST_HOUR, weather: FIRST_WEATHER.to_string(), off: false, made: None, modifiers: Arc::default(), modifier: 0 }
+        Daylight { cycles: Arc::default(), hour: FIRST_HOUR, weather: FIRST_WEATHER.to_string(), off: false, made: None, modifiers: Arc::default(), modifier: 0, script: 0, settings: Arc::default() }
     }
 }
 
@@ -50,6 +58,12 @@ impl Daylight {
     /// Takes the timecycle's modifiers read from the dump.
     pub fn set_modifiers(&mut self, modifiers: Arc<vg_content::timecycle::Modifiers>) {
         self.modifiers = modifiers;
+    }
+
+    /// Takes the visual settings read from the dump.
+    pub fn set_settings(&mut self, settings: Arc<vg_content::timecycle::VisualSettings>) {
+        self.settings = settings;
+        self.made = None;
     }
 
     /// Whether the timecycle is there to light the view.
@@ -68,18 +82,25 @@ impl Daylight {
             return None;
         }
         let key = self.hour.to_bits();
-        let curve = self.modifiers.exposure_curve(self.modifier);
-        if let Some((weather, hour, conditions)) = &self.made
+        let applied = [self.modifier, self.script];
+        if let Some((weather, hour, modifiers, conditions)) = &self.made
             && *weather == self.weather
             && *hour == key
-            && conditions.exposure.curve == curve
+            && *modifiers == applied
         {
             return Some(*conditions);
         }
-        let mut conditions = Conditions::new(self.cycle()?, "GLOBAL", self.hour, SUMMER_DAY, LATITUDE);
-        conditions.exposure.curve = curve;
-        self.made = Some((self.weather.clone(), key, conditions));
+        let mut values = self.modifiers.values(self.modifier);
+        values.extend(self.modifiers.values(self.script));
+        let mut conditions = Conditions::modified(self.cycle()?, "GLOBAL", (self.hour, SUMMER_DAY, LATITUDE), &values, &self.settings);
+        conditions.exposure.curve = self.modifiers.exposure_curve(self.script).or_else(|| self.modifiers.exposure_curve(self.modifier));
+        self.made = Some((self.weather.clone(), key, applied, conditions));
         Some(conditions)
+    }
+
+    /// The modifiers applied: the room's and the script's (0 for none).
+    pub fn applied(&self) -> [u32; 2] {
+        [self.modifier, self.script]
     }
 
     /// Whether the sun is down at the hour (the lamps are lit).
@@ -101,6 +122,10 @@ impl Daylight {
         }
         if let Some(name) = step.strip_prefix("weather:") {
             self.weather = name.to_string();
+            return true;
+        }
+        if let Some(name) = step.strip_prefix("modifier:") {
+            self.script = if name == "off" { 0 } else { vg_content::schema::hash_lower(name) };
             return true;
         }
         match step {
@@ -155,6 +180,8 @@ mod tests {
         assert!(daylight.step("time:19.5") && daylight.hour == 19.5);
         assert!(daylight.step("time:25") && daylight.hour == 1.0);
         assert!(daylight.step("weather:Fog") && daylight.weather == "Fog");
+        assert!(daylight.step("modifier:Some_Mission") && daylight.script == vg_content::schema::hash_lower("some_mission"));
+        assert!(daylight.step("modifier:off") && daylight.script == 0);
         assert!(!daylight.step("night"));
         assert!(daylight.night());
         daylight.set_night(false);

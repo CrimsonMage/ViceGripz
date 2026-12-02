@@ -8,8 +8,20 @@ use vg_content::timecycle::Conditions;
 use super::shadow::Cascade;
 
 /// Bytes of the shared uniforms (`Air`): 17 vectors, 2 matrices, 2
-/// vectors, 3 matrices, 7 vectors, the exposure curve's 4 vectors.
-pub const AIR_BYTES: u64 = 17 * 16 + 2 * 64 + 2 * 16 + 3 * 64 + 7 * 16 + 4 * 16;
+/// vectors, 3 matrices, 7 vectors, the exposure curve's 4 vectors, the
+/// sky composite's 11, the metering's, the local exposure's and the
+/// exposure curves' 8.
+pub const AIR_BYTES: u64 = (SKY_LOOK_AT + SKY_LOOK_FLOATS + METERING_FLOATS) as u64 * 4;
+/// Where the sky composite's vectors start among the floats, and their
+/// floats; the metering's after them.
+const SKY_LOOK_AT: usize = (17 * 16 + 2 * 64 + 2 * 16 + 3 * 64 + 7 * 16 + 4 * 16) / 4;
+const SKY_LOOK_FLOATS: usize = 11 * 4;
+const METERING_FLOATS: usize = 8 * 4;
+/// The sun's and the moon's angular radii (radians), which the
+/// timecycle's disc sizes scale (the real ones: the title's discs are
+/// billboards sized by their mesh, not traced).
+const SUN_RADIUS: f32 = 0.00465;
+const MOON_RADIUS: f32 = 0.0045;
 
 /// The exposure's scale before the tone curve. With the compensation
 /// (`exposure.wgsl`) a sunlit scene's mean comes to the curve at about
@@ -20,8 +32,6 @@ pub const TONEMAP_BIAS: f32 = 0.7;
 pub const SKY_DISTANCE: f32 = 20_000.0;
 /// How far the fog's light is followed through the shadows (metres).
 pub const SHAFTS: f32 = 400.0;
-/// The night sky's own faint glow (cd/m²): airglow and starlight.
-const NIGHT_GLOW: f32 = 0.0004;
 /// The timecycle's fill light in the fog per unit (cd/m²): its colours
 /// (a deep blue of 0.19 at night) are taken as hundredths.
 const FILL_SCALE: f32 = 0.01;
@@ -85,10 +95,10 @@ fn air_coefficients(out: &mut Vec<f32>, c: &Conditions, eye_height: f32) {
 
 /// The lights, the fog and the ambient (`sun` to `ambient` of `Air`).
 fn air_lights(out: &mut Vec<f32>, c: &Conditions, direct: &Direct, (sea, quads): (Option<f32>, bool)) {
-    push(out, c.sun, c.sun_disc);
+    push(out, c.sun, 0.0);
     push(out, c.sun_light, c.atmosphere.sky_intensity);
     push(out, c.moon, c.atmosphere.aerial_intensity);
-    push(out, c.moon_light, NIGHT_GLOW);
+    push(out, c.moon_light, 0.0);
     let f = &c.fog;
     out.extend([f.density, f.height, f.falloff, f.anisotropy]);
     out.extend([f.density2, f.height2, f.falloff2, f.scattering]);
@@ -115,6 +125,58 @@ fn air_grading(out: &mut Vec<f32>, c: &Conditions) {
     out.extend([f32::from(u8::from(e.curve.is_some())), 0.0]);
 }
 
+/// The shift along the multiple-scattering table of the title's second
+/// sample: the sun taken `angle` degrees lower (the timecycle's offset is
+/// negative: higher) than it stands, in the table's across coordinate
+/// (half the sine of the sun's height). The title turns the angle into
+/// this shift in its own code; this way of doing it is a stand-in.
+fn multiscattering_shift(sun_height: f32, angle: f32) -> f32 {
+    let elevation = sun_height.clamp(-1.0, 1.0).asin();
+    let shifted = (elevation - angle.to_radians()).clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+    0.5 * (shifted.sin() - sun_height)
+}
+
+/// The sky composite's vectors (`sky_look` to `north_axis` of `Air`).
+fn air_sky(out: &mut Vec<f32>, c: &Conditions) {
+    let s = &c.sky;
+    out.extend([s.multiscattering_boost, multiscattering_shift(c.sun[2], s.multiscattering_angle), s.sun_disc_intensity, s.sun_limb]);
+    push(out, s.tint, SUN_RADIUS * s.sun_disc_size);
+    push(out, s.moon, MOON_RADIUS * s.moon_disc_size);
+    push(out, s.air_glow_base, c.hour);
+    let t = &s.stars;
+    for k in 0..3 {
+        push(out, t.colours[k], t.bands[k]);
+    }
+    out.extend([t.tiling[0], t.tiling[1], 1.0 / t.fade_height, 1.0 / t.twinkle_height]);
+    // The twinkle's phase and the sky's turn go with the clock (seconds of
+    // the hour of the day: how the title's code makes them is not traced).
+    let seconds = c.hour * 3600.0;
+    out.extend([t.blink[0], t.blink[1], seconds * t.frequency, seconds * t.rotation_rate / 3600.0]);
+    out.extend(t.galaxy_axis);
+    out.extend(t.north_axis);
+}
+
+/// The metering and the local exposure (`spot` to `local_more` of `Air`):
+/// the metered part of the screen as corners from 0 to 1 (the title's
+/// middle and size are taken in the screen's -1 to 1 coordinates, y up).
+fn air_metering(out: &mut Vec<f32>, c: &Conditions) {
+    let e = &c.exposure;
+    let [x, y, width, height] = e.spot;
+    let across = |v: f32| (0.5 + 0.5 * v).clamp(0.0, 1.0);
+    let down = |v: f32| (0.5 - 0.5 * v).clamp(0.0, 1.0);
+    out.extend([across(x - 0.5 * width), down(y + 0.5 * height), across(x + 0.5 * width), down(y - 0.5 * height)]);
+    let (start, mid, end) = e.weight_distances;
+    out.extend([start, mid, end, f32::from(u8::from(e.depth_weighted))]);
+    out.extend([e.weights.0, e.weights.1, e.weights.2, 0.0]);
+    let l = &e.local;
+    out.extend([f32::from(u8::from(l.enabled)), l.shadows, l.highlights, l.detail]);
+    out.extend([l.blur, 0.0, 0.0, 0.0]);
+    for curve in &e.curves {
+        out.extend([curve.scale, curve.vertical, curve.horizontal, curve.bending]);
+    }
+    out.extend([e.blend, f32::from(u8::from(e.key_mode)), 0.0, 0.0]);
+}
+
 /// The shared uniforms of a frame.
 pub fn air_floats(c: &Conditions, view: &View) -> Vec<f32> {
     let direct = direct(c, view.eye[2]);
@@ -134,6 +196,8 @@ pub fn air_floats(c: &Conditions, view: &View) -> Vec<f32> {
     out.extend([far(0), far(1), far(2), view.cascades.len() as f32]);
     push(&mut out, view.forward, SHAFTS);
     air_grading(&mut out, c);
+    air_sky(&mut out, c);
+    air_metering(&mut out, c);
     out
 }
 
@@ -146,10 +210,10 @@ pub fn tables_key(floats: &[f32]) -> Vec<u32> {
     key
 }
 
-/// The part the light on surfaces depends on: the air, the lights and
-/// the ambient, with the eye's height to 50 m.
+/// The part the light on surfaces depends on: the air, the lights, the
+/// ambient and the sky composite's look, with the eye's height to 50 m.
 pub fn surroundings_key(floats: &[f32]) -> Vec<u32> {
-    let mut key: Vec<u32> = floats[..68].iter().map(|v| v.to_bits()).collect();
+    let mut key: Vec<u32> = floats[..68].iter().chain(&floats[SKY_LOOK_AT..SKY_LOOK_AT + SKY_LOOK_FLOATS]).map(|v| v.to_bits()).collect();
     key[2] = (floats[2] * 20.0).round().to_bits();
     key
 }
@@ -173,11 +237,31 @@ mod tests {
         curved.exposure.curve = Some(std::array::from_fn(|k| [k as f32, -(k as f32)]));
         let with_curve = air_floats(&curved, &view);
         assert_eq!(with_curve.len(), floats.len());
-        assert_eq!(&with_curve[with_curve.len() - 4..], &[6.0, -6.0, 1.0, 0.0]);
+        let curve_end = SKY_LOOK_AT;
+        assert_eq!(&with_curve[curve_end - 4..curve_end], &[6.0, -6.0, 1.0, 0.0]);
         // The eye's height in km, the screen's inverse width.
         assert!((floats[2] - 0.05).abs() < 1e-6);
         assert_eq!(tables_key(&floats), tables_key(&air_floats(&conditions(18.0), &view)));
         assert_ne!(surroundings_key(&floats), surroundings_key(&air_floats(&conditions(18.0), &view)));
+    }
+
+    #[test]
+    fn the_whole_screen_is_metered_by_default() {
+        let unclip = [0.0; 16];
+        let view = View { eye: [0.0, 0.0, 50.0], forward: [0.0, 1.0, 0.0], unclip: &unclip, clip: &unclip, size: [640, 480], cascades: &[], number: 0, sea: None, quads: false };
+        let floats = air_floats(&conditions(12.0), &view);
+        let spot = &floats[SKY_LOOK_AT + SKY_LOOK_FLOATS..][..4];
+        assert_eq!(spot, &[0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn the_second_multiple_scattering_sample_is_taken_higher() {
+        // The timecycle's -18 degrees: as if the sun stood 18 degrees higher.
+        let shift = multiscattering_shift(0.0, -18.0);
+        assert!((shift - 0.5 * 18f32.to_radians().sin()).abs() < 1e-5);
+        assert_eq!(multiscattering_shift(0.3, 0.0), 0.0);
+        // Never past the zenith.
+        assert!((multiscattering_shift(1.0, -18.0)).abs() < 1e-6);
     }
 
     #[test]

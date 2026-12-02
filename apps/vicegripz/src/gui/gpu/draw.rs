@@ -1301,7 +1301,12 @@ impl Gpu {
         crate::gui::frames::note(crate::gui::frames::Part::Upload, started);
         let started = std::time::Instant::now();
         if frame.daylight.is_some() && self.atmosphere.is_none() {
-            self.atmosphere = Some(super::atmosphere::Atmosphere::new(device, shared));
+            self.atmosphere = Some(super::atmosphere::Atmosphere::new(device, queue, shared));
+        }
+        if let Some(atmosphere) = self.atmosphere.as_mut()
+            && let Some(stars) = self.waiting_stars.take()
+        {
+            atmosphere.set_stars(device, queue, &stars);
         }
         let timecycle_sky = self.atmosphere.as_ref().filter(|_| frame.daylight.is_some()).map(|a| &a.sky);
         if self.view.as_ref().is_none_or(|v| v.size != size || v.timecycle_sky != timecycle_sky.is_some()) {
