@@ -1,7 +1,11 @@
-//! Inside an interior: one placed interior entered, its rooms listed and
-//! shown or hidden, and what is drawn cut down to the rooms seen from the
-//! eye's room through the portals (`vg_content::rooms::visible`); the
-//! world about it only where a portal to the outside is seen.
+//! Inside an interior: one placed interior entered (by hand, or the one
+//! the eye stands in), its rooms listed and shown or hidden, and what is
+//! drawn cut down to the rooms seen from the eye's room through the
+//! portals (`vg_content::rooms::seen_from`); the world about it only
+//! where a portal to the outside is seen, and only through that part of
+//! the screen, as the title draws it (the buildings about the rooms hold
+//! copies of them for being seen from outside, which would otherwise be
+//! drawn over the rooms).
 
 use std::collections::HashSet;
 
@@ -25,6 +29,18 @@ pub(super) struct Inside {
     pub(super) seen: Vec<bool>,
     /// The inspector's section was opened for it.
     pub(super) opened: bool,
+    /// Entered because the eye stands in it (left again when it is out
+    /// of its rooms), not by hand.
+    pub(super) auto: bool,
+    /// From one of its rooms, the part of the screen the outside is seen
+    /// through (`rooms::Seen::outside`); `None` draws the outside whole.
+    pub(super) outside: Option<rooms::Rect>,
+}
+
+impl Inside {
+    fn new(instance: usize, auto: bool) -> Inside {
+        Inside { instance, hidden: HashSet::new(), portals: true, eye_room: None, seen: Vec::new(), opened: false, auto, outside: None }
+    }
 }
 
 /// How far from the eye an interior is entered at most, without one
@@ -67,7 +83,32 @@ impl WorldView {
                 self.view.eye = at;
             }
         }
-        self.inside = Some(Inside { instance, hidden: HashSet::new(), portals: true, eye_room: None, seen: Vec::new(), opened: false });
+        self.inside = Some(Inside::new(instance, false));
+    }
+
+    /// Enters the interior the eye stands in, and leaves one entered so
+    /// once the eye is out of its rooms; one left by hand is not entered
+    /// again until the eye has been out of it.
+    pub(super) fn auto_enter(&mut self) {
+        let Some(data) = self.data.clone() else {
+            return;
+        };
+        let at = data.world.room_at(self.view.camera().eye).map(|r| r.instance);
+        if at.is_none() {
+            self.left_interior = None;
+        }
+        match (&self.inside, at) {
+            (None, Some(i)) if self.left_interior != Some(i) => self.inside = Some(Inside::new(i, true)),
+            (Some(inside), Some(i)) if inside.auto && inside.instance != i => self.inside = Some(Inside::new(i, true)),
+            (Some(inside), None) if inside.auto => self.inside = None,
+            _ => {}
+        }
+    }
+
+    /// Leaves the interior entered, not to be entered again by itself
+    /// until the eye has been out of it.
+    pub(super) fn leave_interior(&mut self) {
+        self.left_interior = self.inside.take().map(|i| i.instance);
     }
 
     /// What the eye sees of the interior entered this frame: its room
@@ -84,32 +125,45 @@ impl WorldView {
         inside.eye_room = layout.room_at(rooms::local(instance, camera.eye));
         let aspect = rect.width() / rect.height().max(1.0);
         let project = |p: [f32; 3]| camera.project(rooms::world_of(instance, p), aspect).map(|s| [s[0], s[1]]);
-        inside.seen = if inside.portals { rooms::visible(layout, inside.eye_room.unwrap_or(0), &project) } else { vec![true; layout.rooms.len().max(1)] };
+        if inside.portals {
+            let seen = rooms::seen_from(layout, inside.eye_room.unwrap_or(0), &project);
+            inside.seen = seen.rooms;
+            inside.outside = seen.outside.filter(|_| inside.eye_room.is_some());
+        } else {
+            inside.seen = vec![true; layout.rooms.len().max(1)];
+            inside.outside = None;
+        }
     }
 
     /// The instances to draw while an interior is entered: of its
-    /// entities those of the rooms seen and not hidden, of the rest of
-    /// the world what stands outside if the outside is seen; `None` when
-    /// none is entered.
-    pub(super) fn inside_drawn(&self, shown: &Shown) -> Option<(Vec<Instance>, bool)> {
+    /// entities those of the rooms seen and not hidden; of the rest of
+    /// the world what stands outside if the outside is seen; whether it
+    /// is. `None` when none is entered.
+    pub(super) fn inside_drawn(&self, shown: &Shown) -> Option<(Vec<Instance>, Vec<Instance>, bool)> {
         let (inside, data) = (self.inside.as_ref()?, self.data.as_ref()?);
         let outside = inside.seen.first().copied().unwrap_or(true) && !inside.hidden.contains(&0);
         let mine = inside.instance as u32 + 1;
-        let keep = |p: &Placement| {
-            if p.inside == mine {
-                inside.seen.get(usize::from(p.room)).copied().unwrap_or(true) && !inside.hidden.contains(&p.room)
-            } else {
-                outside
+        let room_seen = |p: &Placement| inside.seen.get(usize::from(p.room)).copied().unwrap_or(true) && !inside.hidden.contains(&p.room);
+        let (mut rooms, mut world) = (Vec::new(), Vec::new());
+        for (instance, n) in shown.instances.iter().zip(&shown.placements) {
+            match data.world.index.placements.get(*n as usize) {
+                Some(p) if p.inside == mine => {
+                    if room_seen(p) {
+                        rooms.push(*instance);
+                    }
+                }
+                _ if outside => world.push(*instance),
+                _ => {}
             }
-        };
-        let drawn = shown.instances.iter().zip(&shown.placements).filter(|(_, n)| data.world.index.placements.get(**n as usize).is_none_or(keep)).map(|(i, _)| *i).collect();
-        Some((drawn, outside))
+        }
+        Some((rooms, world, outside))
     }
 
     /// Draws the region's layers (cut down to what an interior entered
     /// shows), noting whether its loading is idle; `None` without a
     /// region.
     pub(super) fn show_region_layers(&mut self, ui: &mut egui::Ui) -> Option<egui::Response> {
+        self.auto_enter();
         if let Some(rect) = self.last_rect {
             self.inside_frame(rect);
         }
@@ -117,10 +171,13 @@ impl WorldView {
         let shown = self.shown.as_ref()?;
         let idle = shown.loading.running.load(Ordering::Acquire) == 0 && self.planning.is_none();
         crate::gui::frames::REGION_IDLE.store(idle, Ordering::Relaxed);
+        // The world about the interior (the second layer on) through the
+        // part of the screen it is seen through.
+        self.view.outside_cut = self.inside.as_ref().and_then(|i| i.outside).map(|rect| (rect, 1));
         Some(match inside_drawn {
-            Some((drawn, outside)) => {
+            Some((rooms, world, outside)) => {
                 let props: &[Instance] = if outside { &shown.props } else { &[] };
-                self.view.show_layers(ui, &[&drawn, props])
+                self.view.show_layers(ui, &[&rooms, &world, props])
             }
             None => self.view.show_layers(ui, &[&shown.drawn(), &shown.props]),
         })
@@ -161,7 +218,7 @@ impl WorldView {
             room_row(ui, inside, (n as u16, room, counts[n]), dictionary);
         }
         if leave {
-            self.inside = None;
+            self.leave_interior();
         }
     }
 

@@ -69,6 +69,9 @@ pub(super) struct Plan {
     numbers: Vec<u32>,
     /// The props of instance lists (`props.rs`).
     props: Vec<Instance>,
+    /// The ground's underlay (`scene::add_underlay`), sorted by model:
+    /// drawn only while the plan's models load (`Shown::drawn`).
+    underlay: Vec<Instance>,
     /// The rooms of the indoor placements (`room_light.rs`).
     rooms: Vec<crate::gui::gpu::RoomLight>,
 }
@@ -152,9 +155,14 @@ impl Snapshot {
         let points = world.index.points.iter().enumerate();
         placed.extend(points.filter(|(_, p)| near(p)).map(|(n, p)| (marker(p), POINT_BASE | n as u32)));
         placed.sort_by_key(|(i, _)| i.model);
+        // The underlay fills the ground while finer models load; once they
+        // are there it is not drawn (a city block's stand-in, a little
+        // lower, would show through what stands on its roofs).
+        let (underlay, placed): (Vec<_>, Vec<_>) = placed.into_iter().partition(|(_, n)| underlay.contains(n));
+        let underlay = underlay.into_iter().map(|(i, _)| i).collect();
         let (instances, numbers) = placed.into_iter().unzip();
         let props = super::props::instances(&region);
-        Plan { eye: self.eye, circle, region, instances, numbers, props, rooms }
+        Plan { eye: self.eye, circle, region, instances, numbers, props, underlay, rooms }
     }
 }
 
@@ -267,7 +275,7 @@ impl WorldView {
         if self.view.streamer.is_none() {
             self.view.streamer = Some(crate::gui::view_textures::streamer(Arc::clone(&data), ctx));
         }
-        let Plan { eye, circle, region, instances, numbers, props, rooms } = plan;
+        let Plan { eye, circle, region, instances, numbers, props, underlay, rooms } = plan;
         self.view.rooms = std::sync::Arc::new(rooms);
         if instances.iter().any(|i| i.model == MARKER)
             && let Ok(mut gpu) = self.view.gpu.lock()
@@ -283,7 +291,7 @@ impl WorldView {
             selected = place.get(&wanted).copied().into_iter().collect();
         }
         // What is wanted soon is kept on the GPU as what is drawn is.
-        let wanted: HashSet<u64> = instances.iter().chain(&props).map(|i| i.model).chain(region.prefetch.iter().map(key)).collect();
+        let wanted: HashSet<u64> = instances.iter().chain(&props).chain(&underlay).map(|i| i.model).chain(region.prefetch.iter().map(key)).collect();
         let outgoing = self.outgoing(&numbers);
         let (present, asked, texture_bytes, dropped) = self.make_room(&wanted, eye);
         let new = wanted.iter().filter(|k| !present.contains(k) && **k != MARKER).count();
@@ -333,6 +341,7 @@ impl WorldView {
             failed: 0,
             outgoing,
             props,
+            underlay,
         });
     }
 

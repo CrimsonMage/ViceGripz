@@ -156,6 +156,10 @@ pub struct View3d {
     /// The rooms of the indoor instances (`Instance::room`), lit through
     /// their openings.
     pub rooms: Arc<Vec<super::gpu::RoomLight>>,
+    /// From inside an interior: the part of the screen the world about it
+    /// is seen through, and the first of the layers drawn that is of that
+    /// world (`Frame::outside_clip`); `None` draws every layer whole.
+    pub outside_cut: Option<([f32; 4], usize)>,
 }
 
 /// How the models are drawn: textured, in their materials' plain
@@ -303,6 +307,21 @@ fn too_small(instance: &Instance, eye: [f32; 3], tan_half: f32) -> bool {
     let [x, y, z, radius] = sphere(instance);
     let far = ((x - eye[0]).powi(2) + (y - eye[1]).powi(2) + (z - eye[2]).powi(2)).sqrt();
     tan_half > 0.0 && radius < far * tan_half * LEAST_SCATTERED
+}
+
+/// Adds an instance in view to `frame`: its matrix, its sphere, its
+/// category's colour (of `palette`) with its palette row as the fourth
+/// (the flat mode takes the colour alone); counted in `seen_by`.
+fn push_instance(palette: &[[f32; 4]], seen_by: &mut [usize], frame: &mut Frame, instance: &Instance) {
+    const GREY: [f32; 4] = [0.7, 0.7, 0.7, 1.0];
+    frame.instances.extend(instance.matrix.iter().flatten());
+    frame.spheres.push(sphere(instance));
+    let category = usize::from(instance.category);
+    let colour = palette.get(category).unwrap_or(&GREY);
+    frame.instances.extend([colour[0], colour[1], colour[2], palette_row(instance)]);
+    if let Some(n) = seen_by.get_mut(category) {
+        *n += 1;
+    }
 }
 
 fn sphere(instance: &Instance) -> [f32; 4] {
@@ -483,6 +502,7 @@ impl View3d {
             water: Vec::new(),
             wind: super::wind::Wind::default(),
             rooms: Arc::default(),
+            outside_cut: None,
         }
     }
 
@@ -713,24 +733,17 @@ impl View3d {
             return frame;
         };
         let mut seen = 0;
-        const GREY: [f32; 4] = [0.7, 0.7, 0.7, 1.0];
-        for run in layers.iter().flat_map(|layer| layer.chunk_by(|a, b| a.model == b.model)) {
+        let runs = layers.iter().enumerate().flat_map(|(n, layer)| layer.chunk_by(|a, b| a.model == b.model).map(move |run| (n, run)));
+        for (layer, run) in runs {
+            self.mark_outside(&mut frame, layer);
             if !gpu.has_model(run[0].model) {
                 continue;
             }
             let first = (frame.instances.len() / INSTANCE) as u32;
+            let (eye, tan_half) = (frame.eye, frame.tan_half);
             for instance in run {
-                if self.draws(instance, &planes, frame.eye, frame.tan_half) {
-                    frame.instances.extend(instance.matrix.iter().flatten());
-                    frame.spheres.push(sphere(instance));
-                    let category = usize::from(instance.category);
-                    // The colour's fourth is the palette row (the flat mode
-                    // takes the colour alone).
-                    let colour = self.palette.get(category).unwrap_or(&GREY);
-                    frame.instances.extend([colour[0], colour[1], colour[2], palette_row(instance)]);
-                    if let Some(n) = self.seen_by.get_mut(category) {
-                        *n += 1;
-                    }
+                if self.draws(instance, &planes, eye, tan_half) {
+                    push_instance(&self.palette, &mut self.seen_by, &mut frame, instance);
                 }
             }
             let count = (frame.instances.len() / INSTANCE) as u32 - first;
@@ -743,6 +756,17 @@ impl View3d {
         drop(gpu);
         self.light_frame(&mut frame, &planes);
         frame
+    }
+
+    /// Marks where the draws of the world about an interior begin
+    /// ([`View3d::outside_cut`]): at the first run of layer `layer` on.
+    fn mark_outside(&self, frame: &mut Frame, layer: usize) {
+        if let Some((rect, cut_from)) = self.outside_cut
+            && layer >= cut_from
+            && frame.outside_clip.is_none()
+        {
+            frame.outside_clip = Some((rect, frame.draws.len()));
+        }
     }
 
     /// At night, the lights near the eye and in view (`lamps.rs`), chosen

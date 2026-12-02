@@ -78,6 +78,9 @@ struct Draw {
     count: u32,
     ids: MaterialKey,
     flags: u32,
+    /// Of the world about an interior the eye is in: cut to the part of
+    /// the screen it is seen through (`Frame::outside_clip`).
+    clipped: bool,
 }
 
 /// The targets and buffers of one view.
@@ -645,6 +648,18 @@ fn cascade_draws(frame: &Frame, cascades: &[Cascade], models: &std::collections:
     (all, extra)
 }
 
+/// A rectangle of the screen from -1 to 1 (x from the left, y from the
+/// bottom) as a scissor of a target of `size` pixels: its left, top,
+/// width and height, at least a pixel, within the target.
+fn scissor(rect: [f32; 4], size: [u32; 2]) -> (u32, u32, u32, u32) {
+    let [width, height] = size.map(|s| s.max(1));
+    let x = |v: f32| ((v.clamp(-1.0, 1.0) + 1.0) * 0.5 * width as f32).round() as u32;
+    let y = |v: f32| ((1.0 - v.clamp(-1.0, 1.0)) * 0.5 * height as f32).round() as u32;
+    let (left, top) = (x(rect[0]).min(width - 1), y(rect[3]).min(height - 1));
+    let (right, bottom) = (x(rect[2]).clamp(left + 1, width), y(rect[1]).clamp(top + 1, height));
+    (left, top, right - left, bottom - top)
+}
+
 /// Where the sea is drawn this frame: its height, and its instance.
 struct SeaDraw {
     level: f32,
@@ -878,13 +893,14 @@ impl Gpu {
     fn plan(&self, frame: &Frame, studio: bool) -> (Vec<Draw>, Vec<Draw>) {
         let mut solid = Vec::new();
         let mut blended: Vec<(f32, Draw)> = Vec::new();
-        for &(key, first, count) in &frame.draws {
+        let clipped_from = frame.outside_clip.map_or(usize::MAX, |(_, from)| from);
+        for (d, &(key, first, count)) in frame.draws.iter().enumerate() {
             let Some(model) = self.models.get(&key) else {
                 continue;
             };
             for (n, part) in model.parts.iter().enumerate() {
                 let (ids, flags) = self.bound(part, frame, studio);
-                let draw = Draw { key, part: n, first, count, ids, flags };
+                let draw = Draw { key, part: n, first, count, ids, flags, clipped: d >= clipped_from };
                 if studio && part.look.family.blended() {
                     let row = |r: usize| &frame.instances[first as usize * INSTANCE + r * 4..][..4];
                     let at: [f32; 3] = std::array::from_fn(|r| {
@@ -919,7 +935,7 @@ impl Gpu {
                     };
                     for (n, part) in model.parts.iter().enumerate() {
                         let (ids, flags) = self.bound(part, frame, studio);
-                        out.push(Draw { key, part: n, first, count, ids, flags });
+                        out.push(Draw { key, part: n, first, count, ids, flags, clipped: false });
                     }
                 }
                 out
@@ -938,6 +954,7 @@ impl Gpu {
         let mut bound_pipeline: Option<(bool, Pass)> = None;
         let mut bound_ids = None;
         let mut bound_values = None;
+        let mut bound_scissor = false;
         for d in draws {
             let Some(model) = self.models.get(&d.key) else {
                 continue;
@@ -974,10 +991,32 @@ impl Gpu {
                 pass.set_immediates(0, &values);
                 bound_values = Some(values);
             }
+            if d.clipped != bound_scissor && kind != Pass::Shadow {
+                self.cut_to(pass, frame, d.clipped);
+                bound_scissor = d.clipped;
+            }
             pass.draw_indexed(part.first..part.first + part.count, 0, d.first..d.first + d.count);
             triangles += u64::from(part.count / 3) * u64::from(d.count);
         }
+        if bound_scissor {
+            self.cut_to(pass, frame, false);
+        }
         triangles
+    }
+
+    /// Cuts what `pass` draws next to the part of the screen the world
+    /// about an interior is seen through (`clipped`), or lets it draw over
+    /// the whole view again.
+    fn cut_to(&self, pass: &mut wgpu::RenderPass, frame: &Frame, clipped: bool) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        let [width, height] = view.size;
+        let (x, y, w, h) = match frame.outside_clip.filter(|_| clipped) {
+            Some((rect, _)) => scissor(rect, view.size),
+            None => (0, 0, width, height),
+        };
+        pass.set_scissor_rect(x, y, w, h);
     }
 
     /// The shadow cascades' passes.
@@ -1094,7 +1133,7 @@ impl Gpu {
         let mut blended = blended;
         if let Some(sea) = &sea {
             self.ensure_sea(device);
-            blended.insert(0, Draw { key: SEA, part: 0, first: sea.first, count: 1, ids: MaterialKey::default(), flags: 0 });
+            blended.insert(0, Draw { key: SEA, part: 0, first: sea.first, count: 1, ids: MaterialKey::default(), flags: 0, clipped: false });
         }
         for d in solid.iter().chain(&blended).chain(shadow_draws.iter().flatten()) {
             self.material(device, shared, d.ids);
@@ -1237,6 +1276,15 @@ impl egui_wgpu::CallbackTrait for ViewCallback {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_part_of_the_screen_becomes_a_scissor_within_the_target() {
+        // The upper right quarter of a 200 by 100 target.
+        assert_eq!(super::scissor([0.0, 0.0, 1.0, 1.0], [200, 100]), (100, 0, 100, 50));
+        // Past the edges: cut to the target; empty: a pixel.
+        assert_eq!(super::scissor([-3.0, -3.0, 3.0, 3.0], [200, 100]), (0, 0, 200, 100));
+        assert_eq!(super::scissor([0.5, 0.5, 0.5, 0.5], [200, 100]), (150, 25, 1, 1));
+    }
+
     use super::*;
 
     #[test]
