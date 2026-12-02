@@ -73,8 +73,37 @@ fn about(all: &Read, data: &Data, [x, y]: [f32; 2], radius: f32) -> Vec<Light> {
     }
     let mut seen = std::collections::HashSet::new();
     out.retain(|l| seen.insert((l.position.map(|v| (v * 100.0).round() as i32), l.colour, l.intensity.to_bits())));
+    drop_indoor_distant(&mut out, data, ([x, y], radius + BEYOND));
     mark_stood_in(&mut out);
     out
+}
+
+/// Leaves out the distant lists' lights that stand in a room of a placed
+/// interior within the circle (middle, radius): the lists are the
+/// outside's stand-ins, and a room is lit by its own fittings (a prison
+/// cell's LOD ceiling light of 2,574 cd, 0.9 m over the eye, whitened
+/// it).
+fn drop_indoor_distant(lights: &mut Vec<Light>, data: &Data, ([x, y], radius): ([f32; 2], f32)) {
+    let index = &data.world.index;
+    let interiors: Vec<(&vg_content::world::Placement, &vg_content::rooms::Layout, f32)> = index
+        .instances
+        .iter()
+        .filter_map(|instance| {
+            let layout = index.layouts.get(&instance.model)?;
+            let reach = (0..3).map(|a| (layout.high[a] - layout.low[a]).powi(2)).sum::<f32>().sqrt() * instance.scale[0].abs().max(instance.scale[1].abs()).max(1.0) + 1.0;
+            ((instance.position[0] - x).hypot(instance.position[1] - y) < radius + reach).then_some((instance, layout.as_ref(), reach))
+        })
+        .collect();
+    if interiors.is_empty() {
+        return;
+    }
+    let indoors = |p: [f32; 3]| {
+        interiors.iter().any(|(instance, layout, reach)| {
+            let near = (0..3).map(|a| (p[a] - instance.position[a]).powi(2)).sum::<f32>().sqrt() <= *reach;
+            near && layout.room_at(vg_content::rooms::local(instance, p)).is_some()
+        })
+    };
+    lights.retain(|l| !l.distant || !indoors(l.position));
 }
 
 /// Marks the distant lists' lights that stand in for a light effect

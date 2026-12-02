@@ -2533,9 +2533,12 @@ of its intensity), spots in their cone, capsules as points. Hair takes
 the first 64. A distant list's light stands in for a light effect while
 that is not drawn: one that has a light effect read within a metre of it
 lights nothing nearer than 100 m to the eye and all from 150 m on, the
-light effect lighting what is near (a reading); one without (an
-interior's ceiling lights whose fittings are not placed) lights what is
-near as it is. The intensity is
+light effect lighting what is near (a reading); one without lights
+what is near as it is. A distant list's light that stands in a room of a
+placed interior (its point in a room's box, `rooms::Layout::room_at`) is
+left out: the lists stand in for the outside, and a room is lit by its
+own fittings (a prison cell's LOD ceiling light of 2,574 cd, 0.9 m over
+the eye, whitened its walls). The intensity is
 taken as candela: the distant lists' middle light 45 and one in ten 1,600,
 the light effects' middle 30 and one in ten 413 (lamps of tens and
 hundreds of candela).
