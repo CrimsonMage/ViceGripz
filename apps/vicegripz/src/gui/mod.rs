@@ -624,7 +624,7 @@ pub fn run(options: Options) -> Result<()> {
         native,
         Box::new(move |cc| {
             if let Some(state) = &cc.wgpu_render_state {
-                gpu::device::install(state);
+                gpu::device::install(state, &dir);
                 world::set_texture_budget(&state.adapter.get_info());
                 view_textures::set_native(state.device.features().contains(eframe::egui_wgpu::wgpu::Features::TEXTURE_COMPRESSION_BC));
             }

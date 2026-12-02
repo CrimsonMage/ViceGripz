@@ -1234,7 +1234,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     // (`families/hair.wgsl`); shells and textured fur as surfaces.
     if f == HAIR && strands {
         let strand = hair_direction(in.tangent, strand_direction(s.normal, dp1, dp2, duv1, duv2));
-        let hair = hair_light(s.albedo, strand, v, l, in.world, shadow, occlusion, sky);
+        let hair = hair_light(s.albedo, strand, s.normal, v, l, in.world, shadow, occlusion, sky);
         direct = hair.direct;
         ambient = hair.ambient;
     }

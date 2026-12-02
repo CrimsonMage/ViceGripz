@@ -35,6 +35,7 @@ mod cubes;
 mod rooms;
 pub mod device;
 mod draw;
+mod hair_tables;
 mod imposter;
 pub mod phases;
 mod light_grid;

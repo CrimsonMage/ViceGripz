@@ -29,6 +29,7 @@ pub mod fragment;
 pub mod gather;
 pub mod groom;
 pub mod hair;
+pub mod hair_lighting;
 pub mod image;
 pub mod instanced;
 pub mod interior;
