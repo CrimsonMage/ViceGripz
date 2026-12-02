@@ -185,6 +185,8 @@ pub struct Uploaded {
     pub layered: wgpu::TextureView,
     pub row: Option<wgpu::TextureView>,
     pub bytes: u64,
+    /// The picture's mean colour (for the report).
+    pub mean: [f64; 3],
 }
 
 /// Uploads `image` (sRGB where `srgb`) with a full chain of mips made on
@@ -231,6 +233,7 @@ pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, image: &vg_content::pi
         layered: texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }),
         row,
         bytes: mips.iter().map(|m| m.len() as u64).sum::<u64>() + u64::from(texels) * 4,
+        mean: [0.0; 3],
     }
 }
 

@@ -11,7 +11,7 @@ use super::bindings::Shape;
 use super::camera::{self, TRANSFORM_SLOT};
 use super::emulate::{Feed, Stage};
 use super::pipeline::{self, Bound, PairKey, PairPipeline};
-use super::resources::{self, HEAP, Shared, Uploaded};
+use super::resources::{self, Shared, Uploaded};
 
 /// One part to draw: its pair, its geometry on the GPU, its material.
 pub struct Part {
@@ -78,7 +78,7 @@ impl Targets {
 
 /// The bind groups of one pair, made as they are first wanted.
 #[derive(Default)]
-struct Groups {
+pub struct Groups {
     view_info: Option<wgpu::BindGroup>,
     by_part: HashMap<usize, wgpu::BindGroup>,
     by_material: HashMap<usize, wgpu::BindGroup>,
@@ -99,19 +99,22 @@ fn part_resource<'a>(bound: &Bound, shared: &'a Shared, scene: &'a Scene, part: 
         Feed::DefaultSamplers => wgpu::BindingResource::Sampler(if matches!(bound.slot.shape, Shape::Sampler { comparison: true }) { &shared.default_comparison } else { &shared.default_sampler }),
         _ => match bound.slot.shape {
             Shape::Texture { dimension, depth, .. } => wgpu::BindingResource::TextureView(shared.blank(dimension, depth)),
-            // Pairs with storage textures are not drawn (`PairPipeline::unsupported`).
+            // Pairs with storage textures are not drawn (`pipeline::make`).
             Shape::StorageTexture { dimension } => wgpu::BindingResource::TextureView(shared.blank(dimension, false)),
             _ => shared.zeros.as_entire_binding(),
         },
     }
 }
 
-/// The views of a heap of textures of `dimension` for `material`: element
-/// `k` its texture at table place `k`.
-fn heap_views<'a>(shared: &'a Shared, scene: &'a Scene, material: &Material, dimension: wgpu::TextureViewDimension) -> Vec<&'a wgpu::TextureView> {
-    (0..HEAP)
+/// The views of a heap of `count` textures of `dimension` for
+/// `material`: element `k` its texture at table place `k` (for a
+/// material heap), else blanks.
+fn heap_views<'a>(shared: &'a Shared, scene: &'a Scene, material: &Material, bound: &Bound, dimension: wgpu::TextureViewDimension) -> Vec<&'a wgpu::TextureView> {
+    let count = bound.slot.count.unwrap_or(1) as usize;
+    (0..count)
         .map(|place| {
-            let uploaded = material.textures.get(place).copied().flatten().and_then(|key| scene.textures.get(&key));
+            let key = if bound.feed == Feed::MaterialTextures { material.textures.get(place).copied().flatten() } else { None };
+            let uploaded = key.and_then(|key| scene.textures.get(&key));
             let view = match (uploaded, dimension) {
                 (Some(u), wgpu::TextureViewDimension::D2) => Some(&u.plain),
                 (Some(u), wgpu::TextureViewDimension::D2Array) => Some(&u.layered),
@@ -147,42 +150,56 @@ fn view_info_group(device: &wgpu::Device, pair: &PairPipeline) -> wgpu::BindGrou
 
 /// The pair's group-0 bind group for `part`.
 fn part_group(device: &wgpu::Device, pair: &PairPipeline, shared: &Shared, scene: &Scene, part: &Part) -> wgpu::BindGroup {
-    let entries: Vec<wgpu::BindGroupEntry> = pair.bound.iter().filter(|b| b.slot.group == 0).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: part_resource(b, shared, scene, part) }).collect();
+    let arrays = arrays(pair, shared, scene, &scene.materials[part.material], 0);
+    let mut entries: Vec<wgpu::BindGroupEntry> = pair.bound.iter().filter(|b| b.slot.group == 0 && b.slot.count.is_none()).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: part_resource(b, shared, scene, part) }).collect();
+    entries.extend(arrays.iter().map(|(binding, array)| wgpu::BindGroupEntry { binding: *binding, resource: array_resource(array) }));
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("title part"), layout: &pair.layouts[0], entries: &entries })
 }
 
-/// The pair's group-2 bind group (the heaps) for `material`.
-fn material_group(device: &wgpu::Device, pair: &PairPipeline, shared: &Shared, scene: &Scene, material: &Material) -> wgpu::BindGroup {
-    let heaps: Vec<(&Bound, Vec<&wgpu::TextureView>)> = pair
-        .bound
+/// The resources of the arrays of group `group` for `material`: views,
+/// samplers or buffers, as many as each array holds.
+enum Array<'a> {
+    Views(Vec<&'a wgpu::TextureView>),
+    Samplers(Vec<&'a wgpu::Sampler>),
+    Buffers(Vec<wgpu::BufferBinding<'a>>),
+}
+
+fn arrays<'a>(pair: &'a PairPipeline, shared: &'a Shared, scene: &'a Scene, material: &Material, group: u32) -> Vec<(u32, Array<'a>)> {
+    pair.bound
         .iter()
-        .filter(|b| b.slot.group == 2)
-        .map(|b| match b.slot.shape {
-            Shape::Texture { dimension, .. } => (b, heap_views(shared, scene, material, dimension)),
-            _ => (b, Vec::new()),
+        .filter(|b| b.slot.group == group && b.slot.count.is_some())
+        .map(|b| {
+            let count = b.slot.count.unwrap_or(1) as usize;
+            let array = match b.slot.shape {
+                Shape::Texture { dimension, .. } | Shape::StorageTexture { dimension } => Array::Views(heap_views(shared, scene, material, b, dimension)),
+                Shape::Sampler { comparison } => Array::Samplers(vec![if comparison { &shared.default_comparison } else { &shared.default_sampler }; count]),
+                Shape::Buffer { .. } => Array::Buffers((0..count).map(|_| shared.zeros.as_entire_buffer_binding()).collect()),
+            };
+            (b.slot.binding, array)
         })
-        .collect();
-    let samplers: Vec<&wgpu::Sampler> = vec![&shared.default_sampler; HEAP];
-    let comparisons: Vec<&wgpu::Sampler> = vec![&shared.default_comparison; HEAP];
-    let zeros: Vec<wgpu::BufferBinding> = (0..HEAP).map(|_| shared.zeros.as_entire_buffer_binding()).collect();
-    let entries: Vec<wgpu::BindGroupEntry> = heaps
-        .iter()
-        .map(|(b, views)| wgpu::BindGroupEntry {
-            binding: b.slot.binding,
-            resource: match b.slot.shape {
-                Shape::Texture { .. } => wgpu::BindingResource::TextureViewArray(views),
-                Shape::Sampler { comparison: true } => wgpu::BindingResource::SamplerArray(&comparisons),
-                Shape::Sampler { comparison: false } => wgpu::BindingResource::SamplerArray(&samplers),
-                _ => wgpu::BindingResource::BufferArray(&zeros),
-            },
-        })
-        .collect();
+        .collect()
+}
+
+fn array_resource<'a>(array: &'a Array<'a>) -> wgpu::BindingResource<'a> {
+    match array {
+        Array::Views(views) => wgpu::BindingResource::TextureViewArray(views),
+        Array::Samplers(samplers) => wgpu::BindingResource::SamplerArray(samplers),
+        Array::Buffers(buffers) => wgpu::BindingResource::BufferArray(buffers),
+    }
+}
+
+/// The pair's group-2 bind group (the heaps) for the material of `part`.
+fn material_group(device: &wgpu::Device, pair: &PairPipeline, shared: &Shared, scene: &Scene, part: &Part) -> wgpu::BindGroup {
+    let arrays = arrays(pair, shared, scene, &scene.materials[part.material], 2);
+    let mut entries: Vec<wgpu::BindGroupEntry> = arrays.iter().map(|(binding, array)| wgpu::BindGroupEntry { binding: *binding, resource: array_resource(array) }).collect();
+    // A single resource in the heaps' group (none seen): fed as in group 0.
+    entries.extend(pair.bound.iter().filter(|b| b.slot.group == 2 && b.slot.count.is_none()).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: part_resource(b, shared, scene, part) }));
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("title heaps"), layout: &pair.layouts[2], entries: &entries })
 }
 
-/// Records the G-buffer pass: every draw of `scene` whose pair has a
-/// pipeline. Returns the triangles drawn.
-pub fn encode(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairPipeline>, shared: &Shared, scene: &Scene, targets: &Targets) -> u64 {
+/// The bind groups every draw of `scene` needs, by pair (made once; a
+/// frame only records them).
+pub fn bind_groups(device: &wgpu::Device, pairs: &HashMap<PairKey, PairPipeline>, shared: &Shared, scene: &Scene) -> HashMap<PairKey, Groups> {
     let mut groups: HashMap<PairKey, Groups> = HashMap::new();
     for draw in &scene.draws {
         let part = &scene.parts[draw.part];
@@ -192,27 +209,43 @@ pub fn encode(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pairs: 
             g.view_info = Some(view_info_group(device, pair));
         }
         g.by_part.entry(draw.part).or_insert_with(|| part_group(device, pair, shared, scene, part));
-        g.by_material.entry(part.material).or_insert_with(|| material_group(device, pair, shared, scene, &scene.materials[part.material]));
+        g.by_material.entry(part.material).or_insert_with(|| material_group(device, pair, shared, scene, part));
     }
+    groups
+}
+
+/// What one recorded pass draws: the draws of the pair `only` (all where
+/// `None`), the targets cleared first where `clear`, the GPU's time
+/// written into `timestamps` (its two queries) where given.
+pub struct PassOptions<'a> {
+    pub only: Option<PairKey>,
+    pub clear: bool,
+    pub timestamps: Option<&'a wgpu::QuerySet>,
+}
+
+/// Records a G-buffer pass; returns the triangles drawn.
+pub fn encode(encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairPipeline>, groups: &HashMap<PairKey, Groups>, scene: &Scene, targets: &Targets, options: &PassOptions) -> u64 {
+    let (only, clear) = (options.only, options.clear);
+    let wanted = |part: &Part| only.is_none_or(|o| o == part.pair);
     let views: Vec<(u32, wgpu::TextureView)> = targets.colour.iter().map(|(l, t)| (*l, t.create_view(&Default::default()))).collect();
     let highest = views.iter().map(|(l, _)| *l).max().unwrap_or(0);
     let attachments: Vec<Option<wgpu::RenderPassColorAttachment>> = (0..=highest)
         .map(|l| {
-            views.iter().find(|(v, _)| *v == l).map(|(_, view)| wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })
+            views.iter().find(|(v, _)| *v == l).map(|(_, view)| wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: if clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store } })
         })
         .collect();
     let depth = targets.depth.create_view(&Default::default());
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("title gbuffer"),
         color_attachments: &attachments,
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
-        timestamp_writes: None,
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth, depth_ops: Some(wgpu::Operations { load: if clear { wgpu::LoadOp::Clear(0.0) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store }), stencil_ops: None }),
+        timestamp_writes: options.timestamps.map(|query_set| wgpu::RenderPassTimestampWrites { query_set, beginning_of_pass_write_index: Some(0), end_of_pass_write_index: Some(1) }),
         occlusion_query_set: None,
         multiview_mask: None,
     });
     let mut triangles = 0u64;
     let mut current: Option<PairKey> = None;
-    for draw in &scene.draws {
+    for draw in scene.draws.iter().filter(|d| wanted(&scene.parts[d.part])) {
         let part = &scene.parts[draw.part];
         let (Some(pair), Some(g)) = (pairs.get(&part.pair), groups.get(&part.pair)) else { continue };
         if current != Some(part.pair) {

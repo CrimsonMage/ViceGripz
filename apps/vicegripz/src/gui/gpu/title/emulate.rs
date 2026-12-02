@@ -114,10 +114,14 @@ fn word_zero_of(module: &Module, expressions: &naga::Arena<Expression>, expressi
 /// the bindings that hold a meshlet group's head.
 pub fn feed(stage: Stage, slot: &Slot, recorded: Option<&Binding>, meshlet_heads: &[u32]) -> Feed {
     if slot.count.is_some() {
+        // A heap is indexed by the material's words; any other array is
+        // the lab's choice between two table views met at a merge.
+        let heap = recorded.is_none_or(|b| matches!(b.source(), Source::Heap { .. }));
         return match slot.shape {
-            Shape::Texture { .. } => Feed::MaterialTextures,
+            Shape::Texture { .. } if heap => Feed::MaterialTextures,
+            Shape::Texture { .. } | Shape::StorageTexture { .. } => Feed::BlankTexture,
             Shape::Sampler { .. } => Feed::DefaultSamplers,
-            _ => Feed::Zero,
+            Shape::Buffer { .. } => Feed::Zero,
         };
     }
     let Some(binding) = recorded else {

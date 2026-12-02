@@ -22,6 +22,7 @@ pub fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
             | wgpu::Features::VERTEX_WRITABLE_STORAGE
             | wgpu::Features::TEXTURE_ATOMIC
             | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER
+            | wgpu::Features::PIPELINE_CACHE
             | wgpu::Features::TIMESTAMP_QUERY)
 }
 

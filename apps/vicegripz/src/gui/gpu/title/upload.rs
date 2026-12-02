@@ -24,22 +24,64 @@ pub struct Uploader<'a> {
     materials: Vec<Material>,
     /// (model, its material's number) to the material uploaded.
     material_of: HashMap<(usize, usize), usize>,
+    /// What became of the materials' textures, for the report.
+    pub textures_seen: TextureReport,
+}
+
+/// What became of the materials' textures: by table place, how many were
+/// uploaded, found nowhere (no key) or found but not decoded, and the
+/// mean colour of the uploaded ones (to tell real pictures from blanks).
+#[derive(Default)]
+pub struct TextureReport {
+    /// place -> (uploaded, not found, not decoded, sum of mean colours)
+    pub by_place: std::collections::BTreeMap<u8, (u32, u32, u32, [f64; 3])>,
+    /// Some ids found nowhere, for the report.
+    pub missing: Vec<u64>,
+}
+
+impl TextureReport {
+    pub fn print(&self) {
+        println!("textures by table place (uploaded / not found / not decoded; mean colour of the uploaded):");
+        for (place, (up, missing, broken, sum)) in &self.by_place {
+            let n = f64::from((*up).max(1));
+            println!("  place {place}: {up} / {missing} / {broken}; mean rgb {:.0} {:.0} {:.0}", sum[0] / n, sum[1] / n, sum[2] / n);
+        }
+        if !self.missing.is_empty() {
+            println!("  some ids found nowhere: {}", self.missing.iter().take(12).map(|id| format!("{id:016x}")).collect::<Vec<_>>().join(" "));
+        }
+    }
+}
+
+/// The mean colour of an RGBA8 picture.
+fn mean_colour(image: &vg_content::pixels::Image) -> [f64; 3] {
+    let n = (image.rgba.len() / 4).max(1) as f64;
+    let mut sum = [0f64; 3];
+    for texel in image.rgba.chunks(4) {
+        for c in 0..3 {
+            sum[c] += f64::from(texel[c]);
+        }
+    }
+    sum.map(|v| v / n)
 }
 
 impl<'a> Uploader<'a> {
     pub fn new(device: &'a wgpu::Device, queue: &'a wgpu::Queue, library: &'a Library, texture_side: u32) -> Uploader<'a> {
-        Uploader { device, queue, library, texture_side, widest_row: device.limits().max_texture_dimension_1d, textures: HashMap::new(), materials: Vec::new(), material_of: HashMap::new() }
+        Uploader { device, queue, library, texture_side, widest_row: device.limits().max_texture_dimension_1d, textures: HashMap::new(), materials: Vec::new(), material_of: HashMap::new(), textures_seen: TextureReport::default() }
     }
 
-    /// Uploads texture `key` unless it is up already; whether it is up.
-    fn texture(&mut self, key: u64) -> bool {
-        if self.textures.contains_key(&key) {
-            return true;
+    /// Uploads texture `key` unless it is up already; its mean colour
+    /// when it is up, `None` when it does not decode.
+    fn texture(&mut self, key: u64) -> Option<[f64; 3]> {
+        if let Some(up) = self.textures.get(&key) {
+            return Some(up.mean);
         }
-        let Ok(image) = self.library.decode(key, self.texture_side) else { return false };
+        let image = self.library.decode(key, self.texture_side).ok()?;
         let srgb = self.library.info(key).is_some_and(|i| vg_content::textures::is_srgb(i.format));
-        self.textures.insert(key, resources::upload(self.device, self.queue, &image, srgb, self.widest_row));
-        true
+        let mean = mean_colour(&image);
+        let mut uploaded = resources::upload(self.device, self.queue, &image, srgb, self.widest_row);
+        uploaded.mean = mean;
+        self.textures.insert(key, uploaded);
+        Some(mean)
     }
 
     /// The number of material `number` of `model` (the `index`th model),
@@ -51,9 +93,22 @@ impl<'a> Uploader<'a> {
         let material = &model.materials[number];
         let mut by_place: Vec<Option<u64>> = vec![None; resources::HEAP];
         for (reference, &place) in material.textures.iter().zip(&material.places) {
-            let key = self.library.key(reference, model.own()).filter(|&k| self.texture(k));
+            let found = self.library.key(reference, model.own());
+            let mean = found.and_then(|k| self.texture(k));
+            let seen = self.textures_seen.by_place.entry(place).or_default();
+            match (found, mean) {
+                (Some(_), Some(m)) => {
+                    seen.0 += 1;
+                    (0..3).for_each(|c| seen.3[c] += m[c]);
+                }
+                (None, _) => {
+                    seen.1 += 1;
+                    self.textures_seen.missing.push(reference.id);
+                }
+                (Some(_), None) => seen.2 += 1,
+            }
             if let Some(slot) = by_place.get_mut(usize::from(place)) {
-                *slot = key;
+                *slot = found.filter(|_| mean.is_some());
             }
         }
         self.materials.push(Material { constants: resources::buffer(self.device, "title material", &resources::material_constants(material)), textures: by_place });

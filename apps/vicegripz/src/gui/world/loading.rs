@@ -392,7 +392,7 @@ impl WorldView {
         };
         let height = ground(&data.world, self.centre, self.radius.min(500.0));
         let target = [self.centre[0], self.centre[1], height];
-        self.view.look_at(target, self.radius.min(2000.0) * 1.3);
+        self.view.look_at(target, self.radius.min(2000.0) * crate::gui::view3d::REGION_DISTANCE_PER_RADIUS);
         if let Ok(mut gpu) = self.view.gpu.lock() {
             gpu.clear();
         }

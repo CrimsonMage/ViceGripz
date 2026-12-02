@@ -26,23 +26,54 @@ use naga::{Binding, Expression, Handle, MathFunction, Module, ScalarKind, Span, 
 /// The lab's distance between a packed attribute's low and high halves.
 pub const HIGH_HALVES: u32 = 16;
 
-/// The locations a module's fragment entry point reads.
-pub fn fragment_inputs(module: &Module) -> Vec<u32> {
+/// The location bindings a module's fragment entry point reads.
+fn fragment_bindings(module: &Module) -> Vec<Binding> {
     let mut out = Vec::new();
     for entry in module.entry_points.iter().filter(|e| e.stage == naga::ShaderStage::Fragment) {
         for argument in &entry.function.arguments {
             match (&argument.binding, &module.types[argument.ty].inner) {
-                (Some(Binding::Location { location, .. }), _) => out.push(*location),
-                (None, TypeInner::Struct { members, .. }) => out.extend(members.iter().filter_map(|m| match m.binding {
-                    Some(Binding::Location { location, .. }) => Some(location),
-                    _ => None,
-                })),
+                (Some(binding @ Binding::Location { .. }), _) => out.push(binding.clone()),
+                (None, TypeInner::Struct { members, .. }) => out.extend(members.iter().filter_map(|m| m.binding.clone().filter(|b| matches!(b, Binding::Location { .. })))),
                 _ => {}
             }
         }
     }
+    out
+}
+
+fn location_of(binding: &Binding) -> u32 {
+    match binding {
+        Binding::Location { location, .. } => *location,
+        Binding::BuiltIn(_) => u32::MAX,
+    }
+}
+
+/// The locations a module's fragment entry point reads.
+pub fn fragment_inputs(module: &Module) -> Vec<u32> {
+    let mut out: Vec<u32> = fragment_bindings(module).iter().map(location_of).collect();
     out.sort_unstable();
     out
+}
+
+/// Makes `mesh` meet `pixel`: its packed outputs split
+/// ([`split_packed`]), then each output the pixel program reads given the
+/// interpolation the pixel program asks for (the pixel side decides how
+/// it interpolates; the lab's mesh programs state perspective for all).
+pub fn meet(mesh: &mut Module, pixel: &Module) -> Result<Split, String> {
+    let split = split_packed(mesh, &fragment_inputs(pixel))?;
+    let wanted = fragment_bindings(pixel);
+    let (vertex, _) = mesh_types(mesh)?;
+    let mut ty = mesh.types[vertex].clone();
+    if let TypeInner::Struct { members, .. } = &mut ty.inner {
+        for member in members.iter_mut() {
+            let Some(Binding::Location { location, interpolation, sampling, .. }) = &mut member.binding else { continue };
+            if let Some(Binding::Location { interpolation: asked, sampling: asked_sampling, .. }) = wanted.iter().find(|b| location_of(b) == *location) {
+                (*interpolation, *sampling) = (*asked, *asked_sampling);
+            }
+        }
+    }
+    replace(&mut mesh.types, vertex, ty);
+    Ok(split)
 }
 
 /// The locations a mesh module's vertex outputs carry.
@@ -341,7 +372,7 @@ fn main(@builtin(local_invocation_index) local_index: u32) {
 
     const PIXEL: &str = r#"
 @fragment
-fn main(@location(0) in0: vec4<f32>, @location(1) in1: vec4<f32>, @location(17) in17: vec4<f32>) -> @location(0) vec4<f32> {
+fn main(@location(0) @interpolate(flat) in0: vec4<f32>, @location(1) in1: vec4<f32>, @location(17) in17: vec4<f32>) -> @location(0) vec4<f32> {
     return in0 + in1 + in17;
 }
 "#;
@@ -357,9 +388,13 @@ fn main(@location(0) in0: vec4<f32>, @location(1) in1: vec4<f32>, @location(17) 
         let inputs = fragment_inputs(&pixel);
         assert_eq!(inputs, [0, 1, 17]);
         assert_eq!(mesh_outputs(&mesh), [0, 1]);
-        let split = split_packed(&mut mesh, &inputs).unwrap();
+        let split = meet(&mut mesh, &pixel).unwrap();
         assert_eq!(split, Split { locations: vec![1], stores: 1 });
         assert_eq!(mesh_outputs(&mesh), [0, 1, 17]);
+        // The pixel program's flat input made the mesh output flat.
+        let (vertex, _) = mesh_types(&mesh).unwrap();
+        let TypeInner::Struct { members, .. } = &mesh.types[vertex].inner else { panic!("a struct") };
+        assert!(members.iter().any(|m| matches!(m.binding, Some(Binding::Location { location: 0, interpolation: Some(naga::Interpolation::Flat), .. }))));
         validate(&mesh).unwrap();
     }
 
