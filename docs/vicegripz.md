@@ -2172,8 +2172,26 @@ stand-ins found in no database, and the trims' `lyr0diffusetex` held
 in a database are stored plain (BC7) and are masks, not colours (drawn
 as colour, yellow and violet): the per-part records carry the trims'
 colours too, so untextured trim is drawn dark grey.
-The assembled view's self-test has `night` and, for weapons,
-`finish:<rrggbb>`.
+A vehicle's lamps (its `*emissive*` materials) belong to its lights by
+the bone most of their points ride on, as the title switches each light
+by its bone: `headlight`, `taillight`, `brakelight`, `indicator`,
+`reversinglight`, any other (an interior's, a siren's); the paint panel
+has a switch for each (head, tail and other lit by default) and a lamp
+whose light is off does not glow. The assembled view's self-test has
+`night`, `lamps:<head+tail+brake+indicator+reverse+other|all|none>`
+and, for weapons, `finish:<rrggbb>`.
+
+Where a vehicle's colours would be: each vehicle's archive (in
+`levels.rpf`, one nested archive a vehicle) holds a few `#mt`
+payloads: one a structured payload (`PSIN`) of its models' levels of
+detail and bounds, the others memory images of floats. No archive holds
+a payload whose name hashes match 1,170 likely paths of colour, variation,
+handling or vehicle data (`carcols`, `carvariations`, `vehicles`,
+`handling`, `vehiclelayouts`, `weaponcomponents`, ... in 9 folders, 5
+extensions; looked for in `common`, `data`, `packs`, `script`, `story000`,
+`core_restofworld`, `appdata0` and `levels`). `data.rpf`'s weapons pack
+holds `weapons.#mt`, the same kind of level-of-detail payload, not the
+weapons' tints or components.
 
 The world's views draw the sea, and every 3D view has a **Night**
 switch (☽, smoke step `night`): a dim blue moon for the sun, the sky

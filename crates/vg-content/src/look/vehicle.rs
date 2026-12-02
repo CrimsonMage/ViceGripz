@@ -31,6 +31,53 @@ use crate::schema::hash;
 /// the colour texture shows over the paint (name not known).
 pub const TEXTURE_SHARE: u32 = 0x5f88_dae9;
 
+/// Which of a vehicle's lights a lamp's surface is, by the bone it rides
+/// on (`headlight_l`, `taillight_r`, `brakelight_m`, `indicator_lf`,
+/// `reversinglight_l`, ...; the title switches each light by its bone):
+/// the number is the light's bit in the view's switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LampGroup {
+    Head = 0,
+    Tail = 1,
+    Brake = 2,
+    Indicator = 3,
+    Reverse = 4,
+    /// Any other lamp (an interior's, a dashboard's, a siren's).
+    Other = 5,
+}
+
+impl LampGroup {
+    pub const ALL: [LampGroup; 6] = [LampGroup::Head, LampGroup::Tail, LampGroup::Brake, LampGroup::Indicator, LampGroup::Reverse, LampGroup::Other];
+    /// The lights lit by default: a parked car with its lights on.
+    pub const DEFAULT_ON: u32 = 1 << LampGroup::Head as u32 | 1 << LampGroup::Tail as u32 | 1 << LampGroup::Other as u32;
+
+    /// The light the bone named `bone` carries.
+    pub fn of_bone(bone: &str) -> LampGroup {
+        let b = bone.to_ascii_lowercase();
+        let words: [(&str, LampGroup); 6] = [
+            ("head", LampGroup::Head),
+            ("tail", LampGroup::Tail),
+            ("brake", LampGroup::Brake),
+            ("indicator", LampGroup::Indicator),
+            ("revers", LampGroup::Reverse),
+            ("blinker", LampGroup::Indicator),
+        ];
+        words.iter().find(|(w, _)| b.contains(w)).map_or(LampGroup::Other, |(_, g)| *g)
+    }
+
+    /// Its name as the view's switches and the self-test say it.
+    pub fn name(self) -> &'static str {
+        match self {
+            LampGroup::Head => "head",
+            LampGroup::Tail => "tail",
+            LampGroup::Brake => "brake",
+            LampGroup::Indicator => "indicator",
+            LampGroup::Reverse => "reverse",
+            LampGroup::Other => "other",
+        }
+    }
+}
+
 /// What kind of surface a vehicle's or weapon's material is; its number
 /// is what the program tells them apart by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -87,7 +134,8 @@ impl Kind {
 /// the GPU's material values (`families/vehicle.wgsl`): the kind, the
 /// colour texture's share, 0, and whether the metal and roughness map is
 /// read; the clear coat's strength and roughness and the flakes' density
-/// and strength; the emissive multiplier, the glass's opacity.
+/// and strength; the emissive multiplier, the glass's opacity, a lamp's
+/// light ([`LampGroup`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Shading {
     pub kind: Kind,
@@ -116,7 +164,7 @@ impl Shading {
         let floats = [
             [f32::from(kind as u8), share, 0.0, f32::from(u8::from(mapped))],
             coat,
-            [value(hash("emissivemultiplier"), 1.0), glass_opacity, 0.0, 0.0],
+            [value(hash("emissivemultiplier"), 1.0), glass_opacity, f32::from(LampGroup::Other as u8), 0.0],
         ];
         let mut values = [[0u32; 4]; 3];
         for (slot, row) in values.iter_mut().zip(floats) {
@@ -146,6 +194,17 @@ impl Shading {
         self
     }
 
+    /// As the lamp of the light `group` (its switch in the third row's z).
+    pub fn of_lamp_group(mut self, group: LampGroup) -> Shading {
+        self.values[2][2] = f32::from(group as u8).to_bits();
+        self
+    }
+
+    /// The light a lamp belongs to ([`Shading::of_lamp_group`]).
+    pub fn lamp_group(&self) -> LampGroup {
+        LampGroup::ALL.get(f32::from_bits(self.values[2][2]) as usize).copied().unwrap_or(LampGroup::Other)
+    }
+
     /// The colour texture's share against the paint.
     pub fn texture_share(&self) -> f32 {
         f32::from_bits(self.values[0][1])
@@ -170,6 +229,19 @@ mod tests {
         assert_eq!(Kind::of_shader("weapon_standard_dirt"), Some(Kind::WeaponStandard));
         assert_eq!(Kind::of_shader("standard_vehicle_2lyr_decal"), None);
         assert_eq!(Kind::of_shader("standard_2lyr"), None);
+    }
+
+    #[test]
+    fn lamps_belong_to_lights_by_their_bones() {
+        assert_eq!(LampGroup::of_bone("headlight_l"), LampGroup::Head);
+        assert_eq!(LampGroup::of_bone("taillight_r"), LampGroup::Tail);
+        assert_eq!(LampGroup::of_bone("brakelight_m"), LampGroup::Brake);
+        assert_eq!(LampGroup::of_bone("indicator_lf"), LampGroup::Indicator);
+        assert_eq!(LampGroup::of_bone("reversinglight_l"), LampGroup::Reverse);
+        assert_eq!(LampGroup::of_bone("interiorlight"), LampGroup::Other);
+        let lamp = Shading::of("standard_vehicle_emissive_layer", &Material::default(), false).unwrap();
+        assert_eq!(lamp.lamp_group(), LampGroup::Other);
+        assert_eq!(lamp.of_lamp_group(LampGroup::Brake).lamp_group(), LampGroup::Brake);
     }
 
     #[test]

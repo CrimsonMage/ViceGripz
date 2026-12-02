@@ -11,7 +11,10 @@
 //   uber.transform_b: x the clear coat's strength, y its roughness, z the
 //                     flakes' density (flakes a metre), w their strength
 //   uber.uv_set:      x the emissive multiplier, y the glass's opacity, z
-//                     the light's switch group (0 always lit), w unused
+//                     a lamp's light (`look::vehicle::LampGroup`), w unused
+//
+// A lamp glows by `part.more.x`, its emissive multiplier, which the view
+// sets to 0 where its light is switched off (`draw.rs`, `lamp_switched`).
 //
 // Read from the title's programs (`standard_vehicle_2lyr`'s vehicle
 // variation pixel program, `weapon`'s deferred pixel program):
@@ -155,7 +158,7 @@ fn vehicle_surface(t: Sampled, base: vec3<f32>, tint: vec3<f32>, tinted: bool, t
         out.roughness = select(0.2, out.roughness, mapped);
         if frame.switches.y > 0.0 {
             let glow = select(base, to_linear(t.emissive.rgb), has(5u));
-            out.emissive = glow * 12.0 * max(uber.uv_set.x, 0.05) * frame.switches.y;
+            out.emissive = glow * 12.0 * max(part.more.x, 0.0) * frame.switches.y;
         }
     } else if kind == WEAPON_REGIONS {
         // The region id in the specular map's red; the finish's colour.

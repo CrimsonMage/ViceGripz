@@ -72,6 +72,9 @@ pub struct Shading {
     pub tints: [[f32; 3]; tint::COUNT],
     pub lights: bool,
     pub dirt: f32,
+    /// A vehicle's lights switched on, a bit each
+    /// (`look::vehicle::LampGroup`).
+    pub lamps: u32,
 }
 
 impl Default for Shading {
@@ -82,7 +85,7 @@ impl Default for Shading {
         tints[usize::from(tint::SKIN)] = [0.78, 0.57, 0.45];
         tints[usize::from(tint::HAIR)] = [0.18, 0.11, 0.07];
         tints[usize::from(tint::FINISH)] = [0.16, 0.16, 0.17];
-        Shading { tints, lights: false, dirt: 0.0 }
+        Shading { tints, lights: false, dirt: 0.0, lamps: vg_content::look::vehicle::LampGroup::DEFAULT_ON }
     }
 }
 

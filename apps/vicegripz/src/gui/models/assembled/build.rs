@@ -507,7 +507,7 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
         let slot_tint = request.slot_tints.get(n).copied().unwrap_or(tint::NONE);
         let rigid = rigid.as_ref().filter(|_| placed.role == Role::Body || is_damage(&placed.role));
         let palette_rows = request.palette_rows.get(&slot_tint).copied();
-        let shade = Shade { data, request, paint: &paint, slot_tint, palette_rows, posing: posing.as_ref(), rigid, cap_roots: &cap_roots };
+        let shade = Shade { data, request, paint: &paint, slot_tint, palette_rows, posing: posing.as_ref(), rigid, cap_roots: &cap_roots, body: whole.as_ref() };
         let piece = read_piece(&shade, placed, found, &mut built.gpu, &mut ids);
         for sub in &piece.subs {
             *built.families.entry(sub.family).or_default() += 1;
@@ -644,6 +644,8 @@ struct Shade<'a> {
     rigid: Option<&'a Rigid>,
     /// Where the hair grows (`Built::cap_roots`).
     cap_roots: &'a [[f32; 3]],
+    /// The whole skeleton (a vehicle's lamps are known by their bones).
+    body: Option<&'a Skeleton>,
 }
 
 /// A mesh as an assembly draws it: no vertex colours as occlusion (the
@@ -862,6 +864,7 @@ fn push_geometry(shade: &Shade, at: &At, geometry: &model::Geometry, mesh: vg_co
         .into_iter()
         .map(|l| assembled_look(l, &material, shade.request.kind, &placed.role, shade.paint, shade.slot_tint, shade.data))
         .map(|l| dressed(l, variant.as_ref(), palette))
+        .map(|l| super::vehicle::with_lamp_group(l, &loaded.parts[0].mesh.bones, piece.skeleton.as_ref()))
         .collect();
     let family = looks.first().map_or(Family::Plain, |l| l.family);
     piece.subs.push(Sub { key, material: geometry.material, shader: material.shader, family, triangles: loaded.triangles(), low, high });

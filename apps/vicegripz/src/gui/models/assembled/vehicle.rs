@@ -3,9 +3,10 @@
 //! the kind from the shader's name, the family the window draws it in,
 //! and which of the picked colours stands for its paint.
 
-use vg_content::look::vehicle::{Kind, Shading};
+use vg_content::look::vehicle::{Kind, LampGroup, Shading};
 use vg_content::look::{Family, Look, Role, shader_families};
 use vg_content::model;
+use vg_content::skeleton::Skeleton;
 
 use super::super::super::world::Data;
 
@@ -56,4 +57,36 @@ pub(super) fn shaded(mut look: Look, material: &model::Material, data: &Data) ->
     look.colour = look.colour.filter(|&id| own_colour(id));
     look.vehicle = Some(shading);
     look
+}
+
+/// A lamp's look with the light it belongs to: the bone most of its
+/// points ride on (`bones`, one a point, in `body`'s order) names it
+/// ([`LampGroup::of_bone`]); others as they are.
+pub(super) fn with_lamp_group(mut look: Look, bones: &[u16], body: Option<&Skeleton>) -> Look {
+    let Some(shading) = look.vehicle.filter(|s| s.kind == Kind::Lamp) else {
+        return look;
+    };
+    let name = most_common(bones).and_then(|b| body?.bones.get(usize::from(b))?.name.as_deref());
+    look.vehicle = Some(shading.of_lamp_group(name.map_or(LampGroup::Other, LampGroup::of_bone)));
+    look
+}
+
+/// The value most of `values` hold.
+fn most_common(values: &[u16]) -> Option<u16> {
+    let mut counts = std::collections::HashMap::new();
+    for &v in values {
+        *counts.entry(v).or_insert(0usize) += 1;
+    }
+    counts.into_iter().max_by_key(|&(v, n)| (n, std::cmp::Reverse(v))).map(|(v, _)| v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bone_most_points_ride_on_wins() {
+        assert_eq!(most_common(&[3, 1, 3, 2]), Some(3));
+        assert_eq!(most_common(&[]), None);
+    }
 }

@@ -355,6 +355,15 @@ fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::T
     flags
 }
 
+/// A vehicle's lamp's last four values with its emissive multiplier 0
+/// where its light is not among `lamps` (`look::vehicle::LampGroup`).
+fn lamp_switched(mut more: [f32; 4], part: &Part, lamps: u32) -> [f32; 4] {
+    if part.look.vehicle.is_some_and(|v| v.kind == vg_content::look::vehicle::Kind::Lamp && lamps & 1 << v.lamp_group() as u32 == 0) {
+        more[0] = 0.0;
+    }
+    more
+}
+
 /// A part's last four values: the emissive multiplier, then the rows of
 /// a garment's tint palette (-1 for none), or else a decal's colour
 /// opacity scale and power and the translucency (`Values::more`: `more.w`
@@ -863,7 +872,7 @@ impl Gpu {
                 _ => 0,
             };
             let words = [part.look.family as u32, d.flags, number, u32::from(frame.wire) | u32::from(part.look.stack) << 8];
-            let values = part_bytes(self.tint(part, frame), part.look.values.floats(), words, more_values(part));
+            let values = part_bytes(self.tint(part, frame), part.look.values.floats(), words, lamp_switched(more_values(part), part, self.shading.lamps));
             if bound_values != Some(values) {
                 pass.set_immediates(0, &values);
                 bound_values = Some(values);

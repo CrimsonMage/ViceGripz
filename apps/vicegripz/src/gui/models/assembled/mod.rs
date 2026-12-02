@@ -848,6 +848,16 @@ impl Assembled {
                 kit::label(ui, "Dirt");
                 ui.add(egui::Slider::new(&mut self.shading.dirt, 0.0..=1.0).fixed_decimals(2)).on_hover_text("How much of the grime map shows");
             });
+            ui.horizontal_wrapped(|ui| {
+                // Each light by the bone its lamps ride on (`look::vehicle::LampGroup`).
+                for group in vg_content::look::vehicle::LampGroup::ALL {
+                    let mut on = self.shading.lamps & 1 << group as u32 != 0;
+                    if kit::toggle(ui, &mut on, kit::glyph::LIGHT, group.name(), "This light's lamps lit when the lights are on") {
+                        let bit = 1 << group as u32;
+                        self.shading.lamps = if on { self.shading.lamps | bit } else { self.shading.lamps & !bit };
+                    }
+                }
+            });
         });
         kit::section(ui, "asm-wheels", "Wheels", "", true, |ui| {
             changed |= self.rim_controls(ui, garage);
