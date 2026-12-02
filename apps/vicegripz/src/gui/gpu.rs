@@ -47,9 +47,17 @@ pub use draw::ViewCallback;
 /// Floats a vertex takes: position, normal, the texture coordinates of
 /// the colour and of the second layer, the second layer's share and the
 /// ambient occlusion, the tangent with the bitangent's sign (zero where
-/// the mesh has none), and the first colour stream's four bytes in the
-/// bits of one float; in the flat mode the position alone.
-pub const VERTEX: usize = 18;
+/// the mesh has none), the first and second colour streams' four bytes
+/// each in the bits of one float, then an interior window's room
+/// ([`ROOM_AT`]: its place on the room cell's front and its size, two
+/// halves each, and its codes, four bytes; zero for any other part); in
+/// the flat mode the position alone.
+pub const VERTEX: usize = 21;
+/// Where a vertex's room words start (`room_place`, `room_size`,
+/// `room_codes` in `gpu/scene.wgsl`, decoded by their attribute formats).
+pub const ROOM_AT: usize = 18;
+// The room's three words close the vertex.
+const _: () = assert!(ROOM_AT + 3 == VERTEX);
 pub const FLAT_VERTEX: usize = 3;
 /// Floats an instance takes: three rows of four, then its colour.
 pub const INSTANCE: usize = 16;
@@ -110,6 +118,38 @@ impl Part {
             centre: [0.0; 3],
         }
     }
+}
+
+/// A window point's room as a vertex's three room words: the place and
+/// the size as two halves each, the codes as four bytes, in the bits of
+/// a float each (the attributes `Float16x2`, `Float16x2`, `Unorm8x4`).
+fn room_words(point: &vg_content::look::room::WindowPoint) -> [f32; 3] {
+    let halves = |[a, b]: [f32; 2]| f32::from_bits(u32::from(half_bits(a)) | u32::from(half_bits(b)) << 16);
+    [halves(point.place), halves(point.size), f32::from_bits(u32::from_le_bytes(point.codes))]
+}
+
+/// The IEEE half nearest `value` (ties to even), saturating to the
+/// largest half and flushing values below the smallest normal to zero.
+fn half_bits(value: f32) -> u16 {
+    let bits = value.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    if value.is_nan() {
+        return sign | 0x7e00;
+    }
+    let exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
+    if exponent >= 31 {
+        return sign | 0x7bff;
+    }
+    if exponent <= 0 {
+        return sign;
+    }
+    let mantissa = bits & 0x7f_ffff;
+    let mut half = (exponent as u32) << 10 | mantissa >> 13;
+    let rest = mantissa & 0x1fff;
+    if rest > 0x1000 || (rest == 0x1000 && half & 1 == 1) {
+        half += 1;
+    }
+    sign | half.min(0x7bff) as u16
 }
 
 /// The middle of the box about `points`.
@@ -192,8 +232,9 @@ impl CpuModel {
                     }
                     None => (uv2, [share, open], second),
                 };
+                let room = look.room.map_or([0.0; 3], |room| room_words(&room.point(mesh.uvs_extra[i], mesh.colours3[i])));
                 out.vertices.extend_from_slice(&[
-                    p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], uv2[0], uv2[1], share, open, t[0], t[1], t[2], t[3], colour, second,
+                    p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], uv2[0], uv2[1], share, open, t[0], t[1], t[2], t[3], colour, second, room[0], room[1], room[2],
                 ]);
             }
             out.indices
@@ -659,6 +700,21 @@ fn bytes_of<T: Copy>(values: &[T]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn halves_and_room_words() {
+        assert_eq!(half_bits(1.0), 0x3c00);
+        assert_eq!(half_bits(-2.0), 0xc000);
+        assert_eq!(half_bits(0.5), 0x3800);
+        assert_eq!(half_bits(65504.0), 0x7bff);
+        assert_eq!(half_bits(1e9), 0x7bff);
+        assert_eq!(half_bits(1e-9), 0);
+        // 1 + 2^-11 lies halfway between two halves: to the even one.
+        assert_eq!(half_bits(1.0 + 1.0 / 2048.0), 0x3c00);
+        let point = vg_content::look::room::WindowPoint { place: [0.5, 1.0], size: [2.5, 1.0], codes: [1, 2, 3, 4] };
+        let words = room_words(&point).map(f32::to_bits);
+        assert_eq!(words, [0x3c00_3800, 0x3c00_4100, 0x0403_0201]);
+    }
     use vg_content::mesh::Mesh;
     use vg_content::scene::Part;
 
@@ -776,11 +832,12 @@ mod tests {
         // Position, normal, both sets (the second the first's here), no
         // second layer, open to the sky.
         assert_eq!(
-            &cpu.vertices[VERTEX..2 * VERTEX - 2],
+            &cpu.vertices[VERTEX..VERTEX + 16],
             &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
         );
-        // No colour stream: white.
-        assert_eq!((cpu.vertices[2 * VERTEX - 2].to_bits(), cpu.vertices[2 * VERTEX - 1].to_bits()), (u32::MAX, 0));
+        // No colour stream: white; no room.
+        assert_eq!((cpu.vertices[VERTEX + 16].to_bits(), cpu.vertices[VERTEX + 17].to_bits()), (u32::MAX, 0));
+        assert!(cpu.vertices[VERTEX + ROOM_AT..2 * VERTEX].iter().all(|w| w.to_bits() == 0));
         assert_eq!(bytes_of(&[1u32, 2]), [1, 0, 0, 0, 2, 0, 0, 0]);
         // The flat mode's: points only, all meshes as one part.
         let flat = CpuModel::flat(&model);

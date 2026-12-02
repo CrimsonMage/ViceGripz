@@ -13,10 +13,19 @@
 //! The pictures are shrunk and written on a thread of their own: written
 //! on the window's thread, a PNG every thirtieth frame cost 130 to 150 ms
 //! a time and was most of a flight's slowest hundredth of frames.
+//!
+//! The picture comes back from the GPU through a buffer mapped when the
+//! GPU is done; the read-back (turning a padded copy into pixels, and
+//! the copy handed to the writer) runs on whatever thread polls the
+//! device then, which was the window's own (each frame's submit and
+//! timer poll). A poller thread polls the device every millisecond while
+//! the capture runs, so the read-back happens there instead, and a
+//! capture run's frames measure like a quiet run's.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
@@ -38,6 +47,21 @@ pub struct Capture {
     /// the thread writing them.
     send: Option<Sender<Picture>>,
     writer: Option<JoinHandle<()>>,
+    /// The thread that polls the device (started at the first tick that
+    /// has the device), and its stop.
+    poller: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+}
+
+/// How often the poller looks whether the GPU is done with a picture.
+const POLL_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// Polls `device` until `stop`, so the GPU's callbacks (the pictures'
+/// read-back among them) run on this thread.
+fn poll(device: &eframe::egui_wgpu::wgpu::Device, stop: &AtomicBool) {
+    while !stop.load(Ordering::Relaxed) {
+        let _ = device.poll(eframe::egui_wgpu::wgpu::PollType::Poll);
+        std::thread::sleep(POLL_EVERY);
+    }
 }
 
 /// A picture taken: its number, width and height, and RGBA pixels.
@@ -46,6 +70,10 @@ type Picture = (u64, usize, usize, Vec<u8>);
 impl Drop for Capture {
     /// Every picture taken is written before the window goes.
     fn drop(&mut self) {
+        if let Some((stop, poller)) = self.poller.take() {
+            stop.store(true, Ordering::Relaxed);
+            let _ = poller.join();
+        }
         self.send = None;
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
@@ -88,11 +116,25 @@ impl Capture {
             crate::gui::background::lower_priority();
             write_pictures(dir, pictures);
         }).ok()?;
-        Some(Capture { every, frame: 0, kept: Arc::default(), by_step, last_step: None, send: Some(send), writer: Some(writer) })
+        Some(Capture { every, frame: 0, kept: Arc::default(), by_step, last_step: None, send: Some(send), writer: Some(writer), poller: None })
     }
 
-    /// Called once a frame: asks for the picture every `every` frames.
-    pub fn tick(&mut self, ctx: &egui::Context) {
+    /// Starts the poller for `device`, once.
+    fn start_poller(&mut self, device: Option<&eframe::egui_wgpu::wgpu::Device>) {
+        let Some(device) = device.filter(|_| self.poller.is_none()).cloned() else {
+            return;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        if let Ok(thread) = std::thread::Builder::new().name("capture poll".into()).spawn(move || poll(&device, &flag)) {
+            self.poller = Some((stop, thread));
+        }
+    }
+
+    /// Called once a frame (with the window's device, to poll it off
+    /// the window's thread): asks for the picture every `every` frames.
+    pub fn tick(&mut self, ctx: &egui::Context, device: Option<&eframe::egui_wgpu::wgpu::Device>) {
+        self.start_poller(device);
         self.frame += 1;
         let number = if self.by_step {
             let step = crate::gui::frames::CRUISE_STEPS.load(Ordering::Relaxed);

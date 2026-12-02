@@ -1185,9 +1185,13 @@ streaming ahead off (three loading threads), to measure against. The pictures
 are shrunk and written on a thread of their own: written on the
 window's thread, the PNG kept every thirtieth frame cost 130 to 150 ms
 and was the whole of a flight's slowest hundredth of frames (p99 about
-150 ms with the capture, 17 ms without it). The picture itself is still read back
-on the window's thread, which now and then makes a frame miss its
-turn: frame times are measured on flights without the capture.
+150 ms with the capture, 17 ms without it). The picture's read-back (the mapped
+copy turned into pixels) ran on whatever thread polled the device,
+mostly the window's, and made capture frames miss their turn (in one
+30 m/s flight 332 of 505 slow frames fell on capture frames); while a
+capture runs a poller thread polls the device every millisecond, so
+the read-back lands there and slow frames no longer line up with the
+capture's.
 ## The look of the window
 
 One theme module (`gui/theme.rs`) sets egui's style: a deep purple
