@@ -162,9 +162,12 @@ fn entries<'a>(data: &Data, dictionary: &'a Dictionary, name: &str) -> Vec<Entry
         let Some(&found) = wanted.get(&m.name) else {
             continue;
         };
+        // Only a fragment can be a vehicle's body or part (the grouping
+        // skips the rest), and a wheel's bones are not asked.
         let wheel = found.starts_with("rim_") || found.starts_with("tyre_");
-        let bones = if wheel { 0 } else { build::skeleton_of(data, k as u32).map_or(0, |s| s.bones.len() as u16) };
-        out.push(Entry { model: k as u32, name: found, bones, fragment: m.root == Root::Fragment, bytes: 0 });
+        let fragment = m.root == Root::Fragment;
+        let bones = if wheel || !fragment { 0 } else { build::skeleton_of(data, k as u32).map_or(0, |s| s.bones.len() as u16) };
+        out.push(Entry { model: k as u32, name: found, bones, fragment, bytes: 0 });
     }
     out
 }
