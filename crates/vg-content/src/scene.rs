@@ -535,9 +535,16 @@ pub const PROPS_MOST: usize = 250_000;
 
 /// The props of the instance lists about `centre` (seen from above) that
 /// `region` draws by `rule`: a list of the levels asked for within its own
-/// draw distance, or one in its range of distances from the eye; nearest
-/// first, its instances within the radius, up to [`PROPS_MOST`].
-/// Their models join the region's after its placements'.
+/// draw distance, its instances within the radius; or, by the distance
+/// from the eye, each instance in its list's range of distances (from
+/// where its finer lists end to its draw distance, as the title draws an
+/// instance), nearest list first, up to [`PROPS_MOST`]. Their models join
+/// the region's after its placements'.
+///
+/// (Taken a list at a time, a flight's 3 km took every instance of the
+/// lists whose boxes held the eye, rocks and plants of a draw distance of
+/// tens of metres out to the radius, and the cap was spent before the
+/// trees about the eye were reached.)
 fn add_props(world: &World, region: &mut Region, slots: &mut HashMap<(u8, u32, u32), u32>, centre: [f32; 2], radius: f32, rule: Rule) {
     let mut lists: Vec<(f32, usize, u32)> = Vec::new();
     for (store, props) in world.props.iter().enumerate() {
@@ -548,7 +555,7 @@ fn add_props(world: &World, region: &mut Region, slots: &mut HashMap<(u8, u32, u
             // distance from the eye each from where its finer lists end.
             let wanted = match rule {
                 Rule::Levels(levels) => levels.contains(&list.level) && far <= list.distance,
-                Rule::Distance | Rule::Kept(..) => far >= list.near && far <= list.distance,
+                Rule::Distance | Rule::Kept(..) => far <= list.distance,
             };
             if wanted {
                 lists.push((far, store, n));
@@ -558,19 +565,39 @@ fn add_props(world: &World, region: &mut Region, slots: &mut HashMap<(u8, u32, u
     lists.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     for (_, store, n) in lists {
         let props = &world.props[store];
-        let Some(entry) = world.model(props.lists()[n as usize].archetype) else {
+        let list = &props.lists()[n as usize];
+        let Some(entry) = world.model(list.archetype) else {
             continue;
         };
+        let (from, to) = instance_range(rule, list, radius);
+        let near = |m: &[[f32; 4]; 3]| {
+            let d2 = (m[0][3] - centre[0]).powi(2) + (m[1][3] - centre[1]).powi(2);
+            d2 >= from * from && d2 <= to * to
+        };
+        let mut kept = props.props(n).filter(|p| near(&p.matrix)).peekable();
+        if kept.peek().is_none() {
+            continue;
+        }
         let slot = *slots.entry((entry.archive, entry.item, entry.at)).or_insert_with(|| {
             region.models.push(*entry);
             region.models.len() as u32 - 1
         });
-        let near = |m: &[[f32; 4]; 3]| (m[0][3] - centre[0]).powi(2) + (m[1][3] - centre[1]).powi(2) <= radius * radius;
-        region.props.extend(props.props(n).filter(|p| near(&p.matrix)).map(|p| (slot, p.matrix, p.tint)));
+        region.props.extend(kept.map(|p| (slot, p.matrix, p.tint)));
         if region.props.len() >= PROPS_MOST {
             region.props.truncate(PROPS_MOST);
             break;
         }
+    }
+}
+
+/// The distances from the middle (seen from above) at which `rule` draws
+/// an instance of `list`: within the radius for the levels asked for, or
+/// by the distance from the eye in the list's own range, from where its
+/// finer lists end to its draw distance.
+fn instance_range(rule: Rule, list: &crate::instanced::List, radius: f32) -> (f32, f32) {
+    match rule {
+        Rule::Levels(_) => (0.0, radius),
+        Rule::Distance | Rule::Kept(..) => (list.near, list.distance.min(radius)),
     }
 }
 
@@ -673,6 +700,17 @@ pub fn picture(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_flight_draws_a_listed_instance_only_in_its_lists_range() {
+        let list = crate::instanced::List { archetype: 1, distance: 60.0, near: 20.0, level: 1, low: [0.0; 3], high: [4000.0; 3], first: 0, count: 0 };
+        // By the eye: from where the finer lists end to the draw distance.
+        assert_eq!(super::instance_range(super::Rule::Distance, &list, 3000.0), (20.0, 60.0));
+        // About a middle: anywhere within the radius.
+        assert_eq!(super::instance_range(super::Rule::Levels(&[1]), &list, 200.0), (0.0, 200.0));
+        let wide = crate::instanced::List { distance: 9000.0, ..list };
+        assert_eq!(super::instance_range(super::Rule::Distance, &wide, 3000.0), (20.0, 3000.0));
+    }
+
     use super::*;
     use crate::model::TextureRef;
     use crate::synthetic;
