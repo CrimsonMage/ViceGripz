@@ -296,12 +296,13 @@ impl SceneProgram<'_> {
 /// (`families/props.wgsl`), the plants' (`families/flora.wgsl`), the
 /// hair's (`families/hair.wgsl`), the vehicles' and weapons'
 /// (`families/vehicle.wgsl`), the interiors' rooms
-/// (`families/interior.wgsl`) and the special looks' lobes
-/// (`families/lobes.wgsl`).
-pub const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"), include_str!("families/hair.wgsl"), include_str!("families/vehicle.wgsl"), include_str!("families/interior.wgsl"), include_str!("families/lobes.wgsl"));
+/// (`families/interior.wgsl`), the special looks' lobes
+/// (`families/lobes.wgsl`) and the characters' skin and garments
+/// (`families/peds.wgsl`).
+pub const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"), include_str!("families/hair.wgsl"), include_str!("families/vehicle.wgsl"), include_str!("families/interior.wgsl"), include_str!("families/lobes.wgsl"), include_str!("families/peds.wgsl"));
 /// The scene's program with glass's and liquids' second blend source
 /// (`families/transmit.wgsl`), made where the device blends by two.
-pub const TRANSMIT_WGSL: &str = concat!("enable dual_source_blending;\n", include_str!("scene.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"), include_str!("families/hair.wgsl"), include_str!("families/vehicle.wgsl"), include_str!("families/interior.wgsl"), include_str!("families/lobes.wgsl"), include_str!("families/transmit.wgsl"));
+pub const TRANSMIT_WGSL: &str = concat!("enable dual_source_blending;\n", include_str!("scene.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"), include_str!("families/hair.wgsl"), include_str!("families/vehicle.wgsl"), include_str!("families/interior.wgsl"), include_str!("families/lobes.wgsl"), include_str!("families/peds.wgsl"), include_str!("families/transmit.wgsl"));
 pub const COMPOSITE_WGSL: &str = include_str!("composite.wgsl");
 pub const MIPS_WGSL: &str = include_str!("mips.wgsl");
 pub const IBL_WGSL: &str = include_str!("ibl.wgsl");
