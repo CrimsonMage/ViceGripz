@@ -861,8 +861,10 @@ impl<'a> Gathered<'a> {
                 out.shells.entry(body.to_owned()).or_default().push((garment, e.model));
             }
             // The people's fragments are physics shapes (a biped's bounds,
-            // a helmet's plane 25 m across), not parts to wear.
-            if !e.fragment && !stem.is_empty() && !left_out(stem) && seen.insert(stem) {
+            // a helmet's plane 25 m across), not parts to wear; an animal's
+            // base is a fragment, the skeleton its parts are skinned to.
+            let animal_base = e.fragment && split_animal(stem).is_some_and(|(_, part)| part == "base");
+            if (!e.fragment || animal_base) && !stem.is_empty() && !left_out(stem) && seen.insert(stem) {
                 out.add(stem, best.get(stem).map_or(e.model, |b| b.0));
             }
         }
@@ -968,18 +970,41 @@ fn preferred(slot: Slot) -> &'static [&'static str] {
 /// (a harness, a collar, a costume, a hat, ...): not worn at first, a
 /// choice in its slot.
 pub fn animal_accessory(part: &str) -> bool {
-    const WORN: [&str; 15] = ["harness", "collar", "costume", "hat", "cape", "flower", "lace", "ribbon", "rope", "loop", "vest", "knife", "accessories", "tranquilizer", "bounds"];
-    part.split('_').any(|w| WORN.contains(&w))
+    // A word of the part's name begins or ends with one of these
+    // (`collarharness`, `generic_harness`).
+    const WORN: [&str; 21] = [
+        "harness", "collar", "costume", "hat", "cape", "flower", "lace", "ribbon", "rope", "loop", "vest", "knife", "accessories", "tranquilizer", "bounds", "saddle", "blanket", "bridle", "reins", "bandana", "tag",
+    ];
+    part.split('_').any(|w| WORN.iter().any(|t| w.starts_with(t) || w.ends_with(t)))
 }
 
 /// The first variant of a drawable chosen for each slot worn at first
+/// Whether an animal's part is a young one's (`fur_body_baby`): not
+/// taken at first where a grown one's is offered.
+pub fn animal_young(part: &str) -> bool {
+    const YOUNG: [&str; 12] = ["baby", "young", "juvenile", "cub", "calf", "foal", "puppy", "kitten", "fawn", "chick", "piglet", "lamb"];
+    part.split('_').any(|w| YOUNG.contains(&w))
+}
+
+/// The drawable an animal's slot shows at first: the first that is
+/// neither worn (an accessory) nor a young one's, else the first not
+/// worn; none where every one is worn.
+fn animal_first(slot: &PedSlot) -> Option<usize> {
+    let worn = |d: &Drawable| animal_accessory(&d.label);
+    slot.drawables.iter().position(|d| !worn(d) && !animal_young(&d.label)).or_else(|| slot.drawables.iter().position(|d| !worn(d)))
+}
+
 /// (for an animal every part but its base, whose meshes the body
 /// repeats).
 pub fn first_choice(ped: &Ped) -> Vec<Option<(usize, usize)>> {
     ped.slots
         .iter()
         .map(|s| {
-            let worn = if ped.animal { s.label != "base" && !animal_accessory(&s.label) } else { s.slot.worn_at_first() };
+            if ped.animal {
+                let worn = s.label != "base" && !animal_accessory(&s.label);
+                return animal_first(s).filter(|_| worn).map(|first| (first, 0));
+            }
+            let worn = s.slot.worn_at_first();
             let first = preferred(s.slot).iter().find_map(|w| s.drawables.iter().position(|d| d.label.starts_with(w))).unwrap_or(0);
             (worn && !s.drawables.is_empty()).then_some((first, 0))
         })

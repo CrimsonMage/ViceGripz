@@ -1040,6 +1040,7 @@ impl Assembled {
                 }
                 kit::colour(ui, &mut self.shading.tints[usize::from(tint::HAIR)], if ped.animal { "Fur" } else { "Hair" }, "The hair's (or fur's) tint");
             });
+            self.stance_controls(ui, ped.animal);
             if !ped.animal {
                 self.person_controls(ui);
             }
@@ -1055,22 +1056,24 @@ impl Assembled {
         }
     }
 
-    /// A character's slot: its name and colour, the drawable and its
-    /// variant. Whether the choice changed.
-    /// A person's stance, strands and dress.
-    fn person_controls(&mut self, ui: &mut egui::Ui) {
+    /// The stance: a person's relaxed or bind pose, an animal's bind pose,
+    /// or an idle clip.
+    fn stance_controls(&mut self, ui: &mut egui::Ui, animal: bool) {
         ui.horizontal(|ui| {
             kit::label(ui, "Stance");
-            let options = [
-                (Stance::Relaxed, "Relaxed", "Standing at ease: arms down at the sides, elbows and knees a little bent (the parts skinned to the posed skeleton)"),
-                (Stance::Bind, "Bind pose", "As the parts are stored: the skeleton's bind pose, arms out"),
-            ];
-            if kit::segmented(ui, &mut self.stance, &options) {
+            let relaxed = (Stance::Relaxed, "Relaxed", "Standing at ease: arms down at the sides, elbows and knees a little bent (the parts skinned to the posed skeleton)");
+            let bind = (Stance::Bind, "Bind pose", "As the parts are stored: the skeleton's bind pose");
+            let options: &[(Stance, &str, &str)] = if animal { &[bind] } else { &[relaxed, bind] };
+            if kit::segmented(ui, &mut self.stance, options) {
                 self.stance_by_hand = true;
                 self.stale = true;
             }
         });
         self.clip_picker(ui);
+    }
+
+    /// A person's strands and dress.
+    fn person_controls(&mut self, ui: &mut egui::Ui) {
         self.strands_row(ui);
         if kit::toggle(ui, &mut self.dress, "", "Hide skin under clothes", "The upper and lower body take the cut named for the garment over them (a t-shirt's, trousers'), so skin a garment hides is not drawn; long trousers over shoes hide the legs whole") {
             self.stale = true;
@@ -1093,6 +1096,8 @@ impl Assembled {
         true
     }
 
+    /// A character's slot: its name and colour, the drawable and its
+    /// variant. Whether the choice changed.
     fn slot_row(&mut self, ui: &mut egui::Ui, k: usize, slot: &assembly::PedSlot, animal: bool) -> bool {
         let tint_at = usize::from(tint::SLOTS) + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS));
         let mut changed = false;

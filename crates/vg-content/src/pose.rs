@@ -295,6 +295,34 @@ impl Rig {
         self.bind.iter().zip(posed).map(|(b, p)| mul(p, &inverse_rigid(b))).collect()
     }
 
+    /// How far a clip's pose is from being made for this skeleton: the
+    /// mean distance (metres) between the places the pose sets its bones
+    /// at and the bones' own places against their parents in the bind
+    /// pose: the lengths of the bones, which tell one animal's skeleton
+    /// from another's (a cow's from a deer's, a medium dog's from a small
+    /// one's) where their bones share names. `None` where the pose is
+    /// not this skeleton's: fewer than half its bones are the
+    /// skeleton's, or fewer than two places to compare.
+    pub fn misfit(&self, pose: &crate::anim::Pose) -> Option<f32> {
+        let found = pose.keys().filter(|h| self.bone(**h).is_some()).count();
+        if found * 2 < pose.len() {
+            return None;
+        }
+        let gaps: Vec<f32> = pose
+            .iter()
+            .filter_map(|(h, set)| {
+                let bone = self.bone(*h)?;
+                let at = set.place?;
+                let local = match self.parents[bone] {
+                    Some(p) => mul(&inverse_rigid(&self.bind[p]), &self.bind[bone]),
+                    None => self.bind[bone],
+                };
+                Some(dot(sub(at, place(&local)), sub(at, place(&local))).sqrt())
+            })
+            .collect();
+        (gaps.len() >= 2).then(|| gaps.iter().sum::<f32>() / gaps.len() as f32)
+    }
+
     /// A skeleton placed in `posed` (for the overlay of bones).
     pub fn skeleton(&self, posed: &[Matrix]) -> Skeleton {
         let bones = posed
@@ -598,6 +626,18 @@ fn add_scaled(m: &mut Matrix, skin: &Matrix, weight: f32) {
 mod tests {
     use super::*;
     use crate::skeleton::Bone;
+
+    #[test]
+    fn a_clip_made_for_a_skeleton_fits_it_better_than_anothers() {
+        let rig = Rig::of(&figure(), 0.0);
+        let set = |place: [f32; 3]| crate::anim::BonePose { turn: None, place: Some(place) };
+        let own: crate::anim::Pose = [(hash_lower("SKEL_L_UpperArm"), set([0.2, 0.0, 0.5])), (hash_lower("SKEL_L_Thigh"), set([0.1, 0.0, -0.1]))].into();
+        let longer: crate::anim::Pose = [(hash_lower("SKEL_L_UpperArm"), set([0.4, 0.0, 0.9])), (hash_lower("SKEL_L_Thigh"), set([0.1, 0.0, -0.3]))].into();
+        let strange: crate::anim::Pose = [(hash_lower("TAIL_1"), set([0.0; 3])), (hash_lower("TAIL_2"), set([0.0; 3])), (hash_lower("SKEL_L_Thigh"), set([0.0; 3]))].into();
+        let fits = rig.misfit(&own).unwrap();
+        assert!(fits < 1e-4 && rig.misfit(&longer).unwrap() > 0.1, "{fits}");
+        assert_eq!(rig.misfit(&strange), None);
+    }
 
     fn bone(name: &str, parent: Option<usize>, at: [f32; 3]) -> Bone {
         Bone { name: Some(name.to_owned()), parent, at, turn: [0.0, 0.0, 0.0, 1.0] }

@@ -1535,8 +1535,8 @@ What the data gives and does not, for the characters:
   surface and away from the crown, a few centimetres long (shorter for
   an afro), each card cut into tapering strands of their own lengths by
   the program, drawn two-sided with alpha to coverage under the four
-  samples and the faint fringes blended after, lit with two shifted
-  strand highlights (Kajiya and Kay). A look of hair over the right
+  samples and the faint fringes blended after, lit as fibres (below,
+  **Hair lighting**). A look of hair over the right
   volume, not the title's grooms. Male body types still have no hair.
   **Strand grooms** (`vg_content::groom`) are among the plain payloads
   after all: 714 images in `packs.rpf` of two items each (a system page
@@ -1598,7 +1598,8 @@ What the data gives and does not, for the characters:
   posed).
   **Each layer's own budget**: a style's layers grow as many strands as
   their scalps' areas hold (300,000 a square metre: some 30,000 on a
-  head), all cut down alike where the style would pass 900,000
+  head), or 16 about each guide where that is more (a ponytail's tail,
+  rooted in the tie's small ring), all cut down alike where the style would pass 900,000
   segments; shared by the buffers' sizes before, a long tail's many
   points took the budget and left the crown's layer a bare patch.
   **The scalp's cap**: the head's triangles whose points all lie within
@@ -1607,12 +1608,47 @@ What the data gives and does not, for the characters:
   scalp's colour in their colour map (not read), and without it the
   skin showed bare between the roots (a pale patch at the crown, where
   strands part from a whorl).
-  **Animals** wear their body and fur at first, their accessories
-  (harness, collar, costume, hat, ...) a choice in their slots, and stand
-  in an idle of their species where one is found (a creature's
-  dictionary whose words name the species, `...@mammal@cat@normal@idle`
-  first; no transition, turn, alert or sitting), their fur skinned with
-  them.
+  **Animals**: an animal's base (`crm_cat_..._m_00`) is a fragment, its
+  parts drawables; the base is kept (the people's fragments are physics
+  shapes and left out), its skeleton the one the parts are skinned to
+  and posed by. They wear their body and fur at first: in each slot the first
+  part that is neither worn (a word beginning or ending with harness,
+  collar, costume, hat, ...: `body_13_collarharness`) nor a young one's
+  (baby, cub, calf, ...), a slot of only worn parts left off; the rest
+  are choices in their slots. They stand in an idle of the creature
+  whose plain idle (`gameplay@creatures@...@normal@idle`, 43 of them)
+  fits their skeleton best: the mean distance between the places the
+  clip sets its bones at and the bones' own lengths in the bind pose
+  (`Rig::misfit`; a clip of fewer than half the skeleton's bones is
+  none). Names would not do (`crm_cattle_...` plays the `cow`'s; a
+  dog's size is `dog@medium@generic` or `dog@small@generic`); on the
+  boxer, the shorthair cat, the deer, the horse and the Holstein the
+  fit picks the right creature by two to ten times the next one's
+  distance. Then that creature's idles are offered (the plain one,
+  then its variations; no transition, turn, alert or sitting), their
+  fur skinned with them; the panel's stance is the bind pose or a clip.
+  **Hair lighting** (`gpu/families/hair.wgsl`): strands and cards are lit
+  as fibres along their direction (a grown strand's own, kept by the
+  vertex program in the tangent; a card's along its texture's v), not
+  as a surface. The title's hair lighting (`TL_PS_PBR_MATERIAL_HAIR`,
+  its translation read for the facts) is a three-path fibre model: R off
+  the cuticle, TT through the fibre, TRT back off its far wall, weighed
+  by the Fresnel term at each path's angle and the absorption along it
+  (TT `(1 - f)^2 a`, TRT `(1 - f)^2 f a^2 / (1 - f a)`), with its
+  azimuthal shares and path lengths read from tables built at run time
+  (not in the dump). Here those are the published closed forms of the
+  model (Marschner et al. 2003, the fits of Karis 2016): R white and
+  shifted toward the root by twice the cuticle's tilt (0.035 rad), TT
+  and TRT in the hair's colour taken as the absorption and shifted
+  toward the tip (TRT is the tinted second highlight), roughness 0.38,
+  index 1.55; the light scattered on through the hair a wrapped diffuse
+  in the strand's colour; the sky's light about the strand (the plane
+  square to it) and its reflection along R's cone (the eye's direction
+  mirrored in that plane). The colour runs from 0.72 at the root to
+  1.08 toward the tip, each strand its own brightness. The flat,
+  radial strands of a crown's whorl seen from behind took the old
+  shading's highlight as a pale disc; as fibres they take a band of
+  sheen across the crown.
   **Coverage**: the default style is the first of the preferred ones (the
   rules above, as a ranking: `groom::preferred_styles`) whose grooms'
   guide roots come within 2 cm of 80% of the worn head's scalp points

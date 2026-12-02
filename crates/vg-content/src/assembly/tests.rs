@@ -224,7 +224,8 @@ fn character_parts_go_to_slots_by_their_words() {
         entry(6, "char_bipedbounds_male.#ft", 10, true),
         entry(11, "armor_helmettactical_mr1_002_large_ws00_full.#ft", 2, true),
         entry(10, "ambient_malebody.#ft", 560, true),
-        entry(7, "crm_goat_wild_f_00.#dr", 150, false),
+        // An animal's base is a fragment, its parts drawables.
+        entry(7, "crm_goat_wild_f_00.#ft", 150, true),
         entry(8, "crm_goat_wild_f_00_body_00.#dr", 150, false),
         entry(9, "crm_goat_wild_f_00_fur_body_short_00.#dr", 150, false),
     ];
@@ -261,4 +262,20 @@ fn an_animal_wears_its_body_and_fur_not_its_accessories() {
     assert!(!animal_accessory("fur_body"));
     assert!(!animal_accessory("head_feather"));
     assert!(!animal_accessory("body"));
+}
+
+#[test]
+fn an_animal_takes_a_grown_ones_part_without_accessories_at_first() {
+    let slot = |label: &str, names: &[&str]| PedSlot { slot: Slot::Other, label: label.into(), drawables: names.iter().map(|n| Drawable { label: (*n).into(), variants: vec![("plain".into(), 0)] }).collect() };
+    let ped = Ped {
+        name: "crm_cat_x_m_00".into(),
+        animal: true,
+        slots: vec![slot("base", &["base"]), slot("body_13", &["body_13_collarharness"]), slot("fur_body", &["fur_body_baby", "fur_body_short"]), slot("collar", &["collar_00"])],
+        skeleton: None,
+        hair_shells: Vec::new(),
+        shells_skeleton: None,
+        spare_eyes: None,
+    };
+    assert_eq!(first_choice(&ped), [None, None, Some((1, 0)), None]);
+    assert!(animal_young("fur_body_baby") && !animal_young("fur_body_short"));
 }
