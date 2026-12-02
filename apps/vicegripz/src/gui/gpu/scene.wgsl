@@ -749,7 +749,14 @@ fn palette_tint(blue: f32, row: f32) -> vec3<f32> {
     let rows = select(max(width >> (8u - k), 1u), size.y, folded);
     let row_index = min(u32(max(row, 0.0) + 0.5), rows - 1u);
     let column = u32(blue * 255.0 + 0.5);
-    let at = min(row_index * entries + column, select(width - 1u, rows * entries - 1u, folded));
+    // The vertex program loads the strip at row * entries + column without
+    // clamping the column (a column past its row reads on into the next);
+    // past the strip's end the load reads nothing (zero, alpha too), so no
+    // tint: clamped, it read the strip's last texel, the padding colour.
+    let at = row_index * entries + column;
+    if at >= select(width, rows * entries, folded) {
+        return vec3<f32>(1.0);
+    }
     return textureLoad(t_palette, select(vec2<u32>(at, 0u), vec2<u32>(at % entries, at / entries), folded), 0).rgb;
 }
 
