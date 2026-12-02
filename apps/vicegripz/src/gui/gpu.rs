@@ -38,6 +38,8 @@ mod draw;
 mod hair_tables;
 mod imposter;
 pub mod phases;
+mod program_cache;
+mod sources;
 mod light_grid;
 mod materials;
 mod shadow;

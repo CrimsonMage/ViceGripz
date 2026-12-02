@@ -14,13 +14,11 @@ use wgpu::util::DeviceExt as _;
 
 use super::air::{self, AIR_BYTES};
 use super::device::{self, Sky};
+use super::program_cache::ProgramCache;
 
-/// The programs' sources, each after the shared air.
-pub const SKY_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("sky.wgsl"));
-pub const ATMOSPHERE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("atmosphere.wgsl"));
-pub const EXPOSURE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("exposure.wgsl"));
-pub const GRADE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("grade.wgsl"));
-pub const WATER_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("water.wgsl"));
+/// The programs' sources, each after the shared air (`sources.rs`, which
+/// the build script packs as naga IR).
+pub use super::sources::{ATMOSPHERE_WGSL, EXPOSURE_WGSL, GRADE_WGSL, SKY_WGSL, WATER_WGSL};
 
 /// Floats of a water quad as the water pass takes it: its rectangle,
 /// then its height and kind (`Frame::water`).
@@ -79,13 +77,13 @@ pub struct Programs {
 
 impl Programs {
     /// `target` is the window's format.
-    pub fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Programs {
-        let sky = device::module(device, "sky", SKY_WGSL);
-        let ibl = device::module(device, "ibl", device::IBL_WGSL);
-        let atmosphere = device::module(device, "atmosphere", ATMOSPHERE_WGSL);
-        let exposure = device::module(device, "exposure", EXPOSURE_WGSL);
-        let grade = device::module(device, "grade", GRADE_WGSL);
-        let water = device::module(device, "water", WATER_WGSL);
+    pub fn new(device: &wgpu::Device, programs: &ProgramCache, target: wgpu::TextureFormat) -> Programs {
+        let sky = programs.module(device, "sky", SKY_WGSL);
+        let ibl = programs.module(device, "ibl", device::IBL_WGSL);
+        let atmosphere = programs.module(device, "atmosphere", ATMOSPHERE_WGSL);
+        let exposure = programs.module(device, "exposure", EXPOSURE_WGSL);
+        let grade = programs.module(device, "grade", GRADE_WGSL);
+        let water = programs.module(device, "water", WATER_WGSL);
         let uniform = wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -102,21 +100,21 @@ impl Programs {
         let grade_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("grade"), entries: &grade_entries });
         let opaque = wgpu::ColorTargetState { format: target, blend: None, write_mask: wgpu::ColorWrites::ALL };
         Programs {
-            transmittance: device::compute(device, &sky, "cs_transmittance"),
-            multiscatter: device::compute(device, &sky, "cs_multiscatter"),
-            sky: device::compute(device, &sky, "cs_sky"),
-            surroundings: device::compute(device, &sky, "cs_surroundings"),
-            irradiance: device::compute(device, &ibl, "cs_irradiance_table"),
-            prefilter: device::compute(device, &ibl, "cs_prefilter_table"),
-            air: device::compute(device, &atmosphere, "cs_air"),
-            atmosphere: device::compute(device, &atmosphere, "cs_atmosphere"),
-            histogram: device::compute(device, &exposure, "cs_histogram"),
-            adapt: device::compute(device, &exposure, "cs_adapt"),
-            grid: device::compute(device, &exposure, "cs_grid"),
-            grid_cells: device::compute(device, &exposure, "cs_grid_cells"),
-            grade: device::fullscreen(device, "grade", &grade, &grade_layout, opaque),
+            transmittance: device::compute(device, programs, &sky, "cs_transmittance"),
+            multiscatter: device::compute(device, programs, &sky, "cs_multiscatter"),
+            sky: device::compute(device, programs, &sky, "cs_sky"),
+            surroundings: device::compute(device, programs, &sky, "cs_surroundings"),
+            irradiance: device::compute(device, programs, &ibl, "cs_irradiance_table"),
+            prefilter: device::compute(device, programs, &ibl, "cs_prefilter_table"),
+            air: device::compute(device, programs, &atmosphere, "cs_air"),
+            atmosphere: device::compute(device, programs, &atmosphere, "cs_atmosphere"),
+            histogram: device::compute(device, programs, &exposure, "cs_histogram"),
+            adapt: device::compute(device, programs, &exposure, "cs_adapt"),
+            grid: device::compute(device, programs, &exposure, "cs_grid"),
+            grid_cells: device::compute(device, programs, &exposure, "cs_grid_cells"),
+            grade: device::fullscreen(device, programs, "grade", &grade, &grade_layout, opaque),
             grade_layout,
-            water: water_pipeline(device, &water),
+            water: water_pipeline(device, programs, &water),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
@@ -138,10 +136,10 @@ impl Programs {
 
 /// The water pass: quads as instances, a depth buffer of its own (one
 /// sample a pixel, reversed), the surface's height and kind written.
-fn water_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
+fn water_pipeline(device: &wgpu::Device, programs: &ProgramCache, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
     let attributes = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
     let buffers = [Some(wgpu::VertexBufferLayout { array_stride: (WATER_QUAD * 4) as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attributes })];
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    programs.render(device, &wgpu::RenderPipelineDescriptor {
         label: Some("water"),
         layout: None,
         vertex: wgpu::VertexState { module, entry_point: Some("vs_water"), compilation_options: Default::default(), buffers: &buffers },
@@ -161,7 +159,7 @@ fn water_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule) -> wgpu::R
             targets: &[Some(wgpu::ColorTargetState { format: WATER_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: programs.cache(),
     })
 }
 
