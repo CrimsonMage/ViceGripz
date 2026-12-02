@@ -48,7 +48,7 @@ Enforcement:
 2. `cargo xtask policy` is an allowlist: a file must have an allowed type,
    be under 512 KiB, hold no binary data or known binary signatures, no
    long hex/base64 runs, no list of hashes (more than 64 distinct
-   hash-sized hex numbers) and no list of names (more than 100 lines that
+   hash-sized hex numbers) and no list of names (more than 2,000 lines that
    are one asset-like name each). It runs in the tests
    (`repository_passes_policy`), in CI and in the pre-commit hook.
 3. At run time everything that writes derived data calls

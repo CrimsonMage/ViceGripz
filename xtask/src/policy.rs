@@ -21,8 +21,10 @@ const MAX_ENCODED_RUN: usize = 512;
 /// The most distinct hash-sized hex numbers a file may hold.
 const MAX_HASHES: usize = 64;
 
-/// The most lines a file may have that are one asset-like name each.
-const MAX_NAME_LINES: usize = 100;
+/// The most lines a file may have that are one asset-like name each:
+/// high enough for ordinary code and lists, low enough to catch a pasted
+/// dump of names (raised from 100 at the project owner's request, 2026-12-02).
+const MAX_NAME_LINES: usize = 2000;
 
 /// File types allowed, by extension.
 const ALLOWED_EXTENSIONS: &[&str] = &[
