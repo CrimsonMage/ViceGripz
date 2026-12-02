@@ -650,9 +650,14 @@ with what would trace it:
   texture (`global_t55` in `standard`'s program) in none of the texture
   databases; a value noise stands in (find the texture among the shader
   archive's global resources or the platform texture dictionaries);
-- parallax (`pxm`): the step count, the fade from 3 to 18 metres and the
-  use of the bias (the loop's bounds and the fade's constants in the
-  `pxm` pixel programs and the frame constants they read);
+- parallax (`pxm`): traced in `standard_pxm`'s `PS_DeferredTextured`,
+  the fade from 3 to 18 metres is as drawn; not yet ported, the steps
+  (`15 - 14 clamp(0.2 |N.V| + 0.8 clamp((d - 3) / 15))`), a grazing
+  factor (`clamp(4 (1 - |N.V|))`), the bias moving the start (not the
+  end), a start jittered by the frame's noise (its amplitude a frame
+  constant not read), and two per-vertex factors from TEXCOORD7
+  (register 2's z and w, written by `MS_VS_TransformD`, whose draft
+  leaves them unsettled);
 - the alpha test's noise: an interleaved gradient noise that stays put,
   where the title's moves each frame (the `AlphaClip` programs' noise and
   its frame input);
