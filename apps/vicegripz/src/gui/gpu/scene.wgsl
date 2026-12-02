@@ -982,8 +982,9 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec
         ambient += s.albedo * frame.sun_colour.rgb * frame.sun.w * (1.0 - frame.lights.w) * INDOOR_BOUNCE / PI * occlusion;
     }
 
-    // Hair is lit as fibres along its strands (`families/hair.wgsl`).
-    if f == HAIR {
+    // Strands and cards are lit as fibres along their direction
+    // (`families/hair.wgsl`); shells and textured fur as surfaces.
+    if f == HAIR && strands {
         let strand = hair_direction(in.tangent, strand_direction(s.normal, dp1, dp2, duv1, duv2));
         let hair = hair_light(s.albedo, strand, v, l, in.world, shadow, occlusion, sky);
         direct = hair.direct;

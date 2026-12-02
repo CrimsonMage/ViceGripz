@@ -1630,7 +1630,7 @@ What the data gives and does not, for the characters:
   **Hair lighting** (`gpu/families/hair.wgsl`): strands and cards are lit
   as fibres along their direction (a grown strand's own, kept by the
   vertex program in the tangent; a card's along its texture's v), not
-  as a surface. The title's hair lighting (`TL_PS_PBR_MATERIAL_HAIR`,
+  as a surface; shells and textured fur stay lit as surfaces. The title's hair lighting (`TL_PS_PBR_MATERIAL_HAIR`,
   its translation read for the facts) is a three-path fibre model: R off
   the cuticle, TT through the fibre, TRT back off its far wall, weighed
   by the Fresnel term at each path's angle and the absorption along it
