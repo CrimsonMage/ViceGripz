@@ -19,7 +19,8 @@
 //! name. A fragment has its name at the same place.
 //!
 //! A part: +0x08 an array of pointers to geometries, +0x20 a pointer to
-//! one 16-bit material number per geometry. A geometry: +0x08 a pointer
+//! one 16-bit material number per geometry, +0x34 its render mask
+//! ([`MAIN_VIEW`]). A geometry: +0x08 a pointer
 //! to the record of its vertex block, +0x40 a pointer to a pointer to
 //! the record of its meshlet group (`mesh.rs` reads both buffers).
 //!
@@ -45,6 +46,15 @@ use crate::image::{GRAPHICS_BASE, Image, SYSTEM_BASE};
 use crate::mesh::{self, Block, Mesh};
 
 const DRAWABLE: usize = 0xb0;
+/// The bit of a part's render mask (+0x34 of the part) set where the part
+/// is drawn in the main view. Surveyed over every 40th model of the
+/// world (9,598): ordinary parts have it (masks 0xff, 0x7f, 0x81, ...);
+/// the parts without it are proxies for other passes, beside a part with
+/// it: a palm's six-triangle crossed cards spanning the whole tree
+/// (0x84), a road cone's 68-triangle stand-in cone and fences' simpler
+/// copies (0x82), bottles' coarse copies (0xae); and alone, rain and
+/// door-frame proxies and effect dummies (0xc0, 0xf8, 0x80).
+pub const MAIN_VIEW: u8 = 1;
 /// Levels of detail a drawable has room for.
 pub const LEVELS: usize = 4;
 
@@ -133,6 +143,9 @@ pub struct Drawable {
     pub high: [f32; 3],
     /// The geometries of each level of detail, the finest first.
     pub levels: [Vec<Geometry>; LEVELS],
+    /// The render mask of each part of each level, by part number
+    /// ([`MAIN_VIEW`]).
+    pub part_masks: [Vec<u8>; LEVELS],
     pub materials: Vec<Material>,
     /// Where its materials' group lies: there at +0x30 the list of the
     /// textures the image holds itself, such as tint palettes
@@ -143,10 +156,18 @@ pub struct Drawable {
 impl Drawable {
     /// The finest level of detail the drawable has.
     pub fn finest(&self) -> &[Geometry] {
-        self.levels
-            .iter()
-            .find(|l| !l.is_empty())
-            .map_or(&[], Vec::as_slice)
+        self.finest_level().map_or(&[], |level| self.levels[level].as_slice())
+    }
+
+    /// The number of the finest level of detail it has.
+    pub fn finest_level(&self) -> Option<usize> {
+        self.levels.iter().position(|l| !l.is_empty())
+    }
+
+    /// Whether the part `part` of level `level` is drawn in the main view
+    /// (its render mask has [`MAIN_VIEW`]).
+    pub fn in_main_view(&self, level: usize, part: u16) -> bool {
+        self.part_masks.get(level).and_then(|m| m.get(usize::from(part))).is_some_and(|m| m & MAIN_VIEW != 0)
     }
 }
 
@@ -319,8 +340,9 @@ pub fn drawable(bytes: &[u8], at: usize) -> Option<Drawable> {
     let low = [float(0x30)?, float(0x34)?, float(0x38)?];
     let high = [float(0x40)?, float(0x44)?, float(0x48)?];
     let mut levels: [Vec<Geometry>; LEVELS] = Default::default();
+    let mut part_masks: [Vec<u8>; LEVELS] = Default::default();
     let mut any = false;
-    for (level, out) in levels.iter_mut().enumerate() {
+    for (level, (out, masks)) in levels.iter_mut().zip(&mut part_masks).enumerate() {
         let slot = at + 0x50 + 8 * level;
         if u64_at(bytes, slot)? == 0 {
             continue;
@@ -329,7 +351,9 @@ pub fn drawable(bytes: &[u8], at: usize) -> Option<Drawable> {
         let (parts, count) = array(bytes, pointer(bytes, slot)?)?;
         any = true;
         for i in 0..count {
-            if let Some(part) = pointer(bytes, parts + 8 * i) {
+            let part = pointer(bytes, parts + 8 * i);
+            masks.push(part.and_then(|part| bytes.get(part + 0x34).copied()).unwrap_or(0));
+            if let Some(part) = part {
                 geometries(bytes, part, i as u16, out);
             }
         }
@@ -350,6 +374,7 @@ pub fn drawable(bytes: &[u8], at: usize) -> Option<Drawable> {
         low,
         high,
         levels,
+        part_masks,
         materials,
         own_textures: Some(group),
     })
@@ -658,6 +683,7 @@ pub mod synthetic {
                 }
                 self.array(part + 8, &placed);
                 self.point(part + 0x20, numbers);
+                self.put(part + 0x34, &[0xff]);
                 let list = self.reserve(16);
                 self.array(list, &[part]);
                 self.point(at + 0x50 + 8 * level, list);
@@ -718,6 +744,8 @@ mod tests {
         assert_eq!(counts, [2, 0, 1, 0]);
         assert_eq!(drawable.finest().len(), 2);
         assert_eq!(drawable.finest()[0].material, 1);
+        assert_eq!(drawable.finest_level(), Some(0));
+        assert!(drawable.in_main_view(0, 0) && drawable.in_main_view(2, 0));
         assert_eq!(drawable.materials[0], Material { shader: 0x1111, ..Material::default() });
         assert_eq!(
             drawable.materials[1].textures,
@@ -740,6 +768,28 @@ mod tests {
         let mut outside = drawable.finest()[0];
         outside.vertices.offset = image.graphics.len();
         assert!(super::mesh(&image, &outside).is_none());
+    }
+
+    #[test]
+    fn a_part_without_the_main_view_bit_is_told_apart() {
+        let mut b = Builder::default();
+        let root = b.reserve(DRAWABLE);
+        let m = b.material(1, &[]);
+        let (vertices, triangles) = square();
+        b.drawable(root, "palm", &[m], &[&[(vertices, triangles, 0u16)]]);
+        // Its one part's render mask: a proxy's (crossed cards, 0x84).
+        let list = pointer(&b.system, root + 0x50).unwrap();
+        let part = pointer(&b.system, pointer(&b.system, list).unwrap()).unwrap();
+        b.put(part + 0x34, &[0x84]);
+        let image = b.finish();
+        let drawable = drawable(&image.system, root).unwrap();
+        assert_eq!(drawable.part_masks[0], [0x84]);
+        assert!(!drawable.in_main_view(0, 0));
+        // A part that is not there is not drawn either.
+        assert!(!drawable.in_main_view(0, 1) && !drawable.in_main_view(1, 0));
+        // The world's view leaves it out; the level as stored keeps it.
+        assert!(crate::scene::drawable_in_view(&image, root).unwrap().parts.is_empty());
+        assert_eq!(crate::scene::drawable_level(&image, root, None).unwrap().parts.len(), 1);
     }
 
     #[test]

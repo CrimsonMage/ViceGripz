@@ -548,5 +548,27 @@ pub(crate) fn store_for_tests(lists: &[List], archive: u8) -> Store {
     Store::of(lists.to_vec(), file).in_archive(archive)
 }
 
+/// A store of `lists` of the archive numbered `archive` whose instances
+/// are at the places given per list (unturned, unscaled), in a made-up
+/// kept file (for other modules' tests).
+#[cfg(test)]
+pub(crate) fn store_with_props_for_tests(lists: &[(List, Vec<[f32; 3]>)], archive: u8) -> Store {
+    let dir = tempfile::tempdir().expect("a folder for the test");
+    let path = dir.path().join("lists.props");
+    let mut bytes = vec![0u8; HEADER];
+    let mut kept = Vec::new();
+    for (list, places) in lists {
+        let list = List { first: ((bytes.len() - HEADER) / INSTANCE) as u32, count: places.len() as u32, ..*list };
+        for place in places {
+            let matrix = [[1.0, 0.0, 0.0, place[0]], [0.0, 1.0, 0.0, place[1]], [0.0, 0.0, 1.0, place[2]]];
+            bytes.extend_from_slice(&encode(&Prop { matrix, tint: 0, colour: [0; 4] }, &list));
+        }
+        kept.push(list);
+    }
+    std::fs::write(&path, bytes).expect("the test's file");
+    let file = crate::map::Mapped::open(&path).expect("the test's file");
+    Store::of(kept, file).in_archive(archive)
+}
+
 #[cfg(test)]
 mod tests;
