@@ -225,13 +225,24 @@ pub fn paint(head: &Mesh, stand_in: &Mesh, picture: &Image, size: u32) -> Option
 /// How much brighter than the painted texels' median a texel must be to
 /// be taken for an eye's white (or a highlight) rather than skin.
 const WHITE_OVER_SKIN: u32 = 145;
+/// How grey it must be: its channels' spread under this share of its
+/// brightest (per cent). Skin, even lit, is far redder.
+const WHITE_SPREAD: u32 = 22;
+
+/// Whether a texel is an eye's white: far brighter than `limit` and grey.
+fn eye_white(c: &[u8], limit: u32) -> bool {
+    let (low, high) = (u32::from(c[0].min(c[1]).min(c[2])), u32::from(c[0].max(c[1]).max(c[2])));
+    brightness(c) > limit && (high - low) * 100 < high * WHITE_SPREAD
+}
 
 fn brightness(c: &[u8]) -> u32 {
     u32::from(c[0]) + u32::from(c[1]) + u32::from(c[2])
 }
 
 /// The painted texels much brighter than the painted texels' median
-/// (by [`WHITE_OVER_SKIN`] per cent) take the mean colour of the others:
+/// (by [`WHITE_OVER_SKIN`] per cent) and grey ([`WHITE_SPREAD`]) take the
+/// mean colour of the others (by brightness alone the face's skin went
+/// too, the median being the darker hair's about it):
 /// the stand-in has no eyes of its own, so its picture holds their
 /// whites, and the worn head's eyelids and brow ridge, nearest them,
 /// took them as a pale rim under the brows.
@@ -242,7 +253,7 @@ fn without_eye_whites(rgba: &mut [u8], painted: &[bool]) {
     }
     levels.sort_unstable();
     let limit = levels[levels.len() / 2] * WHITE_OVER_SKIN / 100;
-    let (whites, skin): (Vec<usize>, Vec<usize>) = (0..painted.len()).filter(|&k| painted[k]).partition(|&k| brightness(&rgba[4 * k..4 * k + 3]) > limit);
+    let (whites, skin): (Vec<usize>, Vec<usize>) = (0..painted.len()).filter(|&k| painted[k]).partition(|&k| eye_white(&rgba[4 * k..4 * k + 3], limit));
     let Some(count) = u64::try_from(skin.len()).ok().filter(|&c| c > 0) else {
         return;
     };
@@ -311,9 +322,11 @@ mod tests {
 
     #[test]
     fn an_eyes_white_takes_the_skins_colour() {
-        let mut rgba = vec![150, 100, 80, 255, 230, 228, 225, 255, 150, 100, 80, 255];
-        without_eye_whites(&mut rgba, &[true, true, true]);
-        assert_eq!(&rgba[4..7], [150, 100, 80]);
+        // Dark hair, lit skin, an eye's white: only the white goes.
+        let mut rgba = vec![60, 45, 35, 255, 60, 45, 35, 255, 60, 45, 35, 255, 160, 110, 85, 255, 230, 228, 225, 255];
+        without_eye_whites(&mut rgba, &[true; 5]);
+        assert_eq!(&rgba[12..15], [160, 110, 85], "skin stays");
+        assert_ne!(&rgba[16..19], [230, 228, 225], "the white goes");
     }
 
     #[test]
