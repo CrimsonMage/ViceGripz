@@ -24,11 +24,19 @@ const OFFERED: usize = 10;
 /// Dictionaries read at most to find them.
 const READ: usize = 16;
 
-/// The animation archive: its file, items and clip dictionaries.
+/// The animation archive: its file, items, clip dictionaries and rig
+/// dictionaries (`super::face`).
 pub struct Clips {
     file: Mapped,
     items: Vec<scan::Item>,
     dictionaries: Vec<(u32, String)>,
+    /// The rig dictionaries' items, listed when first asked for (a pass
+    /// over the archive's images, kept in the cache folder at `rigs_kept`).
+    rigs: std::sync::OnceLock<Vec<u32>>,
+    rigs_kept: std::path::PathBuf,
+    /// The facial layering (`anim::facial`), read when first asked for.
+    facial: std::sync::OnceLock<Option<anim::facial::Facial>>,
+    path: std::path::PathBuf,
 }
 
 /// A clip offered: what the panel shows, and where it is.
@@ -63,13 +71,48 @@ impl Clips {
                 list
             }
         };
-        Some(Clips { file, items: index.items, dictionaries })
+        let rigs_kept = anim::rig::catalogue_path(cache, &path);
+        Some(Clips { file, items: index.items, dictionaries, rigs: std::sync::OnceLock::new(), rigs_kept, facial: std::sync::OnceLock::new(), path })
     }
 
-    fn read(&self, item: u32) -> Option<(Vec<u8>, Dictionary)> {
-        let system = vg_content::image::load_system(self.file.bytes(), &self.items, item as usize).ok()??;
+    pub(super) fn read(&self, item: u32) -> Option<(Vec<u8>, Dictionary)> {
+        let system = self.system(item)?;
         let d = Dictionary::read(&system)?;
         Some((system, d))
+    }
+
+    /// The system segment of the image at `item`.
+    pub(super) fn system(&self, item: u32) -> Option<Vec<u8>> {
+        vg_content::image::load_system(self.file.bytes(), &self.items, item as usize).ok()?
+    }
+
+    /// The clip dictionaries: their items and names.
+    pub(super) fn dictionaries(&self) -> &[(u32, String)] {
+        &self.dictionaries
+    }
+
+    /// The facial layering: from the archive's plain payloads, else (its
+    /// payload ciphered) through the native tables' reader where its
+    /// workspace is set (`VG_RPF9_WORKSPACE`).
+    pub(super) fn facial(&self) -> Option<&anim::facial::Facial> {
+        self.facial
+            .get_or_init(|| anim::facial::find(self.file.bytes(), &self.items).or_else(|| anim::facial::find_sealed(&vg_content::sealed::workspace()?, &self.path)))
+            .as_ref()
+    }
+
+    /// The rig dictionaries' items: from the cache folder, or listed now
+    /// and kept there (a pass of a minute or two; off the window's thread).
+    pub(super) fn rigs(&self) -> &[u32] {
+        self.rigs.get_or_init(|| {
+            if let Some(list) = anim::rig::load_catalogue(&self.rigs_kept) {
+                return list;
+            }
+            let list = anim::rig::catalogue(self.file.bytes(), &self.items);
+            if let Err(e) = anim::rig::save_catalogue(&self.rigs_kept, &list) {
+                eprintln!("rig dictionaries not kept: {e}");
+            }
+            list
+        })
     }
 
     /// The idle clips offered to the character `person` (`fr1`, or a

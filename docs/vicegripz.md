@@ -1568,9 +1568,10 @@ What the data gives and does not, for the characters:
   mouth. Which point takes which record is a mapping the title builds at
   run time (`CS_ComputeBlendshapeMappings`, from records not found in the
   head's file): taken in the points' own order the offsets tear the face
-  (not applied). The 163 named cutscene heads also have `.#cg` (12 KB),
-  `.#cgc` (some 4 MB of small whole numbers, not offsets) and `.#fc`
-  (776 bytes) members; the protagonist's head has none of these. No
+  (not applied). The named cutscene heads and the story players' heads
+  also have `.#cg` (12 KB), `.#cgc` (some 4.6 MB) and `.#fc` (a few
+  hundred bytes) members, named by the head's own name: the face's
+  learned shape model (*Faces in motion*). No
   member of the character, animation, story or levels archives is named
   by a skin texture's id or name hash.
 - **The story's player characters** (`player_storyNNN_NN_...`:
@@ -2040,6 +2041,84 @@ figure keeps its bone lengths). The bone hashes are those of the
 skeleton's names (`skel_pelvis`). The format was read against the
 facts another project's notes on the same files give (offsets, kinds),
 and written here from them, checked frame by frame on the data.
+
+## Faces in motion
+
+A face moves by its clips through rig programs, not by bones a clip
+sets (`vg_content::anim::rig`, the window's side in
+`gui/models/assembled/face.rs`).
+
+- **Face clips** are dictionaries of their own (`face@face_human@<who>@...`:
+  `moods@base`, `moods@layering`, `faceposes`, `oneshots`, `items@...`
+  for the story players, named characters and the generic sets of each
+  sex and age; `gen_male@blinks` the only adults' blinks). Their tracks
+  are some ninety controls of the kind `facialtranslation` (one number,
+  or a pair), three `genericcontrol` and one `generictranslation`, by
+  the hashes of the controls' names; no track names a bone. A blink
+  takes two controls from 0.1 to -1 and back in a quarter of a second.
+- **The detailed head is not skinned to the face's bones**: its skin
+  is the head's, neck's, ears', chin's and cheeks' and the teeth's
+  bones. Its expressions come from a learned model per head (`.#cg`, a
+  graph of eight groups of small dense layers in half floats with
+  `.#cgc` its weights and indices, whose input and output are a vector
+  of 15,462 numbers that is not the clips' controls: not read).
+- **The coarser heads are**: the head's second level (and its lowest)
+  is skinned to the face rig's `FB_Retargeting_*` bones (jaw, lips,
+  cheeks, nose, brows, lids), which the eyes' drawable carries in its
+  own skeleton under `FB_RetargetingRoot`, in the head bone's frame.
+- **Rig programs** move those bones. The animation archive's rig
+  dictionaries (images whose root holds `RIG\x02` at +0x70; four, of
+  vehicles, props, weapons, garments and faces) hold small register
+  programs each followed by its name;
+  `ped/human/<sex>/facial/LOD0_Face_Shapes_<Sex>` (lips, cheeks, nose)
+  and `LOD3_Face_Shapes_<Sex>` (jaw, mouth, brows, lids) read the face
+  clips' controls and write the bones' turns and places: a control
+  clamped and remapped to a weight, a bone's place offset and its turn
+  turned by the weight times a stored pose. The format is in
+  `anim/rig.rs`. Checked on the data: at rest they give the bones' bind
+  turns and places (the ones the body clips that carry face bones hold
+  constant), and the blink's controls turn each lid 45 degrees and
+  bring the upper lid down 8 mm over the eyeball.
+
+- **Facial layering** says what a face plays together and when: a
+  plain metadata payload of the animation archive (ciphered in the dump
+  surveyed, so read through the native tables' reader; root members
+  `facialBlinkData`, `facialLayerSets`; `vg_content::anim::facial`).
+  Each of its 695 layer sets has four layers (`Layers`), each a clip set
+  and a clip (`ClipSetId`, `ClipId`), the wait between plays
+  (`MinIntervalTime`, `MaxIntervalTime`, seconds), the rate
+  (`randomRateRange`), the weight (`randomWeightRange`) and blend
+  times. The first layer of a mood's set is the mood's base clip; the
+  second and third play layering clips from clip sets (not read yet);
+  the last plays the blink clip set, whose clips are `gm_full_01` and
+  `gm_half_01`: 1 to 6 seconds between blinks at 0.8 to 1.2 times their
+  speed for the female protagonist's `lu_normal_base_01` (0.75 to 1.1
+  for the male's `ja_normal_base_01`; 0.1 to 4 seconds for the
+  `_normal_base_02` moods). How the payload stores maps and arrays is in
+  `anim/facial.rs`.
+
+In the window (**Face moves**, on at first): a character plays the
+`normal` mood of its own face set (a named character's; a story
+player's the named set of its sex, one whose name also names a
+`mega_<sex>_character@<who>@` dictionary; else `gen_<sex>`) over time,
+through both programs of its sex, and blinks as its mood's layer set
+says: a clip of the blink clip set at random, at a rate in its range,
+after a wait in its range, laid over the mood by how far it moves each
+control from its first frame (the layers' blend times are not applied;
+the layering clips of the second and third layers are not played).
+The face is skinned and sent again at 30 frames a second when it
+changed. *Coarse* (the title's own) draws the head's coarser level,
+skinned to the face rig as stored, in the detailed head's place;
+*Detailed* keeps the detailed head with a **derived skin**: each of its
+points within a centimetre of the coarser head's surface where that
+weighs on a face bone takes the skin of that nearest point
+(`vg_content::face::carry_skin`), not the title's (its detailed head
+moves by the learned model). The eye cap (2 cm) and the brows' and
+lashes' strands (each by its root) take the coarser head's skin the
+same way, so lids, lashes and brows move together. Self-test steps:
+`face:on|off|<seconds>` (held that far into the mood; a self-test holds
+the face at 0 and without blinks unless told), `blink:<0..1>|off|live`
+(held that share through the first blink clip), `facemesh:detailed|coarse`.
 
 ## Shading by families
 

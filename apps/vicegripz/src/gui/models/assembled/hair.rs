@@ -107,18 +107,75 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &
         }
         built.strands = Some(grown);
     }
-    // The face's own hair: brows and lashes, as fine strands (the
-    // brows' and lashes' drawables are placeholders like the hair's).
-    // A brow holds some 250 hairs, a lid's lashes some 100: as many
-    // strands, a fifth of a millimetre wide.
+    built.styles = fitting;
+}
+
+/// Grows the face's own hair on the head of `rig`: brows and lashes, as
+/// fine strands (the brows' and lashes' drawables are placeholders like
+/// the hair's). A brow holds some 250 hairs, a lid's lashes some 100: as
+/// many strands, a fifth of a millimetre wide. Where the face moves
+/// (`follow`), each strand takes the coarser head's skin at its root
+/// (`super::face`) and is kept to move with the face over time.
+pub fn grow_face_hair(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &[Matrix]), follow: Option<&super::face::Setup>, on_gpu: &HashSet<u64>, built: &mut Built) {
+    let Some(head) = head_of(rig) else {
+        return;
+    };
     let [brows, lashes] = groom::face_grooms(&hair.grooms, head);
     for (g, most) in [(brows, 2_500), (lashes, 400)] {
-        if let Some(g) = g {
-            let fine = Growth { segments: 40 * most, most, width: 0.0002, styling: hair.curls, ..Growth::default() };
-            grow_layer(data, &g, &fine, rig, posing, on_gpu, built);
+        let Some(g) = g else {
+            continue;
+        };
+        let fine = Growth { segments: 40 * most, most, width: 0.0002, styling: hair.curls, ..Growth::default() };
+        match follow {
+            Some(setup) => {
+                if let Some(groom) = read_groom(data, &g) {
+                    grow_following(&g, &groom, &fine, (rig, posing.0, posing.1), setup, on_gpu, built);
+                }
+            }
+            None => {
+                grow_layer(data, &g, &fine, rig, posing, on_gpu, built);
+            }
         }
     }
-    built.styles = fitting;
+}
+
+/// How far a face strand's root looks for the coarser head's surface.
+const FACE_HAIR_REACH: f32 = 0.01;
+
+/// A face groom grown to follow the face rig: each strand by the coarser
+/// head's skin at its root where that moves, else by its guides' bones;
+/// pushed posed as now, and kept (rest strands and bones) for the face's
+/// ticks.
+fn grow_following(entry: &groom::Entry, groom: &groom::Groom, growth: &Growth, (rig, stance, skins): (&Rig, Stance, &[Matrix]), setup: &super::face::Setup, on_gpu: &HashSet<u64>, built: &mut Built) {
+    let rest = groom::strands(groom, growth);
+    let source = vg_content::face::SkinSource::of(&setup.coarse.0);
+    let coarse_map = vg_content::pose::map_palette(rig, &setup.coarse.1, None, true);
+    let groom_map: Vec<Option<usize>> = groom.palette.iter().map(|&h| rig.bone(h)).collect();
+    let own = groom::strand_skins(groom, growth);
+    let parts: Vec<Vec<(usize, f32)>> = rest
+        .iter()
+        .enumerate()
+        .map(|(k, strand)| {
+            let carried = strand.0.first().and_then(|&root| source.shares(root, FACE_HAIR_REACH)).filter(|s| s.iter().any(|&(b, w)| w > 0.0 && setup.coarse.1.get(b).is_some_and(|h| setup.moving.contains(h))));
+            match carried {
+                Some(shares) => shares.into_iter().filter_map(|(b, w)| Some((coarse_map.get(b).copied().flatten()?, w))).collect(),
+                None => own.get(k).into_iter().flatten().filter_map(|&(b, w)| Some((groom_map.get(b).copied().flatten()?, w))).collect(),
+            }
+        })
+        .collect();
+    let head = rig.named("SKEL_Head");
+    let look = Look { family: Family::Hair, tint: tint::HAIR, strands: true, stack: 1, ..Look::default() };
+    let face = super::face::FaceStrands { key: posed_key(0xff00_0000 | entry.item, 0, 0, Some(stance)) | 1 << 23, rest, parts, head, width: growth.width, look };
+    let strands = face.posed(skins);
+    let model = facing_ribbons(&strands, growth.width, look);
+    let (low, high) = bounds(&strands);
+    let sub = Sub { key: face.key, material: 0, shader: 0, family: Family::Hair, triangles: model.triangles(), low, high };
+    if !on_gpu.contains(&face.key) {
+        built.gpu.push((face.key, model));
+    }
+    let placed = Placed { model: u32::MAX, matrix: IDENTITY, role: Role::Part("strands".into()) };
+    built.pieces.push(Piece { placed, name: Some(format!("groom (item {}, moves with the face)", entry.item)), subs: vec![sub], skeleton: None, unread: 0, face_parts: Vec::new() });
+    built.face_strands.push(face);
 }
 
 /// The grooms the archive names for the hair drawable `name` (its stem
@@ -251,7 +308,7 @@ fn grow_read(entry: &groom::Entry, groom: groom::Groom, growth: &Growth, posing:
         built.gpu.push((key, model));
     }
     let placed = Placed { model: u32::MAX, matrix: IDENTITY, role: Role::Part("strands".into()) };
-    built.pieces.push(Piece { placed, name: Some(format!("groom (item {})", entry.item)), subs: vec![sub], skeleton: None, unread: 0 });
+    built.pieces.push(Piece { placed, name: Some(format!("groom (item {})", entry.item)), subs: vec![sub], skeleton: None, unread: 0, face_parts: Vec::new() });
     Some((entry.item, strands.len(), curled))
 }
 
@@ -273,7 +330,7 @@ fn skin_strands(groom: &groom::Groom, growth: &Growth, rig: &Rig, skins: &[Matri
 
 /// The box about the strands' points (a ribbon reaches half its width
 /// past them).
-fn bounds(strands: &[groom::Strand]) -> ([f32; 3], [f32; 3]) {
+pub(super) fn bounds(strands: &[groom::Strand]) -> ([f32; 3], [f32; 3]) {
     let mut low = [f32::MAX; 3];
     let mut high = [f32::MIN; 3];
     for p in strands.iter().flat_map(|s| &s.0) {
@@ -302,7 +359,7 @@ fn bounds(strands: &[groom::Strand]) -> ([f32; 3], [f32; 3]) {
 /// The vertex program moves each vertex its half width across the strand,
 /// square to the strand and to the line to the eye (to the sun in a
 /// shadow pass), and takes the ribbon's normal toward the eye.
-fn facing_ribbons(strands: &[groom::Strand], width: f32, look: Look) -> CpuModel {
+pub(super) fn facing_ribbons(strands: &[groom::Strand], width: f32, look: Look) -> CpuModel {
     const STRIDE: usize = VERTEX;
     let white = f32::from_bits(u32::MAX);
     let mut vertices = Vec::new();

@@ -279,6 +279,85 @@ impl Rig {
         }
     }
 
+    /// Adds the bones of a part's own skeleton that the rig lacks under
+    /// the bone `under` (the head, for a face rig: its bones stand in
+    /// that bone's frame, `FACIAL_C_FacialRoot` and `FB_RetargetingRoot`
+    /// without a parent): each keeps its parent within the part's
+    /// skeleton, a root hangs from `under`. A face rig's bones then pose
+    /// and skin as the body's do ([`Rig::reposed`]). Nothing is added
+    /// without `under`.
+    pub fn attach(&mut self, own: &Skeleton, under: &str) {
+        let Some(head) = self.named(under) else {
+            return;
+        };
+        let frame = self.bind[head];
+        let mut index = vec![None; own.bones.len()];
+        for i in own_parents_first(own) {
+            let bone = &own.bones[i];
+            let Some(name) = bone.name.as_deref() else {
+                continue;
+            };
+            let hash = hash_lower(name);
+            if let Some(found) = self.bone(hash) {
+                index[i] = Some(found);
+                continue;
+            }
+            let parent = bone.parent.and_then(|p| index.get(p).copied().flatten()).unwrap_or(head);
+            let at = self.bind.len();
+            self.bind.push(mul(&frame, &bone.matrix()));
+            self.parents.push(Some(parent));
+            self.children.push(Vec::new());
+            self.children[parent].push(at);
+            self.names.push(Some(name.to_owned()));
+            self.by_hash.insert(hash, at);
+            index[i] = Some(at);
+        }
+    }
+
+    /// `posed` with the bones `pose` sets (and every bone under them)
+    /// posed again: each such bone's turn and place against its parent as
+    /// `pose` sets them, else as bound, on its parent's posed frame. A
+    /// face's bones moved over a body already posed, by a clip or the
+    /// relaxed stance.
+    pub fn reposed(&self, posed: &[Matrix], pose: &crate::anim::Pose) -> Vec<Matrix> {
+        let mut out = posed.to_vec();
+        let count = self.bind.len().min(out.len());
+        let mut moved = vec![false; count];
+        let mut hashes = vec![None; count];
+        for (&h, &i) in self.by_hash.iter().filter(|(_, i)| **i < count) {
+            hashes[i] = Some(h);
+        }
+        for i in self.parents_first().into_iter().filter(|&i| i < count) {
+            let parent = self.parents[i].filter(|&p| p < count);
+            let set = hashes[i].and_then(|h| pose.get(&h));
+            moved[i] = set.is_some() || parent.is_some_and(|p| moved[p]);
+            if !moved[i] {
+                continue;
+            }
+            let bound = match parent {
+                Some(p) => mul(&inverse_rigid(&self.bind[p]), &self.bind[i]),
+                None => self.bind[i],
+            };
+            let local = set.map_or(bound, |s| set_local(bound, s));
+            out[i] = match parent {
+                Some(p) => mul(&out[p], &local),
+                None => local,
+            };
+        }
+        out
+    }
+
+    /// A bone's turn and place against its parent in the bind pose (as a
+    /// rig program reads them), by the hash of its name.
+    pub fn bound_local(&self, hash: u32) -> Option<([f32; 3], [f32; 4])> {
+        let i = self.bone(hash)?;
+        let local = match self.parents[i] {
+            Some(p) => mul(&inverse_rigid(&self.bind[p]), &self.bind[i]),
+            None => self.bind[i],
+        };
+        Some((place(&local), quaternion(&local)))
+    }
+
     /// The main bone nearest the point `p` of the bind pose.
     pub fn nearest(&self, p: [f32; 3]) -> Option<usize> {
         let distance = |&(_, a, b): &(usize, [f32; 3], [f32; 3])| {
@@ -332,6 +411,18 @@ impl Rig {
             .collect();
         Skeleton { bones, signature: 0 }
     }
+}
+
+/// The bones of a part's own skeleton, each after its parent.
+fn own_parents_first(own: &Skeleton) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..own.bones.len()).filter(|&i| own.bones[i].parent.is_none_or(|p| p >= own.bones.len())).collect();
+    let mut at = 0;
+    while at < order.len() {
+        let parent = order[at];
+        order.extend((0..own.bones.len()).filter(|&i| own.bones[i].parent == Some(parent)));
+        at += 1;
+    }
+    order
 }
 
 /// A bone's frame against its parent (`bound`) with the turn and place a
@@ -626,6 +717,35 @@ fn add_scaled(m: &mut Matrix, skin: &Matrix, weight: f32) {
 mod tests {
     use super::*;
     use crate::skeleton::Bone;
+
+    #[test]
+    fn a_face_rig_hangs_from_the_head_and_moves_with_its_pose() {
+        let mut body = figure();
+        body.bones.push(bone("SKEL_Head", Some(0), [0.0, -0.02, 0.6]));
+        let mut rig = Rig::of(&body, 0.0);
+        let head = rig.named("SKEL_Head").unwrap();
+        // The lid 1 cm in front of the root, in the head's frame.
+        let face = Skeleton { bones: vec![bone("FB_RetargetingRoot", None, [0.0; 3]), bone("FB_Retargeting_L_EyeLid", Some(0), [0.0, -0.01, 0.0])], signature: 0 };
+        rig.attach(&face, "SKEL_Head");
+        let lid = rig.named("FB_Retargeting_L_EyeLid").unwrap();
+        assert_eq!(rig.parents[lid], rig.named("FB_RetargetingRoot"));
+        assert_eq!(rig.parents[rig.named("FB_RetargetingRoot").unwrap()], Some(head));
+        let (local_at, local_turn) = rig.bound_local(hash_lower("FB_Retargeting_L_EyeLid")).unwrap();
+        assert!(dot(sub(local_at, [0.0, -0.01, 0.0]), sub(local_at, [0.0, -0.01, 0.0])) < 1e-10, "{local_at:?}");
+        assert!((local_turn[3].abs() - 1.0).abs() < 1e-5);
+        // Attached twice: nothing more.
+        let count = rig.bind.len();
+        rig.attach(&face, "SKEL_Head");
+        assert_eq!(rig.bind.len(), count);
+        // The lid moved 5 mm down by a pose; the rest stays.
+        let posed = rig.posed(Stance::Bind);
+        let set = crate::anim::BonePose { turn: None, place: Some([0.0, -0.01, -0.005]) };
+        let moved = rig.reposed(&posed, &[(hash_lower("FB_Retargeting_L_EyeLid"), set)].into());
+        let lid_at = place(&moved[lid]);
+        let expected = apply(&rig.bind[head], [0.0, -0.01, -0.005]);
+        assert!(dot(sub(lid_at, expected), sub(lid_at, expected)) < 1e-10, "{lid_at:?} {expected:?}");
+        assert_eq!(moved[head], posed[head]);
+    }
 
     #[test]
     fn a_clip_made_for_a_skeleton_fits_it_better_than_anothers() {

@@ -12,7 +12,7 @@
 //! `skin:<rrggbb>`, `hair:<rrggbb>`; the view: `alod:high|low`, `abones`,
 //! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
 //! `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the top of the
-//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed|clip[<n>]` (the n-th idle clip offered), `style:<n|item<n>|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
+//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed|clip[<n>]` (the n-th idle clip offered), `face:on|off|<seconds>`, `blink:<0..1>|off|live`, `facemesh:detailed|coarse` (`face.rs`), `style:<n|item<n>|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
 //! `aexport:<folder>`, `snap:<name>` (a picture, `snap.rs`).
 
 use std::sync::atomic::Ordering;
@@ -59,7 +59,7 @@ impl Assembled {
     fn ready_for_step(&self) -> bool {
         let uploaded = self.view.gpu.lock().is_ok_and(|gpu| gpu.settled());
         let clips_settled = self.clips_reading.is_none() && (self.kind != Kind::Ped || self.ped.is_none() || self.offered_for == self.ped || self.clips.is_none());
-        clips_settled && self.snap.is_none() && !self.smoke.is_empty() && self.catalog.is_some() && self.reading.is_none() && !self.stale && self.exporting.is_none() && uploaded
+        clips_settled && self.face.settled() && self.snap.is_none() && !self.smoke.is_empty() && self.catalog.is_some() && self.reading.is_none() && !self.stale && self.exporting.is_none() && uploaded
     }
 
     pub(super) fn smoke_step(&mut self, cx: &Context, state: &State, ctx: &egui::Context) {
@@ -129,6 +129,7 @@ impl Assembled {
             }
             "abones" => self.bones = true,
             "stance" | "dress" => self.person_step(what, first),
+            "face" | "blink" | "facemesh" => self.face_step(what, first),
             // `style:<n>` the n-th style that fits the head (from 0), `style:none`
             // none, `style:default` the default; `layer:<k>:off|on` its k-th
             // layer (from 0); `curls:off|on`.
