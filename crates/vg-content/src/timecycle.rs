@@ -179,6 +179,27 @@ const HEAD: usize = 512;
 /// Bytes of a cycle read at most.
 const LIMIT: usize = 8 << 20;
 
+/// What one XML payload holds of the timecycle: a weather's cycle, the
+/// weathers' rain, or modifiers.
+fn take_payload(bytes: &[u8], item: &scan::Item, (cycles, weathers, modifiers): (&mut Vec<Cycle>, &mut Vec<(String, f32)>, &mut Modifiers)) -> Result<(), Error> {
+    let head = scan::start(bytes, item, HEAD)?;
+    let has = |tag: &[u8]| head.windows(tag.len()).any(|w| w == tag);
+    if has(b"<CContentsOfWeatherXmlFile") {
+        weathers.extend(rains(&scan::read(bytes, item, LIMIT)?));
+    }
+    if has(b"<timecycle_modifier_data") {
+        for (name, modifier) in modifiers::parse(&scan::read(bytes, item, LIMIT)?) {
+            modifiers.0.entry(name).or_insert(modifier);
+        }
+    }
+    if has(b"<timecycle_keyframe_data")
+        && let Some(cycle) = parse(&scan::read(bytes, item, LIMIT)?)
+    {
+        cycles.push(cycle);
+    }
+    Ok(())
+}
+
 /// Every weather's cycle in the scanned archives of `dump` (indexes
 /// under `cache`), by name; archives not scanned are passed over.
 pub fn load(cache: &Path, dump: &Path) -> Result<Vec<Cycle>, Error> {
@@ -200,21 +221,7 @@ pub fn load_all(cache: &Path, dump: &Path) -> Result<(Vec<Cycle>, Modifiers), Er
         };
         let file = crate::map::Mapped::open(&path)?;
         for item in index.items.iter().filter(|i| i.kind == Kind::Xml) {
-            let head = scan::start(file.bytes(), item, HEAD)?;
-            if head.windows(26).any(|w| w == b"<CContentsOfWeatherXmlFile") {
-                weathers.extend(rains(&scan::read(file.bytes(), item, LIMIT)?));
-            }
-            if head.windows(24).any(|w| w == b"<timecycle_modifier_data") {
-                for (name, modifier) in modifiers::parse(&scan::read(file.bytes(), item, LIMIT)?) {
-                    modifiers.0.entry(name).or_insert(modifier);
-                }
-            }
-            if !head.windows(24).any(|w| w == b"<timecycle_keyframe_data") {
-                continue;
-            }
-            if let Some(cycle) = parse(&scan::read(file.bytes(), item, LIMIT)?) {
-                cycles.push(cycle);
-            }
+            take_payload(file.bytes(), item, (&mut cycles, &mut weathers, &mut modifiers))?;
         }
     }
     for cycle in &mut cycles {
