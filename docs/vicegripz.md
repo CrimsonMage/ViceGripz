@@ -2288,6 +2288,19 @@ which the tone curve washes a coloured light out to white. The assembled view's 
 `night`, `lamps:<head+tail+brake+indicator+reverse+other|all|none>`
 and, for weapons, `finish:<rrggbb>`.
 
+Every texture the `akane`'s lamps and lenses name was looked up: the
+real ones are found in the vehicles' texture database (the lens and the
+lamp bowls share one normal map, a 1024² atlas of lamp patterns; the
+lens's colour map is flat olive with its pattern in the alpha, 88 to 230
+of 255; the bowls' paint-layer colour and `materiala` slots, the
+`materialb`, dirt and some normal slots name ids that are the engine's
+constants for absent maps, unresolved by design). The bowl's glow is
+flat per part in its program, so the pattern the title shows comes from
+its lighting of the bowl and lens normal maps; drawn here, the glow is
+fuller on the facets of the normal map turned toward the eye (a stand-in),
+and an untextured bowl takes its light's colour by day too (its part's
+paint record carries it in the title).
+
 A vehicle's glass passes light by a grey transmittance too (its
 transmission program), so its tint is no colour; its material's
 absorption values (`1c250a16`, `2054b735`: 1500 and 500 a metre, their
