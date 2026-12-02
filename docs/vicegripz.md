@@ -347,7 +347,7 @@ music) and streams without a format are listed but not decoded.
 | Hair | the hair drawables are placeholders of one triangle at the crown; no other plain payload names them; five coarse distant shells are the only hair geometry (*Assembled models*) |
 | Scripts (missions, safe codes and other game logic) | see *Scripts* below: their payloads are found, their format is not read |
 | What a material's parameters other than its textures mean; which shader draws it | the hashes of their names are read, nothing more |
-| Most scenario types' and model sets' names; the names of most extension types | not in any plain payload (*Names* below): 12 of 1,638 scenario types are named there; 96 with names composed of their words (`compose.rs`), 24.4% of the points; 102 (28.0%) with the names of the members only the native tables give (below); grouped by the scenario info file that defines them (`scenario_info.rs`: 1,277 types, 54% of the points), 66% of the points have a group |
+| Most scenario types' and model sets' names; the names of most extension types | not in any plain payload (*Names* below): 12 of 1,638 scenario types are named there; 96 with names composed of their words (`compose.rs`), 24.4% of the points; 102 (28.0%) with the names of the members only the native tables give (below); grouped by the scenario info file that defines or names them (`scenario_info.rs`: 1,599 types, 99.7% of the points have a group) |
 
 ## Memory images
 
@@ -761,9 +761,14 @@ are per character and not among the plain payloads.
   `vg-content/src/scenario_info.rs` reads them once (kept with the names,
   after the rest of the file) and a type whose own name says nothing is
   grouped by the name of the file that defines it (`activity.rs`, the same
-  keyword rules; a file whose name tells the activity first). Measured:
-  1,277 of the 1,638 types of the world's points are defined there, 54% of
-  the points; with the names, 66% of the points have a group (from 28%).
+  keyword rules; a file whose name tells the activity first). A type a
+  file does not define but names in its bytes (the mammals' definitions
+  are smaller; `code` lists the types the game's code places) counts as of
+  that file after those that define it. Measured: 1,277 of the 1,638
+  types of the world's points are defined there (54% of the points), and
+  1,599 are defined or named (99.7%); 99.7% of the points have a group
+  (from 28%), 21.4% of them Other (files whose names tell no activity:
+  `code`, `levdes`, `shared`).
 - **One world from all archives.** A pack archive's maps mostly place
   models of the world archive, so `world`, `render-region` and the
   window take the dump's folder: every scanned archive's index is read
