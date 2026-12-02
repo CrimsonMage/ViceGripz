@@ -4,8 +4,8 @@
 //! minute for the levels' archive the first time, kept in the cache
 //! folder after; the archetypes' lights that hang on a bone moved to it
 //! by their models' skeletons), and those about the region handed to the
-//! view, the archetypes' light effects at their placements (`lamps.rs`
-//! chooses the nearest each frame).
+//! view, the archetypes' light effects at their placements, and the
+//! windows lit at night (`lamps.rs` chooses the nearest each frame).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use std::sync::mpsc::Receiver;
 
 use eframe::egui;
 use vg_content::lights::Light;
+use vg_content::windows::Window;
 
 use super::Data;
 use crate::gui::view3d::View3d;
@@ -24,6 +25,10 @@ use crate::gui::view3d::View3d;
 /// the title draws them: `lamps::FARTHEST`).
 const BEYOND: f32 = 500.0;
 const DISTANT_BEYOND: f32 = 3000.0;
+/// A distant list's light this near a light effect stands in for it.
+const STANDS_IN: f32 = 1.0;
+/// The lit windows this far beyond the circle are handed to the view.
+const WINDOWS_BEYOND: f32 = 1500.0;
 
 #[derive(Default)]
 pub(super) struct WorldLights {
@@ -40,13 +45,20 @@ pub(super) struct WorldLights {
 struct Read {
     placed: Vec<Light>,
     archetypes: HashMap<u32, Vec<Light>>,
+    /// The windows the title lights at night (`vg_content::windows`).
+    windows: Vec<Window>,
+    /// The lights of interiors' entities in each entity's space, by the
+    /// archive, item and number its placements name (`Placement::archive`,
+    /// `item`, `ordinal` of an interior's entity).
+    interior: HashMap<(u8, u32, u32), Vec<Light>>,
 }
 
 /// The lights about the circle (middle `[x, y]`, `radius`): the distant
 /// lists' within [`DISTANT_BEYOND`] of it, the light effects within
-/// [`BEYOND`] (the map entities', and the archetypes' where their
-/// placements stand), each once (a model placed twice at the same place,
-/// as some maps do, would light it twice).
+/// [`BEYOND`] (the map entities', the archetypes' where their placements
+/// stand, the interiors' entities' where those are placed), each once (a
+/// model placed twice at the same place, as some maps do, would light it
+/// twice).
 fn about(all: &Read, data: &Data, [x, y]: [f32; 2], radius: f32) -> Vec<Light> {
     let within = |p: [f32; 3], reach: f32| (p[0] - x).hypot(p[1] - y) < radius + reach;
     let mut out: Vec<Light> = all.placed.iter().filter(|l| within(l.position, if l.distant { DISTANT_BEYOND } else { BEYOND })).copied().collect();
@@ -54,10 +66,33 @@ fn about(all: &Read, data: &Data, [x, y]: [f32; 2], radius: f32) -> Vec<Light> {
         if let Some(lights) = all.archetypes.get(&placement.model) {
             out.extend(lights.iter().map(|l| l.placed(placement)));
         }
+        let entity = (placement.inside != 0).then(|| all.interior.get(&(placement.archive, placement.item, placement.ordinal))).flatten();
+        if let Some(lights) = entity {
+            out.extend(lights.iter().map(|l| l.placed(placement)));
+        }
     }
     let mut seen = std::collections::HashSet::new();
     out.retain(|l| seen.insert((l.position.map(|v| (v * 100.0).round() as i32), l.colour, l.intensity.to_bits())));
+    mark_stood_in(&mut out);
     out
+}
+
+/// Marks the distant lists' lights that stand in for a light effect
+/// here ([`crate::gui::lamps::STOOD_IN`] on their category): one within
+/// [`STANDS_IN`] of it. The light effect lights what is near; the LOD
+/// light only the far (`scene.wgsl`: `lod_share`). Those for which no
+/// light effect is read (an interior's lights whose fittings are not
+/// placed) keep lighting what is near.
+fn mark_stood_in(lights: &mut [Light]) {
+    let cell = |p: [f32; 3]| p.map(|v| (v / STANDS_IN).floor() as i32);
+    let effects: std::collections::HashSet<[i32; 3]> = lights.iter().filter(|l| !l.distant).map(|l| cell(l.position)).collect();
+    for light in lights.iter_mut().filter(|l| l.distant) {
+        let [x, y, z] = cell(light.position);
+        let near = (-1..=1).any(|i| (-1..=1).any(|j| (-1..=1).any(|k| effects.contains(&[x + i, y + j, z + k]))));
+        if near {
+            light.category |= crate::gui::lamps::STOOD_IN;
+        }
+    }
 }
 
 impl WorldLights {
@@ -88,6 +123,8 @@ impl WorldLights {
         }
         let (middle, radius) = circle;
         view.lights = about(all, data, middle, radius);
+        let [x, y] = middle;
+        view.windows = all.windows.iter().filter(|w| (w.middle[0] - x).hypot(w.middle[1] - y) < radius + WINDOWS_BEYOND).copied().collect();
         self.chosen_for = Some(circle);
     }
 
@@ -111,9 +148,12 @@ fn read(data: Arc<Data>, cache: PathBuf, ctx: egui::Context) -> Receiver<Read> {
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut all = Read::default();
-        for archive in &data.archives {
+        for (number, archive) in data.archives.iter().enumerate() {
             match vg_content::lights::kept(&cache, &archive.path, archive.file.bytes(), &archive.items) {
                 Ok(mut found) => {
+                    for (item, ordinal, light) in std::mem::take(&mut found.effects.interior) {
+                        all.interior.entry((number as u8, item, ordinal)).or_default().push(light);
+                    }
                     all.placed.extend(found.distant);
                     all.placed.extend(found.effects.placed);
                     vg_content::lights::on_bones(&mut found.effects.archetypes, |archetype| skeleton_of(&data, archetype));
@@ -122,6 +162,10 @@ fn read(data: Arc<Data>, cache: PathBuf, ctx: egui::Context) -> Receiver<Read> {
                     }
                 }
                 Err(e) => eprintln!("lights of {}: {e}", archive.path.display()),
+            }
+            match vg_content::windows::kept(&cache, &archive.path, archive.file.bytes(), &archive.items) {
+                Ok(windows) => all.windows.extend(windows),
+                Err(e) => eprintln!("windows of {}: {e}", archive.path.display()),
             }
         }
         let _ = send.send(all);

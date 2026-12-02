@@ -105,6 +105,8 @@ pub struct ViewTargets {
     /// part of the view (`light_grid.rs`).
     lights: wgpu::Buffer,
     light_grid: wgpu::Buffer,
+    /// The frame's lights last sent (the address of their `Arc`).
+    lights_sent: usize,
     /// The rooms' light (`Frame::rooms`, `rooms_bytes`).
     rooms: wgpu::Buffer,
     frames: u32,
@@ -130,6 +132,20 @@ fn instance_buffer(device: &wgpu::Device, bytes: u64) -> wgpu::Buffer {
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
+}
+
+/// Sends the frame's lights to the GPU (unless they are the last frame's,
+/// the same `Arc`: the view keeps them while it does not move) and their
+/// grid (`light_grid.rs`, made each frame for the camera).
+fn send_lights(queue: &wgpu::Queue, view: &mut ViewTargets, frame: &Frame) {
+    let lights = &frame.lights[..frame.lights.len().min(device::MAX_LIGHTS as usize)];
+    let sent = std::sync::Arc::as_ptr(&frame.lights) as usize;
+    if !lights.is_empty() && view.lights_sent != sent {
+        queue.write_buffer(&view.lights, 0, bytes_of(lights.as_flattened()));
+    }
+    view.lights_sent = sent;
+    let seen_by = super::light_grid::View { eye: frame.eye, axes: frame.axes, tan_half: frame.tan_half, aspect: frame.aspect, near: frame.near };
+    queue.write_buffer(&view.light_grid, 0, bytes_of(&super::light_grid::grid(lights, &seen_by)));
 }
 
 /// The buffers a frame's bind group binds besides its textures.
@@ -241,6 +257,7 @@ impl ViewTargets {
             timecycle_sky: timecycle_sky.is_some(),
             lights,
             light_grid,
+            lights_sent: 0,
             rooms,
             size,
             colour,
@@ -1103,12 +1120,7 @@ impl Gpu {
         if !bytes.is_empty() {
             queue.write_buffer(&view.instances, 0, &bytes);
         }
-        let lights = &frame.lights[..frame.lights.len().min(device::MAX_LIGHTS as usize)];
-        if !lights.is_empty() {
-            queue.write_buffer(&view.lights, 0, bytes_of(lights.as_flattened()));
-        }
-        let seen_by = super::light_grid::View { eye: frame.eye, axes: frame.axes, tan_half: frame.tan_half, aspect: frame.aspect, near: frame.near };
-        queue.write_buffer(&view.light_grid, 0, bytes_of(&super::light_grid::grid(lights, &seen_by)));
+        send_lights(queue, view, frame);
         let Some(view) = &self.view else {
             return (0, 0);
         };

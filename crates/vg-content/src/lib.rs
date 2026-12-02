@@ -63,6 +63,7 @@ pub mod timecycle;
 pub mod usable;
 pub mod water;
 pub mod wardrobe;
+pub mod windows;
 pub mod world;
 
 use std::path::Path;

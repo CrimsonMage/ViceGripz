@@ -18,10 +18,10 @@ pub const PART_BYTES: u32 = 64;
 /// Bytes of a frame's uniforms (`FrameUniforms`).
 pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 11;
 /// Bytes of a light (`PointLight` in the shader), and the lights a view
-/// holds at most (the nearest first: those that light surfaces, then
-/// those only drawn as glows).
+/// holds at most (the lights, the nearest first, then the lit windows:
+/// `lamps.rs`).
 pub const LIGHT_BYTES: u64 = 64;
-pub const MAX_LIGHTS: u64 = 65536;
+pub const MAX_LIGHTS: u64 = 163_840;
 /// Vectors of four floats the rooms' light takes at most (`rooms` of the
 /// shader: two per room, four per opening).
 pub const ROOM_VECTORS: u64 = 1 << 16;

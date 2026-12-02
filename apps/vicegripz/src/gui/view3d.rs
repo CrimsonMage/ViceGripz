@@ -133,6 +133,10 @@ pub struct View3d {
     /// The world's lights about what is shown, drawn at night
     /// (`lamps.rs`).
     pub lights: Vec<vg_content::lights::Light>,
+    /// The windows lit at night about what is shown (`lamps.rs`).
+    pub windows: Vec<vg_content::windows::Window>,
+    /// The lights and windows chosen for the last frame.
+    pub chosen: super::lamps::Chosen,
     /// The timecycle's hour and weather the view is lit by, once read
     /// (`daylight.rs`).
     pub daylight: super::daylight::Daylight,
@@ -471,6 +475,8 @@ impl View3d {
             night: false,
             sea: false,
             lights: Vec::new(),
+            windows: Vec::new(),
+            chosen: super::lamps::Chosen::default(),
             daylight: super::daylight::Daylight::default(),
             steadiness: Steadiness::default(),
             sun: None,
@@ -734,19 +740,33 @@ impl View3d {
             }
         }
         self.seen = (seen, layers.iter().map(|layer| layer.len()).sum());
+        drop(gpu);
         self.light_frame(&mut frame, &planes);
         frame
     }
 
-    /// At night, the lights near the eye and in view (`lamps.rs`).
-    fn light_frame(&self, frame: &mut Frame, planes: &[[f32; 4]; 6]) {
+    /// At night, the lights near the eye and in view (`lamps.rs`), chosen
+    /// again only when the eye, the view or what is chosen from changed.
+    fn light_frame(&mut self, frame: &mut Frame, planes: &[[f32; 4]; 6]) {
         if !self.night || self.lights.is_empty() {
             return;
         }
-        // A light just out of view still lights what is in it.
-        let near_view = |p: [f32; 3]| planes.iter().all(|q| q[0] * p[0] + q[1] * p[1] + q[2] * p[2] + q[3] >= -40.0 * (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt());
         let hour = self.daylight.hour as u32;
-        frame.lights = super::lamps::near(&self.lights, (frame.eye, hour), near_view);
+        let brightness = frame.daylight.as_ref().map_or(1.0, |c| c.windows);
+        let steps = |v: f32, step: f32| (v / step).round() as i64;
+        let mut key: Vec<i64> = frame.eye.iter().map(|&v| steps(v, 0.25)).collect();
+        key.extend(planes.iter().flatten().map(|&v| steps(v, 1e-3)));
+        key.extend([i64::from(hour), self.lights.len() as i64, self.windows.len() as i64, steps(brightness, 1e-3)]);
+        let (lights, windows, eye) = (&self.lights, &self.windows, frame.eye);
+        frame.lights = self
+            .chosen
+            .for_key(key, || {
+                // A light just out of view still lights what is in it.
+                let near_view = |p: [f32; 3]| planes.iter().all(|q| q[0] * p[0] + q[1] * p[1] + q[2] * p[2] + q[3] >= -40.0 * (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt());
+                let mut chosen = super::lamps::near(lights, (eye, hour), near_view);
+                chosen.extend(super::lamps::windows_near(windows, (eye, brightness), near_view));
+                chosen
+            });
         frame.lit_by = super::lamps::LIT_BY;
     }
 

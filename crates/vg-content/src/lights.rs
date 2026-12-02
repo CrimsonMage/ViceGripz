@@ -112,10 +112,11 @@ pub struct Found {
 /// Bytes of a light kept in the cache file: place, intensity, reach,
 /// hours, colour and kind, the archetype's name (0 for others), the
 /// direction and the cone, the bone, the corona, the category, whether it
-/// is a distant list's (and two bytes unused).
-const RECORD: usize = 64;
-const MAGIC: &[u8; 8] = b"VGLIGHT7";
-const HEADER: usize = 48;
+/// is a distant list's (and two bytes unused), and an interior entity's
+/// number (whose interior's item is kept in the archetype's place).
+const RECORD: usize = 68;
+const MAGIC: &[u8; 8] = b"VGLIGHT8";
+const HEADER: usize = 56;
 
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
@@ -216,6 +217,7 @@ pub fn scan(bytes: &[u8], items: &[Item]) -> Found {
             let effects = effects::of_directory(&system);
             out.effects.placed.extend(effects.placed);
             out.effects.archetypes.extend(effects.archetypes);
+            out.effects.interior.extend(effects.interior.into_iter().map(|(_, ordinal, l)| (n as u32, ordinal, l)));
         }
     }
     lod::pair(&mut maps);
@@ -223,7 +225,7 @@ pub fn scan(bytes: &[u8], items: &[Item]) -> Found {
     out
 }
 
-fn record_bytes(out: &mut Vec<u8>, l: &Light, archetype: u32) {
+fn record_bytes(out: &mut Vec<u8>, l: &Light, (archetype, ordinal): (u32, u32)) {
     for v in l.position {
         out.extend_from_slice(&v.to_le_bytes());
     }
@@ -240,24 +242,29 @@ fn record_bytes(out: &mut Vec<u8>, l: &Light, archetype: u32) {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out.extend_from_slice(&[l.category, u8::from(l.distant), 0, 0]);
+    out.extend_from_slice(&ordinal.to_le_bytes());
 }
 
 fn to_bytes(stamp: (u64, u64), found: &Found) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
-    let counts = [found.distant.len(), found.effects.placed.len(), found.effects.archetypes.len()];
-    for word in [stamp.0, stamp.1, counts[0] as u64, counts[1] as u64, counts[2] as u64] {
+    let effects = &found.effects;
+    let counts = [found.distant.len(), effects.placed.len(), effects.archetypes.len(), effects.interior.len()];
+    for word in [stamp.0, stamp.1].into_iter().chain(counts.map(|c| c as u64)) {
         out.extend_from_slice(&word.to_le_bytes());
     }
-    for l in found.distant.iter().chain(&found.effects.placed) {
-        record_bytes(&mut out, l, 0);
+    for l in found.distant.iter().chain(&effects.placed) {
+        record_bytes(&mut out, l, (0, 0));
     }
-    for (archetype, l) in &found.effects.archetypes {
-        record_bytes(&mut out, l, *archetype);
+    for (archetype, l) in &effects.archetypes {
+        record_bytes(&mut out, l, (*archetype, 0));
+    }
+    for (item, ordinal, l) in &effects.interior {
+        record_bytes(&mut out, l, (*item, *ordinal));
     }
     out
 }
 
-fn record_of(r: &[u8]) -> (u32, Light) {
+fn record_of(r: &[u8]) -> ((u32, u32), Light) {
     let float = |at: usize| f32::from_le_bytes(r[at..at + 4].try_into().unwrap_or_default());
     let word = |at: usize| u32::from_le_bytes(r[at..at + 4].try_into().unwrap_or_default());
     let light = Light {
@@ -274,7 +281,7 @@ fn record_of(r: &[u8]) -> (u32, Light) {
         category: r[60],
         distant: r[61] != 0,
     };
-    (word(28), light)
+    ((word(28), word(64)), light)
 }
 
 fn from_bytes(bytes: &[u8], stamp: (u64, u64)) -> Option<Found> {
@@ -282,13 +289,14 @@ fn from_bytes(bytes: &[u8], stamp: (u64, u64)) -> Option<Found> {
     if bytes.get(..8)? != MAGIC || (word(8)?, word(16)?) != stamp {
         return None;
     }
-    let counts = [usize::try_from(word(24)?).ok()?, usize::try_from(word(32)?).ok()?, usize::try_from(word(40)?).ok()?];
-    let records = bytes.get(HEADER..HEADER + (counts[0] + counts[1] + counts[2]) * RECORD)?;
+    let counts: Vec<usize> = (0..4).map(|k| usize::try_from(word(24 + 8 * k)?).ok()).collect::<Option<_>>()?;
+    let records = bytes.get(HEADER..HEADER + counts.iter().sum::<usize>() * RECORD)?;
     let mut all = records.chunks_exact(RECORD).map(record_of);
     let distant = all.by_ref().take(counts[0]).map(|(_, l)| l).collect();
     let placed = all.by_ref().take(counts[1]).map(|(_, l)| l).collect();
-    let archetypes = all.collect();
-    Some(Found { distant, effects: Effects { placed, archetypes } })
+    let archetypes = all.by_ref().take(counts[2]).map(|((archetype, _), l)| (archetype, l)).collect();
+    let interior = all.map(|((item, ordinal), l)| (item, ordinal, l)).collect();
+    Some(Found { distant, effects: Effects { placed, archetypes, interior } })
 }
 
 /// The lights of the archive at `archive` (its bytes and scanned items):
@@ -366,10 +374,10 @@ mod tests {
         let effect = Light { reach: 2.5, hours: 0x00ff_ff00, direction: [0.0, 1.0, 0.0], cone: 0.5, bone: 0x42a5_3815, corona: [0.35, 2.0], category: 2, distant: false, ..Light::distant([7.0, 8.0, 9.0], [9, 8, 7], 1.0, 2) };
         let found = Found {
             distant: vec![Light::distant([1.0, -2.0, 3.5], [255, 242, 225], 1050.0, 1), Light::distant([0.0, 0.0, 0.0], [1, 2, 3], 0.0, 4)],
-            effects: Effects { placed: vec![effect], archetypes: vec![(0xabcd, effect)] },
+            effects: Effects { placed: vec![effect], archetypes: vec![(0xabcd, effect)], interior: vec![(77, 5, effect)] },
         };
         let bytes = to_bytes((10, 20), &found);
-        assert_eq!(bytes.len(), HEADER + 4 * RECORD);
+        assert_eq!(bytes.len(), HEADER + 5 * RECORD);
         assert_eq!(from_bytes(&bytes, (10, 20)), Some(found));
         assert_eq!(from_bytes(&bytes, (10, 21)), None);
     }
