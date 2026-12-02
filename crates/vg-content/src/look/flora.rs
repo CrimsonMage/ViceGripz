@@ -94,6 +94,12 @@ impl Flora {
         matches!(self.program, Program::Leaves | Program::Grass | Program::Cable)
     }
 
+    /// Whether light comes through it per channel (glass, liquids: drawn
+    /// with a second blend source where the device has one).
+    pub fn transmits(&self) -> bool {
+        matches!(self.program, Program::Glass | Program::Liquid)
+    }
+
     /// Whether its vertex program reads the second set of coordinates
     /// (a cable's radius and sway weight).
     pub fn second_set(&self) -> bool {
@@ -228,7 +234,10 @@ fn program_of(shader: &str) -> Option<Program> {
     if shader.starts_with("grass_batch") && !shader.contains("decal") {
         return Some(Program::Grass);
     }
-    if shader.starts_with("standard_glass_breakable") {
+    // The other world glass shaders (`standard_glass`, `standard_glass_fp`:
+    // five materials on a dump; plain `glass` none) take breakable glass's
+    // model with the values they state.
+    if shader.starts_with("standard_glass") {
         return Some(Program::Glass);
     }
     if shader.starts_with("standard_alpha_liquid") {

@@ -140,7 +140,8 @@ impl Store {
         })
     }
 
-    fn of(lists: Vec<List>, file: crate::map::Mapped) -> Store {
+    fn of(mut lists: Vec<List>, file: crate::map::Mapped) -> Store {
+        ranges(&mut lists);
         let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
         let mut wide = Vec::new();
         let cell = |v: f32| (v / CELL).floor() as i32;
@@ -171,10 +172,37 @@ pub struct Read {
     pub props: Vec<Prop>,
 }
 
+/// Sets where each list is drawn from (`List::near`): a coarser list (an
+/// imposter, a batched stand-in) from where the finer lists of the same
+/// instances end, a list of the finest level from the eye. A list's
+/// `parentIndex` names its coarser list in another map's directory (the
+/// stand-ins' map), so it does not tell which; a coarser list is known by
+/// the same box and the same number of instances as its finer one.
+///
+/// (Read by `parentIndex` among the lists of the same directory, a tree's
+/// own list was given its own draw distance as where it starts: a flight
+/// drew none of a forest's trees and their imposters from the eye on.)
+pub fn ranges(lists: &mut [List]) {
+    let key = |l: &List| (l.count, [l.low[0], l.low[1], l.high[0], l.high[1]].map(|v| v.round() as i32));
+    let mut groups: HashMap<(u32, [i32; 4]), Vec<usize>> = HashMap::new();
+    for (n, list) in lists.iter().enumerate() {
+        groups.entry(key(list)).or_default().push(n);
+    }
+    let mut near = vec![0.0f32; lists.len()];
+    for members in groups.values() {
+        for &n in members {
+            let level = lists[n].level;
+            near[n] = members.iter().filter(|&&m| lists[m].level < level).map(|&m| lists[m].distance).fold(0.0, f32::max);
+        }
+    }
+    for (list, near) in lists.iter_mut().zip(near) {
+        list.near = near;
+    }
+}
+
 /// The lists of the directory image `image`, each with its instances;
-/// none if it holds no lists. A list's `parentIndex` names its coarser
-/// list by its number among the directory's lists, which is drawn from
-/// where the finer ones end.
+/// none if it holds no lists. Where each is drawn from is set once all
+/// are read ([`ranges`]).
 pub fn lists_in(image: &Image) -> Vec<Read> {
     let system = &image.system;
     let (Some(structs), Some(blocks)) = (schema::structs_in(system), image::blocks_in(system)) else {
@@ -189,8 +217,6 @@ pub fn lists_in(image: &Image) -> Vec<Read> {
     };
     let distance_at = list.offset("lodDist", kind::F32);
     let level_at = list.offset("lodLevel", kind::ENUM8);
-    let parent_at = list.offset("parentIndex", kind::I16);
-    let mut parents: Vec<i16> = Vec::new();
     let tint_at = instance.offset("Tint", kind::U32);
     let (size, step) = (list.size as usize, instance.size as usize);
     if size == 0 || step < 48 {
@@ -207,18 +233,8 @@ pub fn lists_in(image: &Image) -> Vec<Read> {
             };
             let distance = distance_at.and_then(|at| f32_at(record, at)).unwrap_or(0.0);
             let level = level_at.and_then(|at| record.get(at).copied()).unwrap_or(0);
-            parents.push(parent_at.and_then(|at| u16_at(record, at)).map_or(-1, |p| p as i16));
             let props = instances(image, value, usize::from(count), step, tint_at);
             out.push(Read { archetype, distance, near: 0.0, level, props });
-        }
-    }
-    // A coarser list is drawn from where its finer ones end.
-    for (child, &parent) in parents.iter().enumerate() {
-        let (Ok(parent), Some(far)) = (usize::try_from(parent), out.get(child).map(|r| r.distance)) else {
-            continue;
-        };
-        if let Some(coarse) = out.get_mut(parent) {
-            coarse.near = coarse.near.max(far);
         }
     }
     out

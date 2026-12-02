@@ -600,9 +600,11 @@ fn flora_transmits() -> bool {
 // background is kept by the mean of what comes through, the lit share and
 // the sky's reflection are added, and the tint stands in as the light
 // behind the surface (the sky's irradiance from behind) taken by the
-// difference of each channel from the mean. Not drawn: refraction, the
-// liquids' colour table. `lit` the surface lit as opaque; the colour and
-// alpha to blend with.
+// difference of each channel from the mean. Where the device blends by a
+// second source (`families/transmit.wgsl`) the background is kept by what
+// comes through per channel, exactly, and no tint is stood in. Not drawn:
+// refraction, the liquids' colour table. `lit` the surface lit as opaque;
+// the colour and alpha to blend with.
 fn flora_blend(lit: vec3<f32>, s: Surface, colour: vec4<f32>, in: Varyings, v: vec3<f32>) -> vec4<f32> {
     let values = flora_row(0u);
     let path_values = flora_row(1u);
@@ -624,6 +626,14 @@ fn flora_blend(lit: vec3<f32>, s: Surface, colour: vec4<f32>, in: Varyings, v: v
     let behind = textureSampleLevel(irradiance, linear_clamp, -v, 0.0).rgb * sky;
     let tint = (kept - vec3<f32>(kept_mean)) * behind;
     let alpha = clamp(1.0 - kept_mean, 0.02, 1.0);
+    // For the second blend source: the light sent and what comes through.
+    transmitted_light = max(lit * opacity + reflection, vec3<f32>(0.0));
+    transmitted_kept = kept;
     let radiance = lit * opacity + reflection + tint;
     return vec4<f32>(max(radiance, vec3<f32>(0.0)) / alpha, alpha);
 }
+
+// What glass or a liquid sends and lets through, per channel (set by
+// `flora_blend`; the second blend source's pass returns them).
+var<private> transmitted_light: vec3<f32> = vec3<f32>(0.0);
+var<private> transmitted_kept: vec3<f32> = vec3<f32>(1.0);

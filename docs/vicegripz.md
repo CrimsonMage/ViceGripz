@@ -697,12 +697,20 @@ are per character and not among the plain payloads.
   file as a region asks. Lists have levels of detail as entities do
   (`lodLevel`: 116,313 lists of level 0, 423,355 of level 1, the
   imposters, 63,654 of 2, 89,014 of 5): a finer list names its coarser one
-  by `parentIndex` (its number among the directory's lists), and the
-  coarser is drawn from where its finer lists end (their `lodDist`) out to
-  its own. A region about a middle takes the finest levels within their
-  `lodDist`; one by distance takes each list in its range from the eye;
-  its instances within the radius, nearest list first, up to 250,000
-  (`scene::Region::props`). Drawing the imposters with their models put
+  by `parentIndex`, but the coarser lists lie in another map's directory
+  (the stand-ins'), so the index does not say which within one directory
+  (read so, a tree's own list started at its own draw distance and its
+  imposters at the eye: a flown forest showed white cards and no trees).
+  A coarser list is known by the same box and number of instances as its
+  finer one, and is drawn from where that ends (its `lodDist`) out to its
+  own (`instanced::ranges`, set as the kept lists are opened). A region
+  about a middle takes the finest levels within their `lodDist`, their
+  instances within the radius; one by distance takes each instance in its
+  list's range from the eye (as the title draws one: a list at a time, a
+  flight's 3 km took every rock and plant of the lists about the eye and
+  spent the cap before the trees), nearest list first, up to 250,000
+  (`scene::Region::props`). The imposters' own program (a card turned to
+  the eye over an atlas) is not drawn: far trees show as pale cards. Drawing the imposters with their models put
   white cards (a 4x4 placeholder colour) over the coral of the coast. The window draws them as a layer
   of their own, one instanced draw per model and part, in the category
   *Scattered props*, not picked or edited.
@@ -2163,15 +2171,26 @@ for and said so:
   grown toward grazing by 1 / |N·V| and capped), T = exp(-absorption ·
   path); the colour texture's alpha over a divisor is how opaque it is.
   The title blends the background by T per channel (two outputs) and adds
-  the lit surface, and refracts where the index is not 1. Here one alpha
+  the lit surface, and refracts where the index is not 1. Where the
+  device blends by two sources (`DUAL_SOURCE_BLENDING`) the same is done:
+  a pass of its own (`Pass::Transmit`, `families/transmit.wgsl` in
+  `device::TRANSMIT_WGSL`) adds the light the surface sends and keeps the
+  background by what comes through, per channel. Elsewhere one alpha
   keeps the background by T's mean, the lit share and the sky's
   reflection are added, and the tint stands in as the sky from behind
-  taken by each channel's difference from the mean. Measured: a
+  taken by each channel's difference from the mean. The opacity's divisor
+  divides (the program takes 1 / max(1e-4, value), sliced from the
+  liquids' transmission program), and a global the title sets multiplies
+  the opacity after it (not read: 1). `standard_glass` and
+  `standard_glass_fp` take the same model with the values they state;
+  plain `glass` (no materials on a dump) runs generic programs that shade
+  nothing of their own (a 960-byte transmission program without a
+  texture read). Measured: a
   breakable window absorbs (6, 1.5, 2) per metre over a centimetre (a
   green edge, clear face on); a raki bottle (6, 4, 2) with an index of
   1.45 (it comes out opaque white here: its colour's alpha over the
-  divisor of 0.2 is 1 nearly everywhere; whether the divisor divides or
-  scales is worth a second look). Not drawn: refraction, the liquids'
+  divisor of 0.2 is 1 nearly everywhere; the divisor is one, so what the
+  title's global opacity scale is would settle it). Not drawn: refraction, the liquids'
   colour table and fill.
 - **Not readable**: a sign's text (`signs`, `signs_emissive`: glyphs,
   their colours and the distance-field atlases come per instance at run
