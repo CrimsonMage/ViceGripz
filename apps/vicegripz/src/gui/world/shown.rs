@@ -15,7 +15,11 @@ pub(super) struct Shown {
     /// it was chosen from (its middle and radius, seen from above).
     pub(super) chosen_at: [f32; 3],
     pub(super) circle: ([f32; 2], f32),
+    /// The region's models loaded for this plan, and those already on
+    /// the GPU when it was made (a plan chosen again about the same place
+    /// loads none); models that did not load.
     pub(super) loaded: usize,
+    pub(super) already: usize,
     pub(super) failed: usize,
     /// What the plan before drew and this one does not (coarser stand-ins
     /// left behind as the eye came nearer, finer ones as it went away):

@@ -121,9 +121,13 @@ impl Loading {
         if self.present.contains(&key(entry)) {
             return true;
         }
-        let Ok(model) = scene::load(&data.archives, entry) else {
+        let Ok(mut model) = scene::load(&data.archives, entry) else {
             return out.send(Loaded::Failed).is_ok();
         };
+        // A lighting proxy is kept on the GPU empty: placed, never drawn.
+        if scene::lights_only(&model) {
+            model.parts.clear();
+        }
         let terrain = model.parts.iter().any(|p| scene::covers_its_tile(&p.mesh));
         if self.flat {
             let cpu = CpuModel::flat(&model);

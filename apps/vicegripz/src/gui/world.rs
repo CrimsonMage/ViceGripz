@@ -523,7 +523,7 @@ impl WorldView {
         };
         format!(
             "Region {state} \u{b7} {} of {} models \u{b7} {:.2} M triangles. {} failed; on the GPU {} of meshes, {} of {} textures; last frame {} of {} placements in view, {:.2} M triangles. {world}",
-            shown.loaded,
+            shown.loaded + shown.already,
             loading.region.models.len(),
             loading.triangles.load(Ordering::Relaxed) as f64 / 1e6,
             shown.failed,

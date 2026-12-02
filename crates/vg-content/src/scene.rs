@@ -142,6 +142,19 @@ pub fn load(archives: &[Archive], entry: &ModelEntry) -> Result<Loaded, Error> {
     Ok(Loaded { archive: Some(archive.path.clone()), ..loaded })
 }
 
+/// Whether a model is one the title keeps for its lighting, not for the
+/// view: a global-illumination proxy (its stated name ends `_gi_proxy`).
+/// Measured about the south beach: each is a closed hull of 12 to 136
+/// triangles about a structure placed beside it (a container's is the
+/// 12-triangle box of the container), with one plain `standard`
+/// material in the solid draw bucket; drawn, it would hide the
+/// structure it wraps, so the title does not draw it in the main view.
+/// Nothing but the name tells it apart (entity flags, level, bucket and
+/// part masks are those of ordinary buildings).
+pub fn lights_only(model: &Loaded) -> bool {
+    model.name.as_deref().is_some_and(|n| n.to_ascii_lowercase().ends_with("_gi_proxy"))
+}
+
 /// Draws one model in software, at the origin of its own space.
 pub fn model_picture(
     model: &Loaded,
@@ -690,7 +703,7 @@ pub fn picture(
             loaded.push(model);
             slot_of += 1;
         }
-        let Some(model) = &loaded[slot as usize] else {
+        let Some(model) = loaded[slot as usize].as_ref().filter(|m| !lights_only(m)) else {
             continue;
         };
         if drawn.triangles + model.triangles() as u64 > options.budget {
@@ -743,6 +756,15 @@ mod tests {
     use crate::model::TextureRef;
     use crate::synthetic;
     use crate::textures::TextureFile;
+
+    #[test]
+    fn lighting_proxies_are_told_by_their_stated_name() {
+        let named = |name: Option<&str>| Loaded { name: name.map(str::to_owned), ..Loaded::default() };
+        assert!(lights_only(&named(Some("sb_07_structure_gi_proxy"))));
+        assert!(lights_only(&named(Some("SB_07_STRUCTURE_GI_PROXY"))));
+        assert!(!lights_only(&named(Some("gmt_fw_shoe_proxy_01l"))));
+        assert!(!lights_only(&named(None)));
+    }
 
     #[test]
     fn ground_is_wide_and_flat() {
