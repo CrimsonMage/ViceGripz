@@ -143,7 +143,14 @@ fn dirt_cover(uv2: vec2<f32>, vertex_alpha: f32) -> vec4<f32> {
     if !has(12u) {
         return vec4<f32>(0.0);
     }
-    let d = textureSample(t_dirt, linear_repeat, uv2 + uber.transform_a.xy);
+    // A two-layer material's grime: its own scale against the layer's
+    // (`look::LAYERED_DIRT_SCALE_ROW`, z 1 where stated).
+    var at = uv2;
+    if has(1u) && !has(18u) && uber.overlay_mode.z == 1.0 {
+        let r = uber.overlay_mode.xy;
+        at = vec2<f32>(r.x * uv2.x, 1.0 - r.y * (1.0 - uv2.y));
+    }
+    let d = textureSample(t_dirt, linear_repeat, at + uber.transform_a.xy);
     let level = uber.transform_a.z;
     let m = d.a * vertex_alpha;
     var amount = m * level;

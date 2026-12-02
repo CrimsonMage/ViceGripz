@@ -1123,6 +1123,9 @@ fn layer_blend(material: &Material) -> Option<[u32; 3]> {
 /// `dirtdiffuseintensity` for the colour, which is moved toward the
 /// dirt's (overlaid on it with `dirtblend`); `dirtroughness` roughens.
 fn with_dirt(look: Look, material: &Material, mesh: &Mesh, library: &Library, own: Option<&Path>) -> Look {
+    if look.layer.is_some() {
+        return with_layered_dirt(look, material);
+    }
     let Some(factor) = material.value(hash("dirtfactor")) else {
         return look;
     };
@@ -1130,16 +1133,9 @@ fn with_dirt(look: Look, material: &Material, mesh: &Mesh, library: &Library, ow
         return look;
     };
     let pair = |name: &str, default: [f32; 2]| material.value(hash(name)).filter(|v| v.count >= 2).map_or(default, |v| [v.value[0], v.value[1]]);
-    let one = |name: &str, default: f32| material.value(hash(name)).map_or(default, |v| v.value[0]);
     let scale = pair("dirtuvscale", [1.0, 1.0]);
     let bias = pair("dirtuvbias", [0.0, 0.0]);
-    let values = [
-        [bias[0], bias[1], factor.value[0], one("dirtdiffuseintensity", 1.0)],
-        [one("dirtroughness", 0.0), one("dirtblend", 0.0), one("usealphathresholddirt", 0.0), 0.0],
-    ];
-    let mut extra = MaterialValues::default();
-    extra[0] = values[0].map(f32::to_bits);
-    extra[1] = values[1].map(f32::to_bits);
+    let extra = dirt_rows(material, bias, factor.value[0]);
     Look {
         dirt: Some(map),
         layer: None,
@@ -1148,6 +1144,48 @@ fn with_dirt(look: Look, material: &Material, mesh: &Mesh, library: &Library, ow
         dirt_values: Some(extra),
         ..look
     }
+}
+
+/// A dirt shader's rows of values (`with_dirt`): the dirt coordinates'
+/// bias, how much dirt, its colour's intensity; its roughness, the
+/// overlay switch and the threshold switch.
+fn dirt_rows(material: &Material, bias: [f32; 2], factor: f32) -> MaterialValues {
+    let one = |name: &str, default: f32| material.value(hash(name)).map_or(default, |v| v.value[0]);
+    let values = [
+        [bias[0], bias[1], factor, one("dirtdiffuseintensity", 1.0)],
+        [one("dirtroughness", 0.0), one("dirtblend", 0.0), one("usealphathresholddirt", 0.0), 0.0],
+    ];
+    let mut extra = MaterialValues::default();
+    extra[0] = values[0].map(f32::to_bits);
+    extra[1] = values[1].map(f32::to_bits);
+    extra
+}
+
+/// The row of a layered dirt's coordinate scale against its second
+/// layer's ([`with_layered_dirt`]; the emissive colour's row, which a
+/// layered material has not).
+pub const LAYERED_DIRT_SCALE_ROW: usize = 7;
+
+/// A two-layer material's grime (`dirtdiffusetex`, traced in
+/// `standard_2lyr`'s pixel program): as a dirt shader's dirt, by
+/// `dirtintensity` where those say `dirtfactor`: the grime's alpha times
+/// the vertices' alpha times the intensity is how much shows, the colour
+/// moved toward the grime's by `dirtdiffuseintensity`. Not multiplied in
+/// (a wall's grime map is near black: multiplied, the cream paint under it
+/// came out black). Read by the second layer's coordinates, rescaled from
+/// the layer's scale to `dirtuvscale` (the title reads the second set; a
+/// layer read by the first leaves the grime on the first).
+fn with_layered_dirt(look: Look, material: &Material) -> Look {
+    if look.dirt.is_none() {
+        return look;
+    }
+    let pair = |name: &str, default: [f32; 2]| material.value(hash(name)).filter(|v| v.count >= 2).map_or(default, |v| [v.value[0], v.value[1]]);
+    let factor = material.value(hash("dirtintensity")).or_else(|| material.value(hash("dirtfactor"))).map_or(1.0, |v| v.value[0]);
+    let mut extra = dirt_rows(material, pair("dirtuvbias", [0.0, 0.0]), factor);
+    let scale = pair("dirtuvscale", [1.0, 1.0]);
+    let layer = look.layer_scale.map(f32::from_bits).map(|s| if s == 0.0 { 1.0 } else { s });
+    extra[LAYERED_DIRT_SCALE_ROW] = [scale[0] / layer[0], scale[1] / layer[1], 1.0, 0.0].map(f32::to_bits);
+    Look { dirt_values: Some(extra), ..look }
 }
 
 #[cfg(test)]
@@ -1193,6 +1231,23 @@ mod tests {
         };
         assert_eq!(layer_tints(&material).map(|t| t.map(f32::from_bits)), Some([0.0, 1.0, 1.0, 2.0]));
         assert_eq!(layer_tints(&Material::default()), None);
+    }
+
+    #[test]
+    fn a_layered_grime_takes_the_dirt_rows_and_keeps_its_layer() {
+        use crate::model::Value;
+        let value = |name: &str, value: [f32; 4], count: u8| Value { parameter: hash(name), offset: 0, count, value };
+        let material = Material {
+            values: vec![value("dirtintensity", [0.5, 0.0, 0.0, 0.0], 1), value("dirtuvscale", [4.0, 6.0, 0.0, 0.0], 2), value("dirtdiffuseintensity", [0.8, 0.0, 0.0, 0.0], 1)],
+            ..Material::default()
+        };
+        let look = Look { layer: Some(7), dirt: Some(9), layer_scale: [2.0f32, 3.0].map(f32::to_bits), ..Look::default() };
+        let out = with_layered_dirt(look, &material);
+        let rows = out.dirt_values.expect("the dirt's rows").map(|r| r.map(f32::from_bits));
+        assert_eq!((out.layer, out.dirt, out.layer_scale), (Some(7), Some(9), look.layer_scale));
+        assert_eq!((rows[0], rows[LAYERED_DIRT_SCALE_ROW]), ([0.0, 0.0, 0.5, 0.8], [2.0, 2.0, 1.0, 0.0]));
+        // No grime map, no dirt.
+        assert_eq!(with_layered_dirt(Look { dirt: None, ..look }, &material).dirt_values, None);
     }
 
     #[test]
