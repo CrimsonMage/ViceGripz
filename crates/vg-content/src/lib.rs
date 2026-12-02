@@ -22,6 +22,7 @@ pub mod compose;
 pub mod cube;
 pub mod dictionary;
 pub mod dress;
+pub mod face;
 pub mod gather;
 pub mod groom;
 pub mod hair;

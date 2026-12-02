@@ -122,6 +122,7 @@ mod tests {
             hair_shells: Vec::new(),
             shells_skeleton: None,
             spare_eyes: None,
+            face_stand_in: None,
         }
     }
 

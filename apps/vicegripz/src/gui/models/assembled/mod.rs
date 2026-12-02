@@ -216,6 +216,9 @@ pub struct Assembled {
     offered: Vec<clips::Offered>,
     offered_for: Option<usize>,
     stance_by_hand: bool,
+    /// A named character's head painted from the picture of its face
+    /// its low-detail head carries.
+    own_face: bool,
     /// The picture a self-test step waits for (`snap.rs`).
     pub snap: Option<String>,
 }
@@ -295,6 +298,7 @@ impl Assembled {
             offered: Vec::new(),
             offered_for: None,
             stance_by_hand: false,
+            own_face: true,
             snap: None,
         }
     }
@@ -545,6 +549,10 @@ impl Assembled {
             Kind::Ped => self.ped.and_then(|p| self.catalog.as_ref()?.peds.get(p)?.shells_skeleton),
             _ => None,
         };
+        let face = match self.kind {
+            Kind::Ped if self.own_face => self.ped.and_then(|p| self.catalog.as_ref()?.peds.get(p)?.face_stand_in),
+            _ => None,
+        };
         let hair = hair::HairRequest {
             grooms: if matches!(kind, Kind::Ped | Kind::Animal) { self.catalog.as_ref().map(|c| c.grooms.clone()).unwrap_or_default() } else { Vec::new() },
             named: self.catalog.as_ref().map(|c| Arc::clone(&c.named)).unwrap_or_default(),
@@ -566,7 +574,7 @@ impl Assembled {
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
             let (placed, slot_tints, skeleton, found) = plan(&data);
-            let request = build::Request { kind, placed, low, slot_tints, palette_rows, skeleton, stance, clip, shells_skeleton, hair, panels, hidden_extras, on_gpu, textures_on_gpu };
+            let request = build::Request { kind, placed, low, slot_tints, palette_rows, skeleton, stance, clip, shells_skeleton, face, hair, panels, hidden_extras, on_gpu, textures_on_gpu };
             let built = build::read(&data, &cache, &request);
             let _ = send.send((built, found));
             ctx2.request_repaint();
@@ -1086,6 +1094,9 @@ impl Assembled {
     /// A person's strands and dress.
     fn person_controls(&mut self, ui: &mut egui::Ui) {
         self.strands_row(ui);
+        if kit::toggle(ui, &mut self.own_face, "", "Own face picture", "A named cutscene character's head painted from the picture of its face its low-detail head (`legacyheadcs`) carries: its brows, eyes, lips and skin, in place of the picked tone") {
+            self.stale = true;
+        }
         if kit::toggle(ui, &mut self.dress, "", "Hide skin under clothes", "The upper and lower body take the cut named for the garment over them (a t-shirt's, trousers'), so skin a garment hides is not drawn; long trousers over shoes hide the legs whole") {
             self.stale = true;
         }

@@ -726,6 +726,10 @@ pub struct Ped {
     /// the same people (`lat`, `afr`, ...), else of its first head. The
     /// eyes sit in the shared skeleton's sockets, so they fit any head.
     pub spare_eyes: Option<u32>,
+    /// A named character's low-detail head of its own
+    /// (`cs_<name>_legacyheadcs_...`), whose colour map is a picture of
+    /// its face (`face::paint`); not worn.
+    pub face_stand_in: Option<u32>,
 }
 
 /// The eyes a head drawable carries: its variant whose words name the
@@ -838,6 +842,8 @@ struct Gathered<'a> {
     holders: HashMap<&'a str, u32>,
     /// Hair shells by body type: (style word, model).
     shells: BTreeMap<String, Vec<(String, u32)>>,
+    /// The named characters' low-detail heads by (owner, body type).
+    stand_ins: HashMap<(String, String), u32>,
 }
 
 impl<'a> Gathered<'a> {
@@ -878,6 +884,15 @@ impl<'a> Gathered<'a> {
             let slot = if words.len() >= 3 { words[..2].join("_") } else { part.clone() };
             self.animals.entry(base).or_default().entry(slot).or_default().push((part, model));
         } else if let Some((owner, body, garment, number, rest)) = split_part(stem) {
+            // A cutscene character's low-detail stand-ins (`legacyheadcs`,
+            // `legacypedcs`, `legacyhaircs`) are not parts to wear; its
+            // head's is kept for the picture of its face.
+            if garment.starts_with("legacy") {
+                if garment == "legacyheadcs" {
+                    self.stand_ins.entry((owner, body.to_owned())).or_insert(model);
+                }
+                return;
+            }
             let label = format!("{} {number}", garment.replace('_', " "));
             let variant = if rest.is_empty() { "plain".to_owned() } else { rest };
             let slots = self.people.entry((owner, body.to_owned())).or_default();
@@ -945,11 +960,12 @@ pub fn peds(entries: &[Entry]) -> Vec<Ped> {
         let heads = |slots: &[PedSlot]| slots.iter().find(|s| s.slot == Slot::Head).map(|s| s.drawables.clone()).unwrap_or_default();
         let generic_heads = generic.get(body).map(|s| heads(&ped_slots((*s).clone()))).unwrap_or_default();
         let spare_eyes = spare_eyes(&heads(&slots), &generic_heads);
-        out.push(Ped { name, animal: false, slots, skeleton: gathered.holders.get(skeleton_name(body)).copied(), hair_shells, shells_skeleton, spare_eyes });
+        let face_stand_in = gathered.stand_ins.get(&(owner.clone(), body.clone())).copied();
+        out.push(Ped { name, animal: false, slots, skeleton: gathered.holders.get(skeleton_name(body)).copied(), hair_shells, shells_skeleton, spare_eyes, face_stand_in });
     }
     for (base, parts) in gathered.animals {
         let skeleton = parts.get("base").and_then(|v| v.first()).map(|(_, m)| *m);
-        out.push(Ped { name: base, animal: true, slots: animal_slots(parts), skeleton, hair_shells: Vec::new(), shells_skeleton: None, spare_eyes: None });
+        out.push(Ped { name: base, animal: true, slots: animal_slots(parts), skeleton, hair_shells: Vec::new(), shells_skeleton: None, spare_eyes: None, face_stand_in: None });
     }
     out
 }
@@ -988,10 +1004,20 @@ pub fn animal_young(part: &str) -> bool {
 
 /// The drawable an animal's slot shows at first: the first that is
 /// neither worn (an accessory) nor a young one's, else the first not
-/// worn; none where every one is worn.
+/// worn; none where every one is worn, but for a body slot, which wears
+/// the one of fewest accessory words all the same (a cat's one body is
+/// `body_13_collarharness`).
 fn animal_first(slot: &PedSlot) -> Option<usize> {
     let worn = |d: &Drawable| animal_accessory(&d.label);
-    slot.drawables.iter().position(|d| !worn(d) && !animal_young(&d.label)).or_else(|| slot.drawables.iter().position(|d| !worn(d)))
+    let grown = slot.drawables.iter().position(|d| !worn(d) && !animal_young(&d.label));
+    let any = || slot.drawables.iter().position(|d| !worn(d));
+    let body = || (slot.label.split('_').next() == Some("body")).then(|| (0..slot.drawables.len()).min_by_key(|&k| accessory_words(&slot.drawables[k].label))).flatten();
+    grown.or_else(any).or_else(body)
+}
+
+/// How many of a part's words are an accessory's.
+fn accessory_words(part: &str) -> usize {
+    part.split('_').filter(|w| animal_accessory(w)).count()
 }
 
 /// (for an animal every part but its base, whose meshes the body
