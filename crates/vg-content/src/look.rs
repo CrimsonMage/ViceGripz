@@ -123,6 +123,9 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
         values: Values::of(material),
         family: families.get(material.shader).unwrap_or_default(),
         prop: lowest.map(|(row, _)| row),
+        // The lowest level has no colour map: no stand-in (the first sRGB
+        // texture would be its palette, read at its first texel).
+        colour: look.colour.filter(|_| lowest.is_none()),
         surface: lowest.map(|(_, surface)| surface).or(look.surface),
         flora,
         // A cable's mesh program reads its radius and sway weight from
@@ -574,9 +577,21 @@ impl Look {
     }
 
     /// The look without its textures (a mesh without coordinates): the
-    /// family, tint and values stay.
+    /// family, tint, values and flora program stay, and so do a batched prop's lowest
+    /// level's palette (read by the colour stream, not by coordinates),
+    /// its values and surface terms.
     pub fn untextured(&self) -> Look {
-        Look { family: self.family, tint: self.tint, values: self.values, flora: self.flora, ..Look::default() }
+        let lowest = self.family == Family::Prop && self.prop.is_some();
+        Look {
+            family: self.family,
+            tint: self.tint,
+            values: self.values,
+            flora: self.flora,
+            palette: self.palette.filter(|_| lowest),
+            prop: self.prop.filter(|_| lowest),
+            surface: self.surface.filter(|_| lowest),
+            ..Look::default()
+        }
     }
 }
 
@@ -1210,6 +1225,16 @@ mod tests {
         assert_eq!(families.get(hash("no_such_shader")), None);
         // Asked again, the search is not run again.
         assert_eq!(families.get(hash("standard_decal_blend_ground")), Some(Family::Decal));
+    }
+
+    #[test]
+    fn the_lowest_prop_keeps_its_palette_and_values_without_coordinates() {
+        let prop = Look { family: Family::Prop, palette: Some(5), prop: Some([0; 4]), surface: Some([[0; 4]; 2]), colour: Some(6), ..Look::default() };
+        let bare = prop.untextured();
+        assert_eq!((bare.palette, bare.prop.is_some(), bare.surface.is_some(), bare.colour), (Some(5), true, true, None));
+        // Any other family loses every texture.
+        let plain = Look { family: Family::Plain, ..prop };
+        assert_eq!((plain.untextured().palette, plain.untextured().prop), (None, None));
     }
 
     #[test]
