@@ -2105,11 +2105,25 @@ for and said so:
   `_bucket`, ...): their own programs only place the mesh; the title
   shades them with its water surface (its resolve), so they take the
   water family now.
+- **Glass and liquids** (`standard_glass_breakable*`; `PS_BreakableGlassNoCrack`,
+  `PS_BreakableGlassAlphaTransmission`; `standard_alpha_liquid*`, their
+  `PS_AlphaTransmission`; one model and one block of values, 0x20
+  apart): light through is absorbed per channel along a path (the least
+  thickness, or the formula's mixed in by the colour stream's alpha,
+  grown toward grazing by 1 / |N·V| and capped), T = exp(-absorption ·
+  path); the colour texture's alpha over a divisor is how opaque it is.
+  The title blends the background by T per channel (two outputs) and adds
+  the lit surface, and refracts where the index is not 1. Here one alpha
+  keeps the background by T's mean, the lit share and the sky's
+  reflection are added, and the tint stands in as the sky from behind
+  taken by each channel's difference from the mean. Measured: a
+  breakable window absorbs (6, 1.5, 2) per metre over a centimetre (a
+  green edge, clear face on); a raki bottle (6, 4, 2) with an index of
+  1.45. Not drawn: refraction, the liquids' colour table and fill.
 - **Not readable**: a sign's text (`signs`, `signs_emissive`: glyphs,
   their colours and the distance-field atlases come per instance at run
-  time; the material holds a background mask only), and glass (`glass`,
-  `standard_glass_breakable*`: their programs read no material values; the
-  title's transparency system shades them, not traced).
+  time; the material holds a background mask only), and plain `glass`
+  (its generic programs; not traced).
 
 The families:
 

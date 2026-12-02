@@ -1059,7 +1059,12 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     }
 
     var alpha = 1.0;
-    if f == WATER {
+    if flora_transmits() {
+        // Glass's and liquids' transmission (`families/flora.wgsl`).
+        let blended = flora_blend(lit, s, colour, in, v);
+        lit = blended.rgb;
+        alpha = blended.a;
+    } else if f == WATER {
         let fv = 0.02 + 0.98 * pow(1.0 - nov, 5.0);
         alpha = clamp(0.75 + fv, 0.0, 1.0);
     } else if f == GLASS || f == LENS {

@@ -23,6 +23,8 @@ const FLORA_TRUNK: u32 = 2u;
 const FLORA_GRASS: u32 = 3u;
 const FLORA_CABLE: u32 = 4u;
 const FLORA_EMISSIVE: u32 = 5u;
+const FLORA_GLASS: u32 = 6u;
+const FLORA_LIQUID: u32 = 7u;
 
 const FLORA_TAU: f32 = 6.2831853;
 // Cells of the value noise across the unit square the title's noise
@@ -549,7 +551,65 @@ fn flora_surface(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> Flo
         case FLORA_EMISSIVE: {
             out.emissive = emissive_layer(s, t, in, v);
         }
+        case FLORA_GLASS, FLORA_LIQUID: {
+            // The colour texture is what the forward pass lights (glass's
+            // family stands a dark colour in for it).
+            if has(0u) {
+                out.albedo = t.colour.rgb;
+            }
+            out.metal = 0.0;
+        }
         default: {}
     }
     return out;
+}
+
+// ---- Glass and liquids ----
+
+// Whether the part is glass or a liquid (`flora_blend` makes its alpha).
+fn flora_transmits() -> bool {
+    let program = flora_program();
+    return program == FLORA_GLASS || program == FLORA_LIQUID;
+}
+
+// What light comes through glass or a liquid
+// (`PS_BreakableGlassNoCrack`, `PS_BreakableGlassAlphaTransmission`, the
+// liquids' `PS_AlphaTransmission`; traced): absorbed per channel along a
+// path, the thickness (the least, or where it is below 0 the formula's,
+// the least mixed toward it by the colour stream's alpha) grown toward
+// grazing by 1 / |N·V| by its share and capped; T = exp(-absorption ·
+// path). How opaque it is: the colour texture's alpha (times the colour
+// stream's where the least thickness is below 0) over a divisor.
+// The title blends the background by T per channel and adds the lit
+// surface (reflection, and the opaque share lit); refraction is on where
+// the index is not 1. Here, with one alpha and no copy of the scene: the
+// background is kept by the mean of what comes through, the lit share and
+// the sky's reflection are added, and the tint stands in as the light
+// behind the surface (the sky's irradiance from behind) taken by the
+// difference of each channel from the mean. Not drawn: refraction, the
+// liquids' colour table. `lit` the surface lit as opaque; the colour and
+// alpha to blend with.
+fn flora_blend(lit: vec3<f32>, s: Surface, colour: vec4<f32>, in: Varyings, v: vec3<f32>) -> vec4<f32> {
+    let values = flora_row(0u);
+    let path_values = flora_row(1u);
+    let absorption = values.rgb;
+    let least = values.w;
+    let formula = max(0.0, path_values.x);
+    let base = select(mix(least, formula, in.stream.a), formula, least < 0.0);
+    let nov = max(abs(dot(s.normal, v)), 1e-4);
+    let grown = select(base, base / nov, path_values.y > 0.0);
+    let path = mix(base, min(path_values.z, grown), abs(path_values.y));
+    let through = exp(-absorption * max(path, 0.0));
+    let texture_alpha = select(1.0, colour.a, has(0u));
+    let opacity = clamp(texture_alpha * select(1.0, in.stream.a, least < 0.0) / max(path_values.w, 1e-4), 0.0, 1.0);
+    let kept = (1.0 - opacity) * through;
+    let kept_mean = (kept.r + kept.g + kept.b) / 3.0;
+    let sky = frame.sun_colour.a;
+    let fresnel = f_schlick(s.f0, f90_of(s.f0), nov);
+    let reflection = sky_specular(reflect(-v, s.normal), s.roughness) * fresnel * sky;
+    let behind = textureSampleLevel(irradiance, linear_clamp, -v, 0.0).rgb * sky;
+    let tint = (kept - vec3<f32>(kept_mean)) * behind;
+    let alpha = clamp(1.0 - kept_mean, 0.02, 1.0);
+    let radiance = lit * opacity + reflection + tint;
+    return vec4<f32>(max(radiance, vec3<f32>(0.0)) / alpha, alpha);
 }
