@@ -195,11 +195,16 @@ struct Atlas {
 #[derive(Default)]
 pub struct Imposters {
     waiting: Vec<Waiting>,
+    /// Trees drawn into their atlases while colour textures were missing,
+    /// drawn again once those are on the GPU.
+    partial: Vec<Waiting>,
     /// By the colour's id.
     atlases: HashMap<u64, Atlas>,
     baker: Option<Baker>,
     /// Bytes the atlases take on the GPU.
     pub bytes: usize,
+    /// When the atlases made were last told on the standard error.
+    told: Option<std::time::Instant>,
 }
 
 impl Imposters {
@@ -208,7 +213,7 @@ impl Imposters {
     /// or waits already.
     pub fn add(&mut self, card: u64, tree: CpuModel) {
         let ids = atlas_ids(card);
-        if self.atlases.contains_key(&ids[0]) || self.waiting.iter().any(|w| w.ids == ids) {
+        if self.atlases.contains_key(&ids[0]) || self.waiting.iter().chain(&self.partial).any(|w| w.ids == ids) {
             return;
         }
         self.waiting.push(Waiting { ids, tree, frames: 0 });
@@ -247,18 +252,33 @@ impl Imposters {
         self.waiting.clear();
     }
 
-    /// Whether trees wait to be drawn into their atlases.
+    /// Whether trees wait to be drawn into their atlases (or again).
     pub fn waiting(&self) -> bool {
-        !self.waiting.is_empty()
+        !self.waiting.is_empty() || !self.partial.is_empty()
+    }
+
+    /// The trees drawn without some of their colour textures whose
+    /// textures are all on the GPU now: back to waiting, to be drawn again.
+    fn complete_partial(&mut self, textures: &HashMap<u64, GpuTexture>) {
+        let mut k = 0;
+        while k < self.partial.len() {
+            if self.partial[k].tree.parts.iter().filter_map(|p| p.look.colour).all(|id| textures.contains_key(&id)) {
+                let mut again = self.partial.swap_remove(k);
+                again.frames = 0;
+                self.waiting.push(again);
+            } else {
+                k += 1;
+            }
+        }
     }
 
     /// Makes the atlases of the trees whose colour textures are on the GPU
     /// (or, none of them `queued` to be uploaded, that waited long
-    /// enough), a few a frame.
-    pub fn make(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, shared: &Shared, textures: &HashMap<u64, GpuTexture>, queued: &std::collections::HashSet<u64>) {
-        if self.waiting.is_empty() {
-            return;
-        }
+    /// enough: drawn again once they come), a few a frame; the ids of the
+    /// atlases made again (whose bind groups hold the old ones).
+    pub fn make(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, shared: &Shared, textures: &HashMap<u64, GpuTexture>, queued: &std::collections::HashSet<u64>) -> Vec<u64> {
+        self.complete_partial(textures);
+        let mut again = Vec::new();
         let mut made = 0;
         let mut k = 0;
         while k < self.waiting.len() && made < BAKES_PER_FRAME {
@@ -274,13 +294,22 @@ impl Imposters {
             let waiting = self.waiting.swap_remove(k);
             let baker = self.baker.get_or_insert_with(|| Baker::new(device));
             let atlas = baker.bake(device, encoder, shared, textures, &waiting.tree);
-            self.bytes += atlas_bytes(tile_for(atlas.sphere[3]));
-            self.atlases.insert(waiting.ids[0], atlas);
+            let bytes = atlas_bytes(tile_for(atlas.sphere[3]));
+            match self.atlases.insert(waiting.ids[0], atlas) {
+                Some(_) => again.extend(waiting.ids),
+                None => self.bytes += bytes,
+            }
+            if !missing.is_empty() {
+                self.partial.push(waiting);
+            }
             made += 1;
         }
-        if made > 0 && self.waiting.is_empty() {
-            eprintln!("imposters: {} atlases, {:.1} MiB", self.atlases.len(), self.bytes as f64 / (1 << 20) as f64);
+        let tell = self.told.is_none_or(|t| t.elapsed().as_secs() >= 5);
+        if made > 0 && self.waiting.is_empty() && tell {
+            self.told = Some(std::time::Instant::now());
+            eprintln!("imposters: {} atlases, {:.1} MiB ({} waiting for textures)", self.atlases.len(), self.bytes as f64 / (1 << 20) as f64, self.partial.len());
         }
+        again
     }
 }
 

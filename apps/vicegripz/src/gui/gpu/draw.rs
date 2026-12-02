@@ -1235,7 +1235,8 @@ impl Gpu {
         self.upload(device, queue, encoder, shared);
         if self.imposters.waiting() {
             let queued: std::collections::HashSet<u64> = self.waiting_textures.iter().map(|(id, _)| *id).chain(self.streaming.waiting_ids()).collect();
-            self.imposters.make(device, encoder, shared, &self.textures, &queued);
+            let again = self.imposters.make(device, encoder, shared, &self.textures, &queued);
+            self.materials.retain(|bound, _| !again.iter().any(|&id| bound.binds(id)));
         }
         crate::gui::frames::note(crate::gui::frames::Part::Upload, started);
         let started = std::time::Instant::now();
