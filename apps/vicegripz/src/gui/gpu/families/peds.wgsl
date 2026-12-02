@@ -30,9 +30,13 @@
 // distances, a thickness range), the lobes' mix and the second lobe's
 // roughness (a material table and a G-buffer channel the skin's maps
 // write; the maps are in no database), and the lighting's falloff table
-// (`t77`, read at the signed root of N·L: its first channel the
-// diffuse's falloff, here N·L; its second the transmission's, here
-// `(1 - N·L) / 2`).
+// (`t77`, read at the signed root of N·L and a second coordinate the
+// standard program sets per pixel and skin always at 1: its first
+// channel the diffuse's falloff, its second the transmission's, here
+// `(1 - N·L) / 2`). Read as a table of the falloff pre-integrated over
+// the surface's curve, skin's row its tightest curve: here the diffusion
+// is laid on a sphere no wider than `SKIN_TABLE_RADIUS` (a stand-in), so
+// skin keeps a warm terminator where it is flat too.
 //
 // Garments (`ped_standard_muv*`, lit by the title's
 // `TL_PS_PBR_MATERIAL_SHEEN_ANISOTROPY_SSS`): their standard lobes and a
@@ -58,9 +62,13 @@ const SKIN_SCATTER_MM: vec3<f32> = vec3<f32>(1.0, 0.35, 0.2);
 // Samples of the profile per light (the title takes 4 or 8 by the
 // kernel's size on screen).
 const SKIN_SAMPLES: u32 = 8u;
-// The curvature radius the diffusion is laid on, in metres: a flat
-// surface's light is not blurred, a thin one's is wrapped round.
+// The curvature radius the diffusion is laid on, in metres: the
+// surface's own, no wider than the falloff table's tightest curve that
+// skin reads (a stand-in), a thin part's tighter still.
 const SKIN_RADIUS_MIN: f32 = 0.003;
+const SKIN_TABLE_RADIUS: f32 = 0.01;
+// The widest curvature radius measured, in metres (the thickness for the
+// transmission is its diameter).
 const SKIN_RADIUS_MAX: f32 = 0.5;
 
 // A garment's sheen (stand-ins: the title's fabric records give them):
@@ -226,7 +234,7 @@ fn peds_light(standard: Lobes, s: Surface, l: vec3<f32>, v: vec3<f32>) -> Lobes 
     var out: Lobes;
     out.specular = mix(first.specular, second.specular, SKIN_SECOND_LOBE);
     let kept = vec3<f32>(1.0) - mix(first.fresnel, second.fresnel, SKIN_SECOND_LOBE);
-    out.diffuse = kept / PI * skin_diffusion(s.normal, l, ped_state.radius) + skin_transmission(s.normal, l, v);
+    out.diffuse = kept / PI * skin_diffusion(s.normal, l, min(ped_state.radius, SKIN_TABLE_RADIUS)) + skin_transmission(s.normal, l, v);
     return out;
 }
 
