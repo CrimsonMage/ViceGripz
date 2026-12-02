@@ -762,6 +762,16 @@ fn push_cap(shade: &Shade, placed: &Placed, level: usize, k: usize, cap: vg_cont
     }
 }
 
+/// Where a geometry stands: its placed model, image and drawable, the
+/// level read and its number in it.
+struct At<'a> {
+    placed: &'a Placed,
+    image: &'a vg_content::image::Image,
+    drawable: &'a model::Drawable,
+    level: usize,
+    k: usize,
+}
+
 /// One placed model's geometries at the level asked for: its subs, and
 /// the models and texture ids to send the GPU.
 fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3, gpu: &mut Vec<(u64, CpuModel)>, ids: &mut Vec<u64>) -> Piece {
@@ -774,38 +784,19 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
         unread: 0,
     };
     let level = level_of(&drawable.levels, shade.request.low);
-    let data = shade.data;
-    let archive = data.world.index.models.get(placed.model as usize).and_then(|e| data.archives.get(usize::from(e.archive)));
-    let own = archive.map(|a| a.path.clone());
     for (k, geometry) in drawable.levels[level].iter().enumerate() {
         let Some(mut mesh) = model::mesh(image, geometry).map(tidied) else {
             piece.unread += 1;
             continue;
         };
+        let at = At { placed, image, drawable, level, k };
         let shell = placed.role == Role::Part("hair shell".into());
         let mut cards = None;
         if shell && let Some(p) = shade.posing {
             mesh = hair_over_shell(shade, p, mesh, piece.name.as_deref().unwrap_or_default(), &mut cards);
         }
         if let Some(p) = shade.posing {
-            // A garment's own bones follow the body's skin beneath where
-            // there is a body, else the main bone their name or their
-            // points say.
-            let under = Some(&p.body).filter(|f| !f.is_empty() && !is_body_section(&placed.role));
-            let mut map = pose::map_palette(&p.rig, &model::palette(&image.system, drawable.at, level, geometry.part), piece.skeleton.as_ref(), under.is_none());
-            if under.is_none() {
-                pose::settle_by_place(&mut map, &p.rig, &mesh);
-            }
-            if let Some(cards) = cards.as_mut() {
-                pose::skin_mesh(cards, &p.rig, &map, &p.skins, None);
-            }
-            let bind = mesh.clone();
-            pose::skin_mesh(&mut mesh, &p.rig, &map, &p.skins, under);
-            if placed.role == Role::Part("head".into())
-                && let Some(cap) = scalp_cap(&bind, &mesh, shade.cap_roots, head_place(&p.rig))
-            {
-                push_cap(shade, placed, level, k, cap, &mut piece, gpu);
-            }
+            pose_geometry(shade, p, &at, geometry, &mut mesh, &mut cards, &mut piece, gpu);
         }
         if let Some(cards) = cards {
             push_cards(shade, placed, level, k, cards, &mut piece, gpu);
@@ -813,32 +804,65 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
         if let Some(r) = shade.rigid {
             mesh = r.pose(&mesh, placed);
         }
-        // A posed vehicle's pieces are sent each time (bit 62 marks them).
-        let key = match shade.rigid {
-            Some(_) => key(placed.model, level, k) | 1 << 62,
-            None => posed_key(placed.model, level, k, shade.posing.map(|p| p.stance)),
-        };
-        let (low, high) = mesh.bounds();
-        let loaded = Loaded { parts: vec![Part { mesh, material: geometry.material }], materials: drawable.materials.clone(), archive: own.clone(), ..Loaded::default() };
-        let material = drawable.materials.get(geometry.material).cloned().unwrap_or_default();
-        let variant = garment_variant(shade, placed, piece.name.as_deref());
-        let palette = variant.as_ref().and_then(|v| garment_palette(shade, placed, v));
-        // A garment read through its palette carries its rows in its look:
-        // its own key (bit 61), sent each time as the rows may change.
-        let key = key | u64::from(palette.is_some()) << 61;
-        let looks: Vec<Look> = vg_content::scene::part_looks(&loaded, shade.data.library.as_ref())
-            .into_iter()
-            .map(|l| assembled_look(l, &material, shade.request.kind, &placed.role, shade.paint, shade.slot_tint, shade.data))
-            .map(|l| dressed(l, variant.as_ref(), palette))
-            .collect();
-        let family = looks.first().map_or(Family::Plain, |l| l.family);
-        piece.subs.push(Sub { key, material: geometry.material, shader: material.shader, family, triangles: loaded.triangles(), low, high });
-        if shade.rigid.is_some() || palette.is_some() || !shade.request.on_gpu.contains(&key) {
-            ids.extend(looks.iter().flat_map(Look::ids));
-            gpu.push((key, CpuModel::new(&loaded, &looks)));
-        }
+        push_geometry(shade, &at, geometry, mesh, &mut piece, gpu, ids);
     }
     piece
+}
+
+/// A geometry (and the hair cards over it) skinned to the pose; a worn
+/// head's scalp capped where the hair grows.
+#[allow(clippy::too_many_arguments)]
+fn pose_geometry(shade: &Shade, p: &Posing, at: &At, geometry: &model::Geometry, mesh: &mut vg_content::mesh::Mesh, cards: &mut Option<vg_content::mesh::Mesh>, piece: &mut Piece, gpu: &mut Vec<(u64, CpuModel)>) {
+    // A garment's own bones follow the body's skin beneath where there
+    // is a body, else the main bone their name or their points say.
+    let under = Some(&p.body).filter(|f| !f.is_empty() && !is_body_section(&at.placed.role));
+    let palette = model::palette(&at.image.system, at.drawable.at, at.level, geometry.part);
+    let mut map = pose::map_palette(&p.rig, &palette, piece.skeleton.as_ref(), under.is_none());
+    if under.is_none() {
+        pose::settle_by_place(&mut map, &p.rig, mesh);
+    }
+    if let Some(cards) = cards.as_mut() {
+        pose::skin_mesh(cards, &p.rig, &map, &p.skins, None);
+    }
+    let bind = mesh.clone();
+    pose::skin_mesh(mesh, &p.rig, &map, &p.skins, under);
+    if at.placed.role == Role::Part("head".into())
+        && let Some(cap) = scalp_cap(&bind, mesh, shade.cap_roots, head_place(&p.rig))
+    {
+        push_cap(shade, at.placed, at.level, at.k, cap, piece, gpu);
+    }
+}
+
+/// A geometry's sub, and its model (with its looks' texture ids) for the
+/// GPU where it is not there already.
+fn push_geometry(shade: &Shade, at: &At, geometry: &model::Geometry, mesh: vg_content::mesh::Mesh, piece: &mut Piece, gpu: &mut Vec<(u64, CpuModel)>, ids: &mut Vec<u64>) {
+    let (placed, drawable) = (at.placed, at.drawable);
+    let data = shade.data;
+    let own = data.world.index.models.get(placed.model as usize).and_then(|e| data.archives.get(usize::from(e.archive))).map(|a| a.path.clone());
+    // A posed vehicle's pieces are sent each time (bit 62 marks them).
+    let key = match shade.rigid {
+        Some(_) => key(placed.model, at.level, at.k) | 1 << 62,
+        None => posed_key(placed.model, at.level, at.k, shade.posing.map(|p| p.stance)),
+    };
+    let (low, high) = mesh.bounds();
+    let loaded = Loaded { parts: vec![Part { mesh, material: geometry.material }], materials: drawable.materials.clone(), archive: own, ..Loaded::default() };
+    let material = drawable.materials.get(geometry.material).cloned().unwrap_or_default();
+    let variant = garment_variant(shade, placed, piece.name.as_deref());
+    let palette = variant.as_ref().and_then(|v| garment_palette(shade, placed, v));
+    // A garment read through its palette carries its rows in its look:
+    // its own key (bit 61), sent each time as the rows may change.
+    let key = key | u64::from(palette.is_some()) << 61;
+    let looks: Vec<Look> = vg_content::scene::part_looks(&loaded, shade.data.library.as_ref())
+        .into_iter()
+        .map(|l| assembled_look(l, &material, shade.request.kind, &placed.role, shade.paint, shade.slot_tint, shade.data))
+        .map(|l| dressed(l, variant.as_ref(), palette))
+        .collect();
+    let family = looks.first().map_or(Family::Plain, |l| l.family);
+    piece.subs.push(Sub { key, material: geometry.material, shader: material.shader, family, triangles: loaded.triangles(), low, high });
+    if shade.rigid.is_some() || palette.is_some() || !shade.request.on_gpu.contains(&key) {
+        ids.extend(looks.iter().flat_map(Look::ids));
+        gpu.push((key, CpuModel::new(&loaded, &looks)));
+    }
 }
 
 /// The textures `ids` decoded, through the cache; those not kept are
