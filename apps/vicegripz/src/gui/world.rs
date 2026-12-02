@@ -39,6 +39,7 @@ mod room_light;
 mod timecycle;
 mod named;
 mod panel;
+mod physics;
 mod props;
 mod shown;
 mod smoke;
@@ -191,6 +192,9 @@ pub struct WorldView {
     /// (smoothed, metres a second): where it will be is planned for too.
     motion: Option<([f32; 3], std::time::Instant)>,
     velocity: [f32; 3],
+    /// The simulation, the collision about the eye, walking
+    /// (`physics.rs`).
+    physics: physics::WorldPhysics,
 }
 
 /// The product of two turns (x, y, z, w).
@@ -286,6 +290,7 @@ impl WorldView {
             planning: None,
             motion: None,
             velocity: [0.0; 3],
+            physics: physics::WorldPhysics::default(),
         }
     }
 
@@ -458,6 +463,7 @@ impl WorldView {
         }
         self.minimap(ui, rect);
         self.cruise(ui.ctx());
+        self.physics_frame(&ui.ctx().clone());
         self.smoke_steps(&ui.ctx().clone(), response.rect);
         self.follow_eye(&ui.ctx().clone());
     }

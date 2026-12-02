@@ -100,3 +100,29 @@ fn a_cylinder_stands_along_z() {
     let top = physics.cast_ray([0.0, 0.0, 10.0], [0.0, 0.0, -1.0], 100.0, groups::ALL, None).unwrap();
     assert!((top.point[2] - 2.0).abs() < 1e-3, "top at {}", top.point[2]);
 }
+
+#[test]
+fn a_ball_dropped_from_high_lands_on_a_triangle_mesh_far_from_the_origin() {
+    let mut physics = Physics::new();
+    let vertices = vec![[-50.0, -50.0, 0.0], [50.0, -50.0, 0.0], [50.0, 50.0, 0.0], [-50.0, 50.0, 0.0]];
+    let ground = ColliderDesc::new(Shape::TriMesh { vertices, triangles: vec![[0, 1, 2], [0, 2, 3]] }, Pose::at([-2000.0, -3000.0, 10.0]), groups::STATIC_WORLD);
+    physics.add_static(&ground, Owner::Region).unwrap();
+    let shape = ColliderDesc::new(Shape::Ball { radius: 0.25 }, Pose::IDENTITY, groups::PROP);
+    let body = physics.add_body(&BodyDesc::dynamic(Pose::at([-2001.0, -3002.0, 30.0])), &[shape]);
+    physics.step_fixed(300, &mut |_, _| {});
+    let rest = physics.body_pose(body).unwrap().position[2];
+    assert!((rest - 10.25).abs() < 0.1, "resting at {rest}");
+}
+
+#[test]
+fn a_ray_cast_between_adding_bodies_does_not_stop_them() {
+    let mut physics = Physics::new();
+    floor(&mut physics, Owner::Caller);
+    let first = ball(&mut physics, 5.0);
+    physics.cast_ray([0.0, 0.0, 10.0], [0.0, 0.0, -1.0], 100.0, groups::ALL, None);
+    let second = ball(&mut physics, 8.0);
+    physics.cast_ray([3.0, 0.0, 10.0], [0.0, 0.0, -1.0], 100.0, groups::ALL, None);
+    physics.step_fixed(30, &mut |_, _| {});
+    assert!(physics.body_pose(first).unwrap().position[2] < 5.0);
+    assert!(physics.body_pose(second).unwrap().position[2] < 8.0);
+}

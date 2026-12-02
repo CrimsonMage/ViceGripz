@@ -10,13 +10,17 @@
 //! takes none: every body holds its pose until it is unfrozen or stepped
 //! by hand ([`Physics::step_fixed`]).
 
+pub mod collision;
 mod shapes;
 #[cfg(test)]
 mod tests;
+mod walk;
 
 use rapier3d::prelude::*;
 
 pub use shapes::{ColliderDesc, Material, Shape};
+#[cfg(feature = "gui")]
+pub use walk::{Walker, fall_speed};
 
 /// One simulation step, in seconds: the solver runs at 60 Hz whatever
 /// the frame rate.
@@ -31,7 +35,8 @@ pub const GRAVITY: f32 = -9.81;
 /// Collision groups: what a collider is, as one bit each. A collider
 /// meets another when each one's filter holds the other's group.
 pub mod groups {
-    /// The map's collision and fixed archetype bounds.
+    /// The map's collision that vehicles and props meet (the title's
+    /// type bit 0x10 and its kin).
     pub const STATIC_WORLD: u32 = 1 << 0;
     /// Dynamic props and fragments' pieces.
     pub const PROP: u32 = 1 << 1;
@@ -39,6 +44,9 @@ pub mod groups {
     pub const VEHICLE: u32 = 1 << 2;
     /// The camera's walking capsule and flying probe.
     pub const CAMERA: u32 = 1 << 3;
+    /// The map's collision that a walker meets (the title's "mover"
+    /// type bit, 0x02).
+    pub const STATIC_MOVER: u32 = 1 << 8;
     /// What a wheel's ray meets: the ground and other vehicles.
     pub const WHEEL_RAY: u32 = STATIC_WORLD | VEHICLE;
     /// Every group.
@@ -180,9 +188,12 @@ pub struct Physics {
     steps: u64,
     /// Bumped each time the region's bodies are cleared.
     region_generation: u64,
-    /// Colliders were added, removed or moved since the queries' tree
-    /// was last brought up to date (a step does that too).
-    queries_stale: bool,
+    /// Colliders added since the queries' tree last took them in (a step
+    /// does that too).
+    unindexed: Vec<ColliderHandle>,
+    /// Bodies and colliders the solver turned off because their state
+    /// went non-finite, since the world was made.
+    quarantined: (usize, usize),
 }
 
 impl Default for Physics {
@@ -197,7 +208,7 @@ impl Physics {
         let mut world = PhysicsWorld::new();
         world.gravity = Vector::new(0.0, 0.0, GRAVITY);
         world.integration_parameters.dt = FIXED_DT;
-        Physics { world, banked: 0.0, frozen: false, steps: 0, region_generation: 0, queries_stale: false }
+        Physics { world, banked: 0.0, frozen: false, steps: 0, region_generation: 0, unindexed: Vec::new(), quarantined: (0, 0) }
     }
 
     /// Whether the world is frozen: no steps, every body holding its pose.
@@ -254,15 +265,23 @@ impl Physics {
 
     fn step_once(&mut self) {
         self.world.step();
+        let quarantine = self.world.quarantine();
+        self.quarantined.0 += quarantine.bodies().len();
+        self.quarantined.1 += quarantine.colliders().len();
         self.steps += 1;
-        self.queries_stale = false;
+        self.unindexed.clear();
     }
 
-    /// Brings the queries' tree up to date with colliders changed since
-    /// the last step, without moving anything.
+    /// Puts the colliders added since the last step into the queries'
+    /// tree, without moving anything. (Rapier's collision-only pass would
+    /// do it too, but it takes the new bodies' changes for itself, and
+    /// the next step then leaves those bodies out.)
     fn refresh_queries(&mut self) {
-        if std::mem::take(&mut self.queries_stale) {
-            self.world.detect_collisions(&(), &());
+        let world = &mut self.world;
+        for handle in self.unindexed.drain(..) {
+            if let Some(collider) = world.colliders.get(handle) {
+                world.broad_phase.set_aabb(&world.integration_parameters, handle, collider.compute_aabb());
+            }
         }
     }
 
@@ -290,11 +309,11 @@ impl Physics {
                 continue;
             };
             let built = if stated.is_some() { built.density(0.0) } else { built };
-            self.world.insert_collider(built, Some(handle));
+            let collider = self.world.insert_collider(built, Some(handle));
+            self.unindexed.push(collider);
         }
         let world = &mut self.world;
         world.bodies[handle].recompute_mass_properties_from_colliders(&world.colliders);
-        self.queries_stale = true;
         BodyId(handle)
     }
 
@@ -302,19 +321,18 @@ impl Physics {
     /// moves.
     pub fn add_static(&mut self, collider: &ColliderDesc, owner: Owner) -> Option<ColliderId> {
         let built = collider.build(owner.tag())?;
-        self.queries_stale = true;
-        Some(ColliderId(self.world.insert_collider(built, None)))
+        let handle = self.world.insert_collider(built, None);
+        self.unindexed.push(handle);
+        Some(ColliderId(handle))
     }
 
     /// Removes a body with its colliders and joints. Whether it was there.
     pub fn remove_body(&mut self, body: BodyId) -> bool {
-        self.queries_stale = true;
         self.world.remove_body(body.0).is_some()
     }
 
     /// Removes a collider. Whether it was there.
     pub fn remove_collider(&mut self, collider: ColliderId) -> bool {
-        self.queries_stale = true;
         self.world.remove_collider(collider.0).is_some()
     }
 
@@ -332,7 +350,6 @@ impl Physics {
             self.world.remove_collider(collider);
         }
         self.region_generation += 1;
-        self.queries_stale = true;
     }
 
     /// The body's pose, while it is there.
@@ -344,7 +361,6 @@ impl Physics {
     pub fn set_pose(&mut self, body: BodyId, pose: Pose) {
         if let Some(b) = self.world.bodies.get_mut(body.0) {
             b.set_position(pose.to_rapier(), true);
-            self.queries_stale = true;
         }
     }
 
@@ -387,6 +403,12 @@ impl Physics {
             point: ray.point_at(hit.time_of_impact).to_array(),
             normal: hit.normal.to_array(),
         })
+    }
+
+    /// Bodies and colliders the solver turned off (their state went
+    /// non-finite) since the world was made.
+    pub fn quarantined(&self) -> (usize, usize) {
+        self.quarantined
     }
 
     /// Bodies and colliders in the world now.

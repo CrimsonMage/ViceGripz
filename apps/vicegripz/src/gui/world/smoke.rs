@@ -47,7 +47,7 @@ impl WorldView {
         let names = self.naming.is_some() || (self.gathered.is_none() && !self.naming_failed);
         let lit = self.lights.settled(self.view.night || self.view.indoors) && self.timecycle.settled() && (self.tab != Tab::Region || self.view.steady());
         let picture = self.smoke.first().is_some_and(|s| crate::gui::snap::name(s).is_some());
-        let waiting = self.cruise.is_some() || (self.smoke.first().is_some_and(|s| s == "waitnames") && names) || (picture && !lit);
+        let waiting = self.cruise.is_some() || (self.smoke.first().is_some_and(|s| s == "waitnames") && names) || (picture && !lit) || self.physics_waiting();
         if waiting {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
@@ -189,6 +189,7 @@ impl WorldView {
             "waitnames" => {}
             "tab:map" => self.tab = Tab::Map,
             other if self.smoke_room_step(other) => {}
+            other if self.physics_smoke_step(other) => {}
             other if other.starts_with("minimap") || other.starts_with("compass") => self.smoke_overlay_step(ctx, rect, other),
             other => self.smoke_fly_step(ctx, other),
         }

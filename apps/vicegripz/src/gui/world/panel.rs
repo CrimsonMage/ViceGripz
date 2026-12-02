@@ -169,6 +169,7 @@ impl WorldView {
             kit::toggle(ui, &mut self.minimap.shown, "\u{1f5fa}", "Minimap", "The map about the eye, in the corner (M); a click goes there, the wheel zooms, the corner resizes");
             kit::toggle_enabled(ui, self.minimap.shown, &mut self.minimap.rotate, glyph::TURN, "Turn with view", "The minimap turns with the view, else north is up");
             kit::toggle(ui, &mut self.compass, "\u{2316}", "Compass", "The heading along the top of the view");
+            self.physics_toolbar(ui);
         });
     }
 
