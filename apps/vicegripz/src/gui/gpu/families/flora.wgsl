@@ -16,7 +16,7 @@
 // bends them by (a sway that grows with the height), and the per-draw
 // distances of the fades.
 
-// The program of a part (bits 24 to 27 of its flags; 0 none).
+// The program of a part (bits 25 to 28 of its flags; 0 none).
 const FLORA_NONE: u32 = 0u;
 const FLORA_LEAVES: u32 = 1u;
 const FLORA_TRUNK: u32 = 2u;
@@ -39,12 +39,12 @@ const EMISSIVE_PER_MULTIPLIER: f32 = 0.02;
 const BEND_PER_HEIGHT: f32 = 0.0004;
 
 fn flora_program() -> u32 {
-    return (part.flags >> 24u) & 0xfu;
+    return (part.flags >> 25u) & 0xfu;
 }
 
-// Whether the part's shader is a wind variant (bit 28).
+// Whether the part's shader is a wind variant (bit 29).
 fn flora_wind_variant() -> bool {
-    return (part.flags & (1u << 28u)) != 0u;
+    return (part.flags & (1u << 29u)) != 0u;
 }
 
 // Whether the view's wind is on (off: everything stands as modelled).

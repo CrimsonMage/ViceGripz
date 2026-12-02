@@ -23,7 +23,7 @@ pub const FLORA_ROWS: usize = 7;
 pub type FloraValues = super::MaterialValues;
 
 /// The program a plant, cable, emissive or glass material is drawn with.
-/// The numbers are what the GPU is told (bits 24 to 27 of a part's flags).
+/// The numbers are what the GPU is told (bits 25 to 28 of a part's flags).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Program {
     /// Leaves (`trees*`; traced in `PS_PropFoliageDeferredTo_GBuffer` and

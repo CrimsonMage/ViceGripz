@@ -2028,7 +2028,7 @@ in the part's material uniform):
 
 **Plants, cables and emissive layers** (`look/flora.rs` chooses the
 program and reads its values; `gpu/families/flora.wgsl` draws it; bits
-24 to 27 of a part's flags the program, bit 28 a wind variant). Traced in
+25 to 28 of a part's flags the program, bit 29 a wind variant). Traced in
 the programs' native code; what the title makes at run time is stood in
 for and said so:
 

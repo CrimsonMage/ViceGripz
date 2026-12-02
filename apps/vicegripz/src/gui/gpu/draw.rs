@@ -263,13 +263,12 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 // | 22 | a standard-like material's surface terms | 16-17 | renderer |
 // | 23 | the four layers' parallax (four-layer parts only) | 14-15 | renderer |
 // | 24 | a batched prop's lowest level | 13 (unused by non-layered parts) | xlate (translated families) |
+// | 25-28, 29 | a plant, cable or emissive-layer program (`look::flora`) and its wind; the extras are off for it | 0-6 | flora |
 //
 // Rows of a four-layer part are its own (bit 11); the rows of the other
 // features are those of a part without layers. `part.more.w` is the
 // translucency (every part but a garment).
 
-/// The plain path's extras (a part without four layers): each family's
-/// values in the material uniform's rows and its bit of the flags.
 /// Whether the cut-outs' test makes holes by the colour's alpha
 /// (cut-out shaders, leaves and hair; others are drawn whole, as the
 /// title draws them). Leaves, grass and cables make their own
@@ -279,20 +278,22 @@ fn cut_by_alpha(look: &vg_content::look::Look) -> bool {
 }
 
 /// The flags and values of a material without four layers: a plant,
-/// cable or emissive-layer program (`look::flora`; bits 24 to 27 the
-/// program, bit 28 its wind) with its values where the layers' are (it
+/// cable or emissive-layer program (`look::flora`; bits 25 to 28 the
+/// program, bit 29 its wind) with its values where the layers' are (it
 /// has none of theirs, nor a dirt shader's, nor the extras'), else the
 /// extras.
 fn program_or_extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::TEXTURE_SLOTS], detail_ready: bool, dirt: bool, values: &mut vg_content::look::MaterialValues) -> u32 {
     match look.flora.filter(|_| !dirt) {
         Some(flora) => {
             *values = flora.values;
-            u32::from(flora.program as u8) << 24 | u32::from(flora.wind) << 28
+            u32::from(flora.program as u8) << 25 | u32::from(flora.wind) << 29
         }
         None => extras(look, ids, detail_ready, values),
     }
 }
 
+/// The plain path's extras (a part without four layers): each family's
+/// values in the material uniform's rows and its bit of the flags.
 fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::TEXTURE_SLOTS], detail_ready: bool, values: &mut vg_content::look::MaterialValues) -> u32 {
     let mut flags = 0;
     let mut put = |bit: u32, rows: &[(usize, [u32; 4])]| {
