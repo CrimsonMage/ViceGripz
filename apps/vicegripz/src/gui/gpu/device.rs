@@ -190,8 +190,8 @@ pub(super) fn fullscreen(device: &wgpu::Device, label: &str, module: &wgpu::Shad
 }
 
 const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
-const FULL_ATTRIBUTES: [wgpu::VertexAttribute; 8] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x2, 9 => Float32x4, 10 => Unorm8x4, 11 => Unorm8x4];
+const FULL_ATTRIBUTES: [wgpu::VertexAttribute; 11] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x2, 9 => Float32x4, 10 => Unorm8x4, 11 => Unorm8x4, 12 => Float16x2, 13 => Float16x2, 14 => Unorm8x4];
 const POINT_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
 
 /// Glass and liquids (`families/transmit.wgsl`): what is there kept by

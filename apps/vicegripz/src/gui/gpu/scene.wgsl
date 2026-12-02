@@ -210,6 +210,12 @@ struct Vertex {
     // The second colour stream (red how much of a second layer shows; a
     // four-layer material's weights with their share in alpha).
     @location(11) second: vec4<f32>,
+    // An interior window's room (zero for any other part): its place on
+    // the room cell's front, its height in metres and depth over height,
+    // and its codes (`families/interior.wgsl`).
+    @location(12) room_place: vec2<f32>,
+    @location(13) room_size: vec2<f32>,
+    @location(14) room_codes: vec4<f32>,
 }
 
 struct Instance {
