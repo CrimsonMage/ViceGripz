@@ -1763,8 +1763,15 @@ What the data gives and does not, for the characters:
   scene's own (`assembled/hair.rs`, `facing_ribbons`; `scene.wgsl`,
   `facing_strand`): the strand's direction in the normal, the signed
   half width in the second coordinates' first, -1 in the layer share as
-  the mark. The strands follow the pose by their guides' skin (above).
-  Male body types have hair now.
+  the mark. The title's strand program (read in its translation) also
+  draws a strand no narrower than a pixel's footprint at its distance
+  (at most 1 cm), hands its own width over the drawn width to the pixel
+  program, which keeps a pixel where that coverage passes a per-pixel
+  noise resolved over frames, and divides the width by the share of the
+  groom's strands drawn; tried here (pixel-wide strands carrying their
+  coverage, whole ribbons), with this renderer's fewer strands and no
+  temporal filter it made the hair a pale veil, so it is not drawn yet. The strands follow the pose
+  by their guides' skin (above). Male body types have hair now.
 - **No texture variations**: a garment's material has no colour texture.
   Its `ped_standard_muv` program (as read from the title's pixel
   programs) samples four slots: the first map's red as an index (63
@@ -2340,7 +2347,51 @@ The families:
 | glass | `*glass*`, `*window*` (`standard_vehicle_glass`); a vehicle's `standard_vehicle_alpha` lamp covers (lens) | blended by Fresnel, tinted by its colour texture (a lens by its colour and alpha) | no glass program read (forward-only); cracks not drawn |
 | lamp | `*emissive*`, `*reflector*`, `signs_emissive` | the emissive layers by their program (above); others the emissive map times `emissivemultiplier`; lit with the lights switch or at night | `standard_emissive_layer*`: traced and ported |
 | decal | `*decal*`, `*licenseplate*`, `*advert*`, `*_alpha` | blended by its alpha | guessed |
-| skin, eye, hair, cloth | the characters' shaders | skin: the picked tone mottled a few per cent over the texture coordinates, pores from a fine noise where there is no normal map (a head's; faded where finer than a pixel), a broad lobe (roughness 0.55) and a sharper one (0.32, a fifth of the weight), light wrapped round redder; teeth plain (their colour or off-white); a garment's second packed map's blue a brightness offset weighted by its green | `ped_standard_muv`, `ped_standard_skin`, `ped_standard_head` slots partly traced (the garment's red is a per-character tint mask, not occlusion) |
+| skin, eye, hair, cloth | the characters' shaders | skin: the picked tone mottled a few per cent over the texture coordinates, pores from a fine noise where there is no normal map (a head's; faded where finer than a pixel), lit by the title's skin lobes (below); teeth plain (their colour or off-white); a garment's second packed map's blue a brightness offset weighted by its green, a sheen (below) | `ped_standard_muv`, `ped_standard_skin`, `ped_standard_head` slots partly traced (the garment's red is a per-character tint mask, not occlusion); the skin's and the garments' lobes traced, their per-material values stand-ins |
+
+**The characters' skin and garments** (`gpu/families/peds.wgsl`, by
+the family; the hook `peds_light` at the end of the scene's BRDF).
+Traced in the title's tiled lighting program for skin
+(`TL_PS_PBR_MATERIAL_SKIN`) and its subsurface resolve
+(`subsurfacescatter`, `PS_SSSResolve`), read in their translations:
+
+- **Two specular lobes**, each GGX with the height-correlated Smith
+  visibility, Schlick's Fresnel and the title's fit of the multiple
+  scattering (`1 + f0 (1 / E - 1)`, E a polynomial in N·V and the
+  roughness), the second mixed over the first by a weight; the sky's
+  reflection mixes the two lobes' prefiltered light the same way.
+- **Diffuse**: `(1 - F) / pi` per light (no retro-reflection), then
+  blurred by the **Burley normalized diffusion** profile
+  `s (e^(-s r) + e^(-s r / 3)) / (8 pi)` per channel: the resolve takes
+  4 or 8 samples of the lit diffuse on screen at radii from the
+  profile's inverse CDF (`3 d ln((G^(1/3) + 1 + G^(-1/3)) / 4u)`,
+  `G = 1 + 4u (2u + sqrt(4u² + 1))`), weighs each by the profile at its
+  distance over its density, and divides by the weights per channel.
+  The renderer draws forward, so the same samples are laid on a sphere
+  of the surface's own curvature (the normal's turn across the pixel)
+  and each is lit by its own normal: on a flat surface the light is
+  unchanged, round a nose or an ear it wraps redder. The title also
+  blurs across shadows; here the sun's shadow is not blurred.
+- **Transmission**: Burley's transmittance
+  `(e^(-x / d) + 3 e^(-x / (3 d))) / 4` through the thickness, times
+  `0.17182 (0.75 (1.25 + L·V)^(-3/2) + 2)` (a Henyey-Greenstein phase of
+  g = 0.5 over a floor), added to the diffuse; the thickness here is the
+  curvature sphere's diameter and the sun's shadow is taken where the
+  light enters, on the far side.
+- **Garments' sheen** (`TL_PS_PBR_MATERIAL_SHEEN_ANISOTROPY_SSS`):
+  Estevez and Kulla's "Charlie" distribution with their fitted
+  shadowing, whose five terms the program moves between their two
+  roughness ends by `1 - (1 - a)^2`. The world's fabrics (the cloth
+  family) take it too.
+- **Stand-ins** for runtime data the dump does not hold: the profile
+  table (scattering distances 1.0, 0.35 and 0.2 mm, the thickness
+  range), the lobes' roughnesses (0.5 and 0.3) and mix (0.15) (the
+  skin's specular maps and a material table give them), the lighting's
+  falloff table (read at the signed root of N·L: N·L for the diffuse,
+  `(1 - N·L) / 2` for the transmission), the garments' sheen (roughness
+  0.5, a half of the albedo's root: the fabric library's records). The
+  title's pores are a hex-tiled detail normal map from a per-character
+  descriptor (not identified); here they stay a noise.
 | jewel | `*iridescence*`, `*sheen*`, `*diffraction*` | bright metal | guessed |
 | gun | `weapon*` | `weapon_standard` as `standard`; `weapon`: its specular map's red a region id (`min(7, 63 r)`), region 0 in the picked finish, the others in fixed finishes | `weapon`'s deferred pixel program traced: per-region records (colours, finish patterns from a texture array, coordinate transforms) are per weapon and not read |
 | foliage | `trees*`, `*grass*` (not `terrain_*`), `*leaves*`, `*foliage*` | leaves and grass by their programs (above), two-sided, the sun through from behind | the leaves' and grass's alpha tests, roughness, wind (traced; the branches' bend a stand-in); the light through (guessed) |

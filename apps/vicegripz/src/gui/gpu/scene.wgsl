@@ -476,8 +476,9 @@ fn sun_light(s: Surface, l: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>) -> Lobes {
     var out: Lobes;
     out.diffuse = diff;
     out.specular = spec;
-    // The special looks' lobes (`families/lobes.wgsl`).
-    return lobes_light(out, s, l, v);
+    // The special looks' lobes (`families/lobes.wgsl`), then the
+    // characters' skin and garments (`families/peds.wgsl`).
+    return peds_light(lobes_light(out, s, l, v), s, l, v);
 }
 
 // The cells of the lights' grid (`light_grid.rs`): tiles across and
@@ -874,7 +875,8 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     let f = part.family;
     // Every texture is read up front, where the flow is uniform (the
     // part's flags are the same over a draw).
-    let uv = parallax_uv(in.uv, in.world, in.normal, in.tangent);
+    // An eye's iris seen through its cornea (`families/peds.wgsl`).
+    let uv = eye_uv(parallax_uv(in.uv, in.world, in.normal, in.tangent), in.world, in.normal, in.tangent);
     var t = sample_all(uv, in.uv2);
     if has(11u) {
         t = uber_sample(t, in.uv, in.uv2, in.second, in.stream, in.world, in.normal, in.tangent);
@@ -887,6 +889,10 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     let dp2 = dpdy(in.world);
     let duv1 = dpdx(in.uv);
     let duv2 = dpdy(in.uv);
+    // How fast the normal turns: a character's skin's curvature
+    // (`families/peds.wgsl`).
+    let dn1 = dpdx(in.normal);
+    let dn2 = dpdy(in.normal);
     // An interior window's room place (`families/interior.wgsl`).
     let place_dx = dpdx(in.room_place);
     let place_dy = dpdy(in.room_place);
@@ -1008,7 +1014,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
             albedo = select(vec3<f32>(0.025), albedo * 0.5, textured);
             roughness = 0.85;
         }
-        case 7u: { // skin: the picked tone, light wrapped round
+        case 7u: { // skin: the picked tone, the title's skin lobes
             // Its colour map is in no database: the picked tone, mottled.
             if !textured {
                 albedo = select(vec3<f32>(0.6, 0.4, 0.3), tint, tinted) * skin_mottle(in.uv);
@@ -1018,10 +1024,9 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
                 let frame_tangent = vec4<f32>(in.tangent.xyz, in.tangent.w * select(-1.0, 1.0, front));
                 s.normal = mapped_normal(n, frame_tangent, skin_pores(in.uv, duv1, duv2), dp1, dp2, duv1, duv2);
             }
-            // The broad lobe of skin's oily surface; a sharper one is
-            // added with the sun's light below.
-            roughness = 0.55;
-            wrap = vec3<f32>(0.42, 0.18, 0.12);
+            // The title's skin lobes, diffusion and transmission
+            // (`families/peds.wgsl`, through `sun_light`).
+            roughness = SKIN_ROUGHNESS;
         }
         case 8u: { // hair: strands, tinted
             albedo = select(albedo, tint, tinted && !textured);
@@ -1150,6 +1155,8 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     }
     // The special looks' lobes for this pixel (`families/lobes.wgsl`).
     lobes_begin(LobeInput(uv, t.packed.a, s.normal, vec4<f32>(in.tangent.xyz, in.tangent.w * select(-1.0, 1.0, front))));
+    // The characters' lobes for this pixel (`families/peds.wgsl`).
+    peds_begin(f, s.albedo, dn1, dn2, dp1, dp2);
 
     let l = normalize(frame.sun.xyz);
     let sun = frame.sun_colour.rgb * frame.sun.w;
@@ -1167,15 +1174,12 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         let through = clamp(-dot(geometric, l), 0.0, 1.0);
         direct += s.albedo * through * lets_through * sun * shadow;
     }
-    // Skin lets the light through where it is thin, reddened.
+    // The sun through thin skin is shadowed where it enters, on the far
+    // side, not where it leaves (`families/peds.wgsl`).
     if f == SKIN {
-        let back = clamp(dot(-s.normal, l) * 0.5 + 0.5, 0.0, 1.0);
-        direct += s.albedo * vec3<f32>(0.5, 0.12, 0.06) * back * back * 0.15 * sun;
-        // Skin's two lobes: the broad one above and a sharper sheen of a
-        // fifth of its weight.
-        var sharp = s;
-        sharp.roughness = 0.32;
-        direct += 0.2 * sun_light(sharp, l, v, vec3<f32>(0.0)).specular * sun * shadow;
+        let depth = min(2.0 * ped_state.radius, 0.05);
+        let entering = sun_shadow(in.world - geometric * depth, -geometric);
+        direct += s.albedo * skin_transmission(s.normal, l, v) * sun * (entering - shadow);
     }
 
     // The sky: diffuse from the irradiance, reflections from the
@@ -1198,10 +1202,15 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         // light bounced about it, not the share of the open sky.
         diffuse_sky = room_light(room, in.world, s.normal) * s.albedo * env.z / max(sky, 1e-6);
     }
-    let specular_sky = sky_specular(r, s.roughness) * (s.f0 * env.x + vec3<f32>(f90 * env.y));
+    var specular_sky = sky_specular(r, s.roughness) * (s.f0 * env.x + vec3<f32>(f90 * env.y));
+    if f == SKIN {
+        specular_sky = skin_sky_specular(r, nov, s.f0);
+    }
     var ambient = (diffuse_sky + specular_sky * mix(0.4, 1.0, occlusion)) * occlusion * sky;
     if sheen > 0.0 {
-        ambient += textureSampleLevel(irradiance, linear_clamp, s.normal, 0.0).rgb * albedo * env.w * sheen * occlusion * sky;
+        // A garment's sheen of the sky, in its colour and roughness
+        // (`families/peds.wgsl`).
+        ambient += textureSampleLevel(irradiance, linear_clamp, s.normal, 0.0).rgb * ped_state.sheen * env_terms(nov, CLOTH_SHEEN_ROUGHNESS).w * occlusion * sky;
     }
     if indoors && !in_room {
         ambient += s.albedo * frame.sun_colour.rgb * frame.sun.w * (1.0 - frame.lights.w) * INDOOR_BOUNCE / PI * occlusion;

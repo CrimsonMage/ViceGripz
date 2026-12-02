@@ -321,9 +321,12 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 // | 30 | a translated program, its number in row 13's w (`XLATE_*`): 1 an interior's room behind its windows (`look::room`, `families/interior.wgsl`; slot 9 its card atlas), 2 a retroreflector, 3 an anisotropy, 4 a thin film (`look::lobe`, `families/lobes.wgsl`; row 4 their terms, slot 13 their texture) | 4-5, 12-13 (a lobe 4 and 13): a decal's (bits 16, 20) and a prop's (24), such a part is neither (a retroreflecting decal, a road marking, takes 4 and 13 where it has no height blend: bit 16's rows); clear of a vehicle's 0-2 (bit 31, never an interior); flora's 0-6 overlap but a flora part takes no extras, and the program tests bit 30 only without a flora program | xlate (translated families) |
 // | 31 | a vehicle's or weapon's material (`families/vehicle.wgsl`; its kind a sub-mode in row 0) | 0-2 (bits 12 and 14 cleared for it) | veh |
 //
-// The hair's lighting (`families/hair.wgsl`, peds) takes no bit or row:
-// a grown strand is marked by its vertices (`shade.x` < 0) and its
-// direction passed on in the tangent, its fourth `STRAND_MARK`.
+// The hair's lighting (`families/hair.wgsl`, pedshade) takes no bit or
+// row: a grown strand is marked by its vertices (`shade.x` < 0) and its
+// direction passed on in the tangent, its fourth `STRAND_MARK`. The
+// characters' skin
+// and garment lobes (`families/peds.wgsl`, pedshade) take none either:
+// they go by the family (skin, cloth).
 // Rows of a four-layer part are its own (bit 11); the rows of the other
 // features are those of a part without layers. `part.more.w` is the
 // translucency (every part but a garment).
