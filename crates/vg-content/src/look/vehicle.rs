@@ -123,9 +123,10 @@ impl Kind {
             Kind::Tyre
         } else if name.contains("wheel") || name.contains("brakedisc") {
             Kind::Wheel
-        } else if name.contains("emissive") {
+        } else if name.contains("emissive") || name.contains("reflector") {
+            // A reflector is a lamp's bowl, lit with its light.
             Kind::Lamp
-        } else if name.contains("reflector") || name.contains("alpha") {
+        } else if name.contains("alpha") {
             Kind::Lens
         } else {
             Kind::Paint
@@ -230,6 +231,7 @@ mod tests {
         assert_eq!(Kind::of_shader("standard_vehicle_glass"), Some(Kind::Glass));
         assert_eq!(Kind::of_shader("standard_vehicle_emissive_animated_bones"), Some(Kind::Lamp));
         assert_eq!(Kind::of_shader("standard_vehicle_alpha"), Some(Kind::Lens));
+        assert_eq!(Kind::of_shader("standard_vehicle_2lyr_reflector"), Some(Kind::Lamp));
         assert_eq!(Kind::of_shader("standard_emissive_animated_bones"), Some(Kind::Lamp));
         assert_eq!(Kind::of_shader("weapon"), Some(Kind::WeaponRegions));
         assert_eq!(Kind::of_shader("weapon_standard_dirt"), Some(Kind::WeaponStandard));
