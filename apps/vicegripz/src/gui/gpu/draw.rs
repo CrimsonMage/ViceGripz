@@ -643,7 +643,7 @@ impl Gpu {
             }
         }
         self.upload_plain(device, queue, &mut budget, started);
-        self.upload_cubes(device, queue, &mut budget);
+        self.upload_cubes(device, queue, &mut budget, started);
         while budget > 0 && time_left() && !self.waiting_models.is_empty() {
             let (key, model) = self.waiting_models.remove(0);
             budget -= model.bytes() as isize;

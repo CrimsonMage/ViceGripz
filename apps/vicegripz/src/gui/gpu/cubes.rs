@@ -18,10 +18,10 @@ impl Gpu {
         self.waiting_cubes.push((id, cube));
     }
 
-    /// Uploads waiting cubes while `budget` (bytes) lasts; one is always
-    /// taken.
-    pub(super) fn upload_cubes(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, budget: &mut isize) {
-        while *budget > 0 && !self.waiting_cubes.is_empty() {
+    /// Uploads waiting cubes while `budget` (bytes) and the frame's
+    /// upload time since `started` last, as the flat textures' uploads do.
+    pub(super) fn upload_cubes(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, budget: &mut isize, started: std::time::Instant) {
+        while *budget > 0 && started.elapsed() < super::UPLOAD_TIME && !self.waiting_cubes.is_empty() {
             let (id, cube) = self.waiting_cubes.remove(0);
             let plain = PlainCube { size: cube.size, levels: cube.levels.iter().map(|faces| std::array::from_fn(|k| &faces[k].rgba[..])).collect() };
             *budget -= plain.bytes() as isize;
