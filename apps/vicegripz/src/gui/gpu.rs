@@ -154,16 +154,13 @@ fn half_bits(value: f32) -> u16 {
 
 /// The middle of the box about `points`.
 /// `look` on `mesh`: an interior's room is kept where the mesh has its
-/// room's streams, else the part draws without it. The room takes the
-/// place of a second layer's coordinates, share and blend stream, so a
-/// two-layer interior draws its first layer alone under its room.
+/// room's streams, else the part draws without it.
 fn with_room(look: Look, mesh: &vg_content::mesh::Mesh) -> Look {
     let points = mesh.points.len();
     let fits = mesh.uvs_extra.len() == points && mesh.colours3.len() == points;
     match look.room {
         Some(_) if !fits => Look { room: None, cubes: [None; 2], ..look },
-        Some(_) => Look { layer: None, layer_blend: None, layer_tints: None, layer_masks: None, ..look },
-        None => look,
+        _ => look,
     }
 }
 
@@ -222,16 +219,6 @@ impl CpuModel {
                 let t = mesh.tangents.get(i).copied().unwrap_or([0.0; 4]);
                 let colour = f32::from_bits(u32::from_le_bytes(mesh.colours.get(i).copied().unwrap_or([255; 4])));
                 let second = f32::from_bits(u32::from_le_bytes(mesh.blend.get(i).copied().unwrap_or([0; 4])));
-                // An interior's window carries its room where a plain
-                // part has its second coordinates, its layer's share and
-                // occlusion, and its second colour stream (`families/interior.wgsl`).
-                let (uv2, [share, open], second) = match look.room {
-                    Some(room) => {
-                        let point = room.point(mesh.uvs_extra[i], mesh.colours3[i]);
-                        (point.place, point.size, f32::from_bits(u32::from_le_bytes(point.codes)))
-                    }
-                    None => (uv2, [share, open], second),
-                };
                 let room = look.room.map_or([0.0; 3], |room| room_words(&room.point(mesh.uvs_extra[i], mesh.colours3[i])));
                 out.vertices.extend_from_slice(&[
                     p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], uv2[0], uv2[1], share, open, t[0], t[1], t[2], t[3], colour, second, room[0], room[1], room[2],
@@ -789,11 +776,12 @@ mod tests {
         mesh.colours3 = vec![[3, 102, 30, 26]; 3];
         let model = Loaded { parts: vec![Part { mesh, material: 0 }], ..Loaded::default() };
         let cpu = CpuModel::new(&model, &[look]);
-        // The room takes the second layer's place.
-        assert_eq!((cpu.parts[0].look.room, cpu.parts[0].look.layer), (Some(room), None));
+        // The room rides in its own words; a two-layer interior keeps its
+        // second layer.
+        assert_eq!((cpu.parts[0].look.room, cpu.parts[0].look.layer), (Some(room), Some(8)));
         // The place, the height (one less -3) and depth over height, the codes.
-        assert_eq!(&cpu.vertices[8..12], &[0.25, 0.5, 4.0, 1.0]);
-        assert_eq!(cpu.vertices[17].to_bits().to_le_bytes(), [3, 102, 30, 26]);
+        let point = room.point([0.25, 0.5, 1.0, -3.0], [3, 102, 30, 26]);
+        assert_eq!(cpu.vertices[ROOM_AT..VERTEX].iter().map(|w| w.to_bits()).collect::<Vec<_>>(), room_words(&point).map(f32::to_bits));
     }
 
     #[test]

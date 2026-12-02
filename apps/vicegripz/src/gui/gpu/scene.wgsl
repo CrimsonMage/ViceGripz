@@ -238,6 +238,11 @@ struct Varyings {
     @location(8) second: vec4<f32>,
     // The object's scale (the length of its transform's first row).
     @location(9) scale: f32,
+    // An interior window's room (`families/interior.wgsl`): its place on
+    // the room cell's front, the room's size, its codes.
+    @location(10) room_place: vec2<f32>,
+    @location(11) room_size: vec2<f32>,
+    @location(12) room_codes: vec4<f32>,
 }
 
 fn place(i: Instance, p: vec3<f32>) -> vec3<f32> {
@@ -274,6 +279,9 @@ fn vs_main(v: Vertex, i: Instance) -> Varyings {
     out.stream = v.colour;
     out.second = v.second;
     out.scale = length(i.row0.xyz);
+    out.room_place = v.room_place;
+    out.room_size = v.room_size;
+    out.room_codes = v.room_codes;
     // The plants' wind, a cable's thickness (`families/flora.wgsl`).
     let moved = flora_vertex(FloraVertex(world, out.normal, out.tangent, v.uv, v.uv2), v, i, false);
     world = moved.world;
@@ -871,8 +879,8 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     let duv1 = dpdx(in.uv);
     let duv2 = dpdy(in.uv);
     // An interior window's room place (`families/interior.wgsl`).
-    let place_dx = dpdx(in.uv2);
-    let place_dy = dpdy(in.uv2);
+    let place_dx = dpdx(in.room_place);
+    let place_dy = dpdy(in.room_place);
     let ao_texel = textureLoad(ambient_occlusion, vec2<i32>(in.position.xy), 0).r;
 
     let tinted = part.tint.a > 0.5;
