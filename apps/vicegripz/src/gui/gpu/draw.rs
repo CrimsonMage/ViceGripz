@@ -77,7 +77,8 @@ struct Draw {
     part: usize,
     first: u32,
     count: u32,
-    ids: MaterialKey,
+    /// Its material's slot (`materials.rs`).
+    material: u32,
     flags: u32,
     /// Of the world about an interior the eye is in: cut to the part of
     /// the screen it is seen through (`Frame::outside_clip`).
@@ -888,7 +889,7 @@ impl Gpu {
         }
         let (cards, ids) = self.imposters.trim();
         if !cards.is_empty() {
-            self.materials.retain(|bound, _| !ids.iter().any(|&id| bound.binds(id)));
+            self.materials.retain(|bound| !ids.iter().any(|&id| bound.binds(id)));
             self.evicted.extend(cards);
         }
     }
@@ -900,13 +901,10 @@ impl Gpu {
     }
 
     /// Makes the bind group of the textures `ids` if it is not made yet.
-    fn material(&mut self, device: &wgpu::Device, shared: &Shared, key: MaterialKey) {
-        if self.materials.contains_key(&key) {
+    fn material(&mut self, device: &wgpu::Device, shared: &Shared, slot: u32) {
+        let Some(key) = self.materials.unmade(slot) else {
             return;
-        }
-        if self.materials.len() > 8192 {
-            self.materials.clear();
-        }
+        };
         let views: Vec<&wgpu::TextureView> = key
             .ids
             .iter()
@@ -926,7 +924,7 @@ impl Gpu {
             entries.push(wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) });
         }
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("material"), layout: &shared.material_layout, entries: &entries });
-        self.materials.insert(key, bind);
+        self.materials.set(slot, bind);
     }
 
     /// The tint a part is drawn with: (rgb, whether it applies).
@@ -943,7 +941,15 @@ impl Gpu {
 
     /// What `frame` draws, part by part: the solid parts (and hair's solid
     /// pass), and the blended ones farthest first.
-    fn plan(&self, frame: &Frame, studio: bool) -> (Vec<Draw>, Vec<Draw>) {
+    fn plan(&mut self, frame: &Frame, studio: bool) -> (Vec<Draw>, Vec<Draw>) {
+        self.materials.begin_frame();
+        let mut materials = std::mem::take(&mut self.materials);
+        let planned = self.plan_with(frame, studio, &mut materials);
+        self.materials = materials;
+        planned
+    }
+
+    fn plan_with(&self, frame: &Frame, studio: bool, materials: &mut super::materials::Materials) -> (Vec<Draw>, Vec<Draw>) {
         let mut solid = Vec::new();
         let mut blended: Vec<(f32, Draw)> = Vec::new();
         let clipped_from = frame.outside_clip.map_or(usize::MAX, |(_, from)| from);
@@ -953,7 +959,7 @@ impl Gpu {
             };
             for (n, part) in model.parts.iter().enumerate() {
                 let (ids, flags) = self.bound(part, frame, studio);
-                let draw = Draw { key, part: n, first, count, ids, flags, clipped: d >= clipped_from };
+                let draw = Draw { key, part: n, first, count, material: materials.slot(ids), flags, clipped: d >= clipped_from };
                 if studio && part.look.family.blended() {
                     let row = |r: usize| &frame.instances[first as usize * INSTANCE + r * 4..][..4];
                     let at: [f32; 3] = std::array::from_fn(|r| {
@@ -977,7 +983,14 @@ impl Gpu {
     }
 
     /// The parts of the models a cascade holds, as draws.
-    fn shadow_draws(&self, lists: &[Vec<(u64, u32, u32)>], frame: &Frame, studio: bool) -> Vec<Vec<Draw>> {
+    fn shadow_draws(&mut self, lists: &[Vec<(u64, u32, u32)>], frame: &Frame, studio: bool) -> Vec<Vec<Draw>> {
+        let mut materials = std::mem::take(&mut self.materials);
+        let draws = self.shadow_draws_with(lists, frame, studio, &mut materials);
+        self.materials = materials;
+        draws
+    }
+
+    fn shadow_draws_with(&self, lists: &[Vec<(u64, u32, u32)>], frame: &Frame, studio: bool, materials: &mut super::materials::Materials) -> Vec<Vec<Draw>> {
         lists
             .iter()
             .map(|list| {
@@ -988,7 +1001,7 @@ impl Gpu {
                     };
                     for (n, part) in model.parts.iter().enumerate() {
                         let (ids, flags) = self.bound(part, frame, studio);
-                        out.push(Draw { key, part: n, first, count, ids, flags, clipped: false });
+                        out.push(Draw { key, part: n, first, count, material: materials.slot(ids), flags, clipped: false });
                     }
                 }
                 out
@@ -1005,7 +1018,7 @@ impl Gpu {
         let mut triangles = 0;
         let mut bound_model = None;
         let mut bound_pipeline: Option<(bool, Pass)> = None;
-        let mut bound_ids = None;
+        let mut bound_material = None;
         let mut bound_values = None;
         let mut bound_scissor = false;
         for d in draws {
@@ -1027,11 +1040,11 @@ impl Gpu {
                 pass.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint32);
                 bound_model = Some(d.key);
             }
-            if bound_ids != Some(d.ids)
-                && let Some(bind) = self.materials.get(&d.ids)
+            if bound_material != Some(d.material)
+                && let Some(bind) = self.materials.bind(d.material)
             {
                 pass.set_bind_group(1, bind, &[]);
-                bound_ids = Some(d.ids);
+                bound_material = Some(d.material);
             }
             let number = match kind {
                 Pass::Blended | Pass::Transmit => 1,
@@ -1189,10 +1202,11 @@ impl Gpu {
         let mut blended = blended;
         if let Some(sea) = &sea {
             self.ensure_sea(device);
-            blended.insert(0, Draw { key: SEA, part: 0, first: sea.first, count: 1, ids: MaterialKey::default(), flags: 0, clipped: false });
+            let material = self.materials.slot(MaterialKey::default());
+            blended.insert(0, Draw { key: SEA, part: 0, first: sea.first, count: 1, material, flags: 0, clipped: false });
         }
         for d in solid.iter().chain(&blended).chain(shadow_draws.iter().flatten()) {
-            self.material(device, shared, d.ids);
+            self.material(device, shared, d.material);
         }
         laps.lap(super::phases::Phase::Materials);
         let Some(view) = &mut self.view else {
@@ -1277,7 +1291,7 @@ impl Gpu {
         if self.imposters.waiting() {
             let queued: std::collections::HashSet<u64> = self.waiting_textures.iter().map(|(id, _)| *id).chain(self.streaming.waiting_ids()).collect();
             let again = self.imposters.make(device, encoder, shared, &self.textures, &queued);
-            self.materials.retain(|bound, _| !again.iter().any(|&id| bound.binds(id)));
+            self.materials.retain(|bound| !again.iter().any(|&id| bound.binds(id)));
         }
         self.note_imposters(frame);
         crate::gui::frames::note(crate::gui::frames::Part::Upload, started);
