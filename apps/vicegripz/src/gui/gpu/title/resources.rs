@@ -106,18 +106,8 @@ impl Shared {
             blanks,
             samplers: HashMap::new(),
             scratch: HashMap::new(),
-            default_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("title heap sampler"),
-                address_mode_u: wgpu::AddressMode::Repeat,
-                address_mode_v: wgpu::AddressMode::Repeat,
-                address_mode_w: wgpu::AddressMode::Repeat,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                anisotropy_clamp: 8,
-                ..Default::default()
-            }),
-            default_comparison: device.create_sampler(&wgpu::SamplerDescriptor { label: Some("title comparison"), compare: Some(wgpu::CompareFunction::LessEqual), ..Default::default() }),
+            default_sampler: device.create_sampler(&default_sampler(false)),
+            default_comparison: device.create_sampler(&default_sampler(true)),
         }
     }
 
@@ -155,6 +145,25 @@ impl Shared {
     /// The sampler of the console's words, made before.
     pub fn made_sampler(&self, words: [u32; 4], comparison: bool) -> &wgpu::Sampler {
         self.samplers.get(&(words, comparison)).unwrap_or(if comparison { &self.default_comparison } else { &self.default_sampler })
+    }
+}
+
+/// The sampler of every heap element (**untraced**: trilinear, wrapping,
+/// anisotropy 8), and the comparison sampler (less-or-equal).
+pub fn default_sampler(comparison: bool) -> wgpu::SamplerDescriptor<'static> {
+    if comparison {
+        return wgpu::SamplerDescriptor { label: Some("title comparison"), compare: Some(wgpu::CompareFunction::LessEqual), ..Default::default() };
+    }
+    wgpu::SamplerDescriptor {
+        label: Some("title heap sampler"),
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        address_mode_w: wgpu::AddressMode::Repeat,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..Default::default()
     }
 }
 

@@ -41,6 +41,8 @@ struct LivePart {
     triangles: u32,
     material: usize,
     group: Option<wgpu::BindGroup>,
+    /// Its compute form's group 0, where its pair has one.
+    compute_group: Option<wgpu::BindGroup>,
     /// Why it is not drawn by the title's programs.
     fallback: Option<Box<Fallback>>,
 }
@@ -52,6 +54,8 @@ struct LiveMaterial {
     record: wgpu::Buffer,
     places: Vec<Option<u64>>,
     groups: HashMap<PairKey, (wgpu::BindGroup, usize)>,
+    /// The heaps' groups of compute forms, per pair.
+    compute_groups: HashMap<PairKey, wgpu::BindGroup>,
 }
 
 struct LiveModel {
@@ -85,6 +89,10 @@ pub struct TitleView {
     models: HashMap<u64, LiveModel>,
     pipelines: HashMap<PairKey, Result<PairPipeline, Box<Refused>>>,
     view_info: HashMap<PairKey, wgpu::BindGroup>,
+    /// Compute forms' group 1 and dumps, by pair (a dump grows as a
+    /// frame's draws of the pair need).
+    compute_view_info: HashMap<PairKey, wgpu::BindGroup>,
+    dumps: HashMap<PairKey, draw::Dump>,
     /// The lab's loop reports, by pair, where its programs declare one.
     loop_reports: HashMap<PairKey, wgpu::Buffer>,
     /// Heaps' bind groups by pair and textures (shared by materials of the
@@ -167,6 +175,8 @@ impl TitleView {
             models: HashMap::new(),
             pipelines: HashMap::new(),
             view_info: HashMap::new(),
+            compute_view_info: HashMap::new(),
+            dumps: HashMap::new(),
             loop_reports: HashMap::new(),
             heaps: HashMap::new(),
             records: HashMap::new(),
@@ -240,8 +250,12 @@ impl TitleView {
             let made = self.source.with(|c| pipeline::make(device, programs, &c.pack, &self.records, pair, pipeline::Instruments::default())).unwrap_or_else(|| Err(Refused::error("the catalogue is poisoned".into())));
             if let Ok(made) = &made {
                 self.shared.prepare(device, &made.bound);
-                let one = draw::view_info_group(device, made);
+                let one = draw::view_info_group(device, made.side());
                 self.view_info.insert(pair, one.group);
+                if let Some(form) = &made.compute {
+                    self.shared.prepare(device, &form.bound);
+                    self.compute_view_info.insert(pair, draw::view_info_group(device, form.side()).group);
+                }
                 if let Some(report) = one.report {
                     self.loop_reports.insert(pair, report);
                 }
@@ -271,6 +285,7 @@ impl TitleView {
                     triangles: p.triangles,
                     material: p.material,
                     group: None,
+                    compute_group: None,
                     fallback,
                 }
             })
@@ -293,7 +308,7 @@ impl TitleView {
         }
         let places: Vec<Option<u64>> = material.textures.iter().map(|t| t.map(|(id, _)| id)).collect();
         let record = resources::buffer(device, "title material record", &resources::material_record(&places));
-        LiveMaterial { constants: resources::buffer(device, "title material", &material.constants), record, places, groups: HashMap::new() }
+        LiveMaterial { constants: resources::buffer(device, "title material", &material.constants), record, places, groups: HashMap::new(), compute_groups: HashMap::new() }
     }
 
     /// Makes the bind groups parts lack, and remakes a material's heaps
@@ -307,25 +322,32 @@ impl TitleView {
                 let material = &mut model.materials[part.material];
                 let buffers = PartBuffers { vertex_block: &part.vertex_block, meshlet_group: &part.meshlet_group, constants: &material.constants, record: &material.record, camera: &self.camera, transforms: &self.transforms };
                 if part.group.is_none() {
-                    part.group = Some(draw::part_group(device, made, &self.shared, &buffers, &material.places, &live));
+                    part.group = Some(draw::part_group(device, made.side(), &self.shared, &buffers, &material.places, &live));
+                    part.compute_group = made.compute.as_ref().map(|form| draw::part_group(device, form.side(), &self.shared, &buffers, &material.places, &live));
                 }
                 let present = live.present(&material.places);
                 if material.groups.get(&pair).is_none_or(|(_, had)| *had < present) {
                     // Materials of the same textures share their heaps.
                     let shared = &self.shared;
-                    let heaps = self.heaps.entry((pair, material.places.clone())).or_insert_with(|| (draw::material_group(device, made, shared, &buffers, &material.places, &live), present));
+                    let heaps = self.heaps.entry((pair, material.places.clone())).or_insert_with(|| (draw::material_group(device, made.side(), shared, &buffers, &material.places, &live), present));
                     if heaps.1 < present {
-                        *heaps = (draw::material_group(device, made, shared, &buffers, &material.places, &live), present);
+                        *heaps = (draw::material_group(device, made.side(), shared, &buffers, &material.places, &live), present);
                     }
                     material.groups.insert(pair, heaps.clone());
+                    // A compute form's heaps, remade with the render side's.
+                    if let Some(form) = &made.compute {
+                        material.compute_groups.insert(pair, draw::material_group(device, form.side(), shared, &buffers, &material.places, &live));
+                    }
                 }
             }
         }
     }
 
     /// Draws `frame`'s instances of the parts the title covers into the
-    /// G-buffer at the view's size (made or remade there).
-    fn encode(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, frame: &Frame, view: &ViewMatrices, shared: &crate::gui::gpu::device::Shared) {
+    /// G-buffer at the view's size (made or remade there); whether it drew
+    /// (not when the transforms' buffer had to grow, which unmade every
+    /// part's group: the frame's parts are not counted then).
+    fn encode(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, frame: &Frame, view: &ViewMatrices, shared: &crate::gui::gpu::device::Shared) -> bool {
         let (clip, unclip, size) = (&view.clip, &view.unclip, view.size);
         let light = self.light.get_or_insert_with(|| Light::new(device, &shared.programs, &shared.frame_layout));
         if self.frame.as_ref().is_none_or(|f| f.size != size) {
@@ -337,18 +359,23 @@ impl TitleView {
             // A larger buffer: every part's group binds the old one.
             self.slots = slots.next_power_of_two();
             self.transforms = transforms_buffer(device, self.slots);
-            self.models.values_mut().flat_map(|m| m.parts.iter_mut()).for_each(|p| p.group = None);
-            return;
+            self.models.values_mut().flat_map(|m| m.parts.iter_mut()).for_each(|p| {
+                p.group = None;
+                p.compute_group = None;
+            });
+            return false;
         }
         queue.write_buffer(&self.camera, 0, &camera::buffer_from_clip(clip, frame.eye, frame.axes));
         if !transforms.is_empty() {
             queue.write_buffer(&self.transforms, 0, &transforms);
         }
-        let Some(target) = &self.frame else { return };
+        let Some(target) = &self.frame else { return false };
         target.set_unclip(queue, unclip);
+        self.size_dumps(device, &draws);
         self.qualify(device, queue, &draws);
-        let Some(target) = &self.frame else { return };
+        let Some(target) = &self.frame else { return false };
         self.drawn = self.record(encoder, &draws, target);
+        true
     }
 
     /// Draws each pair not drawn before in a submission of its own and
@@ -435,8 +462,65 @@ impl TitleView {
         (draws, transforms)
     }
 
+    /// Makes each compute-form pair's dump hold this frame's draws of it
+    /// (a region a draw, as large as its draw of most meshlets needs),
+    /// growing to the next power of two.
+    fn size_dumps(&mut self, device: &wgpu::Device, draws: &[Draw]) {
+        let mut wanted: HashMap<PairKey, (u64, u32)> = HashMap::new();
+        for d in draws {
+            let Some(part) = self.models.get(&d.key).map(|m| &m.parts[d.part]) else { continue };
+            let entry = wanted.entry(d.pair).or_default();
+            *entry = (entry.0 + 1, entry.1.max(part.meshlets));
+        }
+        for (pair, (count, meshlets)) in wanted {
+            let Some(Ok(made)) = self.pipelines.get(&pair) else { continue };
+            let Some(form) = &made.compute else { continue };
+            let region = draw::region_bytes(device, form, meshlets.next_power_of_two());
+            if self.dumps.get(&pair).is_none_or(|d| d.region < region || d.regions < count) {
+                let regions = count.next_power_of_two();
+                eprintln!("title: compute form dump for {} draws of {region} bytes ({} MiB)", regions, (region * regions) >> 20);
+                self.dumps.insert(pair, draw::Dump::new(device, made, form, region, regions));
+            }
+        }
+    }
+
+    /// The compute forms' dispatches of `draws`: each draw's exports into
+    /// its region of its pair's dump (the draw's number among the pair's
+    /// draws, `regions`).
+    fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, draws: &[Draw], regions: &[u32]) {
+        let mut pass: Option<wgpu::ComputePass> = None;
+        for (d, &region) in draws.iter().zip(regions) {
+            let (Some(Ok(made)), Some(model), Some(dump), Some(info)) = (self.pipelines.get(&d.pair), self.models.get(&d.key), self.dumps.get(&d.pair), self.compute_view_info.get(&d.pair)) else { continue };
+            let Some(form) = &made.compute else { continue };
+            let part = &model.parts[d.part];
+            let (Some(group), Some(heaps)) = (&part.compute_group, model.materials[part.material].compute_groups.get(&d.pair)) else { continue };
+            let pass = pass.get_or_insert_with(|| encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("title compute forms"), timestamp_writes: None }).forget_lifetime());
+            pass.set_pipeline(&form.pipeline);
+            pass.set_bind_group(0, group, &form.side().offsets(d.slot * TRANSFORM_SLOT as u32));
+            pass.set_bind_group(1, info, &[]);
+            pass.set_bind_group(2, heaps, &[]);
+            pass.set_bind_group(super::computeform::DUMP_GROUP, &dump.compute_group, &[region * dump.region as u32]);
+            pass.dispatch_workgroups(part.meshlets, 1, 1);
+        }
+    }
+
+    /// Each draw's number among its pair's draws (its dump region).
+    fn regions(draws: &[Draw]) -> Vec<u32> {
+        let mut seen: HashMap<PairKey, u32> = HashMap::new();
+        draws
+            .iter()
+            .map(|d| {
+                let n = seen.entry(d.pair).or_default();
+                *n += 1;
+                *n - 1
+            })
+            .collect()
+    }
+
     /// Records the G-buffer pass: the draws and triangles drawn.
     fn record(&self, encoder: &mut wgpu::CommandEncoder, draws: &[Draw], target: &light::Frame) -> (u64, u64) {
+        let regions = Self::regions(draws);
+        self.dispatch(encoder, draws, &regions);
         let views: Vec<wgpu::TextureView> = target.targets.colour.iter().map(|(_, t)| t.create_view(&Default::default())).collect();
         let attachments: Vec<Option<wgpu::RenderPassColorAttachment>> =
             views.iter().map(|view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })).collect();
@@ -449,7 +533,7 @@ impl TitleView {
         });
         let mut current = None;
         let mut triangles = 0u64;
-        for d in draws {
+        for (d, &region) in draws.iter().zip(&regions) {
             let (Some(Ok(made)), Some(model)) = (self.pipelines.get(&d.pair), self.models.get(&d.key)) else { continue };
             let part = &model.parts[d.part];
             let (Some(group), Some((heaps, _))) = (&part.group, model.materials[part.material].groups.get(&d.pair)) else { continue };
@@ -460,10 +544,18 @@ impl TitleView {
                 }
                 current = Some(d.pair);
             }
-            let offsets = vec![d.slot * TRANSFORM_SLOT as u32; made.dynamic()];
+            let offsets = made.side().offsets(d.slot * TRANSFORM_SLOT as u32);
             pass.set_bind_group(0, group, &offsets);
             pass.set_bind_group(2, heaps, &[]);
-            pass.draw_mesh_tasks(part.meshlets, 1, 1);
+            match (&made.compute, self.dumps.get(&d.pair)) {
+                // The pull vertex program over the draw's dump region.
+                (Some(form), Some(dump)) => {
+                    pass.set_bind_group(super::computeform::DUMP_GROUP, &dump.pull_group, &[region * dump.region as u32]);
+                    pass.draw(0..3 * part.meshlets * form.primitives, 0..1);
+                }
+                (Some(_), None) => continue,
+                (None, _) => pass.draw_mesh_tasks(part.meshlets, 1, 1),
+            }
             triangles += u64::from(part.triangles);
         }
         (draws.len() as u64, triangles)
@@ -508,14 +600,28 @@ impl TitleView {
                     Some(fallback) => self.log.add(&fallback, use_),
                     None => {
                         self.log.drawn(&use_);
-                        if let Some(note) = self.stale_note(key, n) {
-                            self.log.add(&note, use_);
+                        for note in self.stale_note(key, n).into_iter().chain(self.descriptor_note(key, n)) {
+                            self.log.add(&note, use_.clone());
                         }
                     }
                 }
             }
         }
         new
+    }
+
+    /// The note of a drawn part whose programs read descriptor words with
+    /// untraced bits.
+    fn descriptor_note(&self, key: u64, n: usize) -> Option<Fallback> {
+        let part = &self.models[&key].parts[n];
+        let pair = part.pair?;
+        let note = super::command::descriptor_note(self.pipelines.get(&pair)?.as_ref().ok()?)?;
+        Some(Fallback {
+            shader: part.shader.clone(),
+            reason: note.reason,
+            programs: [pair.mesh, pair.pixel].iter().map(|&(k, p)| self.records.get(&(k, p)).map_or_else(|| fallback::ProgramId::new("", k, p, ""), |r| fallback::ProgramId::new(&r.name, k, p, &r.stage))).collect(),
+            detail: note.detail,
+        })
     }
 
     /// The note of a drawn part whose pixel program carries a stale
@@ -637,7 +743,9 @@ impl crate::gui::gpu::Gpu {
         let matrices = ViewMatrices { clip, unclip: crate::gui::gpu::draw::inverse(&clip), size };
         let models = &self.models;
         let Some(view) = &mut self.title else { return };
-        view.encode(device, queue, encoder, frame, &matrices, shared);
+        if !view.encode(device, queue, encoder, frame, &matrices, shared) {
+            return;
+        }
         let family = |key: u64, n: usize| models.get(&key).and_then(|m| m.parts.get(n)).map_or_else(|| "unknown".to_owned(), |p| format!("{:?}", p.look.family));
         if view.count(frame, family) {
             view.log_due = true;

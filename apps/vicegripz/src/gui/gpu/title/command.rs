@@ -222,7 +222,7 @@ pub fn run(options: &Options) -> Result<()> {
     report_pairs(&pairs, &failed, &catalogue.records);
 
     // Upload and draw.
-    let chosen_ok = keep_made(chosen, &failed, &loaded, &catalogue, &mut coverage, &mut log);
+    let chosen_ok = keep_made(chosen, (&pairs, &failed), &loaded, &catalogue, &mut coverage, &mut log);
     let size = [options.width.unwrap_or(options.size * 3 / 2), options.size];
     let chosen_parts: Vec<(usize, usize, PairKey)> = chosen_ok.iter().map(|(c, _)| (c.model, c.part, c.pair)).collect();
     geometry_check(models, &chosen_parts);
@@ -328,7 +328,7 @@ fn refusal(catalogue: &Catalogue, (hung, wrong): (&fallback::Hung, &fallback::Wr
 
 /// The chosen parts whose pair's pipeline was made; the others counted
 /// and logged.
-fn keep_made(chosen: Vec<(Chosen, String)>, failed: &HashMap<PairKey, pipeline::Refused>, loaded: &Loaded, catalogue: &Catalogue, coverage: &mut Coverage, log: &mut fallback::Log) -> Vec<(Chosen, String)> {
+fn keep_made(chosen: Vec<(Chosen, String)>, (pairs, failed): (&HashMap<PairKey, PairPipeline>, &HashMap<PairKey, pipeline::Refused>), loaded: &Loaded, catalogue: &Catalogue, coverage: &mut Coverage, log: &mut fallback::Log) -> Vec<(Chosen, String)> {
     let mut kept = Vec::new();
     for (c, name) in chosen {
         let use_ = loaded.use_of(c.model, c.part);
@@ -345,6 +345,9 @@ fn keep_made(chosen: Vec<(Chosen, String)>, failed: &HashMap<PairKey, pipeline::
                 if !flags.is_empty() {
                     let mut note = pipeline::Refused::new(Reason::StaleFlag, "drawn; the pixel program's FLAGGED label is stale".into());
                     note.detail.approximations = flags;
+                    log.add(&catalogue.refused(&name, c.pair, &note), use_.clone());
+                }
+                if let Some(note) = pairs.get(&c.pair).and_then(descriptor_note) {
                     log.add(&catalogue.refused(&name, c.pair, &note), use_);
                 }
                 kept.push((c, name));
@@ -352,6 +355,16 @@ fn keep_made(chosen: Vec<(Chosen, String)>, failed: &HashMap<PairKey, pipeline::
         }
     }
     kept
+}
+
+/// The note of a drawn pair whose programs read descriptor words with
+/// untraced bits (`descriptors.rs`).
+pub fn descriptor_note(pair: &PairPipeline) -> Option<pipeline::Refused> {
+    (!pair.descriptor_reads.is_empty()).then(|| {
+        let mut note = pipeline::Refused::new(Reason::DescriptorWords, "drawn; descriptor words read with untraced bits (written as 0)".into());
+        note.detail.approximations = pair.descriptor_reads.clone();
+        note
+    })
 }
 
 /// Logs the slow pairs' parts, and those of a pair that did not finish.
@@ -479,7 +492,33 @@ fn draw_pairs(device: &wgpu::Device, queue: &wgpu::Queue, pairs: &HashMap<PairKe
         let draws = scene.draws.iter().filter(|d| scene.parts[d.part].pair == pair).count() as u64;
         timings.insert(pair, fallback::Timing { median_us: started.elapsed().as_secs_f64() * 1e6 / draws.max(1) as f64, draws });
     }
+    if let Some(repeats) = std::env::var("VG_TITLE_TIME_PAIRS").ok().and_then(|n| n.parse::<usize>().ok()) {
+        time_pairs(device, queue, (pairs, &groups), scene, targets, &order, repeats, &name);
+    }
     Ok((triangles, timings))
+}
+
+/// A diagnostic (`VG_TITLE_TIME_PAIRS=n`): each pair's draws submitted
+/// again `n` times, the median of each submission's wall time to done
+/// printed (the encoding outside it; a compute form's dispatches inside).
+#[allow(clippy::too_many_arguments)]
+fn time_pairs(device: &wgpu::Device, queue: &wgpu::Queue, (pairs, groups): (&HashMap<PairKey, PairPipeline>, &HashMap<PairKey, draw::Groups>), scene: &draw::Scene, targets: &Targets, order: &[PairKey], repeats: usize, name: &dyn Fn((u64, u32)) -> String) {
+    for &pair in order {
+        let mut times: Vec<f64> = (0..repeats.max(1))
+            .map(|_| {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                draw::encode(&mut encoder, pairs, groups, scene, targets, &draw::PassOptions { only: Some(pair), one_draw: None, clear: false, timestamps: None });
+                let started = Instant::now();
+                let submission = queue.submit([encoder.finish()]);
+                let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(PAIR_TIMEOUT) });
+                started.elapsed().as_secs_f64() * 1e6
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        let form = if pairs.get(&pair).is_some_and(|p| p.compute.is_some()) { "compute form" } else { "mesh form" };
+        let draws = scene.draws.iter().filter(|d| scene.parts[d.part].pair == pair).count();
+        println!("pair time: {} + {} ({form}): median {:.0} us, min {:.0} us over {} submissions of {draws} draws", name(pair.mesh), name(pair.pixel), times[times.len() / 2], times[0], times.len());
+    }
 }
 
 /// Makes every pair's pipeline; the pipelines and why the others failed.
@@ -514,6 +553,9 @@ fn report_pairs(pairs: &HashMap<PairKey, PairPipeline>, failed: &HashMap<PairKey
             let count = b.slot.count.map_or_else(String::new, |n| format!(" x{n}"));
             println!("  {} {}/{}{count}: {what} -> {:?}{}", draw::stage_name(b.stage), b.slot.group, b.own_binding, b.feed, if b.feed.untraced() { " (untraced)" } else { "" });
         }
+        for read in &pair.descriptor_reads {
+            println!("  descriptor read: {read}");
+        }
     }
     for (key, why) in failed {
         println!("pair {} + {}: not made: {}", name(key.mesh), name(key.pixel), why.message);
@@ -543,7 +585,7 @@ fn write_targets(device: &wgpu::Device, queue: &wgpu::Queue, targets: &Targets, 
 /// Writes `<stem>-parts.txt`: each drawn part's model, number, material
 /// shader, pair and textures by table place (to find a surface's inputs).
 fn write_parts(models: &[Option<RawModel>], chosen: &[(Chosen, String)], described: &HashMap<(usize, usize), String>, catalogue: &Catalogue, out: &Path) -> Result<()> {
-    let mut text = String::from("model part shader mesh pixel textures(place=key)\n");
+    let mut text = String::from("model part shader mesh pixel keys textures(place=key)\n");
     let mut listed: BTreeMap<String, String> = BTreeMap::new();
     for (c, shader) in chosen {
         if let Some(model) = &models[c.model]
@@ -554,7 +596,7 @@ fn write_parts(models: &[Option<RawModel>], chosen: &[(Chosen, String)], describ
         let Some(model) = &models[c.model] else { continue };
         let material = model.parts[c.part].material;
         let textures = described.get(&(c.model, material)).map_or("", String::as_str);
-        text.push_str(&format!("{} {} {shader} {} {} {textures}\n", model.name.as_deref().unwrap_or("?"), c.part, catalogue.program_name(c.pair.mesh.0), catalogue.program_name(c.pair.pixel.0)));
+        text.push_str(&format!("{} {} {shader} {} {} {:016x}+{:016x} {textures}\n", model.name.as_deref().unwrap_or("?"), c.part, catalogue.program_name(c.pair.mesh.0), catalogue.program_name(c.pair.pixel.0), c.pair.mesh.0, c.pair.pixel.0));
     }
     text.extend(listed.into_values());
     let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("title");

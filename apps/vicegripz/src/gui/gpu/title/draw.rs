@@ -9,8 +9,9 @@ use eframe::egui_wgpu::wgpu;
 
 use super::bindings::Shape;
 use super::camera::{self, TINT_RECORD, TRANSFORM_SLOT};
+use super::descriptors;
 use super::emulate::{Feed, Stage};
-use super::pipeline::{self, Bound, PairKey, PairPipeline};
+use super::pipeline::{self, Bound, PairKey, PairPipeline, Side};
 use super::resources::{self, Shared, Uploaded};
 
 /// One part to draw: its pair, its geometry on the GPU, its material.
@@ -92,6 +93,43 @@ pub struct Groups {
     pub capture: Option<wgpu::Buffer>,
     by_part: HashMap<usize, wgpu::BindGroup>,
     by_material: HashMap<usize, wgpu::BindGroup>,
+    /// A compute form's bind groups (its own layouts) and its dump.
+    compute: Option<ComputeGroups>,
+}
+
+/// The bind groups of a pair's compute form, and the dump buffer every
+/// draw of the pair has a region of (in scene order), bound by both the
+/// compute program and the pull vertex program at the draw's region.
+struct ComputeGroups {
+    view_info: wgpu::BindGroup,
+    by_part: HashMap<usize, wgpu::BindGroup>,
+    by_material: HashMap<usize, wgpu::BindGroup>,
+    dump: Dump,
+}
+
+/// A dump buffer and its bind groups: the compute program's and the pull
+/// vertex program's, each at a region of `region` bytes.
+pub struct Dump {
+    pub region: u64,
+    /// Regions it holds.
+    pub regions: u64,
+    pub compute_group: wgpu::BindGroup,
+    pub pull_group: wgpu::BindGroup,
+}
+
+impl Dump {
+    /// A dump of `regions` regions of `region` bytes for `pair`'s two
+    /// sides.
+    pub fn new(device: &wgpu::Device, pair: &PairPipeline, form: &pipeline::ComputeForm, region: u64, regions: u64) -> Dump {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("title compute form dump"), size: region * regions.max(1), usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
+        let group = |layout: &wgpu::BindGroupLayout| {
+            let resource = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &buffer, offset: 0, size: wgpu::BufferSize::new(region) });
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("title dump"), layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource }] })
+        };
+        let dump_group = super::computeform::DUMP_GROUP as usize;
+        let (compute_group, pull_group) = (group(&form.layouts[dump_group]), group(&pair.layouts[dump_group]));
+        Dump { region, regions: regions.max(1), compute_group, pull_group }
+    }
 }
 
 /// The buffers a part's bindings take: its own geometry and material
@@ -178,16 +216,16 @@ fn written(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
 /// strides of its views by its own binding numbers, the lab's loop
 /// report where a program declares one and the capture where the mesh
 /// program has one.
-pub fn view_info_group(device: &wgpu::Device, pair: &PairPipeline) -> GroupOne {
-    let report = pair.bound.iter().any(|b| b.feed == Feed::LoopReport).then(|| written(device, "title loop report", LOOP_REPORT_BYTES));
-    let capture = pair.bound.iter().any(|b| b.feed == Feed::Capture).then(|| written(device, "title capture", super::capture::CAPTURE_BYTES));
-    let buffers: Vec<(u32, wgpu::Buffer)> = pair
+pub fn view_info_group(device: &wgpu::Device, side: Side) -> GroupOne {
+    let report = side.bound.iter().any(|b| b.feed == Feed::LoopReport).then(|| written(device, "title loop report", LOOP_REPORT_BYTES));
+    let capture = side.bound.iter().any(|b| b.feed == Feed::Capture).then(|| written(device, "title capture", super::capture::CAPTURE_BYTES));
+    let buffers: Vec<(u32, wgpu::Buffer)> = side
         .bound
         .iter()
         .filter(|b| b.slot.group == 1 && !matches!(b.feed, Feed::LoopReport | Feed::Capture))
         .map(|b| {
             let mut strides = vec![0u32; 128];
-            for other in pair.bound.iter().filter(|o| o.stage == b.stage && o.slot.group != 1) {
+            for other in side.bound.iter().filter(|o| o.stage == b.stage && o.slot.group != 1) {
                 if let Some(s) = strides.get_mut(other.own_binding as usize) {
                     *s = other.stride;
                 }
@@ -198,12 +236,12 @@ pub fn view_info_group(device: &wgpu::Device, pair: &PairPipeline) -> GroupOne {
         .collect();
     let mut entries: Vec<wgpu::BindGroupEntry> = buffers.iter().map(|(binding, buffer)| wgpu::BindGroupEntry { binding: *binding, resource: buffer.as_entire_binding() }).collect();
     if let Some(report) = &report {
-        entries.extend(pair.bound.iter().filter(|b| b.feed == Feed::LoopReport).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: report.as_entire_binding() }));
+        entries.extend(side.bound.iter().filter(|b| b.feed == Feed::LoopReport).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: report.as_entire_binding() }));
     }
     if let Some(capture) = &capture {
-        entries.extend(pair.bound.iter().filter(|b| b.feed == Feed::Capture).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: capture.as_entire_binding() }));
+        entries.extend(side.bound.iter().filter(|b| b.feed == Feed::Capture).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: capture.as_entire_binding() }));
     }
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("title view info"), layout: &pair.layouts[1], entries: &entries });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("title view info"), layout: &side.layouts[1], entries: &entries });
     GroupOne { group, report, capture }
 }
 
@@ -211,11 +249,68 @@ pub fn view_info_group(device: &wgpu::Device, pair: &PairPipeline) -> GroupOne {
 pub const LOOP_REPORT_BYTES: u64 = 8;
 
 /// The pair's group-0 bind group for a part.
-pub fn part_group(device: &wgpu::Device, pair: &PairPipeline, shared: &Shared, buffers: &PartBuffers, places: &[Option<u64>], textures: &dyn Textures) -> wgpu::BindGroup {
-    let arrays = arrays(pair, shared, textures, places, 0);
-    let mut entries: Vec<wgpu::BindGroupEntry> = pair.bound.iter().filter(|b| b.slot.group == 0 && b.slot.count.is_none()).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: part_resource(b, shared, buffers) }).collect();
+pub fn part_group(device: &wgpu::Device, side: Side, shared: &Shared, buffers: &PartBuffers, places: &[Option<u64>], textures: &dyn Textures) -> wgpu::BindGroup {
+    let arrays = arrays(side, shared, textures, places, 0);
+    // The descriptor words (contract 9) of what the rest is bound to.
+    let tables: Vec<(u32, wgpu::Buffer)> = side
+        .bound
+        .iter()
+        .filter(|b| b.feed == Feed::DescriptorTable)
+        .map(|b| (b.slot.binding, resources::buffer(device, "title descriptor table", &descriptor_table(side, b, shared, buffers, places, textures).bytes())))
+        .collect();
+    let resource = |b: &Bound| tables.iter().find(|(binding, _)| *binding == b.slot.binding).map_or_else(|| part_resource(b, shared, buffers), |(_, buffer)| buffer.as_entire_binding());
+    let mut entries: Vec<wgpu::BindGroupEntry> = side.bound.iter().filter(|b| b.slot.group == 0 && b.slot.count.is_none()).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: resource(b) }).collect();
     entries.extend(arrays.iter().map(|(binding, array)| wgpu::BindGroupEntry { binding: *binding, resource: array_resource(array) }));
-    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("title part"), layout: &pair.layouts[0], entries: &entries })
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("title part"), layout: &side.layouts[0], entries: &entries })
+}
+
+/// The descriptor of one resource as the console would hold it: a T# of
+/// a view, a V# of a buffer, an S# of a sampler (`descriptors.rs`).
+fn descriptor_of(bound: &Bound, resource: &wgpu::BindingResource) -> Option<[u32; descriptors::ENTRY_WORDS]> {
+    match (resource, bound.slot.shape) {
+        (wgpu::BindingResource::Buffer(binding), _) => Some(descriptors::buffer_words(binding.size.map_or(binding.buffer.size() - binding.offset, |s| s.get()), bound.stride)),
+        (wgpu::BindingResource::TextureView(view), Shape::Texture { dimension, .. } | Shape::StorageTexture { dimension, .. }) => Some(descriptors::image_words(&descriptors::ImageFacts::of(view, dimension))),
+        (wgpu::BindingResource::Sampler(_), Shape::Sampler { comparison }) => Some(match bound.feed {
+            Feed::Sampler { words } => [words[0], words[1], words[2], words[3], 0, 0, 0, 0],
+            _ => descriptors::sampler_words(&resources::default_sampler(comparison)),
+        }),
+        _ => None,
+    }
+}
+
+/// The words of the descriptor table `table` (a [`Feed::DescriptorTable`]
+/// binding) for a part: each binding of the same program that arrives in
+/// that table, its descriptor at its offset; for a heap, each element of
+/// the program's heaps at that register, samplers first and textures
+/// last (a texture's T# wins an element both name).
+fn descriptor_table(side: Side, table: &Bound, shared: &Shared, buffers: &PartBuffers, places: &[Option<u64>], textures: &dyn Textures) -> descriptors::Table {
+    let mut out = descriptors::Table::default();
+    let pipeline::Arrives::Words { ud, heap } = table.arrives else { return out };
+    let mine = side.bound.iter().filter(|b| b.stage == table.stage);
+    if !heap {
+        for b in mine.filter(|b| b.slot.count.is_none()) {
+            let pipeline::Arrives::Table { ud: at, offset } = b.arrives else { continue };
+            if let Some(words) = (at == ud).then(|| descriptor_of(b, &part_resource(b, shared, buffers))).flatten() {
+                out.put(offset as usize / 4, &words);
+            }
+        }
+        return out;
+    }
+    let mut heaps: Vec<&Bound> = mine.filter(|b| b.slot.count.is_some() && b.arrives == pipeline::Arrives::Heap { ud }).collect();
+    heaps.sort_by_key(|b| matches!(b.slot.shape, Shape::Texture { .. }));
+    for b in heaps {
+        let count = b.slot.count.unwrap_or(1) as usize;
+        let words: Vec<[u32; descriptors::ENTRY_WORDS]> = match b.slot.shape {
+            Shape::Texture { dimension, .. } => heap_views(shared, textures, places, b, dimension).iter().map(|view| descriptors::image_words(&descriptors::ImageFacts::of(view, dimension))).collect(),
+            Shape::Sampler { comparison } => vec![descriptors::sampler_words(&resources::default_sampler(comparison)); count],
+            Shape::Buffer { .. } => vec![descriptors::buffer_words(shared.zeros.size(), b.stride); count],
+            Shape::StorageTexture { .. } => Vec::new(),
+        };
+        for (element, entry) in words.iter().enumerate() {
+            out.put(element * descriptors::ENTRY_WORDS, entry);
+        }
+    }
+    out
 }
 
 /// The resources of the arrays of group `group` for a material: views,
@@ -226,8 +321,8 @@ enum Array<'a> {
     Buffers(Vec<wgpu::BufferBinding<'a>>),
 }
 
-fn arrays<'a>(pair: &'a PairPipeline, shared: &'a Shared, textures: &'a dyn Textures, places: &[Option<u64>], group: u32) -> Vec<(u32, Array<'a>)> {
-    pair.bound
+fn arrays<'a>(side: Side<'a>, shared: &'a Shared, textures: &'a dyn Textures, places: &[Option<u64>], group: u32) -> Vec<(u32, Array<'a>)> {
+    side.bound
         .iter()
         .filter(|b| b.slot.group == group && b.slot.count.is_some())
         .map(|b| {
@@ -252,18 +347,49 @@ fn array_resource<'a>(array: &'a Array<'a>) -> wgpu::BindingResource<'a> {
 }
 
 /// The pair's group-2 bind group (the heaps) for a material.
-pub fn material_group(device: &wgpu::Device, pair: &PairPipeline, shared: &Shared, buffers: &PartBuffers, places: &[Option<u64>], textures: &dyn Textures) -> wgpu::BindGroup {
-    let arrays = arrays(pair, shared, textures, places, 2);
+pub fn material_group(device: &wgpu::Device, side: Side, shared: &Shared, buffers: &PartBuffers, places: &[Option<u64>], textures: &dyn Textures) -> wgpu::BindGroup {
+    let arrays = arrays(side, shared, textures, places, 2);
     let mut entries: Vec<wgpu::BindGroupEntry> = arrays.iter().map(|(binding, array)| wgpu::BindGroupEntry { binding: *binding, resource: array_resource(array) }).collect();
     // A single resource in the heaps' group (none seen): fed as in group 0.
-    entries.extend(pair.bound.iter().filter(|b| b.slot.group == 2 && b.slot.count.is_none()).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: part_resource(b, shared, buffers) }));
-    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("title heaps"), layout: &pair.layouts[2], entries: &entries })
+    entries.extend(side.bound.iter().filter(|b| b.slot.group == 2 && b.slot.count.is_none()).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: part_resource(b, shared, buffers) }));
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("title heaps"), layout: &side.layouts[2], entries: &entries })
 }
 
 /// A part's buffers in `scene`.
 fn scene_buffers<'a>(scene: &'a Scene, part: &'a Part) -> PartBuffers<'a> {
     let material = &scene.materials[part.material];
     PartBuffers { vertex_block: &part.vertex_block, meshlet_group: &part.meshlet_group, constants: &material.constants, record: &material.record, camera: &scene.camera, transforms: &scene.transforms }
+}
+
+/// A compute form's dump for every draw of `pair` in `scene`: a region a
+/// draw, as large as the draw of most meshlets needs (at the device's
+/// storage offset alignment).
+fn dump_buffer(device: &wgpu::Device, scene: &Scene, key: PairKey, pair: &PairPipeline, form: &pipeline::ComputeForm) -> Dump {
+    let parts = scene.draws.iter().map(|d| &scene.parts[d.part]).filter(|p| p.pair == key);
+    let (count, most) = parts.fold((0u64, 0u32), |(n, most), p| (n + 1, most.max(p.meshlets)));
+    Dump::new(device, pair, form, region_bytes(device, form, most), count)
+}
+
+/// The bytes of a dump region for a draw of `meshlets` workgroups (at the
+/// device's storage offset alignment).
+pub fn region_bytes(device: &wgpu::Device, form: &pipeline::ComputeForm, meshlets: u32) -> u64 {
+    let alignment = u64::from(device.limits().min_storage_buffer_offset_alignment);
+    (u64::from(meshlets.max(1)) * form.stride_bytes).next_multiple_of(alignment)
+}
+
+/// The region of each draw of a compute-form pair in its dump: the
+/// draw's number among the pair's draws, in scene order.
+fn dump_slots(scene: &Scene) -> Vec<u32> {
+    let mut seen: HashMap<PairKey, u32> = HashMap::new();
+    scene
+        .draws
+        .iter()
+        .map(|d| {
+            let n = seen.entry(scene.parts[d.part].pair).or_default();
+            *n += 1;
+            *n - 1
+        })
+        .collect()
 }
 
 /// The bind groups every draw of `scene` needs, by pair (made once; a
@@ -275,15 +401,23 @@ pub fn bind_groups(device: &wgpu::Device, pairs: &HashMap<PairKey, PairPipeline>
         let Some(pair) = pairs.get(&part.pair) else { continue };
         let g = groups.entry(part.pair).or_default();
         if g.view_info.is_none() {
-            let one = view_info_group(device, pair);
+            let one = view_info_group(device, pair.side());
             g.view_info = Some(one.group);
             g.report = one.report;
             g.capture = one.capture;
         }
+        if let Some(form) = pair.compute.as_ref().filter(|_| g.compute.is_none()) {
+            let dump = dump_buffer(device, scene, part.pair, pair, form);
+            g.compute = Some(ComputeGroups { view_info: view_info_group(device, form.side()).group, by_part: HashMap::new(), by_material: HashMap::new(), dump });
+        }
         let buffers = scene_buffers(scene, part);
         let places = &scene.materials[part.material].textures;
-        g.by_part.entry(draw.part).or_insert_with(|| part_group(device, pair, shared, &buffers, places, &scene.textures));
-        g.by_material.entry(part.material).or_insert_with(|| material_group(device, pair, shared, &buffers, places, &scene.textures));
+        g.by_part.entry(draw.part).or_insert_with(|| part_group(device, pair.side(), shared, &buffers, places, &scene.textures));
+        g.by_material.entry(part.material).or_insert_with(|| material_group(device, pair.side(), shared, &buffers, places, &scene.textures));
+        if let (Some(form), Some(c)) = (&pair.compute, &mut g.compute) {
+            c.by_part.entry(draw.part).or_insert_with(|| part_group(device, form.side(), shared, &buffers, places, &scene.textures));
+            c.by_material.entry(part.material).or_insert_with(|| material_group(device, form.side(), shared, &buffers, places, &scene.textures));
+        }
     }
     groups
 }
@@ -299,6 +433,26 @@ pub struct PassOptions<'a> {
     pub timestamps: Option<&'a wgpu::QuerySet>,
 }
 
+/// The compute forms' dispatches of the draws numbered `computed`, each
+/// into its dump region (`slots`: its number among its pair's draws).
+fn dispatch(encoder: &mut wgpu::CommandEncoder, (pairs, groups): (&HashMap<PairKey, PairPipeline>, &HashMap<PairKey, Groups>), scene: &Scene, computed: &[usize], slots: &[u32]) {
+    if computed.is_empty() {
+        return;
+    }
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("title compute forms"), timestamp_writes: None });
+    for &k in computed {
+        let draw = &scene.draws[k];
+        let part = &scene.parts[draw.part];
+        let (Some(form), Some(c)) = (pairs.get(&part.pair).and_then(|p| p.compute.as_ref()), groups.get(&part.pair).and_then(|g| g.compute.as_ref())) else { continue };
+        pass.set_pipeline(&form.pipeline);
+        pass.set_bind_group(0, &c.by_part[&draw.part], &form.side().offsets(draw.slot * TRANSFORM_SLOT as u32));
+        pass.set_bind_group(1, &c.view_info, &[]);
+        pass.set_bind_group(2, &c.by_material[&part.material], &[]);
+        pass.set_bind_group(super::computeform::DUMP_GROUP, &c.dump.compute_group, &[slots[k] * c.dump.region as u32]);
+        pass.dispatch_workgroups(part.meshlets, 1, 1);
+    }
+}
+
 /// Records a G-buffer pass; returns the triangles drawn.
 pub fn encode(encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairPipeline>, groups: &HashMap<PairKey, Groups>, scene: &Scene, targets: &Targets, options: &PassOptions) -> u64 {
     let (only, clear) = (options.only, options.clear);
@@ -311,6 +465,11 @@ pub fn encode(encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairP
         })
         .collect();
     let depth = targets.depth.create_view(&Default::default());
+    let chosen = |k: usize| options.one_draw.is_none_or(|one| one == k);
+    let slots = dump_slots(scene);
+    // The compute forms first: each draw's exports into its dump region.
+    let computed: Vec<usize> = (0..scene.draws.len()).filter(|&k| chosen(k) && wanted(&scene.parts[scene.draws[k].part]) && pairs.get(&scene.parts[scene.draws[k].part].pair).is_some_and(|p| p.compute.is_some())).collect();
+    dispatch(encoder, (pairs, groups), scene, &computed, &slots);
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("title gbuffer"),
         color_attachments: &attachments,
@@ -321,8 +480,7 @@ pub fn encode(encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairP
     });
     let mut triangles = 0u64;
     let mut current: Option<PairKey> = None;
-    let chosen = |k: usize| options.one_draw.is_none_or(|one| one == k);
-    for draw in scene.draws.iter().enumerate().filter(|(k, d)| chosen(*k) && wanted(&scene.parts[d.part])).map(|(_, d)| d) {
+    for (k, draw) in scene.draws.iter().enumerate().filter(|(k, d)| chosen(*k) && wanted(&scene.parts[d.part])) {
         let part = &scene.parts[draw.part];
         let (Some(pair), Some(g)) = (pairs.get(&part.pair), groups.get(&part.pair)) else { continue };
         if current != Some(part.pair) {
@@ -332,10 +490,17 @@ pub fn encode(encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairP
             }
             current = Some(part.pair);
         }
-        let offsets = vec![draw.slot * TRANSFORM_SLOT as u32; pair.dynamic()];
-        pass.set_bind_group(0, &g.by_part[&draw.part], &offsets);
+        pass.set_bind_group(0, &g.by_part[&draw.part], &pair.side().offsets(draw.slot * TRANSFORM_SLOT as u32));
         pass.set_bind_group(2, &g.by_material[&part.material], &[]);
-        pass.draw_mesh_tasks(part.meshlets, 1, 1);
+        if let Some(c) = &g.compute {
+            pass.set_bind_group(super::computeform::DUMP_GROUP, &c.dump.pull_group, &[slots[k] * c.dump.region as u32]);
+        }
+        match &pair.compute {
+            // The pull vertex program: three corners of every primitive
+            // record of every workgroup.
+            Some(form) => pass.draw(0..3 * part.meshlets * form.primitives, 0..1),
+            None => pass.draw_mesh_tasks(part.meshlets, 1, 1),
+        }
         triangles += u64::from(part.triangles);
     }
     triangles
@@ -404,6 +569,7 @@ pub fn stage_name(stage: Stage) -> &'static str {
     match stage {
         Stage::Mesh => "mesh",
         Stage::Pixel => "pixel",
+        Stage::Vertex => "vertex",
     }
 }
 

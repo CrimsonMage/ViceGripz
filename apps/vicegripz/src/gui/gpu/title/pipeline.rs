@@ -45,6 +45,38 @@ pub struct Bound {
     /// Its binding number as the program states it (before the pixel
     /// program's are moved up).
     pub own_binding: u32,
+    /// Where it arrives on the console, as far as a descriptor table
+    /// names it (`descriptors.rs` writes its words there).
+    pub arrives: Arrives,
+}
+
+/// Where a binding's descriptor sits on the console, for the descriptor
+/// tables (contract 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Arrives {
+    /// In the table whose pointer is in user-data register `ud`, `offset`
+    /// bytes in.
+    Table { ud: u32, offset: u32 },
+    /// In the heap whose base is in user-data register `ud`.
+    Heap { ud: u32 },
+    /// The descriptor words of the table or heap at `ud` themselves.
+    Words { ud: u32, heap: bool },
+    /// Elsewhere (root constants, root views, the program's own words).
+    #[default]
+    Elsewhere,
+}
+
+impl Arrives {
+    fn of(binding: &index::Binding) -> Arrives {
+        if let Some(table) = binding.descriptor_table {
+            return Arrives::Words { ud: table.ud, heap: table.heap };
+        }
+        match binding.source() {
+            index::Source::Table { ud, offset } => Arrives::Table { ud, offset },
+            index::Source::Heap { ud } => Arrives::Heap { ud },
+            _ => Arrives::Elsewhere,
+        }
+    }
 }
 
 /// The mesh output memory every Vulkan device has (the least
@@ -56,6 +88,9 @@ const MESH_OUTPUT_COMPONENTS: u32 = 128;
 /// The workgroup memory a mesh program may have
 /// (`maxMeshSharedMemorySize`, the least allowed; NVIDIA's).
 const MESH_SHARED_BYTES: u32 = 28 << 10;
+/// Workgroup plus mesh output memory a mesh program may have on this GPU
+/// before co-resident workgroups race (measured by 6StarWarrant's lab).
+const MESH_POOL_BYTES: u32 = 48 << 10;
 
 /// Why a mesh program is over a budget every device has, if it is: wgpu
 /// does not check these, and a program over them is drawn wrong.
@@ -66,6 +101,12 @@ fn over_budget(budget: &super::prune::Budget) -> Option<String> {
     let shared = budget.workgroup_bytes + budget.staged_output_bytes;
     if shared > MESH_SHARED_BYTES {
         return Some(format!("its workgroup memory is {shared} bytes ({} of its own, {} of mesh output naga stages there), over the {MESH_SHARED_BYTES} every device has (maxMeshSharedMemorySize)", budget.workgroup_bytes, budget.staged_output_bytes));
+    }
+    // Workgroup and output memory share one per-SM pool on this GPU: the
+    // lab measured MST_DS_TerrainTransform (25,120 + 24,576 bytes) racing at
+    // 72+ groups while under each limit alone (6SW, lab master 18080ce).
+    if shared + budget.output_bytes > MESH_POOL_BYTES {
+        return Some(format!("its workgroup memory ({shared} bytes) and mesh output ({} bytes) together are over the {MESH_POOL_BYTES} the lab measured on this GPU", budget.output_bytes));
     }
     (budget.output_bytes > MESH_OUTPUT_BYTES).then(|| format!("the mesh output takes {} bytes (vertices and primitives at 32-granularity), over the {MESH_OUTPUT_BYTES} every device has (maxMeshOutputMemorySize)", budget.output_bytes))
 }
@@ -79,6 +120,62 @@ pub struct PairPipeline {
     pub layouts: Vec<wgpu::BindGroupLayout>,
     pub bound: Vec<Bound>,
     pub timing: Timing,
+    /// The descriptor words its programs read whose bits this path does
+    /// not trace (`descriptors::untraced_reads`), for the log's notes.
+    pub descriptor_reads: Vec<String>,
+    /// The mesh program's compute form, where the linked mesh program is
+    /// over a budget (`computeform.rs`): `pipeline` is then the pull
+    /// vertex program with the pixel program, `bound` and `layouts` theirs.
+    pub compute: Option<ComputeForm>,
+}
+
+/// A pair's compute form: the compute program, its bindings and layouts
+/// (the mesh program's, with the dump), the dump's bytes a workgroup and
+/// the triangles a workgroup's records hold.
+pub struct ComputeForm {
+    pub pipeline: wgpu::ComputePipeline,
+    pub bound: Vec<Bound>,
+    pub layouts: Vec<wgpu::BindGroupLayout>,
+    pub stride_bytes: u64,
+    pub primitives: u32,
+}
+
+/// One side of a pair's bindings: what the bind groups are made of.
+#[derive(Clone, Copy)]
+pub struct Side<'a> {
+    pub bound: &'a [Bound],
+    pub layouts: &'a [wgpu::BindGroupLayout],
+}
+
+impl Side<'_> {
+    /// The dynamic offsets of a draw's group 0: the draw's slot for each
+    /// of the slot's views.
+    pub fn offsets(&self, slot: u32) -> Vec<u32> {
+        vec![slot; self.bound.iter().filter(|b| b.slot.group == 0 && b.feed.per_draw()).count()]
+    }
+}
+
+impl ComputeForm {
+    pub fn side(&self) -> Side<'_> {
+        Side { bound: &self.bound, layouts: &self.layouts }
+    }
+}
+
+/// What is written at `element` of the descriptor table `binding` of a
+/// program whose bindings are `bound` (own binding numbers).
+fn kind_at(bound: &[Bound], binding: u32, element: super::descriptors::Element) -> super::descriptors::Kind {
+    use super::descriptors::{ENTRY_WORDS, Element, Kind};
+    let Some(Arrives::Words { ud, heap }) = bound.iter().find(|b| b.own_binding == binding && b.slot.group == 0).map(|b| b.arrives) else { return Kind::Nothing };
+    let table_entry = |e: u32| bound.iter().filter(|b| b.slot.count.is_none()).find(|b| matches!(b.arrives, Arrives::Table { ud: u, offset } if u == ud && offset / 4 == e - e % ENTRY_WORDS as u32)).map_or(Kind::Nothing, |b| Kind::of(b.slot.shape));
+    let heap_kind = || {
+        let shapes: Vec<Kind> = bound.iter().filter(|b| b.slot.count.is_some() && b.arrives == Arrives::Heap { ud }).map(|b| Kind::of(b.slot.shape)).collect();
+        [Kind::Image, Kind::Buffer, Kind::Sampler].into_iter().find(|k| shapes.contains(k)).unwrap_or(Kind::Nothing)
+    };
+    match (heap, element) {
+        (false, Element::Table(e)) => table_entry(e),
+        (true, _) => heap_kind(),
+        _ => Kind::Nothing,
+    }
 }
 
 /// What making a pair cost.
@@ -122,9 +219,10 @@ fn bound_of(stage: Stage, module: &naga::Module, record: &index::Program, moved:
         let own_binding = slot.binding - moved;
         // The lab lists bindings of groups 0 and 2 by number; group 1 is
         // `view_info`, which it does not list.
-        let recorded = (slot.group != 1).then(|| record.binding(own_binding)).flatten();
-        let feed = emulate::feed(stage, &Slot { binding: own_binding, ..slot }, recorded, &heads);
-        out.push(Bound { stage, slot, feed, stride: recorded.map_or(0, |b| b.stride), own_binding });
+        let recorded = (slot.group == 0 || slot.group == 2).then(|| record.binding(own_binding)).flatten();
+        // A compute form's dump, moved to a group of its own.
+        let feed = if slot.group == super::computeform::DUMP_GROUP { Feed::Dump } else { emulate::feed(stage, &Slot { binding: own_binding, ..slot }, recorded, &heads) };
+        out.push(Bound { stage, slot, feed, stride: recorded.map_or(0, |b| b.stride), own_binding, arrives: recorded.map_or(Arrives::Elsewhere, Arrives::of) });
     }
     Ok(out)
 }
@@ -371,7 +469,29 @@ pub struct Instruments {
 /// meet what the pixel program reads, the outputs it never reads taken
 /// out, and the pair refused where the mesh program is still over a
 /// budget every device has. The mesh program's budget after.
-fn link(mesh: &mut naga::Module, pixel: &mut naga::Module, pixel_record: &index::Program) -> Result<super::prune::Budget, Refused> {
+fn link(mesh: &mut naga::Module, pixel: &mut naga::Module, pixel_record: &index::Program) -> Result<(super::prune::Budget, Option<String>), Refused> {
+    // Packs from the lab's 6fb441d on name each pixel input's form
+    // (`in{L}` dwords, `inh{L}` halves) and come with the lab's own pair
+    // linker (contract 10), which unpacks, prunes and sizes in one go.
+    if lab_linked(mesh, pixel) {
+        let (linked, report) = super::link::link(mesh, pixel).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+        *mesh = linked;
+        // The linker keeps the mesh program's interpolation (perspective
+        // for all); the pixel program's is the one the pipeline checks.
+        interface::match_interpolation(mesh, pixel).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+        drop_outputs(mesh, pixel)?;
+        let budget = super::prune::budget(mesh).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+        // The lab counts every workgroup variable, the staged mesh output
+        // among them: the same sum as ours.
+        if report.workgroup_bytes != budget.workgroup_bytes + budget.staged_output_bytes {
+            eprintln!("title: the lab's linker counts {} workgroup bytes, ViceGripz {} + {} staged", report.workgroup_bytes, budget.workgroup_bytes, budget.staged_output_bytes);
+        }
+        if report.workgroup_bytes > MESH_SHARED_BYTES {
+            let why = format!("its linked workgroup memory is {} bytes (the lab's linker), over the {MESH_SHARED_BYTES} every device has (maxMeshSharedMemorySize)", report.workgroup_bytes);
+            return Ok((budget, Some(why)));
+        }
+        return Ok((budget, over_budget(&budget)));
+    }
     // Round 5 packs read an f16 attribute's halves from the location's own
     // components (contract 10); older ones low halves at L, high at L + 16.
     let halves = if pixel_record.approximations.contains_key(index::F16_IN_COMPONENTS) { interface::Halves::Components } else { interface::Halves::HighAt16 };
@@ -379,15 +499,28 @@ fn link(mesh: &mut naga::Module, pixel: &mut naga::Module, pixel_record: &index:
     // Outputs no pixel program reads go: the mesh output's memory has a
     // limit, and a program over it is drawn wrong (`prune.rs`).
     super::prune::drop_unread(mesh, &interface::fragment_inputs(pixel)).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+    drop_outputs(mesh, pixel)?;
+    let budget = super::prune::budget(mesh).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+    Ok((budget, over_budget(&budget)))
+}
+
+/// A diagnostic (`VG_TITLE_DROP_OUTPUTS=n`): the `n` highest locations
+/// taken out of both programs, to bring a mesh program under a budget.
+fn drop_outputs(mesh: &mut naga::Module, pixel: &mut naga::Module) -> Result<(), Refused> {
     if let Some(count) = std::env::var("VG_TITLE_DROP_OUTPUTS").ok().and_then(|n| n.parse().ok()) {
         let dropped = super::prune::drop_highest(mesh, pixel, count).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
         eprintln!("diagnostic: locations {dropped:?} dropped from both programs");
     }
-    let budget = super::prune::budget(mesh).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
-    match over_budget(&budget) {
-        Some(why) => Err(Refused::error(why)),
-        None => Ok(budget),
-    }
+    Ok(())
+}
+
+/// Whether a pair names its interface's forms as the lab's linker reads
+/// them: some pixel input read as halves (`inh{L}`), and every mesh
+/// output named by its form (`p{n}`, `h{n}`).
+pub fn lab_linked(mesh: &naga::Module, pixel: &naga::Module) -> bool {
+    let halves = super::link::inputs(pixel).is_ok_and(|inputs| inputs.iter().any(|(_, name)| name.starts_with("inh")));
+    let named = super::link::outputs(mesh).is_ok_and(|outputs| outputs.iter().all(|(n, name)| *name == format!("p{n}") || *name == format!("h{n}")));
+    halves && named
 }
 
 /// Makes the pipeline of `pair`: the programs out of `pack`, their
@@ -408,7 +541,18 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
             return Err(why);
         }
     }
-    let budget = link(&mut mesh, &mut pixel, pixel_record)?;
+    let unlinked = mesh_record.compute_program.is_some().then(|| mesh.clone());
+    let (budget, over) = link(&mut mesh, &mut pixel, pixel_record)?;
+    // Still over a budget once linked: the lab's compute form, where it
+    // made one, else refused (contract 10).
+    let compute = match (over, unlinked) {
+        (None, _) => None,
+        (Some(why), None) => return Err(Refused::error(why)),
+        (Some(why), Some(unlinked)) => Some(super::computeform::Prepared::new(pack, mesh_record, pair.mesh, &unlinked, &pixel).map_err(|e| Refused::error(format!("{why}; its compute form: {e}")))?),
+    };
+    if compute.is_some() && instruments.capture {
+        return Err(Refused::error("capture: a compute form's positions are in its dump, not captured".into()));
+    }
     bindings::shrink_heaps(&mut mesh);
     bindings::shrink_heaps(&mut pixel);
     if let Some(probe) = instruments.probe {
@@ -428,13 +572,28 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
     if outputs.iter().any(|&l| l as usize >= GBUFFER.len()) {
         return Err(Refused::error(format!("the pixel program writes location {:?}, past the G-buffer's targets", outputs.last())));
     }
-    let mut bound = bound_of(Stage::Mesh, &mesh, mesh_record, 0)?;
-    bound.extend(bound_of(Stage::Pixel, &pixel, pixel_record, PIXEL_BINDINGS)?);
-    // An image's memory as a buffer (the lab's contract 6) and the
-    // console's descriptor words (contract 9) are not bound yet: never run
-    // such a program on anything else.
-    if let Some((record, memory)) = [mesh_record, pixel_record].iter().find_map(|r| r.bindings.iter().find(|b| b.image_memory.is_some() || b.descriptor_table.is_some()).map(|b| (*r, b))) {
-        let what = if memory.image_memory.is_some() { "an image's memory as a buffer" } else { "the console's descriptor words" };
+    let mut bound = bound_of(Stage::Mesh, compute.as_ref().map_or(&mesh, |c| &c.compute), mesh_record, 0)?;
+    let pixel_bound = bound_of(Stage::Pixel, &pixel, pixel_record, PIXEL_BINDINGS)?;
+    // The lab's own record of the bits each program observes where it has
+    // one; else a scan of the module's reads (conservative: later shifts
+    // are not followed).
+    let mut descriptor_reads = match &mesh_record.desc_reads {
+        Some(reads) => super::descriptors::untraced_lab_reads("mesh", reads),
+        None => super::descriptors::untraced_reads("mesh", &super::descriptors::reads(&mesh), |b, e| kind_at(&bound, b, e)),
+    };
+    descriptor_reads.extend(match &pixel_record.desc_reads {
+        Some(reads) => super::descriptors::untraced_lab_reads("pixel", reads),
+        None => {
+            // The pixel program's reads, by its bindings as moved up.
+            let pixel_reads: Vec<super::descriptors::Read> = super::descriptors::reads(&pixel).into_iter().map(|r| super::descriptors::Read { binding: r.binding - PIXEL_BINDINGS, ..r }).collect();
+            super::descriptors::untraced_reads("pixel", &pixel_reads, |b, e| kind_at(&pixel_bound, b, e))
+        }
+    });
+    bound.extend(pixel_bound);
+    // An image's memory as a buffer (the lab's contract 6) is not bound
+    // yet: never run such a program on anything else.
+    if let Some((record, memory)) = [mesh_record, pixel_record].iter().find_map(|r| r.bindings.iter().find(|b| b.image_memory.is_some()).map(|b| (*r, b))) {
+        let what = "an image's memory as a buffer";
         let mut refused = Refused::new(Reason::BindingUnresolved, format!("{} binds {what} at {} (not bound yet)", record.name, memory.binding));
         refused.detail.binding = Some(fallback::BindingMiss {
             class: memory.class.clone(),
@@ -471,7 +630,10 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
         });
         return Err(refused);
     }
-    let layouts = layouts(device, &bound);
+    if let Some(prepared) = compute {
+        return super::computeform::make(device, programs, prepared, bound, pixel, &outputs, (budget, timing, descriptor_reads));
+    }
+    let layouts = layouts(device, &bound, wgpu::ShaderStages::MESH);
     let started = Instant::now();
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let mesh_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("title mesh"), source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(mesh)) });
@@ -484,11 +646,7 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let layout_refs: Vec<Option<&wgpu::BindGroupLayout>> = layouts.iter().map(Some).collect();
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("title pair"), bind_group_layouts: &layout_refs, immediate_size: 0 });
-    // Every pair draws into all the G-buffer's targets (one pass), writing
-    // those its pixel program has outputs for.
-    let targets: Vec<Option<wgpu::ColorTargetState>> = (0..GBUFFER.len() as u32)
-        .map(|l| Some(wgpu::ColorTargetState { format: GBUFFER[l as usize], blend: None, write_mask: if outputs.contains(&l) { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() } }))
-        .collect();
+    let targets = gbuffer_targets(&outputs);
     let pipeline = programs.mesh(device, &wgpu::MeshPipelineDescriptor {
         label: Some("title pair"),
         layout: Some(&pipeline_layout),
@@ -497,7 +655,7 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
         // The title's rasteriser state is not read: no culling (a face is
         // drawn whichever way it turns).
         primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-        depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }),
+        depth_stencil: Some(depth_state()),
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState { module: &pixel_module, entry_point: Some("main"), compilation_options: Default::default(), targets: &targets }),
         multiview: None,
@@ -507,22 +665,37 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
         return Err(Refused::error(format!("pipeline: {error}")));
     }
     timing.pipeline = started.elapsed();
-    Ok(PairPipeline { pipeline, budget, layouts, bound, timing })
+    Ok(PairPipeline { pipeline, budget, layouts, bound, timing, descriptor_reads, compute: None })
 }
 
-/// The pair's bind group layouts, groups 0 to 2.
-fn layouts(device: &wgpu::Device, bound: &[Bound]) -> Vec<wgpu::BindGroupLayout> {
-    (0..3u32)
+/// Every pair draws into all the G-buffer's targets (one pass), writing
+/// those its pixel program has outputs for (`outputs`).
+pub fn gbuffer_targets(outputs: &[u32]) -> Vec<Option<wgpu::ColorTargetState>> {
+    (0..GBUFFER.len() as u32).map(|l| Some(wgpu::ColorTargetState { format: GBUFFER[l as usize], blend: None, write_mask: if outputs.contains(&l) { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() } })).collect()
+}
+
+/// The depth test every pair draws with: reversed depth, written.
+pub fn depth_state() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }
+}
+
+/// The pair's bind group layouts, groups 0 to 2 (and a compute form's
+/// dump group), the mesh program's bindings seen by `mesh_stage` (a
+/// compute form's: compute).
+pub fn layouts(device: &wgpu::Device, bound: &[Bound], mesh_stage: wgpu::ShaderStages) -> Vec<wgpu::BindGroupLayout> {
+    let groups = bound.iter().map(|b| b.slot.group + 1).max().unwrap_or(0).max(3);
+    (0..groups)
         .map(|group| {
             let entries: Vec<wgpu::BindGroupLayoutEntry> = bound
                 .iter()
                 .filter(|b| b.slot.group == group)
                 .map(|b| {
                     let visibility = match b.stage {
-                        Stage::Mesh => wgpu::ShaderStages::MESH,
+                        Stage::Mesh => mesh_stage,
                         Stage::Pixel => wgpu::ShaderStages::FRAGMENT,
+                        Stage::Vertex => wgpu::ShaderStages::VERTEX,
                     };
-                    bindings::layout_entry(&b.slot, visibility, b.feed.per_draw())
+                    bindings::layout_entry(&b.slot, visibility, b.feed.per_draw() || b.feed == Feed::Dump)
                 })
                 .collect();
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("title group"), entries: &entries })
@@ -531,11 +704,9 @@ fn layouts(device: &wgpu::Device, bound: &[Bound]) -> Vec<wgpu::BindGroupLayout>
 }
 
 impl PairPipeline {
-    /// The bindings fed per draw at an offset (views of the draw's slot),
-    /// in binding order: the order of a draw's dynamic offsets (all the
-    /// slot's).
-    pub fn dynamic(&self) -> usize {
-        self.bound.iter().filter(|b| b.slot.group == 0 && b.feed.per_draw()).count()
+    /// The bindings the render pipeline's bind groups are made of.
+    pub fn side(&self) -> Side<'_> {
+        Side { bound: &self.bound, layouts: &self.layouts }
     }
 }
 
@@ -555,6 +726,17 @@ mod tests {
     const COUNTED_QUERY_LOOP: &str = "@group(0) @binding(0) var t: texture_2d<f32>; @fragment fn main() -> @location(0) vec4<f32> { var n = 0u; let size = textureNumLevels(t); for (var i = 0u; i < size; i++) { n += i; } return vec4<f32>(f32(n)); }";
     const PLAIN_LOOP: &str = "@fragment fn main() -> @location(0) vec4<f32> { var n = 0; for (var i = 0; i < 3; i++) { if i > 1 { n += i; } } return vec4<f32>(f32(n)); }";
     const STRAIGHT: &str = "@group(0) @binding(0) var t: texture_2d<f32>; @fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(f32(textureDimensions(t).x)); }";
+
+    #[test]
+    fn budgets_refuse_what_races() {
+        let budget = |workgroup_bytes, staged_output_bytes, output_bytes| super::super::prune::Budget { workgroup_bytes, staged_output_bytes, vertex_components: 36, output_bytes };
+        // The commonest pair fits every rule.
+        assert!(over_budget(&budget(528, 20496, 20480)).is_none());
+        // 4dbafe93: the staged output over the workgroup limit.
+        assert!(over_budget(&budget(528, 28688, 28672)).is_some());
+        // Terrain (6SW's measure): under each limit, over the pool.
+        assert!(over_budget(&budget(25120, 0, 24576)).is_some_and(|why| why.contains("together")));
+    }
 
     #[test]
     fn a_loop_left_by_a_query_with_rebuilt_descriptors_is_refused() {

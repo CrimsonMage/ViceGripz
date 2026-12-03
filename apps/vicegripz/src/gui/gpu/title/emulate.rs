@@ -26,6 +26,7 @@
 //! | a heap of textures | [`Feed::MaterialTextures`]: element `k` the texture at the material's table place `k` |
 //! | a heap of samplers | [`Feed::DefaultSamplers`]: every element one trilinear, wrapping sampler (**untraced**) |
 //! | a heap of buffers | [`Feed::Zero`] in every element (**untraced**) |
+//! | a descriptor table's words (the lab's contract 9) | [`Feed::DescriptorTable`]: the T#, V# and S# words of what is bound at each table offset and heap element (`descriptors.rs`) |
 
 use naga::{BinaryOperator, Expression, Literal, Module};
 
@@ -61,6 +62,13 @@ pub enum Feed {
     Sampler { words: [u32; 4] },
     MaterialTextures,
     DefaultSamplers,
+    /// The console's descriptor words of a table or heap (contract 9),
+    /// built for what this path binds there (`descriptors.rs`).
+    DescriptorTable,
+    /// A compute form's dump (`computeform.rs`), in a group of its own
+    /// (`computeform::DUMP_GROUP`): the draw's region of the dump buffer,
+    /// written by the compute program and read by the pull vertex program.
+    Dump,
 }
 
 impl Feed {
@@ -92,8 +100,11 @@ pub const LOOP_REPORT_BINDING: u32 = 1;
 /// The stage a binding belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
+    /// The mesh program, or its compute form.
     Mesh,
     Pixel,
+    /// A compute form's pull vertex program (`computeform.rs`).
+    Vertex,
 }
 
 /// The binding numbers of the storage buffers `module` reads word 0 of
@@ -101,8 +112,10 @@ pub enum Stage {
 /// group's head (the meshlet count is its low 17 bits).
 pub fn masked_heads(module: &Module) -> Vec<u32> {
     let mut out = Vec::new();
-    for entry in &module.entry_points {
-        let expressions = &entry.function.expressions;
+    // A compute form keeps the mesh body in a function of its own.
+    let functions = module.entry_points.iter().map(|e| &e.function).chain(module.functions.iter().map(|(_, f)| f));
+    for function in functions {
+        let expressions = &function.expressions;
         for (_, expression) in expressions.iter() {
             let Expression::Binary { op: BinaryOperator::And, left, right } = *expression else { continue };
             let (load, mask) = match (&expressions[left], &expressions[right]) {
@@ -159,6 +172,9 @@ pub fn feed(stage: Stage, slot: &Slot, recorded: Option<&Binding>, meshlet_heads
             _ => Feed::Zero,
         };
     };
+    if binding.descriptor_table.is_some() {
+        return Feed::DescriptorTable;
+    }
     match slot.shape {
         Shape::Buffer { .. } => buffer_feed(stage, slot, binding, meshlet_heads),
         Shape::Sampler { .. } => match binding.source() {
