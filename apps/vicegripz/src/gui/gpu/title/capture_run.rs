@@ -48,7 +48,7 @@ pub fn run(run: &Run, shared: &mut Shared, mesh: u64) -> Result<(), String> {
     // multiprocessors.
     let (draw_number, draw) = scene.draws.iter().enumerate().filter(|(_, d)| scene.parts[d.part].pair.mesh.0 == mesh).max_by_key(|(_, d)| scene.parts[d.part].meshlets).ok_or_else(|| format!("no draw of mesh program {mesh:016x}"))?;
     let part = &scene.parts[draw.part];
-    let made = pipeline::make(run.device, run.programs, &run.catalogue.pack, &run.catalogue.records, part.pair, Instruments { probe: None, capture: true }).map_err(|e| e.message)?;
+    let made = pipeline::make(run.device, run.programs, &run.catalogue.pack, &run.catalogue.records, (part.pair, run.catalogue.blend(&part.pair)), Instruments { probe: None, capture: true }).map_err(|e| e.message)?;
     shared.prepare(run.device, &made.bound);
     let pairs = HashMap::from([(part.pair, made)]);
     let groups = draw::bind_groups(run.device, &pairs, shared, scene);

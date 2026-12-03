@@ -89,7 +89,8 @@ pub fn records(file: &[u8]) -> impl Iterator<Item = Record<'_>> {
 /// ended by a NUL, a u32 not known, a u32 count of vertex programs and
 /// their numbers (among all records), a u32 count of pixel programs and
 /// their numbers (counted from the first pixel program), then the
-/// shader's states and parameters (not read here).
+/// shader's states and parameters (its blend state is read by
+/// [`crate::shader_states`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShaderBlock<'a> {
     /// Where the name's length byte is.
@@ -97,6 +98,9 @@ pub struct ShaderBlock<'a> {
     pub name: &'a str,
     pub vertex: Vec<u32>,
     pub pixel: Vec<u32>,
+    /// Where the bytes after the pixel programs' list start: the
+    /// shader's other program lists, then its states.
+    pub states: usize,
 }
 
 /// Programs a shader lists at most (more is bytes that only look like a
@@ -140,8 +144,8 @@ fn block_ending_at(file: &[u8], nul: usize, programs: u32) -> Option<ShaderBlock
         numbers.iter().all(|&n| n < programs).then_some((numbers, at + 4 + 4 * count as usize))
     };
     let (vertex, next) = list(nul + 5)?;
-    let (pixel, _) = list(next)?;
-    Some(ShaderBlock { offset: lead, name, vertex, pixel })
+    let (pixel, states) = list(next)?;
+    Some(ShaderBlock { offset: lead, name, vertex, pixel, states })
 }
 
 /// The record whose marker is at `at`, if the bytes around it make one.

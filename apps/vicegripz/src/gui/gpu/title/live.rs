@@ -251,7 +251,7 @@ impl TitleView {
                 self.pipelines.insert(pair, Err(Box::new(refused)));
                 continue;
             }
-            let made = self.source.with(|c| pipeline::make(device, programs, &c.pack, &self.records, pair, pipeline::Instruments::default())).unwrap_or_else(|| Err(Refused::error("the catalogue is poisoned".into())));
+            let made = self.source.with(|c| pipeline::make(device, programs, &c.pack, &self.records, (pair, c.blend(&pair)), pipeline::Instruments::default())).unwrap_or_else(|| Err(Refused::error("the catalogue is poisoned".into())));
             if let Ok(made) = &made {
                 self.shared.prepare(device, &made.bound);
                 let one = draw::view_info_group(device, made.side());
@@ -531,16 +531,23 @@ impl TitleView {
 
     /// Records the G-buffer: a pass a chunk of the compute forms' dumps
     /// (each chunk's dispatches, then its draws; the mesh-form draws in
-    /// the first); the draws and triangles drawn.
+    /// the first), then the decals' pass; the draws and triangles drawn.
     fn record(&self, encoder: &mut wgpu::CommandEncoder, draws: &[Draw], target: &light::Frame) -> (u64, u64) {
         let plan = self.plan(draws);
+        let blended = |k: usize| draws[k].pair.blend.is_some();
         let mut triangles = 0;
         for chunk in 0..plan.chunks.max(1) {
             let in_chunk: Vec<usize> = (0..draws.len()).filter(|&k| plan.placed[k].is_some_and(|p| p.chunk == chunk)).collect();
             self.dispatch(encoder, draws, &in_chunk, &plan);
-            let mesh_forms: Vec<usize> = if chunk == 0 { (0..draws.len()).filter(|&k| plan.placed[k].is_none() && !plan.refused.contains(&k)).collect() } else { Vec::new() };
+            let mesh_forms: Vec<usize> = if chunk == 0 { (0..draws.len()).filter(|&k| plan.placed[k].is_none() && !plan.refused.contains(&k) && !blended(k)).collect() } else { Vec::new() };
             let chosen: Vec<usize> = mesh_forms.into_iter().chain(in_chunk).collect();
             triangles += self.render_pass(encoder, draws, &chosen, &plan, target, chunk == 0);
+        }
+        // The decals, blended over what the passes before drew (a blended
+        // pair has no compute form).
+        let decals: Vec<usize> = (0..draws.len()).filter(|&k| blended(k) && plan.placed[k].is_none() && !plan.refused.contains(&k)).collect();
+        if !decals.is_empty() {
+            triangles += self.render_pass(encoder, draws, &decals, &plan, target, false);
         }
         (draws.len() as u64, triangles)
     }

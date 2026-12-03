@@ -423,12 +423,13 @@ fn dispatch(encoder: &mut wgpu::CommandEncoder, (pairs, groups): (&HashMap<PairK
 
 /// Records a G-buffer pass (one a chunk of the compute forms' dumps:
 /// each chunk's dispatches, then its draws; the mesh-form draws in the
-/// first); returns the triangles drawn.
+/// first), then the decals' pass; returns the triangles drawn.
 pub fn encode(encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairPipeline>, groups: &HashMap<PairKey, Groups>, scene: &Scene, targets: &Targets, options: &PassOptions) -> u64 {
     let only = options.only;
     let wanted = |part: &Part| only.is_none_or(|o| o == part.pair);
     let chosen = |k: usize| options.one_draw.is_none_or(|one| one == k);
     let selected: Vec<usize> = (0..scene.draws.len()).filter(|&k| chosen(k) && wanted(&scene.parts[scene.draws[k].part])).collect();
+    let blended = |k: usize| scene.parts[scene.draws[k].part].pair.blend.is_some();
     let plan = scene_plan(pairs, scene);
     let chunks = selected.iter().filter_map(|&k| plan.placed[k]).map(|p| p.chunk + 1).max().unwrap_or(0);
     let first_chunk = selected.iter().filter_map(|&k| plan.placed[k]).map(|p| p.chunk).min().unwrap_or(0);
@@ -436,10 +437,16 @@ pub fn encode(encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairP
     for chunk in first_chunk..chunks.max(first_chunk + 1) {
         let in_chunk: Vec<usize> = selected.iter().copied().filter(|&k| plan.placed[k].is_some_and(|p| p.chunk == chunk)).collect();
         dispatch(encoder, (pairs, groups), scene, &in_chunk, &plan);
-        let mesh_forms: Vec<usize> = if chunk == first_chunk { selected.iter().copied().filter(|&k| plan.placed[k].is_none() && !plan.refused.contains(&k)).collect() } else { Vec::new() };
+        let mesh_forms: Vec<usize> = if chunk == first_chunk { selected.iter().copied().filter(|&k| plan.placed[k].is_none() && !plan.refused.contains(&k) && !blended(k)).collect() } else { Vec::new() };
         let draws: Vec<usize> = mesh_forms.into_iter().chain(in_chunk).collect();
         let first = chunk == first_chunk;
         triangles += render_pass(encoder, (pairs, groups), scene, targets, &draws, &plan, PassOptions { clear: options.clear && first, timestamps: options.timestamps.filter(|_| first), ..*options });
+    }
+    // The decals, blended over what the passes before drew (mesh forms
+    // only: a blended pair has no compute form).
+    let decals: Vec<usize> = selected.iter().copied().filter(|&k| blended(k) && plan.placed[k].is_none() && !plan.refused.contains(&k)).collect();
+    if !decals.is_empty() {
+        triangles += render_pass(encoder, (pairs, groups), scene, targets, &decals, &plan, PassOptions { clear: false, timestamps: None, ..*options });
     }
     triangles
 }

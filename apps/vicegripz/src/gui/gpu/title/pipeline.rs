@@ -12,6 +12,8 @@ use eframe::egui_wgpu::wgpu;
 use super::bindings::{self, PIXEL_BINDINGS, Shape, Slot};
 use super::emulate::{self, Feed, Stage};
 use super::fallback::{self, Reason};
+use vg_game::shader_states::BlendState;
+
 use super::index;
 use super::interface;
 use super::pack::Pack;
@@ -194,11 +196,15 @@ pub struct Timing {
     pub pipeline: Duration,
 }
 
-/// The pair's programs by (key, native program).
+/// The pair's programs by (key, native program), and where it is drawn
+/// blended (a decal), the hash of the material shader whose declared
+/// blend state it takes (`Catalogue::blend`); `None` for the opaque
+/// G-buffer state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PairKey {
     pub mesh: (u64, u32),
     pub pixel: (u64, u32),
+    pub blend: Option<u32>,
 }
 
 /// The pixel program's output locations.
@@ -535,7 +541,7 @@ pub fn lab_linked(mesh: &naga::Module, pixel: &naga::Module) -> bool {
 
 /// Makes the pipeline of `pair`: the programs out of `pack`, their
 /// records out of `records`, changed as `instruments` asks.
-pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records: &HashMap<(u64, u32), index::Program>, pair: PairKey, instruments: Instruments) -> Result<PairPipeline, Refused> {
+pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records: &HashMap<(u64, u32), index::Program>, (pair, blend): (PairKey, Option<BlendState>), instruments: Instruments) -> Result<PairPipeline, Refused> {
     let mut timing = Timing::default();
     let started = Instant::now();
     let mut mesh = pack.module(pair.mesh.0, pair.mesh.1)?;
@@ -560,6 +566,9 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
         (Some(why), None) => return Err(Refused::error(why)),
         (Some(why), Some(unlinked)) => Some(super::computeform::Prepared::new(pack, mesh_record, pair.mesh, &unlinked, &pixel).map_err(|e| Refused::error(format!("{why}; its compute form: {e}")))?),
     };
+    if compute.is_some() && pair.blend.is_some() {
+        return Err(Refused::error("a blended (decal) pair's compute form is not drawn in the decal pass".into()));
+    }
     if compute.is_some() && instruments.capture {
         return Err(Refused::error("capture: a compute form's positions are in its dump, not captured".into()));
     }
@@ -656,7 +665,7 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let layout_refs: Vec<Option<&wgpu::BindGroupLayout>> = layouts.iter().map(Some).collect();
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("title pair"), bind_group_layouts: &layout_refs, immediate_size: 0 });
-    let targets = gbuffer_targets(&outputs);
+    let targets = super::blend::targets(&GBUFFER, &outputs, blend.as_ref()).map_err(Refused::error)?;
     let pipeline = programs.mesh(device, &wgpu::MeshPipelineDescriptor {
         label: Some("title pair"),
         layout: Some(&pipeline_layout),

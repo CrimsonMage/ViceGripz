@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use vg_content::model::{CUTOUT_BUCKET, DECAL_BUCKET};
 
 use vg_content::shaders::{Listed, Program, ShaderFile, ShaderPrograms};
+use vg_game::shader_states::{BlendState, Declared};
 
 use super::fallback::{Fallback, ProgramId, Reason};
 use super::index;
@@ -78,22 +79,36 @@ impl Catalogue {
         self.by_hash.get(&hash).map_or_else(|| format!("{hash:08x}"), |s| s.name.clone())
     }
 
+    /// The blend state `pair` is drawn with: the one its material shader
+    /// declares where it is a decal's.
+    pub fn blend(&self, pair: &PairKey) -> Option<BlendState> {
+        match self.by_hash.get(&pair.blend?)?.blend {
+            Declared::Blend(state) => Some(state),
+            _ => None,
+        }
+    }
+
     /// The G-buffer pair of shader `hash` for a material in draw bucket
     /// `bucket` (`vg_content::model`), or why there is none.
     pub fn pair(&mut self, hash: u32, bucket: u8) -> Result<PairKey, Fallback> {
         let cut_out = bucket == CUTOUT_BUCKET;
         let shader = self.shader_name(hash);
         let fall = |reason: Reason, programs: Vec<ProgramId>| Fallback { shader: shader.clone(), reason, programs, detail: Box::default() };
-        // A decal is blended over the surfaces under it; the blend state
-        // of the title's decal pass is not read yet, and drawn without it
-        // a decal covers them whole.
-        if bucket == DECAL_BUCKET {
-            let mut fallback = fall(Reason::BlendUntraced, Vec::new());
-            fallback.detail.error = Some("blend state untraced (decal bucket)".into());
-            return Err(fallback);
-        }
         let Some(described) = self.by_hash.get(&hash) else {
             return Err(fall(Reason::NoShader, Vec::new()));
+        };
+        // A decal is blended over the surfaces under it, by the blend
+        // state its shader declares; drawn without one it covers them
+        // whole.
+        let blend = match (bucket == DECAL_BUCKET, described.blend) {
+            (false, _) => None,
+            (true, Declared::Blend(_)) => Some(hash),
+            (true, declared) => {
+                let mut fallback = fall(Reason::BlendUntraced, Vec::new());
+                let why = if declared == Declared::None { "blend state not declared by the shader (set by the title's code)" } else { "blend state not read (the description is laid out otherwise)" };
+                fallback.detail.error = Some(why.into());
+                return Err(fallback);
+            }
         };
         let Some((meshes, pixel)) = super::programs::gbuffer_pair(described, cut_out).map(|(m, p)| (m.into_iter().cloned().collect::<Vec<_>>(), p.clone())) else {
             return Err(fall(Reason::NoPair, Vec::new()));
@@ -107,7 +122,7 @@ impl Catalogue {
                 untranslated.get_or_insert_with(|| self.listed_id(mesh));
                 continue;
             };
-            let pair = PairKey { mesh: (mesh_key, 0), pixel: (pixel_key, 0) };
+            let pair = PairKey { mesh: (mesh_key, 0), pixel: (pixel_key, 0), blend };
             let pack = &self.pack;
             if *self.meets.entry(pair).or_insert_with(|| meets(pack, pair)) {
                 return Ok(pair);

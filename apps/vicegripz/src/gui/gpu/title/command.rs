@@ -525,7 +525,7 @@ fn make_pipelines(device: &wgpu::Device, programs: &ProgramCache, catalogue: &Ca
     let mut pairs = HashMap::new();
     let mut failed = HashMap::new();
     for &pair in wanted {
-        match pipeline::make(device, programs, &catalogue.pack, &catalogue.records, pair, instruments) {
+        match pipeline::make(device, programs, &catalogue.pack, &catalogue.records, (pair, catalogue.blend(&pair)), instruments) {
             Ok(made) => {
                 shared.prepare(device, &made.bound);
                 pairs.insert(pair, made);

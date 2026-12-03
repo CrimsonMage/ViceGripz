@@ -68,6 +68,7 @@ pub fn gbuffer_pair(shader: &ShaderPrograms, cut_out: bool) -> Option<(Vec<&List
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vg_game::shader_states::Declared;
 
     fn listed(name: &str, record: usize) -> Listed {
         Listed { name: Some(name.into()), record }
@@ -79,6 +80,7 @@ mod tests {
             name: "standard".into(),
             vertex: vec![listed("MS_VS_Transform_PositionOnly_8d8b5e7b_Wrapped", 1), listed("MS_VS_TransformD_c5fd36bb_Wrapped", 2), listed("MS_VS_MirrorReflectionTransformD_f0a15084_Wrapped", 3), listed("MS_VS_CascadeShadows_draw_65459485_Wrapped", 4)],
             pixel: vec![listed("PS_CascadeShadows_fade_65459485_Wrapped", 10), listed("PS_DeferredTextured_c5fd36bb_Wrapped", 11), listed("PS_MirrorReflectionDeferredTextured_f0a15084_Wrapped", 12), listed("PS_DeferredTextured_AlphaClip_c5fd36bb_Wrapped", 13)],
+            blend: Declared::None,
         };
         let (meshes, pixel) = gbuffer_pair(&shader, false).unwrap();
         assert_eq!((meshes.iter().map(|m| m.record).collect::<Vec<_>>(), pixel.record), (vec![2], 11));
@@ -86,7 +88,7 @@ mod tests {
         assert_eq!((meshes[0].record, pixel.record), (2, 13));
         assert_eq!(suffix("PS_DeferredTextured_c5fd36bb_Wrapped"), Some("c5fd36bb"));
         assert_eq!(suffix("PS_Blit"), None);
-        let none = ShaderPrograms { name: "x".into(), vertex: vec![], pixel: vec![listed("PS_DeferredTextured_c5fd36bb_Wrapped", 1)] };
+        let none = ShaderPrograms { name: "x".into(), vertex: vec![], pixel: vec![listed("PS_DeferredTextured_c5fd36bb_Wrapped", 1)], blend: Declared::None };
         assert!(gbuffer_pair(&none, false).is_none());
         // A batched prop's: no mesh program of the pixel program's suffix
         // but a depth-only one; the others are offered in order.
@@ -94,6 +96,7 @@ mod tests {
             name: "prop".into(),
             vertex: vec![listed("MS_VS_Transform_PositionOnly_4dbafe93_Wrapped", 1), listed("MS_VS_Transform_0c91b99b_Wrapped", 2), listed("MS_VS_Transform_2f2b1ecc_Wrapped", 3)],
             pixel: vec![listed("PS_DeferredTextured_aa5a1a1b_Wrapped", 10)],
+            blend: Declared::None,
         };
         let (meshes, _) = gbuffer_pair(&batched, false).unwrap();
         assert_eq!(meshes.iter().map(|m| m.record).collect::<Vec<_>>(), [2, 3]);

@@ -207,6 +207,8 @@ pub struct ShaderPrograms {
     pub name: String,
     pub vertex: Vec<Listed>,
     pub pixel: Vec<Listed>,
+    /// The blend state its description declares (`vg_game::shader_states`).
+    pub blend: vg_game::shader_states::Declared,
 }
 
 impl ShaderFile {
@@ -223,6 +225,7 @@ impl ShaderFile {
                 name: block.name.to_owned(),
                 vertex: block.vertex.iter().map(|&v| listed(v as usize)).collect(),
                 pixel: block.pixel.iter().map(|&p| listed(first_pixel + p as usize)).collect(),
+                blend: vg_game::shader_states::declared_blend(self.file.bytes(), &block),
             };
             out.entry(crate::schema::hash(&block.name.to_lowercase())).or_insert(shader);
         }
