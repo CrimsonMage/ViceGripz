@@ -8,7 +8,6 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use vg_content::model::CUTOUT_BUCKET;
 use vg_content::pixels::Image;
 use vg_content::scene::RawModel;
 use vg_content::textures::Library;
@@ -93,7 +92,7 @@ impl Source {
                 let shader = raw.materials.get(part.material).map(|m| catalogue.shader_name(m.shader)).unwrap_or_default();
                 let outcome = match raw.materials.get(part.material) {
                     _ if part.meshlets == 0 => Err(Box::new(Fallback { shader: shader.clone(), reason: super::fallback::Reason::PairingFailed, programs: Vec::new(), detail: Box::new(super::fallback::Detail { error: Some("the part's raw buffers do not read".into()), ..Default::default() }) })),
-                    Some(material) => catalogue.pair(material.shader, material.bucket == CUTOUT_BUCKET).map_err(Box::new),
+                    Some(material) => catalogue.pair(material.shader, material.bucket).map_err(Box::new),
                     None => Err(Box::new(Fallback { shader: shader.clone(), reason: super::fallback::Reason::NoShader, programs: Vec::new(), detail: Box::default() })),
                 };
                 if let Ok(pair) = outcome {

@@ -41,6 +41,9 @@ pub enum Reason {
     BindingUnresolved,
     /// The pipeline (or a module) was not made: wgpu's or naga's message.
     PipelineError,
+    /// The material's draw bucket blends (decals), and the title's blend
+    /// state for it is not read yet.
+    BlendUntraced,
     /// The pair's draws did not finish on the GPU within the time limit.
     GpuTimeLimit,
     /// The pair's draws finish, but slowly (over 2 ms a draw).

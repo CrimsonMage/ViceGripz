@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use eframe::egui_wgpu::wgpu;
-use vg_content::model::CUTOUT_BUCKET;
 use vg_content::raster::Camera;
 use vg_content::scene::{self, RawModel};
 use vg_content::textures::Library;
@@ -296,7 +295,7 @@ fn choose(loaded: &Loaded, catalogue: &mut Catalogue, options: &Options, coverag
                 coverage.add("not-asked", &name, u64::from(part.triangles), count);
                 continue;
             }
-            let outcome = catalogue.pair(material.shader, material.bucket == CUTOUT_BUCKET).and_then(|pair| refusal(catalogue, (&hung, &wrong), &options.skip, &name, pair));
+            let outcome = catalogue.pair(material.shader, material.bucket).and_then(|pair| refusal(catalogue, (&hung, &wrong), &options.skip, &name, pair));
             match outcome {
                 Ok(pair) => chosen.push((Chosen { model: m, part: p, pair }, name)),
                 Err(fall) => {
