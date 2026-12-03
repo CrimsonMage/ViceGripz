@@ -2786,20 +2786,31 @@ window's device beside the WGSL families (below).
   at location 0). In the World view `VG_TITLE_SHOW=albedo` or `normal`
   shows the title G-buffer's colour target or decoded normal unlit
   instead of its lighting, to tell the G-buffer from the light.
-- **Linking a pair** (`pipeline::link`, one place, to be replaced by the
-  lab's pair linker): packed f16 interpolants are split as the pixel
-  program reads them (older packs: low halves at L, high at L + 16; the
-  lab's round 5 packs, contract 10: halves of dwords 0-1 at L's
-  components 2c + h, of dwords 2-3 at L + 16 — a workaround while the
-  lab's mesh side still writes packed dwords), mesh outputs no pixel
-  program reads are taken out (`prune.rs`), and a pair is refused where
-  its mesh program is over a budget every device has: 128 output
-  components a vertex, 32 KiB of output, and 28 KiB of workgroup memory
-  counting the output naga stages there (measured with `--capture`:
-  over it, co-resident workgroups overwrite each other's vertices).
-  Programs that bind an image's memory as a buffer (contract 6) or the
-  console's descriptor words (contract 9) are refused until those are
-  bound.
+- **Linking a pair** (`pipeline::link`, one place). Packs whose pixel
+  programs name their inputs' forms (`in{L}` dwords, `inh{L}` halves;
+  the lab's 6fb441d on) go through **the lab's own pair linker**
+  (`link.rs`, copied from the lab at that commit, contract 10): it
+  unpacks the packed f16 parameters the pixel program reads as halves,
+  prunes the outputs it never reads, and reports the linked workgroup
+  bytes. Older packs keep ViceGripz's path: packed f16 interpolants split
+  as the pixel program reads them (low halves at L and high at L + 16, or
+  for 1092b46 halves of dwords 0-1 at L's components 2c + h, of dwords
+  2-3 at L + 16), unread outputs taken out (`prune.rs`). Either way a
+  pair is refused where its mesh program is over a budget: 128 output
+  components a vertex, 32 KiB of output, 28 KiB of workgroup memory
+  counting the output naga stages there (measured with `--capture`: over
+  it, co-resident workgroups overwrite each other's vertices), and 48 KiB
+  of workgroup memory and output together (6StarWarrant's measure on this
+  GPU). Programs that bind an image's memory as a buffer (contract 6) are
+  refused until it is bound.
+- **Descriptor words** (contract 9, `descriptors.rs`): a program that
+  reads a descriptor's fields as numbers gets a `desc_tableN` buffer of
+  the T#, V# and S# words (RDNA 2 ISA tables 37, 45, 46, format codes of
+  table 47) of exactly what this path binds at each table offset and heap
+  element. Base addresses, a T#'s tiling and compression words and a
+  V#'s format, swizzle and out-of-bounds fields have no source here and
+  are written as 0; a drawn pair whose programs keep such bits is noted
+  in the fallback log (`descriptor-words`, the reads listed).
 - **The G-buffer** is written in the title's formats (sRGB colour, three
   plain targets, half-float velocity); the colour target is written as
   the picture and all targets beside it.
@@ -2872,7 +2883,7 @@ material shader, programs and reason:
 | --- | --- |
 | `snapshot` | the snapshot folder's name |
 | `shader` | the material shader's name |
-| `reason` | `no-shader`, `no-pair`, `untranslated`, `flagged`, `loop-risk`, `pairing-failed`, `binding-unresolved`, `pipeline-error`, `gpu-time-limit`, `slow` (drawn, but over 2 ms a draw), `mismatch` (compare mode), `skipped`; and notes that are not fallbacks: `loop-capped` (below), `stale-flag`: drawn, its pixel program carrying a `FLAGGED` label 6StarWarrant calls stale (from snapshot r5g-137c12c pixel programs' cross-lane uses are proven width-safe; a `FLAGGED` key on any other stage is refused) |
+| `reason` | `no-shader`, `no-pair`, `untranslated`, `flagged`, `loop-risk`, `pairing-failed`, `binding-unresolved`, `pipeline-error`, `gpu-time-limit`, `slow` (drawn, but over 2 ms a draw), `mismatch` (compare mode), `skipped`; and notes that are not fallbacks: `loop-capped` (below), `stale-flag`: drawn, its pixel program carrying a `FLAGGED` label 6StarWarrant calls stale (from snapshot r5g-137c12c pixel programs' cross-lane uses are proven width-safe; a `FLAGGED` key on any other stage is refused), `descriptor-words`: drawn, its programs keeping descriptor-word bits written as 0 for want of a source (`approximations` lists each read: program side, table, element or heap word, the bits and the fields) |
 | `programs` | each program's `name`, `key` (16 hex digits: the FNV-1a 64 of its container, as the pack and `meta.jsonl` name it), `program`, `stage`, and for one not translated the lab's `reason`, verbatim |
 | `error` | wgpu's or naga's message, whole |
 | `approximations` | the `meta.jsonl` keys that triggered a `flagged` or `loop-risk` record |

@@ -508,14 +508,28 @@ impl TitleView {
                     Some(fallback) => self.log.add(&fallback, use_),
                     None => {
                         self.log.drawn(&use_);
-                        if let Some(note) = self.stale_note(key, n) {
-                            self.log.add(&note, use_);
+                        for note in self.stale_note(key, n).into_iter().chain(self.descriptor_note(key, n)) {
+                            self.log.add(&note, use_.clone());
                         }
                     }
                 }
             }
         }
         new
+    }
+
+    /// The note of a drawn part whose programs read descriptor words with
+    /// untraced bits.
+    fn descriptor_note(&self, key: u64, n: usize) -> Option<Fallback> {
+        let part = &self.models[&key].parts[n];
+        let pair = part.pair?;
+        let note = super::command::descriptor_note(self.pipelines.get(&pair)?.as_ref().ok()?)?;
+        Some(Fallback {
+            shader: part.shader.clone(),
+            reason: note.reason,
+            programs: [pair.mesh, pair.pixel].iter().map(|&(k, p)| self.records.get(&(k, p)).map_or_else(|| fallback::ProgramId::new("", k, p, ""), |r| fallback::ProgramId::new(&r.name, k, p, &r.stage))).collect(),
+            detail: note.detail,
+        })
     }
 
     /// The note of a drawn part whose pixel program carries a stale

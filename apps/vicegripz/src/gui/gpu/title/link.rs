@@ -1,0 +1,341 @@
+//! Copied from 6StarWarrant's shader lab (the user's own code), `crates/lab/src/link.rs`
+//! at commit 6fb441d of its `gaps` branch, naga 30 only. Kept as the lab wrote it so it
+//! can be compared with the lab's copy; ViceGripz's changes are marked `ViceGripz:`.
+//!
+//! Pair linker: fits a mesh program's outputs to the pixel program it is
+//! drawn with (README, contract 10). Self-contained; depends on naga only,
+//! so 6SW and ViceGripz can copy it and call it at pipeline creation (the
+//! result depends on the two modules only and can be cached by their keys).
+//!
+//! Why per pair: a parameter of 16-bit halves leaves the console's vertex
+//! side in one of two forms, a compressed export (`exp … compr`, four
+//! halves in dwords 0-1) or four plain dwords holding packed halves (the
+//! program packed them itself, `v_cvt_pkrtz` / `v_pack_b32_f16`). A pixel
+//! program reads a parameter either as f32 dwords or as f16 halves, and only
+//! the pair says which. The lab's modules name the forms:
+//! - mesh vertex output member `p{n}` at location n: four dwords as
+//!   written (an f32 per dword, packed halves as their bits);
+//!   `h{n}`: a compressed export, already unpacked to four halves (dwords
+//!   0-1);
+//! - pixel input `in{L}`: read as f32 dwords; `inh{L}`: read as halves,
+//!   the halves of dwords 0-1 of parameter L at components 2c+h of
+//!   location L, those of dwords 2-3 of parameter L-16 at location L.
+//!
+//! `link` rewrites the mesh module's stores: a `p{n}` the pixel program
+//! reads as halves is unpacked (dwords 0-1 to location n, dwords 2-3 to
+//! location n + 16 when read), locations read as f32 are kept, and outputs
+//! the pixel program never reads are pruned, which lowers the mesh output
+//! and workgroup memory. The report gives the linked sizes.
+
+use naga::{AddressSpace, Binding, Expression, Handle, MathFunction, Module, ScalarKind, Span, Statement, Type, TypeInner};
+
+/// What `link` did, and the linked mesh program's memory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkReport {
+    /// Locations kept as written.
+    pub kept: Vec<u32>,
+    /// Output locations no pixel input reads (removed).
+    pub pruned: Vec<u32>,
+    /// Parameters whose packed dwords were unpacked to halves.
+    pub unpacked: Vec<u32>,
+    /// Locations added for the halves of dwords 2-3 (n + 16).
+    pub added: Vec<u32>,
+    /// Mesh output memory by Vulkan's accounting (16 bytes per location,
+    /// position one location, the cull flag one per-primitive location,
+    /// counts rounded up to 32).
+    pub mesh_output_bytes: u32,
+    /// Workgroup memory of the linked module (outputs included).
+    pub workgroup_bytes: u32,
+}
+
+enum Plan {
+    Keep(u32),
+    Prune,
+    /// Member index for dwords 0-1's halves and for dwords 2-3's halves.
+    Unpack(Option<u32>, Option<u32>),
+}
+
+/// The pixel program's input locations and their names (`in{L}`, `inh{L}`).
+pub fn inputs(ps: &Module) -> Result<Vec<(u32, String)>, String> {
+    let ep = ps.entry_points.iter().find(|e| e.stage == naga::ShaderStage::Fragment).ok_or("no fragment entry point")?;
+    let mut out = Vec::new();
+    for a in &ep.function.arguments {
+        match (&a.binding, &ps.types[a.ty].inner) {
+            (Some(Binding::Location { location, .. }), _) => out.push((*location, a.name.clone().unwrap_or_default())),
+            (None, TypeInner::Struct { members, .. }) => {
+                for m in members {
+                    if let Some(Binding::Location { location, .. }) = m.binding {
+                        out.push((location, m.name.clone().unwrap_or_default()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// The mesh program's output locations and their names (`p{n}`, `h{n}`).
+pub fn outputs(ms: &Module) -> Result<Vec<(u32, String)>, String> {
+    let ep = ms.entry_points.iter().find(|e| e.stage == naga::ShaderStage::Mesh).ok_or("no mesh entry point")?;
+    let info = ep.mesh_info.as_ref().ok_or("mesh entry point without mesh info")?;
+    let TypeInner::Struct { members, .. } = &ms.types[info.vertex_output_type].inner else { return Err("vertex output is not a struct".into()) };
+    Ok(members.iter().filter_map(|m| match m.binding {
+        Some(Binding::Location { location, .. }) => Some((location, m.name.clone().unwrap_or_default())),
+        _ => None,
+    }).collect())
+}
+
+/// Links mesh module `ms` to pixel module `ps`: the linked mesh module and
+/// the report. Fails when the pixel program reads a location the mesh
+/// program cannot supply in the form it reads.
+pub fn link(ms: &Module, ps: &Module) -> Result<(Module, LinkReport), String> {
+    let mut m = ms.clone();
+    let ins = inputs(ps)?;
+    let halves = |l: u32| ins.iter().any(|(loc, n)| *loc == l && n.starts_with("inh"));
+    let dwords = |l: u32| ins.iter().any(|(loc, n)| *loc == l && !n.starts_with("inh"));
+    let ep = m.entry_points.iter().position(|e| e.stage == naga::ShaderStage::Mesh).ok_or("no mesh entry point")?;
+    let info = m.entry_points[ep].mesh_info.clone().ok_or("mesh entry point without mesh info")?;
+    let vty = info.vertex_output_type;
+    let TypeInner::Struct { members, .. } = m.types[vty].inner.clone() else { return Err("vertex output is not a struct".into()) };
+    let vec4f = m.types.insert(Type { name: None, inner: TypeInner::Vector { size: naga::VectorSize::Quad, scalar: naga::Scalar::F32 } }, Span::UNDEFINED);
+    if members.iter().any(|mm| mm.ty != vec4f) {
+        return Err("vertex output member other than vec4<f32>".into());
+    }
+    let pos = members.iter().position(|mm| matches!(mm.binding, Some(Binding::BuiltIn(naga::BuiltIn::Position { .. })))).ok_or("no position output")? as u32;
+    // The new member list and the plan per old member.
+    let mut report = LinkReport::default();
+    let mut new_members: Vec<naga::StructMember> = Vec::new();
+    let mut plans: Vec<Plan> = Vec::new();
+    let add = |new_members: &mut Vec<naga::StructMember>, from: &naga::StructMember, name: String, loc: Option<u32>| -> u32 {
+        let mut mm = from.clone();
+        mm.name = Some(name);
+        if let (Some(l), Some(Binding::Location { location, .. })) = (loc, mm.binding.as_mut()) {
+            *location = l;
+        }
+        mm.offset = 16 * new_members.len() as u32;
+        new_members.push(mm);
+        new_members.len() as u32 - 1
+    };
+    let mut written = Vec::new();
+    for mm in &members {
+        let Some(Binding::Location { location: n, .. }) = mm.binding else {
+            plans.push(Plan::Keep(add(&mut new_members, mm, mm.name.clone().unwrap_or_default(), None)));
+            continue;
+        };
+        written.push(n);
+        let name = mm.name.clone().unwrap_or_default();
+        let packed = name.starts_with('h');
+        let (lo, hi, f) = (halves(n), halves(n + 16), dwords(n));
+        if f && (lo || packed) {
+            return Err(format!("location {n}: read as f32 dwords, but {}", if packed { "the mesh program exports compressed halves" } else { "also read as halves" }));
+        }
+        if packed && hi {
+            return Err(format!("location {}: halves of dwords 2-3 of a compressed export (which has none)", n + 16));
+        }
+        let plan = if f || (packed && lo) {
+            report.kept.push(n);
+            Plan::Keep(add(&mut new_members, mm, name, None))
+        } else if lo || hi {
+            report.unpacked.push(n);
+            let a = lo.then(|| add(&mut new_members, mm, format!("h{n}"), None));
+            let b = hi.then(|| add(&mut new_members, mm, format!("h{}", n + 16), Some(n + 16)));
+            if hi {
+                report.added.push(n + 16);
+            }
+            Plan::Unpack(a, b)
+        } else {
+            report.pruned.push(n);
+            Plan::Prune
+        };
+        plans.push(plan);
+    }
+    // Every pixel input must be written.
+    for (l, name) in &ins {
+        let ok = if name.starts_with("inh") { written.contains(l) || (*l >= 16 && written.contains(&(l - 16))) } else { written.contains(l) };
+        if !ok {
+            return Err(format!("the pixel program reads location {l}, which the mesh program does not write"));
+        }
+    }
+    let new_pos = match plans[pos as usize] {
+        Plan::Keep(i) => i,
+        _ => unreachable!("position kept"),
+    };
+    let unchanged = plans.iter().enumerate().all(|(i, p)| matches!(p, Plan::Keep(k) if *k == i as u32)) && new_members.len() == members.len();
+    if !unchanged {
+        rewrite_types(&mut m, vty, new_members)?;
+        let gv = info.output_variable;
+        let mut funcs: Vec<&mut naga::Function> = m.functions.iter_mut().map(|(_, f)| f).collect();
+        for e in m.entry_points.iter_mut() {
+            funcs.push(&mut e.function);
+        }
+        for f in funcs {
+            rewrite_function(f, gv, &plans, new_pos, vec4f);
+        }
+    }
+    // Sizes.
+    let mut layouter = naga::proc::Layouter::default();
+    layouter.update(m.to_ctx()).map_err(|e| format!("layout: {e:?}"))?;
+    report.workgroup_bytes = m.global_variables.iter().filter(|(_, g)| g.space == AddressSpace::WorkGroup).map(|(_, g)| layouter[g.ty].size).sum();
+    let params = match &m.types[vty].inner {
+        TypeInner::Struct { members, .. } => members.iter().filter(|mm| matches!(mm.binding, Some(Binding::Location { .. }))).count() as u32,
+        _ => 0,
+    };
+    let c32 = |x: u32| x.div_ceil(32) * 32;
+    report.mesh_output_bytes = c32(info.max_vertices) * 16 * (1 + params) + c32(info.max_primitives) * 16;
+    Ok((m, report))
+}
+
+/// Replaces the vertex struct (same handle) and the types laid out around
+/// it: arrays of it (stride) and structs holding those (offsets, span).
+fn rewrite_types(m: &mut Module, vty: Handle<Type>, members: Vec<naga::StructMember>) -> Result<(), String> {
+    let old = m.types[vty].clone();
+    let span = 16 * members.len() as u32;
+    let t = Type { name: old.name.clone(), inner: TypeInner::Struct { members, span } };
+    if m.types.get(&t).is_some() {
+        return Err("linked vertex struct already in the module".into());
+    }
+    m.types.replace(vty, t);
+    let handles: Vec<Handle<Type>> = m.types.iter().map(|(h, _)| h).collect();
+    let mut arrays = Vec::new();
+    for &h in &handles {
+        if let TypeInner::Array { base, size, .. } = m.types[h].inner
+            && base == vty
+        {
+            let t = Type { name: m.types[h].name.clone(), inner: TypeInner::Array { base, size, stride: span } };
+            arrays.push(h);
+            if m.types[h] == t {
+                continue;
+            }
+            if m.types.get(&t).is_some() {
+                return Err("linked vertex array already in the module".into());
+            }
+            m.types.replace(h, t);
+        }
+    }
+    let mut layouter = naga::proc::Layouter::default();
+    layouter.update(m.to_ctx()).map_err(|e| format!("layout: {e:?}"))?;
+    for &h in &handles {
+        let TypeInner::Struct { members, .. } = m.types[h].inner.clone() else { continue };
+        if !members.iter().any(|mm| arrays.contains(&mm.ty)) {
+            continue;
+        }
+        let (mut at, mut align) = (0u32, 1u32);
+        let mut out = members.clone();
+        for mm in out.iter_mut() {
+            let l = &layouter[mm.ty];
+            let a = l.alignment * 1u32;
+            at = at.div_ceil(a) * a;
+            mm.offset = at;
+            at += l.size;
+            align = align.max(a);
+        }
+        let span = at.div_ceil(align) * align;
+        let t = Type { name: m.types[h].name.clone(), inner: TypeInner::Struct { members: out, span } };
+        if m.types[h] == t {
+            continue;
+        }
+        if m.types.get(&t).is_some() {
+            return Err("linked output struct already in the module".into());
+        }
+        m.types.replace(h, t);
+    }
+    Ok(())
+}
+
+/// The member index if `e` is `output.vertices[i].member` of global `gv`.
+fn vertex_member(f: &naga::Function, gv: Handle<naga::GlobalVariable>, e: Handle<Expression>) -> Option<(Handle<Expression>, u32)> {
+    let Expression::AccessIndex { base, index } = f.expressions[e] else { return None };
+    let b2 = match f.expressions[base] {
+        Expression::Access { base, .. } | Expression::AccessIndex { base, .. } => base,
+        _ => return None,
+    };
+    let Expression::AccessIndex { base: g, .. } = f.expressions[b2] else { return None };
+    matches!(f.expressions[g], Expression::GlobalVariable(h) if h == gv).then_some((base, index))
+}
+
+fn rewrite_function(f: &mut naga::Function, gv: Handle<naga::GlobalVariable>, plans: &[Plan], pos: u32, vec4f: Handle<Type>) {
+    // Member accesses first: their index in the new struct (pruned ones
+    // point at the position, unused once their stores are gone).
+    let handles: Vec<Handle<Expression>> = f.expressions.iter().map(|(h, _)| h).collect();
+    let mut old_index = std::collections::HashMap::new();
+    for h in handles {
+        if let Some((_, i)) = vertex_member(f, gv, h) {
+            old_index.insert(h, i);
+            let ni = match plans.get(i as usize) {
+                Some(Plan::Keep(k)) => *k,
+                Some(Plan::Unpack(Some(a), _)) => *a,
+                _ => pos,
+            };
+            if let Expression::AccessIndex { index, .. } = &mut f.expressions[h] {
+                *index = ni;
+            }
+        }
+    }
+    let mut body = std::mem::take(&mut f.body);
+    rewrite_block(f, &mut body, &old_index, plans, vec4f);
+    f.body = body;
+}
+
+fn rewrite_block(f: &mut naga::Function, block: &mut naga::Block, old_index: &std::collections::HashMap<Handle<Expression>, u32>, plans: &[Plan], vec4f: Handle<Type>) {
+    for s in block.iter_mut() {
+        match s {
+            Statement::Block(b) => rewrite_block(f, b, old_index, plans, vec4f),
+            Statement::If { accept, reject, .. } => {
+                rewrite_block(f, accept, old_index, plans, vec4f);
+                rewrite_block(f, reject, old_index, plans, vec4f);
+            }
+            Statement::Switch { cases, .. } => {
+                for c in cases.iter_mut() {
+                    rewrite_block(f, &mut c.body, old_index, plans, vec4f);
+                }
+            }
+            Statement::Loop { body, continuing, .. } => {
+                rewrite_block(f, body, old_index, plans, vec4f);
+                rewrite_block(f, continuing, old_index, plans, vec4f);
+            }
+            Statement::Store { pointer, value } => {
+                let Some(&i) = old_index.get(pointer) else { continue };
+                match plans.get(i as usize) {
+                    Some(Plan::Prune) => *s = Statement::Block(naga::Block::new()),
+                    Some(Plan::Unpack(a, b)) => {
+                        let (ptr, v) = (*pointer, *value);
+                        let Expression::AccessIndex { base, .. } = f.expressions[ptr] else { continue };
+                        let mut out = naga::Block::new();
+                        let first = f.expressions.len();
+                        let mut new = |e: Expression| f.expressions.append(e, Span::UNDEFINED);
+                        let half = |new: &mut dyn FnMut(Expression) -> Handle<Expression>, c: u32| {
+                            let x = new(Expression::AccessIndex { base: v, index: c });
+                            let u = new(Expression::As { expr: x, kind: ScalarKind::Uint, convert: None });
+                            new(Expression::Math { fun: MathFunction::Unpack2x16float, arg: u, arg1: None, arg2: None, arg3: None })
+                        };
+                        let mut stores = Vec::new();
+                        if a.is_some() {
+                            let (p, q) = (half(&mut new, 0), half(&mut new, 1));
+                            let c = new(Expression::Compose { ty: vec4f, components: vec![p, q] });
+                            stores.push((ptr, c));
+                        }
+                        if let Some(bi) = b {
+                            let (p, q) = (half(&mut new, 2), half(&mut new, 3));
+                            let c = new(Expression::Compose { ty: vec4f, components: vec![p, q] });
+                            let hp = new(Expression::AccessIndex { base, index: *bi });
+                            stores.push((hp, c));
+                        }
+                        let last = f.expressions.len();
+                        if last > first {
+                            let h0 = f.expressions.iter().nth(first).map(|(h, _)| h).expect("first");
+                            let h1 = f.expressions.iter().nth(last - 1).map(|(h, _)| h).expect("last");
+                            out.push(Statement::Emit(naga::Range::new_from_bounds(h0, h1)), Span::UNDEFINED);
+                        }
+                        for (p, c) in stores {
+                            out.push(Statement::Store { pointer: p, value: c }, Span::UNDEFINED);
+                        }
+                        *s = Statement::Block(out);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}

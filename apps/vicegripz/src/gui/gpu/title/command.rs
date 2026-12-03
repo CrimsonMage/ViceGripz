@@ -222,7 +222,7 @@ pub fn run(options: &Options) -> Result<()> {
     report_pairs(&pairs, &failed, &catalogue.records);
 
     // Upload and draw.
-    let chosen_ok = keep_made(chosen, &failed, &loaded, &catalogue, &mut coverage, &mut log);
+    let chosen_ok = keep_made(chosen, (&pairs, &failed), &loaded, &catalogue, &mut coverage, &mut log);
     let size = [options.width.unwrap_or(options.size * 3 / 2), options.size];
     let chosen_parts: Vec<(usize, usize, PairKey)> = chosen_ok.iter().map(|(c, _)| (c.model, c.part, c.pair)).collect();
     geometry_check(models, &chosen_parts);
@@ -328,7 +328,7 @@ fn refusal(catalogue: &Catalogue, (hung, wrong): (&fallback::Hung, &fallback::Wr
 
 /// The chosen parts whose pair's pipeline was made; the others counted
 /// and logged.
-fn keep_made(chosen: Vec<(Chosen, String)>, failed: &HashMap<PairKey, pipeline::Refused>, loaded: &Loaded, catalogue: &Catalogue, coverage: &mut Coverage, log: &mut fallback::Log) -> Vec<(Chosen, String)> {
+fn keep_made(chosen: Vec<(Chosen, String)>, (pairs, failed): (&HashMap<PairKey, PairPipeline>, &HashMap<PairKey, pipeline::Refused>), loaded: &Loaded, catalogue: &Catalogue, coverage: &mut Coverage, log: &mut fallback::Log) -> Vec<(Chosen, String)> {
     let mut kept = Vec::new();
     for (c, name) in chosen {
         let use_ = loaded.use_of(c.model, c.part);
@@ -345,6 +345,9 @@ fn keep_made(chosen: Vec<(Chosen, String)>, failed: &HashMap<PairKey, pipeline::
                 if !flags.is_empty() {
                     let mut note = pipeline::Refused::new(Reason::StaleFlag, "drawn; the pixel program's FLAGGED label is stale".into());
                     note.detail.approximations = flags;
+                    log.add(&catalogue.refused(&name, c.pair, &note), use_.clone());
+                }
+                if let Some(note) = pairs.get(&c.pair).and_then(descriptor_note) {
                     log.add(&catalogue.refused(&name, c.pair, &note), use_);
                 }
                 kept.push((c, name));
@@ -352,6 +355,16 @@ fn keep_made(chosen: Vec<(Chosen, String)>, failed: &HashMap<PairKey, pipeline::
         }
     }
     kept
+}
+
+/// The note of a drawn pair whose programs read descriptor words with
+/// untraced bits (`descriptors.rs`).
+pub fn descriptor_note(pair: &PairPipeline) -> Option<pipeline::Refused> {
+    (!pair.descriptor_reads.is_empty()).then(|| {
+        let mut note = pipeline::Refused::new(Reason::DescriptorWords, "drawn; descriptor words read with untraced bits (written as 0)".into());
+        note.detail.approximations = pair.descriptor_reads.clone();
+        note
+    })
 }
 
 /// Logs the slow pairs' parts, and those of a pair that did not finish.
@@ -513,6 +526,9 @@ fn report_pairs(pairs: &HashMap<PairKey, PairPipeline>, failed: &HashMap<PairKey
             let what = record.map_or_else(|| "view_info".to_owned(), |r| format!("{}{} space {} stride {} ({})", r.class, r.register.map_or("-".into(), |v| v.to_string()), r.space.map_or("-".into(), |v| v.to_string()), r.stride, r.key_text));
             let count = b.slot.count.map_or_else(String::new, |n| format!(" x{n}"));
             println!("  {} {}/{}{count}: {what} -> {:?}{}", draw::stage_name(b.stage), b.slot.group, b.own_binding, b.feed, if b.feed.untraced() { " (untraced)" } else { "" });
+        }
+        for read in &pair.descriptor_reads {
+            println!("  descriptor read: {read}");
         }
     }
     for (key, why) in failed {

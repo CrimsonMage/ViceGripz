@@ -221,8 +221,15 @@ fn meets(pack: &Pack, pair: PairKey) -> bool {
             return false;
         }
     };
-    // Either convention: the pipeline decides by the pixel program's record.
-    match super::interface::meet(&mut mesh, &pixel, super::interface::Halves::HighAt16) {
+    // Packs that name the forms: the lab's linker decides.
+    let met = if super::pipeline::lab_linked(&mesh, &pixel) {
+        super::link::link(&mesh, &pixel).map(|_| ())
+    } else {
+        // Either older convention: the pipeline decides by the pixel
+        // program's record.
+        super::interface::meet(&mut mesh, &pixel, super::interface::Halves::HighAt16).map(|_| ())
+    };
+    match met {
         Ok(_) => true,
         Err(why) => {
             eprintln!("title: {:016x} + {:016x} do not meet: {why}", pair.mesh.0, pair.pixel.0);

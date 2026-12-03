@@ -9,6 +9,7 @@ use eframe::egui_wgpu::wgpu;
 
 use super::bindings::Shape;
 use super::camera::{self, TINT_RECORD, TRANSFORM_SLOT};
+use super::descriptors;
 use super::emulate::{Feed, Stage};
 use super::pipeline::{self, Bound, PairKey, PairPipeline};
 use super::resources::{self, Shared, Uploaded};
@@ -213,9 +214,66 @@ pub const LOOP_REPORT_BYTES: u64 = 8;
 /// The pair's group-0 bind group for a part.
 pub fn part_group(device: &wgpu::Device, pair: &PairPipeline, shared: &Shared, buffers: &PartBuffers, places: &[Option<u64>], textures: &dyn Textures) -> wgpu::BindGroup {
     let arrays = arrays(pair, shared, textures, places, 0);
-    let mut entries: Vec<wgpu::BindGroupEntry> = pair.bound.iter().filter(|b| b.slot.group == 0 && b.slot.count.is_none()).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: part_resource(b, shared, buffers) }).collect();
+    // The descriptor words (contract 9) of what the rest is bound to.
+    let tables: Vec<(u32, wgpu::Buffer)> = pair
+        .bound
+        .iter()
+        .filter(|b| b.feed == Feed::DescriptorTable)
+        .map(|b| (b.slot.binding, resources::buffer(device, "title descriptor table", &descriptor_table(pair, b, shared, buffers, places, textures).bytes())))
+        .collect();
+    let resource = |b: &Bound| tables.iter().find(|(binding, _)| *binding == b.slot.binding).map_or_else(|| part_resource(b, shared, buffers), |(_, buffer)| buffer.as_entire_binding());
+    let mut entries: Vec<wgpu::BindGroupEntry> = pair.bound.iter().filter(|b| b.slot.group == 0 && b.slot.count.is_none()).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: resource(b) }).collect();
     entries.extend(arrays.iter().map(|(binding, array)| wgpu::BindGroupEntry { binding: *binding, resource: array_resource(array) }));
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("title part"), layout: &pair.layouts[0], entries: &entries })
+}
+
+/// The descriptor of one resource as the console would hold it: a T# of
+/// a view, a V# of a buffer, an S# of a sampler (`descriptors.rs`).
+fn descriptor_of(bound: &Bound, resource: &wgpu::BindingResource) -> Option<[u32; descriptors::ENTRY_WORDS]> {
+    match (resource, bound.slot.shape) {
+        (wgpu::BindingResource::Buffer(binding), _) => Some(descriptors::buffer_words(binding.size.map_or(binding.buffer.size() - binding.offset, |s| s.get()), bound.stride)),
+        (wgpu::BindingResource::TextureView(view), Shape::Texture { dimension, .. } | Shape::StorageTexture { dimension, .. }) => Some(descriptors::image_words(&descriptors::ImageFacts::of(view, dimension))),
+        (wgpu::BindingResource::Sampler(_), Shape::Sampler { comparison }) => Some(match bound.feed {
+            Feed::Sampler { words } => [words[0], words[1], words[2], words[3], 0, 0, 0, 0],
+            _ => descriptors::sampler_words(&resources::default_sampler(comparison)),
+        }),
+        _ => None,
+    }
+}
+
+/// The words of the descriptor table `table` (a [`Feed::DescriptorTable`]
+/// binding) for a part: each binding of the same program that arrives in
+/// that table, its descriptor at its offset; for a heap, each element of
+/// the program's heaps at that register, samplers first and textures
+/// last (a texture's T# wins an element both name).
+fn descriptor_table(pair: &PairPipeline, table: &Bound, shared: &Shared, buffers: &PartBuffers, places: &[Option<u64>], textures: &dyn Textures) -> descriptors::Table {
+    let mut out = descriptors::Table::default();
+    let pipeline::Arrives::Words { ud, heap } = table.arrives else { return out };
+    let mine = pair.bound.iter().filter(|b| b.stage == table.stage);
+    if !heap {
+        for b in mine.filter(|b| b.slot.count.is_none()) {
+            let pipeline::Arrives::Table { ud: at, offset } = b.arrives else { continue };
+            if let Some(words) = (at == ud).then(|| descriptor_of(b, &part_resource(b, shared, buffers))).flatten() {
+                out.put(offset as usize / 4, &words);
+            }
+        }
+        return out;
+    }
+    let mut heaps: Vec<&Bound> = mine.filter(|b| b.slot.count.is_some() && b.arrives == pipeline::Arrives::Heap { ud }).collect();
+    heaps.sort_by_key(|b| matches!(b.slot.shape, Shape::Texture { .. }));
+    for b in heaps {
+        let count = b.slot.count.unwrap_or(1) as usize;
+        let words: Vec<[u32; descriptors::ENTRY_WORDS]> = match b.slot.shape {
+            Shape::Texture { dimension, .. } => heap_views(shared, textures, places, b, dimension).iter().map(|view| descriptors::image_words(&descriptors::ImageFacts::of(view, dimension))).collect(),
+            Shape::Sampler { comparison } => vec![descriptors::sampler_words(&resources::default_sampler(comparison)); count],
+            Shape::Buffer { .. } => vec![descriptors::buffer_words(shared.zeros.size(), b.stride); count],
+            Shape::StorageTexture { .. } => Vec::new(),
+        };
+        for (element, entry) in words.iter().enumerate() {
+            out.put(element * descriptors::ENTRY_WORDS, entry);
+        }
+    }
+    out
 }
 
 /// The resources of the arrays of group `group` for a material: views,

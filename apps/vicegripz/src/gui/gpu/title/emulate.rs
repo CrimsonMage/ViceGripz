@@ -26,6 +26,7 @@
 //! | a heap of textures | [`Feed::MaterialTextures`]: element `k` the texture at the material's table place `k` |
 //! | a heap of samplers | [`Feed::DefaultSamplers`]: every element one trilinear, wrapping sampler (**untraced**) |
 //! | a heap of buffers | [`Feed::Zero`] in every element (**untraced**) |
+//! | a descriptor table's words (the lab's contract 9) | [`Feed::DescriptorTable`]: the T#, V# and S# words of what is bound at each table offset and heap element (`descriptors.rs`) |
 
 use naga::{BinaryOperator, Expression, Literal, Module};
 
@@ -61,6 +62,9 @@ pub enum Feed {
     Sampler { words: [u32; 4] },
     MaterialTextures,
     DefaultSamplers,
+    /// The console's descriptor words of a table or heap (contract 9),
+    /// built for what this path binds there (`descriptors.rs`).
+    DescriptorTable,
 }
 
 impl Feed {
@@ -159,6 +163,9 @@ pub fn feed(stage: Stage, slot: &Slot, recorded: Option<&Binding>, meshlet_heads
             _ => Feed::Zero,
         };
     };
+    if binding.descriptor_table.is_some() {
+        return Feed::DescriptorTable;
+    }
     match slot.shape {
         Shape::Buffer { .. } => buffer_feed(stage, slot, binding, meshlet_heads),
         Shape::Sampler { .. } => match binding.source() {

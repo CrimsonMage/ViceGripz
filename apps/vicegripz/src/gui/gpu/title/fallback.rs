@@ -57,12 +57,16 @@ pub enum Reason {
     /// A note from a loop-cap diagnostic snapshot: the pair's loops hit
     /// the lab's cap (`loop_report`: the header offset + 1, the hits).
     LoopCapped,
+    /// A note, not a fallback: drawn, its programs reading descriptor
+    /// words (the lab's contract 9) with bits this path writes as 0 for
+    /// want of a source (the reads in `approximations`).
+    DescriptorWords,
 }
 
 impl Reason {
     /// Whether the part is drawn by the title's programs all the same.
     pub fn drawn(self) -> bool {
-        matches!(self, Reason::Slow | Reason::StaleFlag | Reason::LoopCapped)
+        matches!(self, Reason::Slow | Reason::StaleFlag | Reason::LoopCapped | Reason::DescriptorWords)
     }
 }
 
