@@ -347,7 +347,7 @@ pub fn frame_buffers(device: &wgpu::Device, view: &vg_content::raster::Camera, a
     let camera_buffer = resources::buffer(device, "title camera", &camera::buffer(view, aspect));
     let mut transforms = Vec::with_capacity(placements.len().max(1) * TRANSFORM_SLOT);
     for (matrix, tint_row) in placements {
-        transforms.extend(camera::transforms(matrix, view.eye, *tint_row));
+        transforms.extend(camera::transforms(matrix, view.eye, *tint_row, f32::from(*tint_row)));
     }
     transforms.resize(transforms.len().max(TRANSFORM_SLOT), 0);
     (camera_buffer, resources::buffer(device, "title transforms", &transforms))

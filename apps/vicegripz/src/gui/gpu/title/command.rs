@@ -507,7 +507,7 @@ fn report_pairs(pairs: &HashMap<PairKey, PairPipeline>, failed: &HashMap<PairKey
     for (key, pair) in pairs {
         let t = pair.timing;
         total = (total.0 + t.deserialise, total.1 + t.modules, total.2 + t.pipeline);
-        println!("pair {} + {} ({:016x} + {:016x}): deserialise {:.1} ms, modules {:.1} ms, pipeline {:.1} ms; mesh output {} bytes, {} components a vertex, workgroup memory {} bytes", name(key.mesh), name(key.pixel), key.mesh.0, key.pixel.0, t.deserialise.as_secs_f64() * 1e3, t.modules.as_secs_f64() * 1e3, t.pipeline.as_secs_f64() * 1e3, pair.budget.output_bytes, pair.budget.vertex_components, pair.budget.workgroup_bytes);
+        println!("pair {} + {} ({:016x} + {:016x}): deserialise {:.1} ms, modules {:.1} ms, pipeline {:.1} ms; mesh output {} bytes, {} components a vertex, workgroup memory {} + {} staged bytes", name(key.mesh), name(key.pixel), key.mesh.0, key.pixel.0, t.deserialise.as_secs_f64() * 1e3, t.modules.as_secs_f64() * 1e3, t.pipeline.as_secs_f64() * 1e3, pair.budget.output_bytes, pair.budget.vertex_components, pair.budget.workgroup_bytes, pair.budget.staged_output_bytes);
         for b in &pair.bound {
             let record = records.get(if b.stage == super::emulate::Stage::Mesh { &key.mesh } else { &key.pixel }).and_then(|r| r.binding(b.own_binding));
             let what = record.map_or_else(|| "view_info".to_owned(), |r| format!("{}{} space {} stride {} ({})", r.class, r.register.map_or("-".into(), |v| v.to_string()), r.space.map_or("-".into(), |v| v.to_string()), r.stride, r.key_text));
@@ -525,7 +525,8 @@ fn report_pairs(pairs: &HashMap<PairKey, PairPipeline>, failed: &HashMap<PairKey
 /// `<stem>-gbuffer.png`.
 fn write_targets(device: &wgpu::Device, queue: &wgpu::Queue, targets: &Targets, out: &Path) -> Result<vg_content::pixels::Image> {
     let mut pictures = Vec::new();
-    for (location, texture) in &targets.colour {
+    // The bridge's room target is not the title's (and not a picture).
+    for (location, texture) in targets.colour.iter().filter(|(l, _)| *l != super::room::ROOM_TARGET) {
         pictures.push((*location, draw::read_back(device, queue, texture).map_err(|e| anyhow!(e))?));
     }
     if let Some((_, first)) = pictures.first() {
@@ -543,12 +544,19 @@ fn write_targets(device: &wgpu::Device, queue: &wgpu::Queue, targets: &Targets, 
 /// shader, pair and textures by table place (to find a surface's inputs).
 fn write_parts(models: &[Option<RawModel>], chosen: &[(Chosen, String)], described: &HashMap<(usize, usize), String>, catalogue: &Catalogue, out: &Path) -> Result<()> {
     let mut text = String::from("model part shader mesh pixel textures(place=key)\n");
+    let mut listed: BTreeMap<String, String> = BTreeMap::new();
     for (c, shader) in chosen {
+        if let Some(model) = &models[c.model]
+            && let Some((vertex, pixel)) = catalogue.listed_names(model.materials[model.parts[c.part].material].shader)
+        {
+            listed.entry(shader.clone()).or_insert_with(|| format!("# {shader}: vertex/mesh {}; pixel {}\n", vertex.join(" "), pixel.join(" ")));
+        }
         let Some(model) = &models[c.model] else { continue };
         let material = model.parts[c.part].material;
         let textures = described.get(&(c.model, material)).map_or("", String::as_str);
         text.push_str(&format!("{} {} {shader} {} {} {textures}\n", model.name.as_deref().unwrap_or("?"), c.part, catalogue.program_name(c.pair.mesh.0), catalogue.program_name(c.pair.pixel.0)));
     }
+    text.extend(listed.into_values());
     let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("title");
     std::fs::write(out.with_file_name(format!("{stem}-parts.txt")), text)?;
     Ok(())

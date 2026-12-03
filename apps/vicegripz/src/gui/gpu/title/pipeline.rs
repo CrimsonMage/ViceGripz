@@ -21,13 +21,15 @@ use crate::gui::gpu::program_cache::ProgramCache;
 /// formats 6StarWarrant saw the title's G-buffer pass use (`world-frame.md`,
 /// pass 6): colour in sRGB, three plain targets, the velocity in half
 /// floats, a sixth plain target.
-pub const GBUFFER: [wgpu::TextureFormat; 6] = [
+pub const GBUFFER: [wgpu::TextureFormat; 7] = [
     wgpu::TextureFormat::Rgba8UnormSrgb,
     wgpu::TextureFormat::Rgba8Unorm,
     wgpu::TextureFormat::Rgba8Unorm,
     wgpu::TextureFormat::Rgba8Unorm,
     wgpu::TextureFormat::Rg16Float,
     wgpu::TextureFormat::Rgba8Unorm,
+    // The bridge's room (`room.rs`), not the title's.
+    wgpu::TextureFormat::R32Float,
 ];
 /// The depth buffer: 32-bit floats, reversed (1 the near plane).
 pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -61,8 +63,9 @@ fn over_budget(budget: &super::prune::Budget) -> Option<String> {
     if budget.vertex_components > MESH_OUTPUT_COMPONENTS {
         return Some(format!("a vertex has {} output components, over the {MESH_OUTPUT_COMPONENTS} every device has (maxMeshOutputComponents)", budget.vertex_components));
     }
-    if budget.workgroup_bytes > MESH_SHARED_BYTES {
-        return Some(format!("its workgroup memory is {} bytes, over the {MESH_SHARED_BYTES} every device has (maxMeshSharedMemorySize)", budget.workgroup_bytes));
+    let shared = budget.workgroup_bytes + budget.staged_output_bytes;
+    if shared > MESH_SHARED_BYTES {
+        return Some(format!("its workgroup memory is {shared} bytes ({} of its own, {} of mesh output naga stages there), over the {MESH_SHARED_BYTES} every device has (maxMeshSharedMemorySize)", budget.workgroup_bytes, budget.staged_output_bytes));
     }
     (budget.output_bytes > MESH_OUTPUT_BYTES).then(|| format!("the mesh output takes {} bytes (vertices and primitives at 32-granularity), over the {MESH_OUTPUT_BYTES} every device has (maxMeshOutputMemorySize)", budget.output_bytes))
 }
@@ -363,6 +366,30 @@ pub struct Instruments {
     pub capture: bool,
 }
 
+/// Links a pair's programs, all in one place (to be swapped for the
+/// lab's pair linker when it lands): the mesh program's stores made to
+/// meet what the pixel program reads, the outputs it never reads taken
+/// out, and the pair refused where the mesh program is still over a
+/// budget every device has. The mesh program's budget after.
+fn link(mesh: &mut naga::Module, pixel: &mut naga::Module, pixel_record: &index::Program) -> Result<super::prune::Budget, Refused> {
+    // Round 5 packs read an f16 attribute's halves from the location's own
+    // components (contract 10); older ones low halves at L, high at L + 16.
+    let halves = if pixel_record.approximations.contains_key(index::F16_IN_COMPONENTS) { interface::Halves::Components } else { interface::Halves::HighAt16 };
+    interface::meet(mesh, pixel, halves).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+    // Outputs no pixel program reads go: the mesh output's memory has a
+    // limit, and a program over it is drawn wrong (`prune.rs`).
+    super::prune::drop_unread(mesh, &interface::fragment_inputs(pixel)).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+    if let Some(count) = std::env::var("VG_TITLE_DROP_OUTPUTS").ok().and_then(|n| n.parse().ok()) {
+        let dropped = super::prune::drop_highest(mesh, pixel, count).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+        eprintln!("diagnostic: locations {dropped:?} dropped from both programs");
+    }
+    let budget = super::prune::budget(mesh).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+    match over_budget(&budget) {
+        Some(why) => Err(Refused::error(why)),
+        None => Ok(budget),
+    }
+}
+
 /// Makes the pipeline of `pair`: the programs out of `pack`, their
 /// records out of `records`, changed as `instruments` asks.
 pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records: &HashMap<(u64, u32), index::Program>, pair: PairKey, instruments: Instruments) -> Result<PairPipeline, Refused> {
@@ -381,14 +408,7 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
             return Err(why);
         }
     }
-    interface::meet(&mut mesh, &pixel).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
-    // Outputs no pixel program reads go: the mesh output's memory has a
-    // limit, and a program over it is drawn wrong (`prune.rs`).
-    super::prune::drop_unread(&mut mesh, &interface::fragment_inputs(&pixel)).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
-    let budget = super::prune::budget(&mesh).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
-    if let Some(why) = over_budget(&budget) {
-        return Err(Refused::error(why));
-    }
+    let budget = link(&mut mesh, &mut pixel, pixel_record)?;
     bindings::shrink_heaps(&mut mesh);
     bindings::shrink_heaps(&mut pixel);
     if let Some(probe) = instruments.probe {
@@ -397,6 +417,12 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
     if instruments.capture {
         super::capture::instrument(&mut mesh).map_err(|e| Refused::error(format!("capture: {e}")))?;
     }
+    // The bridge's room (`room.rs`): a pixel program that cannot take it
+    // is drawn all the same and lit as outdoors (its room target not
+    // written), never refused for it.
+    if let Err(why) = super::room::add_output(&mut pixel) {
+        eprintln!("title: {} lit as outdoors (no room output: {why})", pixel_record.name);
+    }
     bindings::renumber(&mut pixel, PIXEL_BINDINGS);
     let outputs = fragment_outputs(&pixel);
     if outputs.iter().any(|&l| l as usize >= GBUFFER.len()) {
@@ -404,10 +430,12 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
     }
     let mut bound = bound_of(Stage::Mesh, &mesh, mesh_record, 0)?;
     bound.extend(bound_of(Stage::Pixel, &pixel, pixel_record, PIXEL_BINDINGS)?);
-    // An image's memory as a buffer (the lab's contract 6) is not bound
-    // yet: never run such a program on anything else.
-    if let Some((record, memory)) = [mesh_record, pixel_record].iter().find_map(|r| r.bindings.iter().find(|b| b.image_memory.is_some()).map(|b| (*r, b))) {
-        let mut refused = Refused::new(Reason::BindingUnresolved, format!("{} binds an image's memory as a buffer at {} (not bound yet)", record.name, memory.binding));
+    // An image's memory as a buffer (the lab's contract 6) and the
+    // console's descriptor words (contract 9) are not bound yet: never run
+    // such a program on anything else.
+    if let Some((record, memory)) = [mesh_record, pixel_record].iter().find_map(|r| r.bindings.iter().find(|b| b.image_memory.is_some() || b.descriptor_table.is_some()).map(|b| (*r, b))) {
+        let what = if memory.image_memory.is_some() { "an image's memory as a buffer" } else { "the console's descriptor words" };
+        let mut refused = Refused::new(Reason::BindingUnresolved, format!("{} binds {what} at {} (not bound yet)", record.name, memory.binding));
         refused.detail.binding = Some(fallback::BindingMiss {
             class: memory.class.clone(),
             register: memory.register,
@@ -415,7 +443,7 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
             kind: memory.kind.clone(),
             stride: memory.stride,
             key: memory.key_text.clone(),
-            had: "nothing (image memory as a buffer is not bound yet)".into(),
+            had: format!("nothing ({what} not bound yet)"),
         });
         return Err(refused);
     }

@@ -69,6 +69,10 @@ pub fn drop_unread(mesh: &mut Module, pixel_inputs: &[u32]) -> Result<Pruned, St
 pub struct Budget {
     /// Bytes of its workgroup variables other than the mesh output.
     pub workgroup_bytes: u32,
+    /// Bytes of its mesh output variable as naga lays it out: naga keeps
+    /// a mesh program's outputs in workgroup memory and copies them out at
+    /// the end, so they count against the workgroup memory too (6SW).
+    pub staged_output_bytes: u32,
     /// Scalar components of one vertex's outputs (built-ins included).
     pub vertex_components: u32,
     /// Bytes of its outputs for its vertices and primitives, each count
@@ -82,6 +86,7 @@ pub fn budget(mesh: &Module) -> Result<Budget, String> {
     let mut layouter = naga::proc::Layouter::default();
     layouter.update(mesh.to_ctx()).map_err(|e| e.to_string())?;
     let workgroup_bytes = mesh.global_variables.iter().filter(|(h, g)| g.space == naga::AddressSpace::WorkGroup && *h != info.output_variable).map(|(_, g)| layouter[g.ty].size).sum();
+    let staged_output_bytes = layouter[mesh.global_variables[info.output_variable].ty].size;
     let components = |ty: Handle<naga::Type>| match &mesh.types[ty].inner {
         TypeInner::Struct { members, .. } => members.iter().map(|m| match mesh.types[m.ty].inner {
             TypeInner::Vector { size, .. } => size as u32,
@@ -92,7 +97,7 @@ pub fn budget(mesh: &Module) -> Result<Budget, String> {
     let round = |n: u32| n.div_ceil(32) * 32;
     let vertex_components = components(info.vertex_output_type);
     let output_bytes = 4 * (vertex_components * round(info.max_vertices) + components(info.primitive_output_type) * round(info.max_primitives));
-    Ok(Budget { workgroup_bytes, vertex_components, output_bytes })
+    Ok(Budget { workgroup_bytes, staged_output_bytes, vertex_components, output_bytes })
 }
 
 fn location_of(binding: &Binding) -> u32 {
@@ -198,6 +203,43 @@ fn restruct(mesh: &mut Module, vertex: Handle<naga::Type>, kept: Vec<naga::Struc
     Ok(())
 }
 
+/// A diagnostic (`VG_TITLE_DROP_OUTPUTS=<n>`, never a fix): the `n`
+/// highest locations a pair passes taken out of both programs, the mesh
+/// program's stores (as [`drop_unread`]) and the pixel program's inputs
+/// (read as zeros instead), to see whether a smaller mesh output changes
+/// what a mesh program draws.
+pub fn drop_highest(mesh: &mut Module, pixel: &mut Module, count: usize) -> Result<Vec<u32>, String> {
+    let mut inputs = super::interface::fragment_inputs(pixel);
+    let dropped: Vec<u32> = inputs.split_off(inputs.len().saturating_sub(count));
+    drop_unread(mesh, &inputs)?;
+    drop_inputs(pixel, &dropped)?;
+    Ok(dropped)
+}
+
+/// `pixel`'s inputs at `locations` taken out of its entry point's
+/// arguments, each read as zeros.
+fn drop_inputs(pixel: &mut Module, locations: &[u32]) -> Result<(), String> {
+    let entry = pixel.entry_points.iter_mut().find(|e| e.stage == naga::ShaderStage::Fragment).ok_or("no pixel entry point")?;
+    let function = &mut entry.function;
+    let gone: Vec<(u32, Handle<naga::Type>)> = function.arguments.iter().enumerate().filter(|(_, a)| matches!(a.binding, Some(Binding::Location { location, .. }) if locations.contains(&location))).map(|(k, a)| (k as u32, a.ty)).collect();
+    let new_index = |old: u32| old - gone.iter().filter(|(g, _)| *g < old).count() as u32;
+    for (_, expression) in function.expressions.iter_mut() {
+        if let Expression::FunctionArgument(index) = *expression {
+            *expression = match gone.iter().find(|(g, _)| *g == index) {
+                Some((_, ty)) => Expression::ZeroValue(*ty),
+                None => Expression::FunctionArgument(new_index(index)),
+            };
+        }
+    }
+    let mut index = 0u32;
+    function.arguments.retain(|_| {
+        let keep = !gone.iter().any(|(g, _)| *g == index);
+        index += 1;
+        keep
+    });
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,5 +291,8 @@ fn main(@builtin(local_invocation_index) local_index: u32) {
         // 32; one primitive of three indices rounded to 32.
         let budget = budget(&mesh).unwrap();
         assert_eq!((budget.vertex_components, budget.output_bytes, budget.workgroup_bytes), (12, 4 * (12 * 32 + 3 * 32), 0));
+        // Three vertices of 48 bytes, a primitive of 16, two counts, the
+        // whole rounded to its 16-byte alignment.
+        assert_eq!(budget.staged_output_bytes, (3 * 48 + 16 + 8u32).next_multiple_of(16));
     }
 }

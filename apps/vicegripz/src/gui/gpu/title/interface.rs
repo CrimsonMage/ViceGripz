@@ -20,6 +20,11 @@
 //! are packed is told by the pixel side alone (it is the only one that
 //! states it); a packed attribute whose high halves the pixel program
 //! never reads is not seen (an untraced risk, listed in the notes).
+//!
+//! The lab's round 5 packs read the halves otherwise (its contract 10,
+//! [`Halves::Components`]): half h of dword c at component 2c + h of L
+//! for dwords 0 and 1, of L + 16 for dwords 2 and 3; the split then
+//! writes them so.
 
 use naga::{Binding, Expression, Handle, MathFunction, Module, ScalarKind, Span, Statement, Type, TypeInner};
 
@@ -55,12 +60,29 @@ pub fn fragment_inputs(module: &Module) -> Vec<u32> {
     out
 }
 
-/// Makes `mesh` meet `pixel`: its packed outputs split
-/// ([`split_packed`]), then each output the pixel program reads given the
-/// interpolation the pixel program asks for (the pixel side decides how
-/// it interpolates; the lab's mesh programs state perspective for all).
-pub fn meet(mesh: &mut Module, pixel: &Module) -> Result<Split, String> {
-    let split = split_packed(mesh, &fragment_inputs(pixel))?;
+/// Where a pixel program reads the halves of a packed attribute at L.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Halves {
+    /// The lab's first convention: the low halves at L, the high halves
+    /// at L + 16, component by component.
+    HighAt16,
+    /// Its round 5 convention (contract 10): half h of dword c at
+    /// component 2c + h of L for dwords 0 and 1, of L + 16 for dwords 2
+    /// and 3. A mesh program that writes the packed dwords themselves
+    /// (`MS_VS_TransformD`'s location 2) is unpacked so: a WORKAROUND
+    /// until the lab's mesh side writes the halves as contract 10 says
+    /// (reported to 6StarWarrant; then no split is needed).
+    Components,
+}
+
+/// Makes `mesh` meet `pixel`: its packed outputs split in the layout
+/// `halves` says ([`split_packed`]), then each output the pixel program
+/// reads given the interpolation the pixel program asks for (the pixel
+/// side decides how it interpolates; the lab's mesh programs state
+/// perspective for all).
+pub fn meet(mesh: &mut Module, pixel: &Module, halves: Halves) -> Result<Split, String> {
+    let inputs = fragment_inputs(pixel);
+    let split = split_packed(mesh, &inputs, halves)?;
     let wanted = fragment_bindings(pixel);
     let (vertex, _) = mesh_types(mesh)?;
     let mut ty = mesh.types[vertex].clone();
@@ -104,7 +126,7 @@ pub struct Split {
 /// Splits the packed outputs of `mesh` that `pixel_inputs` read as
 /// halves; fails where the two would still not meet (a location the pixel
 /// side reads that the mesh side does not write).
-pub fn split_packed(mesh: &mut Module, pixel_inputs: &[u32]) -> Result<Split, String> {
+pub fn split_packed(mesh: &mut Module, pixel_inputs: &[u32], halves: Halves) -> Result<Split, String> {
     let written = mesh_outputs(mesh);
     let mut split = Split::default();
     for &high in pixel_inputs.iter().filter(|&&l| l >= HIGH_HALVES && !written.contains(&l)) {
@@ -112,7 +134,7 @@ pub fn split_packed(mesh: &mut Module, pixel_inputs: &[u32]) -> Result<Split, St
         if !written.contains(&low) {
             return Err(format!("the pixel program reads location {high}, the mesh program writes neither it nor {low}"));
         }
-        split.stores += split_one(mesh, low)?;
+        split.stores += split_one(mesh, low, halves)?;
         split.locations.push(low);
     }
     let written = mesh_outputs(mesh);
@@ -131,14 +153,14 @@ fn mesh_types(module: &Module) -> Result<(Handle<Type>, Handle<naga::GlobalVaria
 
 /// Adds the high-halves output for `low` and rewrites the stores to it;
 /// the number of stores rewritten.
-fn split_one(module: &mut Module, low: u32) -> Result<usize, String> {
+fn split_one(module: &mut Module, low: u32, halves: Halves) -> Result<usize, String> {
     let (vertex, output) = mesh_types(module)?;
     let (source, new_member) = add_high_member(module, vertex, low)?;
     relayout(module, vertex, output)?;
     let vector = member_type(module, vertex, source)?;
     let entry = module.entry_points.iter_mut().find(|e| e.mesh_info.is_some()).ok_or("no mesh entry point")?;
     let vertices = vertices_member(&module.types, &module.global_variables[output].ty, vertex)?;
-    let context = StoreSite { output, vertices, source, new_member, vector };
+    let context = StoreSite { output, vertices, source, new_member, vector, halves };
     let body = std::mem::take(&mut entry.function.body);
     let mut count = 0;
     entry.function.body = rewrite_block(&mut entry.function.expressions, body, &context, &mut count);
@@ -244,6 +266,7 @@ struct StoreSite {
     source: u32,
     new_member: u32,
     vector: Handle<Type>,
+    halves: Halves,
 }
 
 impl StoreSite {
@@ -322,6 +345,12 @@ fn split_store(expressions: &mut naga::Arena<Expression>, site: &StoreSite, elem
         lows.push(expressions.append(Expression::AccessIndex { base: halves, index: 0 }, span));
         highs.push(expressions.append(Expression::AccessIndex { base: halves, index: 1 }, span));
     }
+    // Contract 10: dwords 0-1's halves are L's four components, dwords
+    // 2-3's those of L + 16.
+    let (lows, highs) = match site.halves {
+        Halves::HighAt16 => (lows, highs),
+        Halves::Components => (vec![lows[0], highs[0], lows[1], highs[1]], vec![lows[2], highs[2], lows[3], highs[3]]),
+    };
     let low = expressions.append(Expression::Compose { ty: site.vector, components: lows }, span);
     let high = expressions.append(Expression::Compose { ty: site.vector, components: highs }, span);
     let high_pointer = expressions.append(Expression::AccessIndex { base: element, index: site.new_member }, span);
@@ -388,7 +417,8 @@ fn main(@location(0) @interpolate(flat) in0: vec4<f32>, @location(1) in1: vec4<f
         let inputs = fragment_inputs(&pixel);
         assert_eq!(inputs, [0, 1, 17]);
         assert_eq!(mesh_outputs(&mesh), [0, 1]);
-        let split = meet(&mut mesh, &pixel).unwrap();
+        assert!(meet(&mut mesh.clone(), &pixel, Halves::Components).is_ok());
+        let split = meet(&mut mesh, &pixel, Halves::HighAt16).unwrap();
         assert_eq!(split, Split { locations: vec![1], stores: 1 });
         assert_eq!(mesh_outputs(&mesh), [0, 1, 17]);
         // The pixel program's flat input made the mesh output flat.
@@ -401,7 +431,7 @@ fn main(@location(0) @interpolate(flat) in0: vec4<f32>, @location(1) in1: vec4<f
     #[test]
     fn a_location_neither_side_has_is_refused() {
         let mut mesh = naga::front::wgsl::parse_str(MESH).unwrap();
-        assert!(split_packed(&mut mesh, &[0, 5]).is_err());
-        assert!(split_packed(&mut mesh, &[0, 20]).is_err());
+        assert!(split_packed(&mut mesh, &[0, 5], Halves::HighAt16).is_err());
+        assert!(split_packed(&mut mesh, &[0, 20], Halves::HighAt16).is_err());
     }
 }
