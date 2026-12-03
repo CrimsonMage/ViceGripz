@@ -484,11 +484,21 @@ pub struct Instruments {
 /// out, and the pair refused where the mesh program is still over a
 /// budget every device has. The mesh program's budget after.
 fn link(mesh: &mut naga::Module, pixel: &mut naga::Module, pixel_record: &index::Program) -> Result<(super::prune::Budget, Option<String>), Refused> {
-    // Packs from the lab's 6fb441d on name each pixel input's form
-    // (`in{L}` dwords, `inh{L}` halves) and come with the lab's own pair
-    // linker (contract 10), which unpacks, prunes and sizes in one go.
-    if lab_linked(mesh, pixel) {
-        let (linked, report) = super::link::link(mesh, pixel).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+    // Packs from the lab's 6405009 on name every output and input with the
+    // signature registers it carries: linked by semantic, both modules
+    // rewritten (the pixel locations renumbered densely). From 6fb441d
+    // they name each pixel input's form (`in{L}` dwords, `inh{L}` halves)
+    // and the lab's linker unpacks, prunes and sizes by number.
+    let semantic = super::linksem::link_pair(mesh, pixel).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+    let linked = match semantic {
+        Some((linked, renumbered, report)) => {
+            *pixel = renumbered;
+            Some((linked, report))
+        }
+        None if lab_linked(mesh, pixel) => Some(super::link::link(mesh, pixel).map_err(|e| Refused::new(Reason::PairingFailed, e))?),
+        None => None,
+    };
+    if let Some((linked, report)) = linked {
         *mesh = linked;
         // wgpu's inter-stage checks, before a pipeline is made of it.
         let errors = super::link::interface_errors(mesh, pixel).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
@@ -518,6 +528,18 @@ fn link(mesh: &mut naga::Module, pixel: &mut naga::Module, pixel_record: &index:
     drop_outputs(mesh, pixel)?;
     let budget = super::prune::budget(mesh).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
     Ok((budget, over_budget(&budget)))
+}
+
+/// Refuses a pair whose pixel program reads a location past the device's
+/// inter-stage variables (the device asks for the adapter's own limit,
+/// often above wgpu's default 16; a few semantic links need more).
+fn inter_stage_fits(device: &wgpu::Device, pixel: &naga::Module) -> Result<(), Refused> {
+    let limit = device.limits().max_inter_stage_shader_variables;
+    let highest = super::link::inputs(pixel).map_err(|e| Refused::new(Reason::PairingFailed, e))?.iter().map(|(l, _)| *l).max();
+    match highest {
+        Some(l) if l >= limit => Err(Refused::new(Reason::PairingFailed, format!("the linked pixel program reads location {l}, past the device's {limit} inter-stage variables (max_inter_stage_shader_variables)"))),
+        _ => Ok(()),
+    }
 }
 
 /// A diagnostic (`VG_TITLE_DROP_OUTPUTS=n`): the `n` highest locations
@@ -557,14 +579,16 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
             return Err(why);
         }
     }
-    let unlinked = mesh_record.compute_program.is_some().then(|| mesh.clone());
+    // The compute form's pull program is linked from the modules as read.
+    let unlinked = mesh_record.compute_program.is_some().then(|| (mesh.clone(), pixel.clone()));
     let (budget, over) = link(&mut mesh, &mut pixel, pixel_record)?;
+    inter_stage_fits(device, &pixel)?;
     // Still over a budget once linked: the lab's compute form, where it
     // made one, else refused (contract 10).
     let compute = match (over, unlinked) {
         (None, _) => None,
         (Some(why), None) => return Err(Refused::error(why)),
-        (Some(why), Some(unlinked)) => Some(super::computeform::Prepared::new(pack, mesh_record, pair.mesh, &unlinked, &pixel).map_err(|e| Refused::error(format!("{why}; its compute form: {e}")))?),
+        (Some(why), Some((unlinked, unlinked_pixel))) => Some(super::computeform::Prepared::new(pack, mesh_record, pair.mesh, &unlinked, &unlinked_pixel).map_err(|e| Refused::error(format!("{why}; its compute form: {e}")))?),
     };
     if compute.is_some() && pair.blend.is_some() {
         return Err(Refused::error("a blended (decal) pair's compute form is not drawn in the decal pass".into()));

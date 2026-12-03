@@ -1,5 +1,5 @@
 //! Copied from 6StarWarrant's shader lab (the user's own code), `crates/lab/src/link.rs`
-//! at commit 97b841e of its `gaps` branch, naga 30 only. Kept as the lab wrote it so it
+//! at commit 0d8043e of its `gaps` branch, naga 30 only. Kept as the lab wrote it so it
 //! can be compared with the lab's copy; ViceGripz's changes are marked `ViceGripz:`.
 //!
 //! Pair linker: fits a mesh or vertex program's outputs to the pixel
@@ -50,6 +50,8 @@ pub struct LinkReport {
     pub mesh_output_bytes: u32,
     /// Workgroup memory of the linked module (outputs included).
     pub workgroup_bytes: u32,
+    /// Semantic linking: (pixel location, linked location) per pixel input.
+    pub relocated: Vec<(u32, u32)>,
 }
 
 enum Plan {
@@ -210,6 +212,14 @@ fn check_written(outputs: &[(u32, String)], ins: &[(u32, String)]) -> Result<(),
 /// and the report. Fails when the pixel program reads a location the
 /// vertex side cannot supply in the form it reads.
 pub fn link(ms: &Module, ps: &Module) -> Result<(Module, LinkReport), String> {
+    // Packs with signature names link by semantic (`linksem.rs`), at the
+    // pixel program's own locations.
+    if let Some(p) = super::linksem::plan(&outputs(ms)?, ps, false)? {
+        return match vertex_struct(ms)?.0 {
+            naga::ShaderStage::Mesh => super::linksem::link_mesh(ms, &p),
+            _ => super::linksem::link_vertex(ms, &p),
+        };
+    }
     match vertex_struct(ms)?.0 {
         naga::ShaderStage::Mesh => link_mesh(ms, ps),
         _ => link_vertex(ms, ps),
@@ -305,12 +315,16 @@ fn link_mesh(ms: &Module, ps: &Module) -> Result<(Module, LinkReport), String> {
     if new_members != members {
         rewrite_types(&mut m, vty, new_members)?;
         let gv = info.output_variable;
+        let vertices = match &m.types[m.global_variables[gv].ty].inner {
+            TypeInner::Struct { members, .. } => members.iter().position(|mm| mm.binding == Some(Binding::BuiltIn(naga::BuiltIn::Vertices))).ok_or("mesh output without a vertex array")? as u32,
+            _ => return Err("mesh output is not a struct".into()),
+        };
         let mut funcs: Vec<&mut naga::Function> = m.functions.iter_mut().map(|(_, f)| f).collect();
         for e in m.entry_points.iter_mut() {
             funcs.push(&mut e.function);
         }
         for f in funcs {
-            rewrite_function(f, gv, &plans, new_pos, vec4f);
+            rewrite_function(f, gv, vertices, &plans, new_pos, vec4f);
         }
     }
     // Sizes.
@@ -416,7 +430,7 @@ fn rewrite_returns(f: &mut naga::Function, block: &mut naga::Block, plans: &[Pla
 
 /// Replaces the vertex struct (same handle) and the types laid out around
 /// it: arrays of it (stride) and structs holding those (offsets, span).
-fn rewrite_types(m: &mut Module, vty: Handle<Type>, members: Vec<naga::StructMember>) -> Result<(), String> {
+pub fn rewrite_types(m: &mut Module, vty: Handle<Type>, members: Vec<naga::StructMember>) -> Result<(), String> {
     let old = m.types[vty].clone();
     let span = 16 * members.len() as u32;
     let t = Type { name: old.name.clone(), inner: TypeInner::Struct { members, span } };
@@ -471,24 +485,26 @@ fn rewrite_types(m: &mut Module, vty: Handle<Type>, members: Vec<naga::StructMem
     Ok(())
 }
 
-/// The member index if `e` is `output.vertices[i].member` of global `gv`.
-fn vertex_member(f: &naga::Function, gv: Handle<naga::GlobalVariable>, e: Handle<Expression>) -> Option<(Handle<Expression>, u32)> {
+/// The member index if `e` is `output.vertices[i].member` of global `gv`
+/// (`vertices`: the index of the vertex array in the output struct; the
+/// primitive array's `indices` and `cull` members are left alone).
+pub fn vertex_member(f: &naga::Function, gv: Handle<naga::GlobalVariable>, vertices: u32, e: Handle<Expression>) -> Option<(Handle<Expression>, u32)> {
     let Expression::AccessIndex { base, index } = f.expressions[e] else { return None };
     let b2 = match f.expressions[base] {
         Expression::Access { base, .. } | Expression::AccessIndex { base, .. } => base,
         _ => return None,
     };
-    let Expression::AccessIndex { base: g, .. } = f.expressions[b2] else { return None };
-    matches!(f.expressions[g], Expression::GlobalVariable(h) if h == gv).then_some((base, index))
+    let Expression::AccessIndex { base: g, index: array } = f.expressions[b2] else { return None };
+    (array == vertices && matches!(f.expressions[g], Expression::GlobalVariable(h) if h == gv)).then_some((base, index))
 }
 
-fn rewrite_function(f: &mut naga::Function, gv: Handle<naga::GlobalVariable>, plans: &[Plan], pos: u32, vec4f: Handle<Type>) {
+fn rewrite_function(f: &mut naga::Function, gv: Handle<naga::GlobalVariable>, vertices: u32, plans: &[Plan], pos: u32, vec4f: Handle<Type>) {
     // Member accesses first: their index in the new struct (pruned ones
     // point at the position, unused once their stores are gone).
     let handles: Vec<Handle<Expression>> = f.expressions.iter().map(|(h, _)| h).collect();
     let mut old_index = std::collections::HashMap::new();
     for h in handles {
-        if let Some((_, i)) = vertex_member(f, gv, h) {
+        if let Some((_, i)) = vertex_member(f, gv, vertices, h) {
             old_index.insert(h, i);
             let ni = match plans.get(i as usize) {
                 Some(Plan::Keep(k)) => *k,

@@ -152,8 +152,13 @@ impl Prepared {
         if record.dump_locations.as_ref().is_some_and(|l| *l != layout.locations) || record.mesh_max.is_some_and(|m| m != [layout.mv, layout.mp]) || record.dump_stride_words.is_some_and(|w| w != layout.stride()) {
             return Err(format!("the dump layout read off the mesh program ({layout:?}, {} words) is not the lab's record", layout.stride()));
         }
-        // The lab's pull program, its dump moved to the dump's group.
-        let mut pull = pullvs::build_linked(unlinked, pixel)?;
+        // The lab's pull program, its dump moved to the dump's group: by
+        // semantic with the dense locations `linksem::link_pair` gives the
+        // pixel program, else by number.
+        let mut pull = match super::linksem::link_pair(unlinked, pixel)? {
+            Some(_) => pullvs::build_linked_pair(unlinked, pixel)?,
+            None => pullvs::build_linked(unlinked, pixel)?,
+        };
         let dump_global = pull.global_variables.iter_mut().find(|(_, g)| g.binding.as_ref().is_some_and(|b| b.group == 0 && b.binding == 0)).ok_or("the pull program has no dump at group 0, binding 0")?;
         dump_global.1.binding = Some(naga::ResourceBinding { group: DUMP_GROUP, binding: 0 });
         Ok(Prepared { compute, pull, layout })

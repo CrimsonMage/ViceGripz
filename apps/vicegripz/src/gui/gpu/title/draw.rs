@@ -148,6 +148,7 @@ fn part_resource<'a>(bound: &Bound, shared: &'a Shared, buffers: &PartBuffers<'a
         Feed::TintRows => wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buffers.transforms, offset: TINT_RECORD as u64, size: wgpu::BufferSize::new((TRANSFORM_SLOT - TINT_RECORD) as u64) }),
         Feed::MaterialRecord => buffers.record.as_entire_binding(),
         Feed::UvTransforms => shared.uv_transforms.as_entire_binding(),
+        Feed::HeapRemap => shared.heap_remap.as_entire_binding(),
         Feed::Sampler { words } => wgpu::BindingResource::Sampler(shared.made_sampler(words, matches!(bound.slot.shape, Shape::Sampler { comparison: true }))),
         Feed::DefaultSamplers => wgpu::BindingResource::Sampler(if matches!(bound.slot.shape, Shape::Sampler { comparison: true }) { &shared.default_comparison } else { &shared.default_sampler }),
         _ => match bound.slot.shape {

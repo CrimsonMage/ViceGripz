@@ -46,6 +46,7 @@ mod index;
 mod interface;
 mod light;
 mod link;
+mod linksem;
 pub mod live;
 pub mod load;
 mod pack;

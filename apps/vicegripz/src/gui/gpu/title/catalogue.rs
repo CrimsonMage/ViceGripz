@@ -248,13 +248,14 @@ fn meets(pack: &Pack, pair: PairKey) -> bool {
             return false;
         }
     };
-    // Packs that name the forms: the lab's linker decides.
-    let met = if super::pipeline::lab_linked(&mesh, &pixel) {
-        super::link::link(&mesh, &pixel).map(|_| ())
-    } else {
+    // Packs that name the signatures or the forms: the lab's linkers decide.
+    let met = match super::linksem::link_pair(&mesh, &pixel) {
+        Ok(Some(_)) => Ok(()),
+        Err(why) => Err(why),
+        Ok(None) if super::pipeline::lab_linked(&mesh, &pixel) => super::link::link(&mesh, &pixel).map(|_| ()),
         // Either older convention: the pipeline decides by the pixel
         // program's record.
-        super::interface::meet(&mut mesh, &pixel, super::interface::Halves::HighAt16).map(|_| ())
+        Ok(None) => super::interface::meet(&mut mesh, &pixel, super::interface::Halves::HighAt16).map(|_| ()),
     };
     match met {
         Ok(_) => true,

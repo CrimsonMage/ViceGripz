@@ -2786,10 +2786,22 @@ window's device beside the WGSL families (below).
   at location 0). In the World view `VG_TITLE_SHOW=albedo` or `normal`
   shows the title G-buffer's colour target or decoded normal unlit
   instead of its lighting, to tell the G-buffer from the light.
-- **Linking a pair** (`pipeline::link`, one place). Packs whose pixel
+- **Linking a pair** (`pipeline::link`, one place). Packs from the lab's
+  6405009 on name every output and input with the signature registers it
+  carries (contract 10b): such a pair is **linked by semantic**
+  (`linksem::link_pair`, copied with `link.rs` and `pullvs.rs` from the
+  lab at commit 0d8043e), each pixel input component taken from the
+  vertex-side component or half carrying the same signature element (0.0
+  where none does, the console's default), and both programs rewritten:
+  the pixel program's locations renumbered densely from 0, so the linked
+  pixel program is the one drawn. A pair whose linked pixel program reads
+  a location past the device's inter-stage variables (it asks for the
+  adapter's own limit) is refused with that limit named. The compute
+  form's pull program is linked the same way (`pullvs::build_linked_pair`).
+  Packs whose pixel
   programs name their inputs' forms (`in{L}` dwords, `inh{L}` halves;
   the lab's 6fb441d on) go through **the lab's own pair linker**
-  (`link.rs`, copied from the lab at commit 97b841e, contract 10): it
+  (`link.rs`, contract 10): it
   unpacks the packed f16 parameters the pixel program reads as halves,
   prunes the outputs it never reads, and reports the linked workgroup
   bytes. Older packs keep ViceGripz's path: packed f16 interpolants split
@@ -2803,6 +2815,12 @@ window's device beside the WGSL families (below).
   of workgroup memory and output together (6StarWarrant's measure on this
   GPU). Programs that bind an image's memory as a buffer (contract 6) are
   refused until it is bound.
+- **The heap remap table** (contract 11, packs from 6405009): a program
+  reads heap element `heap_remap[slot]` for the title heap slot it
+  computes. This path writes its materials' heap indices itself, each
+  already the element bound there, so the table (`resources::heap_remap`,
+  one word for each of the title heap's 1,245,184 slots) maps those slots
+  to themselves and every other slot to element 0.
 - **Compute forms** (`computeform.rs`, the lab's 8dfe7cf packs on): a
   mesh program still over a budget once linked is drawn through the
   compute form the lab made of it (pack entry `program + 0x100`): the
