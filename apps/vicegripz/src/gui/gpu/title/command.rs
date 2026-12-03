@@ -60,9 +60,10 @@ pub struct Options<'a> {
     pub overlay: bool,
     /// Feeds whose bindings are fed zeros instead (a diagnostic).
     pub zero_feeds: Vec<String>,
-    /// The mesh program (its key) whose first draw's positions are
+    /// The mesh program (its key) whose largest draw (of a model whose
+    /// name holds the text, if given) has its positions and outputs
     /// captured and set beside ViceGripz's decode (`capture_run.rs`).
-    pub capture: Option<u64>,
+    pub capture: Option<(u64, Option<String>)>,
 }
 
 /// Counts for the report: parts and triangles by outcome (drawn, not
@@ -250,9 +251,9 @@ pub fn run(options: &Options) -> Result<()> {
     if options.overlay {
         overlay(colour, models, &chosen_parts, &placed, &camera, options.out)?;
     }
-    if let Some(mesh) = options.capture {
+    if let Some((mesh, model)) = &options.capture {
         let run = super::capture_run::Run { device: &device, queue: &queue, programs: &programs, catalogue: &catalogue, scene: &scene, targets: &targets, models, camera: &camera, aspect: size[0] as f32 / size[1] as f32, out: options.out };
-        super::capture_run::run(&run, &mut shared, mesh).map_err(|e| anyhow!(e))?;
+        super::capture_run::run(&run, &mut shared, (*mesh, model.as_deref())).map_err(|e| anyhow!(e))?;
     }
     coverage.print();
     if let Some(writer) = programs.persist() {

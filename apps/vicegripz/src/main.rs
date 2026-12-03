@@ -427,9 +427,11 @@ enum Command {
         /// `Transforms`...), to tell an input from a translation fault.
         #[arg(long)]
         zero_feeds: Option<String>,
-        /// Draw the first draw of this mesh program (its key, 16 hex
-        /// digits) again with its positions copied out, and set them beside
-        /// ViceGripz's decode of the same points (`<stem>-capture.txt`).
+        /// Draw the largest draw of this mesh program (its key, 16 hex
+        /// digits; `key:name` the largest of a model whose name holds
+        /// `name`) again with its positions and outputs copied out, and set
+        /// them beside ViceGripz's decode of the same points and streams
+        /// (`<stem>-capture.txt`).
         #[arg(long)]
         capture: Option<String>,
     },
@@ -509,6 +511,15 @@ fn window_size(text: &str) -> Result<[f32; 2]> {
     let (w, h): (f32, f32) = (w.trim().parse()?, h.trim().parse()?);
     anyhow::ensure!(w >= 320.0 && h >= 240.0, "--size: at least 320x240");
     Ok([w, h])
+}
+
+/// `--capture`'s mesh program key and, after a colon, the part of a
+/// model's name that picks the draw.
+#[cfg(feature = "gui")]
+fn capture_choice(text: &str) -> Result<(u64, Option<String>)> {
+    let (key, model) = text.split_once(':').map_or((text, None), |(k, m)| (k, Some(m.to_owned())));
+    let key = u64::from_str_radix(key, 16).map_err(|_| anyhow::anyhow!("--capture takes a mesh program's key, 16 hex digits, and optionally :<model name part>"))?;
+    Ok((key, model))
 }
 
 /// A region as typed: x,y,radius.
@@ -747,7 +758,7 @@ fn main() -> Result<()> {
                 probe: probe.map(|p| gui::title_render::probe(&p)).transpose()?,
                 overlay,
                 zero_feeds: zero_feeds.map_or_else(Vec::new, |s| s.split(',').map(|w| w.trim().to_owned()).collect()),
-                capture: capture.map(|k| u64::from_str_radix(&k, 16)).transpose().map_err(|_| anyhow::anyhow!("--capture takes a mesh program's key, 16 hex digits"))?,
+                capture: capture.map(|text| capture_choice(&text)).transpose()?,
             })
         }
         #[cfg(feature = "gui")]
