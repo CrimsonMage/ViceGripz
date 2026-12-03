@@ -635,7 +635,7 @@ fn pass_for(kind: Pass, part: &Part, points: bool, frame: &Frame) -> Option<Pass
         _ if frame.wire => Some(Pass::Wire),
         _ if frame.flat || points => Some(Pass::Flat),
         Pass::Opaque if part.look.strands => Some(Pass::Hair),
-        Pass::Blended if part.look.flora.is_some_and(|f| f.transmits()) => Some(Pass::Transmit),
+        Pass::Blended | Pass::OverTitle if part.look.flora.is_some_and(|f| f.transmits()) => Some(Pass::Transmit),
         _ => Some(kind),
     }
 }
@@ -1054,7 +1054,7 @@ impl Gpu {
                 bound_material = Some(d.material);
             }
             let number = match kind {
-                Pass::Blended | Pass::Transmit => 1,
+                Pass::Blended | Pass::Transmit | Pass::OverTitle => 1,
                 Pass::Shadow => cascade,
                 _ => 0,
             };
@@ -1166,7 +1166,10 @@ impl Gpu {
         self.title_into(&mut pass, &view.frame_bind, false);
         pass.set_bind_group(0, &view.frame_bind, &[]);
         pass.set_vertex_buffer(1, view.instances.slice(..));
-        let triangles = self.record(&mut pass, shared, frame, solid, Pass::Opaque, 0) + self.record(&mut pass, shared, frame, blended, Pass::Blended, 0);
+        // Over the title path's depth the blended parts take the stand-in
+        // pass (`Pass::OverTitle`).
+        let blended_pass = if self.title_active { Pass::OverTitle } else { Pass::Blended };
+        let triangles = self.record(&mut pass, shared, frame, solid, Pass::Opaque, 0) + self.record(&mut pass, shared, frame, blended, blended_pass, 0);
         // The lights' glows over what is drawn (`vs_glow`).
         let glows = frame.lights.len().min(device::MAX_LIGHTS as usize) as u32;
         if glows > 0 && !frame.flat && !frame.wire {
