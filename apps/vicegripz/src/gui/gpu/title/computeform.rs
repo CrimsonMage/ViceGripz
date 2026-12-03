@@ -167,7 +167,7 @@ impl Prepared {
 
 /// The pull program's binding of the dump.
 fn pull_dump() -> Bound {
-    Bound { stage: Stage::Vertex, slot: Slot { group: DUMP_GROUP, binding: 0, shape: Shape::Buffer { writable: false }, count: None }, feed: Feed::Dump, stride: 0, own_binding: 0, arrives: Arrives::Elsewhere }
+    Bound { stage: Stage::Vertex, slot: Slot { group: DUMP_GROUP, binding: 0, shape: Shape::Buffer { writable: false }, count: None }, feed: Feed::Dump, stride: 0, own_binding: 0, arrives: Arrives::Elsewhere, words: Vec::new() }
 }
 
 /// Makes a compute form's pipelines: the compute program with the mesh

@@ -1,5 +1,5 @@
 //! Copied from 6StarWarrant's shader lab (the user's own code), `crates/lab/src/pullvs.rs`
-//! at commit 0d8043e of its `gaps` branch, naga 30 only. Kept as the lab wrote it so it
+//! at commit 0a0a63e of its `gaps` branch (unchanged since 0d8043e), naga 30 only. Kept as the lab wrote it so it
 //! can be compared with the lab's copy; ViceGripz's changes are marked `ViceGripz:`.
 //!
 //! The pull vertex shader of the compute form (README, contract 10), built

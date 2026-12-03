@@ -27,6 +27,9 @@ pub enum Source {
     Heap { ud: u32 },
     /// A sampler whose four descriptor words are in the program.
     Sampler { words: [u32; 4] },
+    /// The lab's choice between table views met at a merge: per option the
+    /// user-data register and the offset of a `Table` view.
+    Choice { options: Vec<(u32, u32)> },
     /// Anything the reader does not take apart (kept as the lab wrote it).
     Other(String),
 }
@@ -49,6 +52,7 @@ impl Source {
             ("Root", [ud]) => Source::Root { ud: *ud },
             ("Heap", _) if first(text).is_some() => Source::Heap { ud: first(text).unwrap_or(0) },
             ("Sampler", [a, b, c, d]) => Source::Sampler { words: [*a, *b, *c, *d] },
+            ("Choice", [_, ..]) if numbers(text).len() % 2 == 0 => Source::Choice { options: numbers(text).chunks_exact(2).map(|p| (p[0], p[1])).collect() },
             _ => Source::Other(text.to_owned()),
         }
     }
@@ -78,6 +82,15 @@ pub struct Binding {
     /// descriptor's fields from as numbers.
     #[serde(default)]
     pub descriptor_table: Option<DescriptorTable>,
+    /// Its group where the lab states it (from its 0a0a63e packs: the
+    /// choice strides at group 1); else 0 or 2 by its kind.
+    #[serde(default)]
+    pub group: Option<u32>,
+    /// A descriptor-choice buffer array's first word in the choice
+    /// strides (`choice_view_info`, contract 11 from 0a0a63e), one word
+    /// per option.
+    #[serde(default)]
+    pub view_info_base: Option<u32>,
 }
 
 /// Where a descriptor table binding's words come from: the user-data
@@ -180,9 +193,37 @@ impl DescRead {
 }
 
 impl Program {
-    /// The binding numbered `binding`.
+    /// The binding numbered `binding` of group 0 or 2 (the groups the lab
+    /// lists by number alone).
     pub fn binding(&self, binding: u32) -> Option<&Binding> {
-        self.bindings.iter().find(|b| b.binding == binding)
+        self.bindings.iter().find(|b| b.binding == binding && b.group != Some(1))
+    }
+
+    /// The binding numbered `binding` of group 1, where the lab lists one
+    /// (the choice strides); group 1 is otherwise `view_info`, unlisted.
+    pub fn group_one_binding(&self, binding: u32) -> Option<&Binding> {
+        self.bindings.iter().find(|b| b.binding == binding && b.group == Some(1))
+    }
+
+    /// The choice strides (`choice_view_info`, contract 11): for each
+    /// descriptor-choice buffer array, word `view_info_base + k` holds the
+    /// stride of option k's table view, as this program records that view
+    /// where it binds it plainly too (0 where it does not: a view this
+    /// path binds zeros to, read the same at any stride).
+    pub fn choice_strides(&self) -> Vec<u32> {
+        let mut words = Vec::new();
+        for choice in &self.bindings {
+            let (Source::Choice { options }, Some(base)) = (choice.source(), choice.view_info_base) else { continue };
+            for (k, (ud, offset)) in options.into_iter().enumerate() {
+                let stride = self.bindings.iter().find(|b| b.source() == (Source::Table { ud, offset })).map_or(0, |b| b.stride);
+                let at = base as usize + k;
+                if words.len() <= at {
+                    words.resize(at + 1, 0);
+                }
+                words[at] = stride;
+            }
+        }
+        words
     }
 }
 
@@ -223,6 +264,7 @@ mod tests {
         assert_eq!(Source::parse("Heap { ud: 15, kind: \"Texture { dim: \\\"2d\\\", array: false, ms: false }\" }"), Source::Heap { ud: 15 });
         assert_eq!(Source::parse("Sampler { words: [182, 12582912, 407896064, 2147483648] }"), Source::Sampler { words: [182, 12582912, 407896064, 2147483648] });
         assert!(matches!(Source::parse("Choice { a, b }"), Source::Other(_)));
+        assert_eq!(Source::parse("Choice { opts: [(8, 2496), (9, 0)], kind: \"Buffer\" }"), Source::Choice { options: vec![(8, 2496), (9, 0)] });
     }
 
     #[test]
@@ -237,6 +279,19 @@ mod tests {
         let program = &read[&(0xab, 0)];
         assert_eq!((program.name.as_str(), program.ok), ("PS_x", true));
         assert_eq!(program.binding(0).map(Binding::source), Some(Source::UserData));
+    }
+
+    #[test]
+    fn choice_strides_are_the_options_table_views_strides() {
+        let line = r#"{"key":"00000000000000ab","program":0,"name":"PS_x","stage":"Ps","ok":true,"bindings":[
+            {"binding":2,"class":"t","register":3,"space":0,"kind":"Buffer","stride":48,"written":false,"key":"Table { ud: 8, offset: 2496 }"},
+            {"binding":50,"class":"x","register":null,"space":null,"kind":"Buffer","stride":0,"written":false,"key":"Choice { opts: [(8, 2496), (9, 0)], kind: \"Buffer\" }","stride_from":"choice_view_info","view_info_base":0,"view_info_count":2},
+            {"binding":2,"group":1,"class":"h","register":null,"space":null,"kind":"Buffer","stride":4,"written":false,"key":"ChoiceViewInfo","words":2}]}"#.replace('\n', "");
+        let program: Program = serde_json::from_str(&line).unwrap();
+        assert_eq!(program.choice_strides(), vec![48, 0]);
+        // Binding 2 of group 0 is the table view, of group 1 the strides.
+        assert_eq!(program.binding(2).map(|b| b.stride), Some(48));
+        assert_eq!(program.group_one_binding(2).map(|b| b.key_text.as_str()), Some("ChoiceViewInfo"));
     }
 
     #[test]
