@@ -99,6 +99,34 @@ fn fs_title_light(@builtin(position) position: vec4<f32>) -> TitleLit {
     return out;
 }
 
+// A G-buffer target shown unlit (the diagnostic `VG_TITLE_SHOW`, `light.rs`):
+// the colour target as it is, or the decoded normal as colour, divided by the
+// frame's exposure so that the grade shows it near its stored value.
+@fragment
+fn fs_title_albedo(@builtin(position) position: vec4<f32>) -> TitleLit {
+    let depth = title_depth_at(position.xy);
+    if depth <= 0.0 {
+        discard;
+    }
+    var out: TitleLit;
+    out.colour = vec4<f32>(textureLoad(title_colour, vec2<i32>(position.xy), 0).rgb / frame.eye.w, 1.0);
+    out.depth = depth;
+    return out;
+}
+
+@fragment
+fn fs_title_normal(@builtin(position) position: vec4<f32>) -> TitleLit {
+    let depth = title_depth_at(position.xy);
+    if depth <= 0.0 {
+        discard;
+    }
+    let normal = title_unpack_normal(textureLoad(title_normal, vec2<i32>(position.xy), 0));
+    var out: TitleLit;
+    out.colour = vec4<f32>((normal * 0.5 + 0.5) / frame.eye.w, 1.0);
+    out.depth = depth;
+    return out;
+}
+
 // `shade`'s light on an opaque surface outdoors: the sun through the
 // shadow cascades, the lights of the pixel's cell, the sky's irradiance
 // and reflections under the ambient occlusion, at the frame's exposure.

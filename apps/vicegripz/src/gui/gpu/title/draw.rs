@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use eframe::egui_wgpu::wgpu;
 
 use super::bindings::Shape;
-use super::camera::{self, TRANSFORM_SLOT};
+use super::camera::{self, TINT_RECORD, TRANSFORM_SLOT};
 use super::emulate::{Feed, Stage};
 use super::pipeline::{self, Bound, PairKey, PairPipeline};
 use super::resources::{self, Shared, Uploaded};
@@ -125,7 +125,8 @@ fn part_resource<'a>(bound: &Bound, shared: &'a Shared, buffers: &PartBuffers<'a
         Feed::MeshletGroup => buffers.meshlet_group.as_entire_binding(),
         Feed::Camera => buffers.camera.as_entire_binding(),
         Feed::Material => buffers.constants.as_entire_binding(),
-        Feed::Transforms => wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buffers.transforms, offset: 0, size: wgpu::BufferSize::new(TRANSFORM_SLOT as u64) }),
+        Feed::Transforms => wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buffers.transforms, offset: 0, size: wgpu::BufferSize::new(TINT_RECORD as u64) }),
+        Feed::TintRows => wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buffers.transforms, offset: TINT_RECORD as u64, size: wgpu::BufferSize::new((TRANSFORM_SLOT - TINT_RECORD) as u64) }),
         Feed::MaterialRecord => buffers.record.as_entire_binding(),
         Feed::UvTransforms => shared.uv_transforms.as_entire_binding(),
         Feed::Sampler { words } => wgpu::BindingResource::Sampler(shared.made_sampler(words, matches!(bound.slot.shape, Shape::Sampler { comparison: true }))),
@@ -314,12 +315,13 @@ pub fn encode(encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairP
     triangles
 }
 
-/// The camera buffer and the transforms of every draw.
-pub fn frame_buffers(device: &wgpu::Device, view: &vg_content::raster::Camera, aspect: f32, placements: &[[[f32; 4]; 3]]) -> (wgpu::Buffer, wgpu::Buffer) {
+/// The camera buffer and the slots of every draw (placements: matrix and
+/// palette row).
+pub fn frame_buffers(device: &wgpu::Device, view: &vg_content::raster::Camera, aspect: f32, placements: &[([[f32; 4]; 3], u8)]) -> (wgpu::Buffer, wgpu::Buffer) {
     let camera_buffer = resources::buffer(device, "title camera", &camera::buffer(view, aspect));
     let mut transforms = Vec::with_capacity(placements.len().max(1) * TRANSFORM_SLOT);
-    for matrix in placements {
-        transforms.extend(camera::transforms(matrix, view.eye));
+    for (matrix, tint_row) in placements {
+        transforms.extend(camera::transforms(matrix, view.eye, *tint_row));
     }
     transforms.resize(transforms.len().max(TRANSFORM_SLOT), 0);
     (camera_buffer, resources::buffer(device, "title transforms", &transforms))

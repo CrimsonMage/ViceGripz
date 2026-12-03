@@ -2772,9 +2772,20 @@ window's device beside the WGSL families (below).
   at table place k with a word table k → k (inferred: the mesh program
   reads place 2, the tint palette, the pixel program places 0, 1, 3, 4
   and 5, which are the colour, the second specular map, the detail
-  array, the specular map and the normal map of `standard`). Everything
+  array, the specular map and the normal map of `standard`), and the
+  placement's palette row (the mesh program's 8-byte records at
+  `Table { ud: 8, offset: 2336 }`: word 0 as a float picks the tint
+  palette's row, a negative one the material's own `b4[0]`; fed the
+  placement's `tintValue`, the row the WGSL families take). Everything
   else is zeros or a blank texture and is listed as untraced in the run's
   report.
+- **Probes** (`--probe`): the pixel program's colour output changed in
+  its IR to show the first heap sample's coordinates (`coordinates`),
+  its texture at heap element 0 (`texture`), or an input as it arrives
+  (`input:<location>`; `MS_VS_TransformD` writes the tint palette's texel
+  at location 0). In the World view `VG_TITLE_SHOW=albedo` or `normal`
+  shows the title G-buffer's colour target or decoded normal unlit
+  instead of its lighting, to tell the G-buffer from the light.
 - **The G-buffer** is written in the title's formats (sRGB colour, three
   plain targets, half-float velocity); the colour target is written as
   the picture and all targets beside it.

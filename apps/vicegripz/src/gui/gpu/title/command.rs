@@ -164,7 +164,7 @@ fn fly_camera(eye: &str) -> Result<Camera> {
 
 /// The probe a command line names.
 pub fn probe(name: &str) -> Result<super::probe::Probe> {
-    super::probe::Probe::named(name).ok_or_else(|| anyhow!("--probe takes coordinates or texture"))
+    super::probe::Probe::named(name).ok_or_else(|| anyhow!("--probe takes coordinates, texture or input:<location>"))
 }
 
 /// Draws a region by the title's programs; see the module's comment.
@@ -224,7 +224,7 @@ pub fn run(options: &Options) -> Result<()> {
     let chosen_parts: Vec<(usize, usize, PairKey)> = chosen_ok.iter().map(|(c, _)| (c.model, c.part, c.pair)).collect();
     geometry_check(models, &chosen_parts);
     let t = Instant::now();
-    let placed: Vec<(usize, [[f32; 4]; 3])> = region.instances.iter().map(|&(slot, p)| (slot as usize, world.index.placements[p as usize].matrix())).collect();
+    let placed: Vec<(usize, [[f32; 4]; 3], u8)> = region.instances.iter().map(|&(slot, p)| (slot as usize, world.index.placements[p as usize].matrix(), world.index.placements[p as usize].tint)).collect();
     let mut uploader = upload::Uploader::new(&device, &queue, &library, options.texture_side);
     let scene = uploader.scene(models, &chosen_parts, &placed, &camera, size[0] as f32 / size[1] as f32);
     uploader.textures_seen.print();
@@ -520,7 +520,7 @@ fn write_targets(device: &wgpu::Device, queue: &wgpu::Queue, targets: &Targets, 
 /// parts as ViceGripz decodes them (`mesh::Block::points`), placed and
 /// projected by `camera`, in red: where the title's mesh programs put the
 /// same points, the red lies on the drawn surfaces.
-fn overlay(mut colour: vg_content::pixels::Image, models: &[Option<RawModel>], chosen: &[(usize, usize, PairKey)], placed: &[(usize, [[f32; 4]; 3])], camera: &Camera, out: &Path) -> Result<()> {
+fn overlay(mut colour: vg_content::pixels::Image, models: &[Option<RawModel>], chosen: &[(usize, usize, PairKey)], placed: &[(usize, [[f32; 4]; 3], u8)], camera: &Camera, out: &Path) -> Result<()> {
     let (width, height) = (colour.width as usize, colour.height as usize);
     let aspect = width as f32 / height as f32;
     let mut points_of: HashMap<usize, Vec<[f32; 3]>> = HashMap::new();
@@ -530,7 +530,7 @@ fn overlay(mut colour: vg_content::pixels::Image, models: &[Option<RawModel>], c
             points_of.entry(m).or_default().extend(block.points());
         }
     }
-    for (m, matrix) in placed {
+    for (m, matrix, _) in placed {
         for point in points_of.get(m).into_iter().flatten() {
             let world: [f32; 3] = std::array::from_fn(|r| matrix[r][0] * point[0] + matrix[r][1] * point[1] + matrix[r][2] * point[2] + matrix[r][3]);
             let Some(seen) = camera.project(world, aspect) else { continue };

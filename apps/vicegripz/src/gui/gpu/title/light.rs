@@ -36,6 +36,17 @@ fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::Bi
     }
 }
 
+/// The colour pass's program: the lit G-buffer, or a target shown unlit
+/// where the diagnostic `VG_TITLE_SHOW` asks (`albedo`: the colour target,
+/// `normal`: the decoded normal), to tell the G-buffer from its lighting.
+fn show_entry() -> &'static str {
+    match std::env::var("VG_TITLE_SHOW").as_deref() {
+        Ok("albedo") => "fs_title_albedo",
+        Ok("normal") => "fs_title_normal",
+        _ => "fs_title_light",
+    }
+}
+
 impl Light {
     /// The programs, their group 0 the view's frame group (`frame_layout`).
     pub fn new(device: &wgpu::Device, programs: &ProgramCache, frame_layout: &wgpu::BindGroupLayout) -> Light {
@@ -72,7 +83,7 @@ impl Light {
         // its depth already holding the G-buffer's (equal where nothing
         // nearer was drawn since).
         let depth = made("title depth", "fs_title_depth", &[], wgpu::CompareFunction::Greater, true);
-        let light = made("title light", "fs_title_light", &[Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::ALL })], wgpu::CompareFunction::GreaterEqual, false);
+        let light = made("title light", show_entry(), &[Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::ALL })], wgpu::CompareFunction::GreaterEqual, false);
         Light { layout, depth, light }
     }
 

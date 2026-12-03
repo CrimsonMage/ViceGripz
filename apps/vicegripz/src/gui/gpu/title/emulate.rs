@@ -19,6 +19,7 @@
 //! | a view of 64-byte records in space 1 | [`Feed::Transforms`]: two row-vector matrices, this frame's and the last, model to camera-relative world (read off `MS_VS_TransformD`) |
 //! | the raw view at `Table { ud: 8, offset: 2752 }` (the shared table's slot 86) | [`Feed::MaterialRecord`]: the title's material pool, here the draw's material's record alone: a heap index a table place (low 27 bits), ended by a zero word (6StarWarrant, from its captures) |
 //! | the 96-byte records at `Table { ud: 8, offset: 1536 }` | [`Feed::UvTransforms`]: identity coordinate transforms (**inferred**) |
+//! | a mesh program's 8-byte records at `Table { ud: 8, offset: 2336 }` | [`Feed::TintRows`]: the placement's palette row (`tintValue`; the record's word 0 as a float picks the tint palette's row, read off `MS_VS_TransformD`) |
 //! | any other buffer | [`Feed::Zero`]: zeros (**untraced**) |
 //! | a texture in a table | [`Feed::BlankTexture`] (**untraced**) |
 //! | a sampler stated in the program | [`Feed::Sampler`]: its four words decoded (RDNA 2 ISA, "Image Sampler Definition") |
@@ -45,6 +46,8 @@ pub enum Feed {
     Camera,
     Material,
     Transforms,
+    /// The placement's palette record, in its draw's slot.
+    TintRows,
     MaterialRecord,
     UvTransforms,
     ViewInfo,
@@ -59,6 +62,12 @@ pub enum Feed {
 }
 
 impl Feed {
+    /// Whether the feed is a view of the draw's slot, bound at a dynamic
+    /// offset per draw.
+    pub fn per_draw(self) -> bool {
+        matches!(self, Feed::Transforms | Feed::TintRows)
+    }
+
     /// Whether the feed is a guess or nothing at all (listed as such in
     /// the run's report).
     pub fn untraced(self) -> bool {
@@ -71,6 +80,8 @@ impl Feed {
 const MATERIAL_POOL: Source = Source::Table { ud: 8, offset: 2752 };
 /// Where the coordinate transforms' table arrives.
 const UV_TRANSFORMS: Source = Source::Table { ud: 8, offset: 1536 };
+/// Where a mesh program's palette records arrive.
+const TINT_ROWS: Source = Source::Table { ud: 8, offset: 2336 };
 
 /// The binding (group 1) of the lab's loop report, where a program
 /// declares one.
@@ -167,6 +178,7 @@ fn buffer_feed(stage: Stage, slot: &Slot, binding: &Binding, meshlet_heads: &[u3
         ("t", _, 1, 64) => Feed::Transforms,
         ("t", _, 0, 1) if binding.source() == MATERIAL_POOL => Feed::MaterialRecord,
         ("t", _, 0, 96) if binding.source() == UV_TRANSFORMS => Feed::UvTransforms,
+        ("t", _, 0, 8) if stage == Stage::Mesh && binding.source() == TINT_ROWS => Feed::TintRows,
         _ => Feed::Zero,
     }
 }
@@ -233,6 +245,7 @@ mod tests {
         assert_eq!(feed_of(Stage::Pixel, &recorded("b", Some(4), Some(2), 0, "Table { ud: 10, offset: 0 }"), &[]), Feed::Material);
         assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(7), Some(1), 64, "Table { ud: 9, offset: 128 }"), &[]), Feed::Transforms);
         assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(24), Some(0), 1, "Table { ud: 8, offset: 2752 }"), &[]), Feed::MaterialRecord);
+        assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(69), Some(0), 8, "Table { ud: 8, offset: 2336 }"), &[]), Feed::TintRows);
         assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(24), Some(0), 1, "Table { ud: 8, offset: 64 }"), &[]), Feed::Zero);
         assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(17), Some(0), 2044, "Table { ud: 8, offset: 1600 }"), &[]), Feed::Zero);
         // The pixel program's views are never the mesh's geometry.

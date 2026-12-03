@@ -118,9 +118,9 @@ impl<'a> Uploader<'a> {
     }
 
     /// The scene of the `chosen` parts (model, part, pair) of `models`
-    /// at the `placed` placements (model, matrix), seen by `camera` at
-    /// `aspect`.
-    pub fn scene(&mut self, models: &[Option<RawModel>], chosen: &[(usize, usize, PairKey)], placed: &[(usize, [[f32; 4]; 3])], camera: &Camera, aspect: f32) -> Scene {
+    /// at the `placed` placements (model, matrix, palette row), seen by
+    /// `camera` at `aspect`.
+    pub fn scene(&mut self, models: &[Option<RawModel>], chosen: &[(usize, usize, PairKey)], placed: &[(usize, [[f32; 4]; 3], u8)], camera: &Camera, aspect: f32) -> Scene {
         let mut parts = Vec::new();
         let mut parts_of: HashMap<usize, Vec<usize>> = HashMap::new();
         for &(index, number, pair) in chosen {
@@ -140,10 +140,10 @@ impl<'a> Uploader<'a> {
         }
         let mut placements = Vec::new();
         let mut draws = Vec::new();
-        for (model, matrix) in placed {
+        for (model, matrix, tint_row) in placed {
             let Some(list) = parts_of.get(model) else { continue };
             let slot = placements.len() as u32;
-            placements.push(*matrix);
+            placements.push((*matrix, *tint_row));
             draws.extend(list.iter().map(|&part| Draw { part, slot }));
         }
         draws.sort_by_key(|d| (parts[d.part].pair.mesh, parts[d.part].pair.pixel, parts[d.part].material, d.part));

@@ -361,6 +361,11 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
     }
     let mut bound = bound_of(Stage::Mesh, &mesh, mesh_record, 0)?;
     bound.extend(bound_of(Stage::Pixel, &pixel, pixel_record, PIXEL_BINDINGS)?);
+    // The palette record is bound inside the draw's slot.
+    let alignment = device.limits().min_storage_buffer_offset_alignment as usize;
+    if bound.iter().any(|b| b.feed == Feed::TintRows) && !super::camera::TINT_RECORD.is_multiple_of(alignment) {
+        return Err(Refused::new(Reason::BindingUnresolved, format!("the palette record's place in a draw's slot does not meet the device's storage offset alignment {alignment}")));
+    }
     // A storage texture is written outside the G-buffer (a side effect
     // the title's other passes read); not emulated, so not drawn.
     // A storage texture other than a 2-D one of a mapped format is not
@@ -431,7 +436,7 @@ fn layouts(device: &wgpu::Device, bound: &[Bound]) -> Vec<wgpu::BindGroupLayout>
                         Stage::Mesh => wgpu::ShaderStages::MESH,
                         Stage::Pixel => wgpu::ShaderStages::FRAGMENT,
                     };
-                    bindings::layout_entry(&b.slot, visibility, b.feed == Feed::Transforms)
+                    bindings::layout_entry(&b.slot, visibility, b.feed.per_draw())
                 })
                 .collect();
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("title group"), entries: &entries })
@@ -440,10 +445,11 @@ fn layouts(device: &wgpu::Device, bound: &[Bound]) -> Vec<wgpu::BindGroupLayout>
 }
 
 impl PairPipeline {
-    /// The bindings fed per draw at an offset (the transforms), in binding
-    /// order: the order of a draw's dynamic offsets.
+    /// The bindings fed per draw at an offset (views of the draw's slot),
+    /// in binding order: the order of a draw's dynamic offsets (all the
+    /// slot's).
     pub fn dynamic(&self) -> usize {
-        self.bound.iter().filter(|b| b.slot.group == 0 && b.feed == Feed::Transforms).count()
+        self.bound.iter().filter(|b| b.slot.group == 0 && b.feed.per_draw()).count()
     }
 }
 
