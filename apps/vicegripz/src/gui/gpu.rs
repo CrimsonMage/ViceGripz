@@ -43,7 +43,7 @@ pub use draw::ViewCallback;
 /// ambient occlusion, the tangent with the bitangent's sign (zero where
 /// the mesh has none), and the first colour stream's four bytes in the
 /// bits of one float; in the flat mode the position alone.
-pub const VERTEX: usize = 17;
+pub const VERTEX: usize = 18;
 pub const FLAT_VERTEX: usize = 3;
 /// Floats an instance takes: three rows of four, then its colour.
 pub const INSTANCE: usize = 16;
@@ -56,7 +56,13 @@ pub static STUDIO: AtomicBool = AtomicBool::new(true);
 /// row above every 3D view.
 pub fn shading_switch(ui: &mut eframe::egui::Ui) {
     let mut studio = STUDIO.load(Ordering::Relaxed);
-    if super::kit::toggle(ui, &mut studio, super::kit::glyph::LIGHT, "Studio", "Studio shading by the materials' families (paint, glass, skin, ...); off: the plain path") {
+    if super::kit::toggle(
+        ui,
+        &mut studio,
+        super::kit::glyph::LIGHT,
+        "Studio",
+        "Studio shading by the materials' families (paint, glass, skin, ...); off: the plain path",
+    ) {
         STUDIO.store(studio, Ordering::Relaxed);
     }
 }
@@ -78,7 +84,11 @@ impl Default for Shading {
         tints[usize::from(tint::SKIN)] = [0.78, 0.57, 0.45];
         tints[usize::from(tint::HAIR)] = [0.18, 0.11, 0.07];
         tints[usize::from(tint::FINISH)] = [0.16, 0.16, 0.17];
-        Shading { tints, lights: false, dirt: 0.0 }
+        Shading {
+            tints,
+            lights: false,
+            dirt: 0.0,
+        }
     }
 }
 
@@ -113,7 +123,11 @@ fn centre(points: &[[f32; 3]]) -> [f32; 3] {
             high[a] = high[a].max(p[a]);
         }
     }
-    if points.is_empty() { [0.0; 3] } else { std::array::from_fn(|a| (low[a] + high[a]) * 0.5) }
+    if points.is_empty() {
+        [0.0; 3]
+    } else {
+        std::array::from_fn(|a| (low[a] + high[a]) * 0.5)
+    }
 }
 
 /// A model as the GPU takes it: vertices of all its meshes in one
@@ -141,7 +155,13 @@ impl CpuModel {
             let look = looks.get(n).copied().unwrap_or_default();
             let base = (out.vertices.len() / VERTEX) as u32;
             let first = out.indices.len() as u32;
-            let set = |s: u8| if s == 1 && !mesh.uvs2.is_empty() { &mesh.uvs2 } else { &mesh.uvs };
+            let set = |s: u8| {
+                if s == 1 && !mesh.uvs2.is_empty() {
+                    &mesh.uvs2
+                } else {
+                    &mesh.uvs
+                }
+            };
             let (colour_uvs, layer_uvs) = (set(look.colour_set), set(look.layer_set));
             // The first colour stream's red is the ambient occlusion on the
             // world's meshes (mostly open: 255, down to some 50); a stream
@@ -153,20 +173,37 @@ impl CpuModel {
                 let n = mesh.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
                 let raw = colour_uvs.get(i).copied().unwrap_or([0.0, 0.0]);
                 let uv = vg_content::look::uv_transform(raw, look.colour_scale);
-                let uv2 = layer_uvs.get(i).copied().map_or(uv, |t| vg_content::look::uv_transform(t, look.layer_scale));
+                let uv2 = layer_uvs
+                    .get(i)
+                    .copied()
+                    .map_or(uv, |t| vg_content::look::uv_transform(t, look.layer_scale));
                 let share = mesh.blend.get(i).map_or(0.0, |c| f32::from(c[0]) / 255.0);
-                let open = mesh.colours.get(i).filter(|_| occludes).map_or(1.0, |c| f32::from(c[0]) / 255.0);
+                let open = mesh
+                    .colours
+                    .get(i)
+                    .filter(|_| occludes)
+                    .map_or(1.0, |c| f32::from(c[0]) / 255.0);
                 let t = mesh.tangents.get(i).copied().unwrap_or([0.0; 4]);
-                let colour = f32::from_bits(u32::from_le_bytes(mesh.colours.get(i).copied().unwrap_or([255; 4])));
+                let colour = f32::from_bits(u32::from_le_bytes(
+                    mesh.colours.get(i).copied().unwrap_or([255; 4]),
+                ));
+                let second = f32::from_bits(u32::from_le_bytes(
+                    mesh.blend.get(i).copied().unwrap_or([0; 4]),
+                ));
                 out.vertices.extend_from_slice(&[
-                    p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], uv2[0], uv2[1], share, open, t[0], t[1], t[2], t[3], colour,
+                    p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], uv2[0], uv2[1], share, open,
+                    t[0], t[1], t[2], t[3], colour, second,
                 ]);
             }
             out.indices
                 .extend(mesh.triangles.iter().flatten().map(|&i| i + base));
             // Without coordinates no texture is read; the family and the
             // tint stay.
-            let look = if colour_uvs.is_empty() { look.untextured() } else { look };
+            let look = if colour_uvs.is_empty() {
+                look.untextured()
+            } else {
+                look
+            };
             out.parts.push(Part {
                 first,
                 count: mesh.triangles.len() as u32 * 3,
@@ -189,7 +226,8 @@ impl CpuModel {
         for part in &model.parts {
             let base = (out.vertices.len() / FLAT_VERTEX) as u32;
             out.vertices.extend(part.mesh.points.iter().flatten());
-            out.indices.extend(part.mesh.triangles.iter().flatten().map(|&i| i + base));
+            out.indices
+                .extend(part.mesh.triangles.iter().flatten().map(|&i| i + base));
         }
         out.parts.push(Part::plain(0, out.indices.len() as u32));
         out
@@ -206,7 +244,9 @@ impl CpuModel {
             0.0, -0.25, 0.5, //
             0.0, 0.0, 1.0,
         ];
-        let indices = vec![0, 2, 1, 0, 3, 2, 0, 4, 3, 0, 1, 4, 5, 1, 2, 5, 2, 3, 5, 3, 4, 5, 4, 1];
+        let indices = vec![
+            0, 2, 1, 0, 3, 2, 0, 4, 3, 0, 1, 4, 5, 1, 2, 5, 2, 3, 5, 3, 4, 5, 4, 1,
+        ];
         CpuModel {
             parts: vec![Part::plain(0, indices.len() as u32)],
             vertices,
@@ -364,13 +404,18 @@ impl Gpu {
 
     /// The models on the GPU: their keys and bytes.
     pub fn models(&self) -> impl Iterator<Item = (u64, usize)> + '_ {
-        self.models.iter().filter(|_| !self.clear).map(|(k, m)| (*k, m.bytes))
+        self.models
+            .iter()
+            .filter(|_| !self.clear)
+            .map(|(k, m)| (*k, m.bytes))
     }
 
     /// The textures on the GPU or on the way there.
     pub fn texture_ids(&self) -> impl Iterator<Item = u64> + '_ {
         let kept = self.textures.keys().filter(|_| !self.clear);
-        kept.chain(self.waiting_textures.iter().map(|(id, _)| id)).copied().chain(self.streaming.waiting_ids())
+        kept.chain(self.waiting_textures.iter().map(|(id, _)| id))
+            .copied()
+            .chain(self.streaming.waiting_ids())
     }
 
     /// Drops the models `keys` at the next frame, and with them the
@@ -404,9 +449,18 @@ impl Gpu {
             .models
             .values()
             .flat_map(|m| m.parts.iter().flat_map(|p| p.look.ids()))
-            .chain(self.waiting_models.iter().flat_map(|(_, m)| m.parts.iter().flat_map(|p| p.look.ids())))
+            .chain(
+                self.waiting_models
+                    .iter()
+                    .flat_map(|(_, m)| m.parts.iter().flat_map(|p| p.look.ids())),
+            )
             .collect();
-        let unused: Vec<u64> = self.textures.keys().filter(|id| !used.contains(id)).copied().collect();
+        let unused: Vec<u64> = self
+            .textures
+            .keys()
+            .filter(|id| !used.contains(id))
+            .copied()
+            .collect();
         if !unused.is_empty() {
             self.materials.clear();
         }
@@ -425,7 +479,9 @@ const CUT: u8 = 48;
 /// more under the cut and as many solid.
 fn cuts_holes(image: &Image) -> bool {
     let alpha = image.rgba.chunks_exact(4).map(|p| p[3]);
-    let (holes, solid) = alpha.fold((0usize, 0usize), |(h, s), a| (h + usize::from(a < CUT), s + usize::from(a > 127)));
+    let (holes, solid) = alpha.fold((0usize, 0usize), |(h, s), a| {
+        (h + usize::from(a < CUT), s + usize::from(a > 127))
+    });
     let n = image.rgba.len() / 4;
     holes * 20 >= n && solid * 20 >= n
 }
@@ -438,21 +494,32 @@ fn halved(image: &Image) -> Image {
         for x in 0..width {
             for c in 0..4 {
                 let at = |dx: u32, dy: u32| {
-                    let (sx, sy) = ((2 * x + dx).min(image.width - 1), (2 * y + dy).min(image.height - 1));
+                    let (sx, sy) = (
+                        (2 * x + dx).min(image.width - 1),
+                        (2 * y + dy).min(image.height - 1),
+                    );
                     u32::from(image.rgba[((sy * image.width + sx) * 4 + c) as usize])
                 };
                 rgba.push(((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8);
             }
         }
     }
-    Image { width, height, rgba }
+    Image {
+        width,
+        height,
+        rgba,
+    }
 }
 
 /// The share of a picture's texels the cut keeps with alpha scaled by
 /// `scale`.
 fn kept(image: &Image, scale: f32) -> f32 {
     let n = image.rgba.len() / 4;
-    let kept = image.rgba.chunks_exact(4).filter(|p| f32::from(p[3]) * scale >= f32::from(CUT)).count();
+    let kept = image
+        .rgba
+        .chunks_exact(4)
+        .filter(|p| f32::from(p[3]) * scale >= f32::from(CUT))
+        .count();
     kept as f32 / n.max(1) as f32
 }
 
@@ -471,7 +538,11 @@ fn coverage_mips(image: &Image) -> Vec<Image> {
         let (mut low, mut high) = (0.0f32, 8.0f32);
         for _ in 0..16 {
             let middle = (low + high) * 0.5;
-            if kept(&mip, middle) < wanted { low = middle } else { high = middle }
+            if kept(&mip, middle) < wanted {
+                low = middle
+            } else {
+                high = middle
+            }
         }
         for p in mip.rgba.chunks_exact_mut(4) {
             p[3] = (f32::from(p[3]) * high).min(255.0) as u8;
@@ -485,7 +556,9 @@ fn coverage_mips(image: &Image) -> Vec<Image> {
 fn bytes_of<T: Copy>(values: &[T]) -> &[u8] {
     // SAFETY: `T` is `f32` or `u32` here: no padding, every bit pattern
     // valid as bytes; the length is the slice's size in bytes.
-    unsafe { std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values)) }
+    unsafe {
+        std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
+    }
 }
 
 #[cfg(test)]
@@ -505,7 +578,11 @@ mod tests {
                 rgba.extend_from_slice(&[90, 90, 90, if wire { 255 } else { 0 }]);
             }
         }
-        let fence = Image { width: side, height: side, rgba };
+        let fence = Image {
+            width: side,
+            height: side,
+            rgba,
+        };
         assert!(cuts_holes(&fence));
         let wanted = kept(&fence, 1.0);
         let mips = coverage_mips(&fence);
@@ -519,12 +596,20 @@ mod tests {
         }
         assert!(kept(&mips[0], 1.0) < 1.0);
         // A mip whose alpha averaged under the cut is not dropped whole.
-        let faint = Image { width: 2, height: 2, rgba: [[90, 90, 90, 40]; 4].concat() };
+        let faint = Image {
+            width: 2,
+            height: 2,
+            rgba: [[90, 90, 90, 40]; 4].concat(),
+        };
         let mut thin = faint.clone();
         thin.rgba[3] = 255;
         assert!(kept(&coverage_mips(&thin)[0], 1.0) > 0.0);
         // A picture without holes is left to the driver's mips.
-        let solid = Image { width: 2, height: 2, rgba: vec![255; 16] };
+        let solid = Image {
+            width: 2,
+            height: 2,
+            rgba: vec![255; 16],
+        };
         assert!(!cuts_holes(&solid));
     }
 
@@ -536,7 +621,12 @@ mod tests {
         );
         first.uvs = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
         let second = Mesh::plain(
-            vec![[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 1.0, 1.0]],
+            vec![
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0],
+            ],
             vec![[0, 1, 2], [2, 1, 3]],
         );
         let model = Loaded {
@@ -561,29 +651,56 @@ mod tests {
         assert_eq!(cpu.vertices.len(), 7 * VERTEX);
         assert_eq!(cpu.indices, [0, 1, 2, 3, 4, 5, 5, 4, 6]);
         // The second mesh has no texture coordinates: drawn plain.
-        assert_eq!(cpu.parts, [
-            super::Part { first: 0, count: 3, look: textured, centre: [0.5, 0.5, 0.0] },
-            super::Part { centre: [0.5, 0.5, 1.0], ..super::Part::plain(3, 6) }
-        ]);
+        assert_eq!(
+            cpu.parts,
+            [
+                super::Part {
+                    first: 0,
+                    count: 3,
+                    look: textured,
+                    centre: [0.5, 0.5, 0.0]
+                },
+                super::Part {
+                    centre: [0.5, 0.5, 1.0],
+                    ..super::Part::plain(3, 6)
+                }
+            ]
+        );
         assert_eq!((cpu.triangles(), cpu.bytes()), (3, 7 * VERTEX * 4 + 9 * 4));
         // Position, normal, both sets (the second the first's here), no
         // second layer, open to the sky.
         assert_eq!(
-            &cpu.vertices[VERTEX..2 * VERTEX - 1],
-            &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+            &cpu.vertices[VERTEX..2 * VERTEX - 2],
+            &[
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0
+            ]
         );
         // No colour stream: white.
-        assert_eq!(cpu.vertices[2 * VERTEX - 1].to_bits(), u32::MAX);
+        assert_eq!(
+            (
+                cpu.vertices[2 * VERTEX - 2].to_bits(),
+                cpu.vertices[2 * VERTEX - 1].to_bits()
+            ),
+            (u32::MAX, 0)
+        );
         assert_eq!(bytes_of(&[1u32, 2]), [1, 0, 0, 0, 2, 0, 0, 0]);
         // The flat mode's: points only, all meshes as one part.
         let flat = CpuModel::flat(&model);
-        assert_eq!((flat.stride, flat.vertices.len()), (FLAT_VERTEX, 7 * FLAT_VERTEX));
+        assert_eq!(
+            (flat.stride, flat.vertices.len()),
+            (FLAT_VERTEX, 7 * FLAT_VERTEX)
+        );
         assert_eq!(flat.indices, [0, 1, 2, 3, 4, 5, 5, 4, 6]);
         assert_eq!(flat.parts, [super::Part::plain(0, 9)]);
         assert_eq!(&flat.vertices[3..6], &[1.0, 0.0, 0.0]);
         let marker = CpuModel::marker();
         assert_eq!(marker.triangles(), 8);
-        assert!(marker.indices.iter().all(|&i| (i as usize) < marker.vertices.len() / FLAT_VERTEX));
+        assert!(
+            marker
+                .indices
+                .iter()
+                .all(|&i| (i as usize) < marker.vertices.len() / FLAT_VERTEX)
+        );
 
         let mut gpu = Gpu::default();
         assert!(gpu.settled());

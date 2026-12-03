@@ -15,8 +15,8 @@ use super::super::super::gpu::{CpuModel, Part as GpuPart, VERTEX};
 use super::super::super::kit;
 use super::super::super::theme;
 use super::super::super::world::Data;
-use super::build::{Built, Piece, Sub, posed_key};
 use super::Assembled;
+use super::build::{Built, Piece, Sub, posed_key};
 
 /// Segments a whole style may take (shared by its layers by their
 /// buffers' sizes): about 1.8 million triangles of ribbons.
@@ -68,25 +68,56 @@ fn head_of(rig: &Rig) -> Option<f32> {
 /// the neck's, the head's, the ears'), so a tail hangs with the neck
 /// (`posing`: the stance, for the GPU's keys, and each bone's move from
 /// the bind pose). The simulation that follows is not done here.
-pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &[Matrix]), hair_name: Option<&str>, on_gpu: &HashSet<u64>, built: &mut Built) {
+pub fn grow_style(
+    data: &Data,
+    hair: &HairRequest,
+    rig: &Rig,
+    posing: (Stance, &[Matrix]),
+    hair_name: Option<&str>,
+    on_gpu: &HashSet<u64>,
+    built: &mut Built,
+) {
     let Some(head) = head_of(rig) else {
         return;
     };
-    let mut fitting: Vec<Style> = groom::styles(&hair.grooms).into_iter().filter(|s| s.fits_head(head)).collect();
+    let mut fitting: Vec<Style> = groom::styles(&hair.grooms)
+        .into_iter()
+        .filter(|s| s.fits_head(head))
+        .collect();
     fitting.sort_by_key(|s| (std::cmp::Reverse(s.bytes()), s.grooms[0].item));
     let chosen = match hair.choice {
         StyleChoice::None => None,
         StyleChoice::Pick(k) => (!fitting.is_empty()).then(|| k % fitting.len()),
-        StyleChoice::Default => groom::default_style(&fitting, head, hair_name.map(groom::Wanted::of).unwrap_or_default()),
+        StyleChoice::Default => groom::default_style(
+            &fitting,
+            head,
+            hair_name.map(groom::Wanted::of).unwrap_or_default(),
+        ),
     };
     if let Some(k) = chosen {
-        let growth = Growth { styling: hair.curls, segments: STYLE_SEGMENTS, most: 120_000, ..Growth::default() };
-        let layers: Vec<groom::Entry> = fitting[k].grooms.iter().copied().filter(|g| !hair.hidden.contains(&g.item)).collect();
+        let growth = Growth {
+            styling: hair.curls,
+            segments: STYLE_SEGMENTS,
+            most: 120_000,
+            ..Growth::default()
+        };
+        let layers: Vec<groom::Entry> = fitting[k]
+            .grooms
+            .iter()
+            .copied()
+            .filter(|g| !hair.hidden.contains(&g.item))
+            .collect();
         // The budget is shared by the layers, by their buffers' sizes.
         let total: u64 = layers.iter().map(|g| g.bytes).sum::<u64>().max(1);
-        let mut grown = Grown { style: k, layers: Vec::new() };
+        let mut grown = Grown {
+            style: k,
+            layers: Vec::new(),
+        };
         for g in &layers {
-            let share = Growth { segments: (growth.segments as u64 * g.bytes / total).max(2_000) as usize, ..growth };
+            let share = Growth {
+                segments: (growth.segments as u64 * g.bytes / total).max(2_000) as usize,
+                ..growth
+            };
             if let Some(layer) = grow_layer(data, g, &share, rig, posing, on_gpu, built) {
                 grown.layers.push(layer);
             }
@@ -98,36 +129,89 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &
 
 /// One groom grown and pushed as a piece of ribbons: its item, its
 /// strands and whether it curled.
-fn grow_layer(data: &Data, entry: &groom::Entry, growth: &Growth, rig: &Rig, (stance, skins): (Stance, &[Matrix]), on_gpu: &HashSet<u64>, built: &mut Built) -> Option<(u32, usize, bool)> {
+fn grow_layer(
+    data: &Data,
+    entry: &groom::Entry,
+    growth: &Growth,
+    rig: &Rig,
+    (stance, skins): (Stance, &[Matrix]),
+    on_gpu: &HashSet<u64>,
+    built: &mut Built,
+) -> Option<(u32, usize, bool)> {
     let archive = data.archives.get(usize::from(entry.archive))?;
-    let image = vg_content::image::load(archive.file.bytes(), &archive.items, entry.item as usize).ok()?;
+    let image =
+        vg_content::image::load(archive.file.bytes(), &archive.items, entry.item as usize).ok()?;
     let groom = groom::Groom::read(&image)?;
     let mut strands = groom::strands(&groom, growth);
     skin_strands(&groom, growth, rig, skins, &mut strands);
     let curled = growth.styling && !groom.curls.is_empty();
     // Curled or not, the same groom is another model.
-    let key = posed_key(0xff00_0000 | entry.item, usize::from(curled), 0, Some(stance));
-    let look = Look { family: Family::Hair, tint: tint::HAIR, strands: true, stack: 1, ..Look::default() };
+    let key = posed_key(
+        0xff00_0000 | entry.item,
+        usize::from(curled),
+        0,
+        Some(stance),
+    );
+    let look = Look {
+        family: Family::Hair,
+        tint: tint::HAIR,
+        strands: true,
+        stack: 1,
+        ..Look::default()
+    };
     let model = facing_ribbons(&strands, growth.width, look);
     let (low, high) = bounds(&strands);
-    let sub = Sub { key, material: 0, shader: 0, family: Family::Hair, triangles: model.triangles(), low, high };
+    let sub = Sub {
+        key,
+        material: 0,
+        shader: 0,
+        family: Family::Hair,
+        triangles: model.triangles(),
+        low,
+        high,
+    };
     if !on_gpu.contains(&key) {
         built.gpu.push((key, model));
     }
-    let placed = Placed { model: u32::MAX, matrix: IDENTITY, role: Role::Part("strands".into()) };
-    built.pieces.push(Piece { placed, name: Some(format!("groom (item {})", entry.item)), subs: vec![sub], skeleton: None, unread: 0 });
+    let placed = Placed {
+        model: u32::MAX,
+        matrix: IDENTITY,
+        role: Role::Part("strands".into()),
+    };
+    built.pieces.push(Piece {
+        placed,
+        name: Some(format!("groom (item {})", entry.item)),
+        subs: vec![sub],
+        skeleton: None,
+        unread: 0,
+    });
     Some((entry.item, strands.len(), curled))
 }
 
 /// Moves each strand by the blend of its guides' bones' moves; a strand
 /// none of whose bones the rig has (a groom without a skin) moves with
 /// the head.
-fn skin_strands(groom: &groom::Groom, growth: &Growth, rig: &Rig, skins: &[Matrix], strands: &mut [groom::Strand]) {
+fn skin_strands(
+    groom: &groom::Groom,
+    growth: &Growth,
+    rig: &Rig,
+    skins: &[Matrix],
+    strands: &mut [groom::Strand],
+) {
     let palette: Vec<Option<usize>> = groom.palette.iter().map(|&h| rig.bone(h)).collect();
-    let head = rig.named("SKEL_Head").and_then(|h| skins.get(h)).copied().unwrap_or(IDENTITY);
+    let head = rig
+        .named("SKEL_Head")
+        .and_then(|h| skins.get(h))
+        .copied()
+        .unwrap_or(IDENTITY);
     let strand_skins = groom::strand_skins(groom, growth);
     for (k, strand) in strands.iter_mut().enumerate() {
-        let parts: Vec<(usize, f32)> = strand_skins.get(k).into_iter().flatten().filter_map(|&(b, w)| Some((palette.get(b).copied().flatten()?, w))).collect();
+        let parts: Vec<(usize, f32)> = strand_skins
+            .get(k)
+            .into_iter()
+            .flatten()
+            .filter_map(|&(b, w)| Some((palette.get(b).copied().flatten()?, w)))
+            .collect();
         let m = vg_content::pose::weighted(skins, &parts).unwrap_or(head);
         for point in &mut strand.0 {
             *point = vg_content::assembly::apply(&m, *point);
@@ -161,7 +245,7 @@ fn bounds(strands: &[groom::Strand]) -> ([f32; 3], [f32; 3]) {
 ///   which strand by its number) and v from root (0) to tip (1);
 /// * uv2: x the signed half width (metres, - one side, + the other), y v;
 /// * shade: x -1 (the mark of a facing ribbon), y 1 (open);
-/// * no tangent, a white colour stream.
+/// * no tangent, a white colour stream, no second colour stream.
 ///
 /// The vertex program moves each vertex its half width across the strand,
 /// square to the strand and to the line to the eye (to the sun in a
@@ -179,14 +263,35 @@ fn facing_ribbons(strands: &[groom::Strand], width: f32, look: Look) -> CpuModel
         let base = (vertices.len() / STRIDE) as u32;
         let column = (n % 64) as f32;
         for k in 0..count {
-            let d: [f32; 3] = std::array::from_fn(|a| points[(k + 1).min(count - 1)][a] - points[k.saturating_sub(1)][a]);
+            let d: [f32; 3] = std::array::from_fn(|a| {
+                points[(k + 1).min(count - 1)][a] - points[k.saturating_sub(1)][a]
+            });
             let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9);
             let tangent = d.map(|c| c / l);
             let v = k as f32 / (count - 1) as f32;
             let half = 0.5 * width * widths[k];
             for side in [0.0f32, 1.0] {
                 let p = points[k];
-                vertices.extend_from_slice(&[p[0], p[1], p[2], tangent[0], tangent[1], tangent[2], (column + side) / 7.0, v, (side * 2.0 - 1.0) * half, v, -1.0, 1.0, 0.0, 0.0, 0.0, 0.0, white]);
+                vertices.extend_from_slice(&[
+                    p[0],
+                    p[1],
+                    p[2],
+                    tangent[0],
+                    tangent[1],
+                    tangent[2],
+                    (column + side) / 7.0,
+                    v,
+                    (side * 2.0 - 1.0) * half,
+                    v,
+                    -1.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    white,
+                    0.0,
+                ]);
             }
         }
         for k in 0..count as u32 - 1 {
@@ -198,8 +303,18 @@ fn facing_ribbons(strands: &[groom::Strand], width: f32, look: Look) -> CpuModel
         let (low, high) = bounds(strands);
         std::array::from_fn(|a| (low[a] + high[a]) * 0.5)
     };
-    let part = GpuPart { first: 0, count: indices.len() as u32, look, centre };
-    CpuModel { vertices, indices, parts: vec![part], stride: STRIDE }
+    let part = GpuPart {
+        first: 0,
+        count: indices.len() as u32,
+        look,
+        centre,
+    };
+    CpuModel {
+        vertices,
+        indices,
+        parts: vec![part],
+        stride: STRIDE,
+    }
 }
 
 impl Assembled {
@@ -210,11 +325,19 @@ impl Assembled {
         ui.horizontal(|ui| {
             kit::label(ui, "Strands");
             let note = match &self.strands {
-                Some(g) => format!("{} styles fit; {} strands", self.head_styles.len(), g.layers.iter().map(|l| l.1).sum::<usize>()),
+                Some(g) => format!(
+                    "{} styles fit; {} strands",
+                    self.head_styles.len(),
+                    g.layers.iter().map(|l| l.1).sum::<usize>()
+                ),
                 None if self.head_styles.is_empty() => "no style fits this head".to_owned(),
                 None => format!("{} styles fit", self.head_styles.len()),
             };
-            ui.label(egui::RichText::new(note).color(theme::palette().dim).size(11.5));
+            ui.label(
+                egui::RichText::new(note)
+                    .color(theme::palette().dim)
+                    .size(11.5),
+            );
         });
         let count = self.head_styles.len().max(1);
         let mut shown = match self.style {
@@ -222,16 +345,35 @@ impl Assembled {
             StyleChoice::Pick(k) => Some(k),
             StyleChoice::Default => self.strands.as_ref().map(|g| g.style).or(Some(0)),
         };
-        let firsts: Vec<(u32, usize, bool)> = self.head_styles.iter().map(|s| (s.grooms[0].item, s.grooms.len(), s.curled())).collect();
+        let firsts: Vec<(u32, usize, bool)> = self
+            .head_styles
+            .iter()
+            .map(|s| (s.grooms[0].item, s.grooms.len(), s.curled()))
+            .collect();
         let label = |k: usize| {
-            firsts.get(k).map_or_else(|| "style".to_owned(), |(item, n, curled)| format!("style {} ({n} layers{}, item {item})", k + 1, if *curled { ", curls" } else { "" }))
+            firsts.get(k).map_or_else(
+                || "style".to_owned(),
+                |(item, n, curled)| {
+                    format!(
+                        "style {} ({n} layers{}, item {item})",
+                        k + 1,
+                        if *curled { ", curls" } else { "" }
+                    )
+                },
+            )
         };
         if Self::stepper(ui, "assembled-style", &mut shown, count, true, label) {
             self.style = shown.map_or(StyleChoice::None, StyleChoice::Pick);
             self.hidden_layers.clear();
             self.stale = true;
         }
-        if kit::toggle(ui, &mut self.curls, "", "Curls", "The groom's curls and turns as the title's styling pass applies them (off: each strand the blend of its guides alone)") {
+        if kit::toggle(
+            ui,
+            &mut self.curls,
+            "",
+            "Curls",
+            "The groom's curls and turns as the title's styling pass applies them (off: each strand the blend of its guides alone)",
+        ) {
             self.stale = true;
         }
         self.layer_switches(ui);
@@ -239,13 +381,24 @@ impl Assembled {
 
     /// A switch per layer of the style shown.
     fn layer_switches(&mut self, ui: &mut egui::Ui) {
-        let Some(style) = self.strands.as_ref().and_then(|g| self.head_styles.get(g.style)).cloned() else {
+        let Some(style) = self
+            .strands
+            .as_ref()
+            .and_then(|g| self.head_styles.get(g.style))
+            .cloned()
+        else {
             return;
         };
         ui.horizontal_wrapped(|ui| {
             for (n, g) in style.grooms.iter().enumerate() {
                 let mut on = !self.hidden_layers.contains(&g.item);
-                let tip = format!("Layer {} of the style: groom at item {}, its box {:.2?} to {:.2?}", n + 1, g.item, g.low, g.high);
+                let tip = format!(
+                    "Layer {} of the style: groom at item {}, its box {:.2?} to {:.2?}",
+                    n + 1,
+                    g.item,
+                    g.low,
+                    g.high
+                );
                 if kit::toggle(ui, &mut on, "", &format!("{}", n + 1), &tip) {
                     if on {
                         self.hidden_layers.remove(&g.item);
