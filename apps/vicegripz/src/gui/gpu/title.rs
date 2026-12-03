@@ -30,6 +30,7 @@
 //!   lit by the scene's lighting (`title_light.wgsl`).
 
 mod bindings;
+mod blend;
 mod camera;
 mod capture;
 mod capture_run;
