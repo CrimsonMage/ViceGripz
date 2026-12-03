@@ -157,6 +157,8 @@ pub fn feed(stage: Stage, slot: &Slot, recorded: Option<&Binding>, meshlet_heads
 fn buffer_feed(stage: Stage, slot: &Slot, binding: &Binding, meshlet_heads: &[u32]) -> Feed {
     let space = binding.space.unwrap_or(u32::MAX);
     match (binding.class.as_str(), binding.register, space, binding.stride) {
+        // The lab's loop report, named by its key in packs that list it.
+        _ if binding.key_text == "LoopReport" => Feed::LoopReport,
         ("c", ..) => Feed::UserData,
         ("r", ..) if stage == Stage::Mesh => Feed::VertexBlock,
         _ if stage == Stage::Mesh && meshlet_heads.contains(&slot.binding) => Feed::MeshletGroup,
@@ -240,6 +242,8 @@ mod tests {
         assert_eq!(feed(Stage::Mesh, &Slot { group: 1, ..buffer(0) }, None, &[]), Feed::ViewInfo);
         let report = Slot { group: 1, binding: LOOP_REPORT_BINDING, shape: Shape::Buffer { writable: true }, count: None };
         assert_eq!(feed(Stage::Pixel, &report, None, &[]), Feed::LoopReport);
+        // Packs that list the report name it by its key, wherever it sits.
+        assert_eq!(feed_of(Stage::Mesh, &recorded("u", Some(0), Some(1), 0, "LoopReport"), &[]), Feed::LoopReport);
     }
 
     #[test]
