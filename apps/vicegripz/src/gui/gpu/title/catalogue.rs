@@ -7,6 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use vg_content::model::{CUTOUT_BUCKET, DECAL_BUCKET};
+
 use vg_content::shaders::{Listed, Program, ShaderFile, ShaderPrograms};
 
 use super::fallback::{Fallback, ProgramId, Reason};
@@ -76,10 +78,20 @@ impl Catalogue {
         self.by_hash.get(&hash).map_or_else(|| format!("{hash:08x}"), |s| s.name.clone())
     }
 
-    /// The G-buffer pair of shader `hash`, or why there is none.
-    pub fn pair(&mut self, hash: u32, cut_out: bool) -> Result<PairKey, Fallback> {
+    /// The G-buffer pair of shader `hash` for a material in draw bucket
+    /// `bucket` (`vg_content::model`), or why there is none.
+    pub fn pair(&mut self, hash: u32, bucket: u8) -> Result<PairKey, Fallback> {
+        let cut_out = bucket == CUTOUT_BUCKET;
         let shader = self.shader_name(hash);
         let fall = |reason: Reason, programs: Vec<ProgramId>| Fallback { shader: shader.clone(), reason, programs, detail: Box::default() };
+        // A decal is blended over the surfaces under it; the blend state
+        // of the title's decal pass is not read yet, and drawn without it
+        // a decal covers them whole.
+        if bucket == DECAL_BUCKET {
+            let mut fallback = fall(Reason::BlendUntraced, Vec::new());
+            fallback.detail.error = Some("blend state untraced (decal bucket)".into());
+            return Err(fallback);
+        }
         let Some(described) = self.by_hash.get(&hash) else {
             return Err(fall(Reason::NoShader, Vec::new()));
         };

@@ -138,6 +138,8 @@ pub struct ComputeForm {
     pub layouts: Vec<wgpu::BindGroupLayout>,
     pub stride_bytes: u64,
     pub primitives: u32,
+    /// The device's storage offset alignment (a dump region's granularity).
+    pub alignment: u64,
 }
 
 /// One side of a pair's bindings: what the bind groups are made of.
@@ -158,6 +160,12 @@ impl Side<'_> {
 impl ComputeForm {
     pub fn side(&self) -> Side<'_> {
         Side { bound: &self.bound, layouts: &self.layouts }
+    }
+
+    /// The dump bytes a draw of `meshlets` workgroups writes, at the
+    /// device's storage offset alignment.
+    pub fn region(&self, meshlets: u32) -> u64 {
+        (u64::from(meshlets.max(1)) * self.stride_bytes).next_multiple_of(self.alignment.max(1))
     }
 }
 
@@ -476,9 +484,11 @@ fn link(mesh: &mut naga::Module, pixel: &mut naga::Module, pixel_record: &index:
     if lab_linked(mesh, pixel) {
         let (linked, report) = super::link::link(mesh, pixel).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
         *mesh = linked;
-        // The linker keeps the mesh program's interpolation (perspective
-        // for all); the pixel program's is the one the pipeline checks.
-        interface::match_interpolation(mesh, pixel).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+        // wgpu's inter-stage checks, before a pipeline is made of it.
+        let errors = super::link::interface_errors(mesh, pixel).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+        if !errors.is_empty() {
+            return Err(Refused::new(Reason::PairingFailed, format!("the linked pair does not meet: {}", errors.join("; "))));
+        }
         drop_outputs(mesh, pixel)?;
         let budget = super::prune::budget(mesh).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
         // The lab counts every workgroup variable, the staged mesh output

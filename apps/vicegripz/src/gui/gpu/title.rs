@@ -16,7 +16,8 @@
 //! - `interface.rs`: the packed interpolants split so the pair meets;
 //!   `link.rs`: the lab's own pair linker, for packs that name the forms;
 //!   `computeform.rs`: a mesh program over its budgets drawn through the
-//!   lab's compute form and a pull vertex program;
+//!   lab's compute form and its pull vertex program (`pullvs.rs`, the
+//!   lab's own);
 //! - `bindings.rs`, `emulate.rs`, `resources.rs`, `camera.rs`: what each
 //!   binding is and is fed; `descriptors.rs`: the console's descriptor
 //!   words of what is bound (the lab's contract 9);
@@ -49,6 +50,7 @@ pub mod load;
 mod pack;
 mod pipeline;
 mod probe;
+mod pullvs;
 mod programs;
 mod prune;
 mod resources;

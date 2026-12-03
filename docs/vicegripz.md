@@ -2789,7 +2789,7 @@ window's device beside the WGSL families (below).
 - **Linking a pair** (`pipeline::link`, one place). Packs whose pixel
   programs name their inputs' forms (`in{L}` dwords, `inh{L}` halves;
   the lab's 6fb441d on) go through **the lab's own pair linker**
-  (`link.rs`, copied from the lab at commit 8dfe7cf, contract 10): it
+  (`link.rs`, copied from the lab at commit 97b841e, contract 10): it
   unpacks the packed f16 parameters the pixel program reads as halves,
   prunes the outputs it never reads, and reports the linked workgroup
   bytes. Older packs keep ViceGripz's path: packed f16 interpolants split
@@ -2807,12 +2807,16 @@ window's device beside the WGSL families (below).
   mesh program still over a budget once linked is drawn through the
   compute form the lab made of it (pack entry `program + 0x100`): the
   compute program, fed as the mesh program, writes each workgroup's
-  vertices and primitives into a dump (one region a draw, bound with the
-  pull program in group 3), then a pull vertex program draws three
+  vertices and primitives into a dump, then the lab's pull vertex program
+  (`pullvs.rs`, copied with `link.rs` from the lab at 97b841e) draws three
   corners of every primitive record with the unchanged pixel program. The
-  pull program is built as naga IR from the dump layout and the linker's
-  plan, its outputs qualified as the pixel program's inputs. Both
-  title-render and the window draw them.
+  dump is one 64 MiB arena every pair shares, a region a draw (its own
+  size), bound in group 3; a frame needing more is drawn in chunks (each
+  chunk's dispatches, then its draws), and a pair with a draw over half
+  the arena falls back, logged. Before any pipeline is made the linker's
+  `interface_errors` runs wgpu's inter-stage checks; a pair that fails
+  them is logged as pairing-failed. Both title-render and the window draw
+  compute forms.
 - **Descriptor words** (contract 9, `descriptors.rs`): a program that
   reads a descriptor's fields as numbers gets a `desc_tableN` buffer of
   the T#, V# and S# words (RDNA 2 ISA tables 37, 45, 46, format codes of
@@ -2893,7 +2897,7 @@ material shader, programs and reason:
 | --- | --- |
 | `snapshot` | the snapshot folder's name |
 | `shader` | the material shader's name |
-| `reason` | `no-shader`, `no-pair`, `untranslated`, `flagged`, `loop-risk`, `pairing-failed`, `binding-unresolved`, `pipeline-error`, `gpu-time-limit`, `slow` (drawn, but over 2 ms a draw), `mismatch` (compare mode), `skipped`; and notes that are not fallbacks: `loop-capped` (below), `stale-flag`: drawn, its pixel program carrying a `FLAGGED` label 6StarWarrant calls stale (from snapshot r5g-137c12c pixel programs' cross-lane uses are proven width-safe; a `FLAGGED` key on any other stage is refused), `descriptor-words`: drawn, its programs keeping descriptor-word bits written as 0 for want of a source (`approximations` lists each read: program side, table, element or heap word, the bits and the fields) |
+| `reason` | `no-shader`, `no-pair`, `untranslated`, `flagged`, `loop-risk`, `pairing-failed`, `binding-unresolved`, `pipeline-error`, `blend-untraced` (a decal-bucket material: the title's decal blend state is not read yet, so its WGSL family draws it), `gpu-time-limit`, `slow` (drawn, but over 2 ms a draw), `mismatch` (compare mode), `skipped`; and notes that are not fallbacks: `loop-capped` (below), `stale-flag`: drawn, its pixel program carrying a `FLAGGED` label 6StarWarrant calls stale (from snapshot r5g-137c12c pixel programs' cross-lane uses are proven width-safe; a `FLAGGED` key on any other stage is refused), `descriptor-words`: drawn, its programs keeping descriptor-word bits written as 0 for want of a source (`approximations` lists each read: program side, table, element or heap word, the bits and the fields) |
 | `programs` | each program's `name`, `key` (16 hex digits: the FNV-1a 64 of its container, as the pack and `meta.jsonl` name it), `program`, `stage`, and for one not translated the lab's `reason`, verbatim |
 | `error` | wgpu's or naga's message, whole |
 | `approximations` | the `meta.jsonl` keys that triggered a `flagged` or `loop-risk` record |

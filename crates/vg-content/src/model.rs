@@ -127,6 +127,9 @@ pub struct Material {
 
 /// The draw bucket of the alpha-tested materials ([`Material::bucket`]).
 pub const CUTOUT_BUCKET: u8 = 3;
+/// The draw bucket of the decals ([`Material::bucket`]): drawn over the
+/// solid surfaces.
+pub const DECAL_BUCKET: u8 = 2;
 
 impl Material {
     /// The value of the parameter whose name hashes to `parameter`.
