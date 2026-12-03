@@ -89,6 +89,44 @@ pub fn load_raw(archives: &[Archive], entry: &ModelEntry) -> Result<RawModel, Er
     Ok(RawModel { archive: Some(archive.path.clone()), ..raw })
 }
 
+/// The model `entry` names both ways from one read of its image: as
+/// [`super::load`] gives it, and as raw geometry whose parts stand one
+/// for one with its parts (a part whose raw buffers do not read is an
+/// empty [`RawPart`], no meshlets), so that a renderer can draw some
+/// parts one way and the rest the other.
+pub fn load_with_raw(archives: &[Archive], entry: &ModelEntry) -> Result<(super::Loaded, RawModel), Error> {
+    let archive = archives
+        .get(usize::from(entry.archive))
+        .ok_or_else(|| Error::Unsupported("a model of an archive that is not open".into()))?;
+    let image = image::load(archive.file.bytes(), &archive.items, entry.item as usize)?;
+    let (loaded, raw) = drawable_both(&image, entry.at as usize).ok_or_else(|| Error::Unsupported("no drawable where the index says".into()))?;
+    Ok((super::Loaded { archive: Some(archive.path.clone()), ..loaded }, RawModel { archive: Some(archive.path.clone()), ..raw }))
+}
+
+/// The drawable at `at` both ways ([`load_with_raw`]).
+pub fn drawable_both(image: &image::Image, at: usize) -> Option<(super::Loaded, RawModel)> {
+    let drawable = model::drawable(&image.system, at)?;
+    let level = drawable.finest_level().unwrap_or(0);
+    // What `drawable_in_view` gives, its parts added here with the raw
+    // ones beside them.
+    let mut loaded = super::loaded_parts(image, &drawable, level, |_| false);
+    let mut raw = RawModel { materials: loaded.materials.clone(), in_image: loaded.in_image.clone(), name: loaded.name.clone(), ..RawModel::default() };
+    let geometries = drawable.levels.get(level).map_or(&[][..], Vec::as_slice);
+    for geometry in geometries.iter().filter(|g| drawable.in_main_view(level, g.part)) {
+        let Some(mesh) = model::mesh(image, geometry) else {
+            loaded.unread += 1;
+            continue;
+        };
+        loaded.parts.push(super::Part { mesh, material: geometry.material });
+        raw.parts.push(raw_part(image, geometry).unwrap_or_else(|| {
+            raw.unread += 1;
+            RawPart { material: geometry.material, ..RawPart::default() }
+        }));
+    }
+    Some((loaded, raw))
+
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,5 +149,10 @@ mod tests {
         assert!(part.meshlet_group.starts_with(&group));
         assert_eq!((part.meshlets, part.triangles, part.material), (1, 1, 0));
         assert_eq!(raw.materials[0].places, [0]);
+        // Both ways at once: the parts stand one for one.
+        let (loaded, both) = drawable_both(&image, root).unwrap();
+        assert_eq!(loaded.parts.len(), both.parts.len());
+        assert_eq!(both.parts[0], raw.parts[0]);
+        assert_eq!(loaded.parts[0].material, both.parts[0].material);
     }
 }

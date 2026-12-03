@@ -47,7 +47,7 @@ vicegripz types  <file.rpf | dump dir> [--all] [--dump <type hash>]   # the type
 vicegripz names  <file.rpf | dump dir>      # gather the dictionary of names; how much of the world it names
 vicegripz clips  <anim.rpf> [--filter text] [--clip <dictionary>/<clip>]   # clip dictionaries, a clip's animations
 vicegripz gui    [dump dir] [--patches <dir>] [--theme sunset|neon-night|ocean-dusk] [--size WxH]   # the window (the folder is remembered)
-vicegripz title-render <dump dir> --center x,y[,z] --radius r --out x.png [--only <shaders>] [--pack <dir>]   # the title's own programs (experimental)
+vicegripz title-render <dump dir> --center x,y[,z] --radius r --out x.png [--only <shaders>] [--pack <dir>] [--view world|turn,tilt|eye:x:y:z:turn:tilt] [--overlay]   # the title's own programs (experimental)
 ```
 
 `export` and the window refuse a path inside the repository
@@ -2747,8 +2747,9 @@ Smoke steps: `parked:on|off`, `traffic:on|off`, `traffic:<cars>`,
 programs** instead of the WGSL families: 6StarWarrant's shader lab
 decompiles the console's programs into naga IR and packs them (a
 snapshot folder named by `--pack` or `VG_TITLE_PACK`, read at run time,
-never part of the repository). The WGSL renderer is not touched; this
-path has a device of its own with wgpu's experimental mesh shaders.
+never part of the repository). Offscreen it has a device of its own
+with wgpu's experimental mesh shaders; in the World view it runs on the
+window's device beside the WGSL families (below).
 
 - **The pair.** A material shader's description lists all its programs;
   those of one pass end in the same eight hex digits. The G-buffer pair
@@ -2778,7 +2779,80 @@ path has a device of its own with wgpu's experimental mesh shaders.
   plain targets, half-float velocity); the colour target is written as
   the picture and all targets beside it.
 - **What is not translated is skipped and counted**, by parts and by
-  triangles drawn, never drawn another way.
+  triangles drawn, never drawn another way (offscreen; in the World
+  view it is drawn by its WGSL family, below).
+- **Refused programs.** A mesh program the lab flags (an `approximations`
+  key starting `FLAGGED`: cross-lane operations wrong at NVIDIA's 32
+  lanes; on a pixel program the label is stale and only noted),
+  and one with loops whose exit never changes (the lab's
+  `invariant_loop_exits` in `meta.jsonl`; for older snapshots without it,
+  ours: the approximation "descriptor fields rebuilt from texture or
+  buffer queries" with a loop whose exit test reads a size query and
+  nothing that changes from turn to turn) is not drawn. Each pair's
+  first draws run in a submission of their own, waited for with a time
+  limit; one that does not finish is logged and the run (or the window)
+  stops, so a program that never ends cannot hold the GPU.
+- **The camera.** `--view eye:x:y:z:turn:tilt` sets the camera as the
+  window's self-test step `eye:` does (a flight), and a window's
+  `snap:` step prints its camera and the view's size in pixels (`snap
+  camera: ...`), so the two pictures can be taken alike; `--overlay`
+  writes the colour target with every drawn part's points as ViceGripz
+  decodes them, projected by the same camera, in red. Measured at
+  1846,110 (the same eye, 937 by 628): the points lie on the title's
+  surfaces, and the near geometry of both pictures lines up to the pixel.
+
+**In the World view** (the toolbar's *Title* switch, shown where the
+device has mesh shaders, binding arrays and subgroups and
+`VG_TITLE_PACK` names a snapshot; the self-test steps `title` and
+`wgsl`). The device is asked for those features at startup where the
+adapter has them. Each model the region loads is read once both ways
+(`scene::load_with_raw`: its WGSL parts and its raw ones, one for one);
+a part whose material has a translated, unrefused pair is drawn by the
+title's programs into the G-buffer at the view's own placements and
+camera (the view's clip matrix made relative to the eye, so both
+renderers write the same depth), every other part by its WGSL family in
+the same frame. The G-buffer's depth goes into the view's depth in its
+depth pass (the ambient occlusion and the families' parts meet it), and
+its pixels are lit by the scene's own lighting in the colour pass
+(`title_light.wgsl`: the sun through the shadow cascades, the lights of
+the pixel's cell, the sky's irradiance and reflections, the ambient
+occlusion, then the atmosphere and the grading as for the rest). The
+G-buffer as `PS_DeferredTextured` writes it (read from its
+translation): target 0 (sRGB) the albedo times one minus the
+metalness; target 1 red one minus the roughness, green to alpha the
+normal in two 12-bit octahedral coordinates; target 2 the reflectance
+f0 as `sqrt(1 - sqrt(1 - f0))`; target 3 (emissive, wetness, the
+material's kind) depends on frame constants and draw records fed zeros
+and is not read. The textures are the WGSL view's own (the sRGB view
+where the texture is stored as sRGB); a tint palette is uploaded again
+as a row of texels, as the mesh program reads it.
+
+**The fallback log** (for 6StarWarrant's shader lab). Every part not
+drawn by the title's programs, offscreen or in the World view, is
+counted in `<cache>/title-fallbacks/<snapshot>-<YYYYMMDD-HHMMSS>.jsonl`
+(UTC), one JSON object a line, written whole again when new parts come
+(never per frame; at most every 5 s in the window), its summary on
+standard error and in the World view's status line. One record per
+material shader, programs and reason:
+
+| field | what |
+| --- | --- |
+| `snapshot` | the snapshot folder's name |
+| `shader` | the material shader's name |
+| `reason` | `no-shader`, `no-pair`, `untranslated`, `flagged`, `loop-risk`, `pairing-failed`, `binding-unresolved`, `pipeline-error`, `gpu-time-limit`, `slow` (drawn, but over 2 ms a draw), `mismatch` (compare mode), `skipped`; and notes that are not fallbacks: `loop-capped` (below), `stale-flag`: drawn, its pixel program carrying a `FLAGGED` label 6StarWarrant calls stale (from snapshot r5g-137c12c pixel programs' cross-lane uses are proven width-safe; a `FLAGGED` key on any other stage is refused) |
+| `programs` | each program's `name`, `key` (16 hex digits: the FNV-1a 64 of its container, as the pack and `meta.jsonl` name it), `program`, `stage`, and for one not translated the lab's `reason`, verbatim |
+| `error` | wgpu's or naga's message, whole |
+| `approximations` | the `meta.jsonl` keys that triggered a `flagged` or `loop-risk` record |
+| `binding` | for `binding-unresolved`: the binding's `class`, `register`, `space`, `kind`, `stride`, `key` from `meta.jsonl`, and what it `had` |
+| `timing` | `median_us` a draw and `draws` (`slow`) |
+| `loop_report` | with a loop-cap diagnostic snapshot (`LAB_LOOP_CAP`: a storage buffer at group 1 binding 1 of a program): the two words read after the pair's first draws, the capped loop's header offset + 1 and its hits; logged as the note `loop-capped` |
+| `mismatch` | reserved for the compare mode |
+| `parts`, `draws`, `triangles` | counts summed over the session (triangles times placements) |
+| `samples` | up to 5: `archetype`, `placement` (its number in the world's placements, offscreen only), `position` |
+| `bounds` | the box about every sample's placement, `[[x,y,z],[x,y,z]]` |
+
+At most 500 records a session; past that a last line `{"snapshot":
+..., "more": {"parts", "draws", "triangles"}}` counts the rest.
 
 ## Time of day, weather and the atmosphere
 

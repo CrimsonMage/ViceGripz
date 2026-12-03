@@ -17,7 +17,7 @@ use crate::lod::StandIn;
 use crate::world::{Archive, ModelEntry, World};
 
 mod raw;
-pub use raw::{RawModel, RawPart, drawable_raw, load_raw};
+pub use raw::{RawModel, RawPart, drawable_raw, load_raw, load_with_raw};
 
 /// One mesh of a model with the material it is drawn with.
 #[derive(Debug, Clone, PartialEq)]

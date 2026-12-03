@@ -16,12 +16,12 @@ use eframe::egui_wgpu::wgpu;
 use vg_content::model::CUTOUT_BUCKET;
 use vg_content::raster::Camera;
 use vg_content::scene::{self, RawModel};
-use vg_content::shaders::{Program, ShaderFile, ShaderPrograms};
 use vg_content::textures::Library;
 
 use super::draw::{self, Targets};
 use super::index;
-use super::pack::Pack;
+use super::catalogue::Catalogue;
+use super::fallback::{self, Reason};
 use super::pipeline::{self, PairKey, PairPipeline};
 use super::resources::Shared;
 use super::upload;
@@ -57,131 +57,63 @@ pub struct Options<'a> {
     pub texture_side: u32,
     /// The colour target shows a probe instead (`probe.rs`).
     pub probe: Option<super::probe::Probe>,
+    /// Write the points overlay too (`overlay`).
+    pub overlay: bool,
+    /// Feeds whose bindings are fed zeros instead (a diagnostic).
+    pub zero_feeds: Vec<String>,
 }
 
-/// What a part's shader came to.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Outcome {
-    Drawn,
-    /// Left out by `--only`.
-    NotAsked,
-    /// The material names a shader no description gives.
-    NoShader,
-    /// The shader lists no G-buffer pair.
-    NoPair,
-    /// A program of the pair is not in the pack (not translated).
-    NotTranslated(String),
-    /// No translated mesh program's outputs meet the pixel program's
-    /// inputs.
-    NoMeeting,
-    /// The pair's pipeline was not made.
-    Failed(String),
-    /// Left out by `--skip`.
-    Skipped,
-}
-
-/// Counts for the report: materials (parts) and triangles by outcome and
-/// shader.
+/// Counts for the report: parts and triangles by outcome (drawn, not
+/// asked for, or a fallback's reason) and shader.
 #[derive(Default)]
 struct Coverage {
-    by: BTreeMap<(Outcome, String), (u64, u64)>,
+    by: BTreeMap<(String, String), (u64, u64)>,
 }
 
 impl Coverage {
-    fn add(&mut self, outcome: Outcome, shader: &str, triangles: u64, placements: u64) {
-        let entry = self.by.entry((outcome, shader.to_owned())).or_default();
+    fn add(&mut self, outcome: &str, shader: &str, triangles: u64, placements: u64) {
+        let entry = self.by.entry((outcome.to_owned(), shader.to_owned())).or_default();
         entry.0 += 1;
         entry.1 += triangles * placements;
     }
 
     fn print(&self) {
-        let mut totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        let mut totals: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
         for ((outcome, _), (parts, triangles)) in &self.by {
-            let name = format!("{outcome:?}");
-            let kind = name.split('(').next().unwrap_or("").to_owned();
-            let t = totals.entry(kind).or_default();
+            let t = totals.entry(outcome).or_default();
             t.0 += parts;
             t.1 += triangles;
         }
         let all: (u64, u64) = totals.values().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
         println!("coverage (parts of placed models, triangles drawn x placements):");
         for (kind, (parts, triangles)) in &totals {
-            println!("  {kind:<14} {parts:>7} parts ({:5.1}%)  {triangles:>11} triangles ({:5.1}%)", 100.0 * *parts as f64 / all.0.max(1) as f64, 100.0 * *triangles as f64 / all.1.max(1) as f64);
+            println!("  {kind:<18} {parts:>7} parts ({:5.1}%)  {triangles:>11} triangles ({:5.1}%)", 100.0 * *parts as f64 / all.0.max(1) as f64, 100.0 * *triangles as f64 / all.1.max(1) as f64);
         }
         println!("by shader (outcome, shader: parts, triangles):");
         for ((outcome, shader), (parts, triangles)) in &self.by {
-            println!("  {outcome:?} {shader}: {parts}, {triangles}");
+            println!("  {outcome} {shader}: {parts}, {triangles}");
         }
     }
 }
 
-/// The shader file's programs, the material shaders' lists and the keys
-/// computed so far.
-struct Shaders {
-    file: ShaderFile,
-    programs: Vec<Program>,
-    by_hash: HashMap<u32, ShaderPrograms>,
-    keys: HashMap<usize, Option<u64>>,
-    /// Whether a pair's programs meet, as found.
-    meets: HashMap<PairKey, bool>,
+/// A reason's name as the fallback log writes it.
+fn reason_name(reason: Reason) -> String {
+    serde_json::to_value(reason).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
-impl Shaders {
-    fn open(dump: &Path) -> Result<Shaders> {
-        let path = dump.join("shaders.rpf");
-        let file = ShaderFile::open(&path).with_context(|| path.display().to_string())?;
-        let programs = file.programs();
-        let by_hash = file.shader_programs(&programs);
-        Ok(Shaders { file, programs, by_hash, keys: HashMap::new(), meets: HashMap::new() })
-    }
-
-    fn key(&mut self, record: usize) -> Option<u64> {
-        let (file, programs) = (&self.file, &self.programs);
-        *self.keys.entry(record).or_insert_with(|| programs.get(record).and_then(|p| file.key(p).ok()))
-    }
-
-    /// The G-buffer pair of shader `hash` and its name, or why there is
-    /// none.
-    fn pair(&mut self, hash: u32, cut_out: bool, pack: &Pack) -> (String, Result<PairKey, Outcome>) {
-        let Some(shader) = self.by_hash.get(&hash) else {
-            return (format!("{hash:08x}"), Err(Outcome::NoShader));
-        };
-        let name = shader.name.clone();
-        let Some((meshes, pixel)) = super::programs::gbuffer_pair(shader, cut_out).map(|(m, p)| (m.into_iter().cloned().collect::<Vec<_>>(), p.clone())) else {
-            return (name, Err(Outcome::NoPair));
-        };
-        let Some(pixel_key) = self.key(pixel.record).filter(|&k| pack.stage(k, 0).is_some()) else {
-            return (name, Err(Outcome::NotTranslated(pixel.name.unwrap_or_default())));
-        };
-        let mut untranslated = None;
-        for mesh in &meshes {
-            let Some(mesh_key) = self.key(mesh.record).filter(|&k| pack.stage(k, 0).is_some()) else {
-                untranslated.get_or_insert_with(|| mesh.name.clone().unwrap_or_default());
-                continue;
-            };
-            let pair = PairKey { mesh: (mesh_key, 0), pixel: (pixel_key, 0) };
-            if *self.meets.entry(pair).or_insert_with(|| meets(pack, pair)) {
-                return (name, Ok(pair));
-            }
-        }
-        (name, Err(untranslated.map_or(Outcome::NoMeeting, Outcome::NotTranslated)))
-    }
+/// Where a model's placements are, for the fallback log: the first few
+/// with its name, and the box about them all.
+fn use_of(model: Option<&RawModel>, placements: &[u32], world: &vg_content::world::World, triangles: u64) -> fallback::Use {
+    let archetype = model.and_then(|m| m.name.clone()).unwrap_or_default();
+    let position = |p: u32| {
+        let m = world.index.placements[p as usize].matrix();
+        [m[0][3], m[1][3], m[2][3]]
+    };
+    let samples = placements.iter().take(fallback::MAX_SAMPLES).map(|&p| fallback::Sample { archetype: archetype.clone(), placement: Some(p), position: position(p) }).collect();
+    let bounds = placements.iter().map(|&p| position(p)).fold(None, |b: Option<[[f32; 3]; 2]>, q| Some(b.map_or([q, q], |b| [std::array::from_fn(|i| b[0][i].min(q[i])), std::array::from_fn(|i| b[1][i].max(q[i]))])));
+    fallback::Use { triangles, draws: placements.len() as u64, samples, bounds }
 }
 
-impl Shaders {
-    /// Whether a program of `pair` has one of `words` in its name.
-    fn skipped(&self, pair: PairKey, words: &[String]) -> bool {
-        let named = |key: u64| self.keys.iter().find(|(_, k)| **k == Some(key)).and_then(|(r, _)| self.programs.get(*r)).and_then(|p| p.name.as_deref()).unwrap_or("");
-        let (mesh, pixel) = (named(pair.mesh.0), named(pair.pixel.0));
-        words.iter().any(|w| mesh.contains(w.as_str()) || pixel.contains(w.as_str()))
-    }
-}
-
-/// Whether the pair's programs meet (`interface::meet`).
-fn meets(pack: &Pack, pair: PairKey) -> bool {
-    let (Ok(mut mesh), Ok(pixel)) = (pack.module(pair.mesh.0, pair.mesh.1), pack.module(pair.pixel.0, pair.pixel.1)) else { return false };
-    super::interface::meet(&mut mesh, &pixel).is_ok()
-}
 
 /// A part chosen to draw, before upload.
 struct Chosen {
@@ -190,13 +122,20 @@ struct Chosen {
     pair: PairKey,
 }
 
-fn parse_camera(options: &Options, world: &vg_content::world::World) -> Result<Camera> {
+/// The region's middle: `--center` x,y,z, or x,y on the ground.
+fn parse_centre(options: &Options, world: &vg_content::world::World) -> Result<[f32; 3]> {
     let centre: Vec<f32> = crate::world::numbers(options.centre, "--center")?;
     if !(2..=3).contains(&centre.len()) {
         bail!("--center takes x,y or x,y,z");
     }
     let height = centre.get(2).copied().unwrap_or_else(|| crate::world::ground(world, [centre[0], centre[1]], options.radius.min(500.0)));
-    let target = [centre[0], centre[1], height];
+    Ok([centre[0], centre[1], height])
+}
+
+fn parse_camera(options: &Options, target: [f32; 3]) -> Result<Camera> {
+    if let Some(eye) = options.view.and_then(|v| v.strip_prefix("eye:")) {
+        return fly_camera(eye);
+    }
     if options.view == Some("world") {
         // As the World view frames a region (`view3d::look_at`).
         let (turn, tilt) = crate::gui::view3d::LOOK_AT_TURN_TILT;
@@ -209,6 +148,20 @@ fn parse_camera(options: &Options, world: &vg_content::world::World) -> Result<C
     Ok(Camera::orbit(target, options.radius * 1.6, view[0].to_radians(), view[1].to_radians()))
 }
 
+/// A flight's camera as the window's self-test step `eye:x:y:z:turn:tilt`
+/// sets it (turn from north, tilt down, in degrees; `view3d::View3d::camera`
+/// in a flight), so the two pictures can be compared.
+fn fly_camera(eye: &str) -> Result<Camera> {
+    let v: Vec<f32> = eye.split(':').map(str::parse).collect::<Result<_, _>>().map_err(|_| anyhow!("--view eye:x:y:z:turn:tilt takes numbers"))?;
+    let [x, y, z, turn, tilt] = v[..] else {
+        bail!("--view eye:x:y:z:turn:tilt takes five numbers");
+    };
+    let (turn, tilt) = (turn.to_radians(), tilt.to_radians().clamp(-1.55, 1.55));
+    let forward = [turn.sin() * tilt.cos(), turn.cos() * tilt.cos(), -tilt.sin()];
+    let eye = [x, y, z];
+    Ok(Camera { eye, target: std::array::from_fn(|i| eye[i] + forward[i]), near: 0.1, far: 20_000.0, ..Camera::orbit(eye, 1.0, turn, tilt) })
+}
+
 /// The probe a command line names.
 pub fn probe(name: &str) -> Result<super::probe::Probe> {
     super::probe::Probe::named(name).ok_or_else(|| anyhow!("--probe takes coordinates or texture"))
@@ -219,92 +172,81 @@ pub fn run(options: &Options) -> Result<()> {
     vg_content::ensure_outside_repo(options.out)?;
     let started = Instant::now();
     let (archives, world) = crate::world::open_patched(options.dump, options.cache, None)?;
-    let camera = parse_camera(options, &world)?;
+    let centre = parse_centre(options, &world)?;
+    let camera = parse_camera(options, centre)?;
     println!("camera: eye {:.2?}, looking at {:.2?}, {:.3} rad from top to bottom", camera.eye, camera.target, camera.angle);
-    let region = scene::region(&world, camera.target, options.radius, scene::Rule::Levels(&vg_content::world::FINEST));
+    let region = scene::region(&world, centre, options.radius, scene::Rule::Levels(&vg_content::world::FINEST));
     let library = Library::open(options.dump).with_context(|| options.dump.display().to_string())?.0.with_cache(options.cache);
     // The snapshot named (a link to one): said in the report, so that a
     // picture can be told which snapshot made it.
-    let snapshot = std::fs::canonicalize(options.pack).unwrap_or_else(|_| options.pack.to_path_buf());
-    let pack = Pack::open(&snapshot.join("ir.pack")).map_err(|e| anyhow!(e))?;
-    let mut shaders = Shaders::open(options.dump)?;
-    println!("snapshot: {}", snapshot.display());
-    println!("pack: {} programs; shader file: {} records, {} material shaders; world opened in {:.1} s", pack.len(), shaders.programs.len(), shaders.by_hash.len(), started.elapsed().as_secs_f32());
+    let mut catalogue = Catalogue::open(options.dump, options.pack).map_err(|e| anyhow!(e))?;
+    let mut log = fallback::Log::new(&catalogue.snapshot_name);
+    println!("snapshot: {}", catalogue.snapshot.display());
+    let (records_in_file, described) = catalogue.sizes();
+    println!("pack: {} programs; shader file: {records_in_file} records, {described} material shaders; world opened in {:.1} s", catalogue.pack.len(), started.elapsed().as_secs_f32());
 
     // The models and the parts to draw.
     let mut models: Vec<Option<RawModel>> = Vec::with_capacity(region.models.len());
     for entry in &region.models {
         models.push(scene::load_raw(&archives, entry).ok().filter(|m| !scene::named_lights_only(m.name.as_deref())));
     }
-    let mut placements_of = vec![0u64; models.len()];
-    for &(slot, _) in &region.instances {
-        placements_of[slot as usize] += 1;
+    let mut placements_of: Vec<Vec<u32>> = vec![Vec::new(); models.len()];
+    for &(slot, p) in &region.instances {
+        placements_of[slot as usize].push(p);
     }
+    let loaded = Loaded { models, placements_of, world: &world };
     let mut coverage = Coverage::default();
-    let mut chosen = Vec::new();
-    for (m, model) in models.iter().enumerate() {
-        let Some(model) = model else { continue };
-        for (p, part) in model.parts.iter().enumerate() {
-            let Some(material) = model.materials.get(part.material) else { continue };
-            let (name, pair) = shaders.pair(material.shader, material.bucket == CUTOUT_BUCKET, &pack);
-            let pair = match (&options.only, pair) {
-                (Some(only), _) if !only.contains(&name) => Err(Outcome::NotAsked),
-                (_, Ok(p)) if shaders.skipped(p, &options.skip) => Err(Outcome::Skipped),
-                (_, pair) => pair,
-            };
-            match pair {
-                Ok(pair) => chosen.push((Chosen { model: m, part: p, pair }, name)),
-                Err(outcome) => coverage.add(outcome, &name, u64::from(part.triangles), placements_of[m]),
-            }
-        }
-    }
+    let chosen = choose(&loaded, &mut catalogue, options, &mut coverage, &mut log);
+    let models = &loaded.models;
 
     // The pairs' records and pipelines.
     let pairs_wanted: HashSet<PairKey> = chosen.iter().map(|(c, _)| c.pair).collect();
-    let keys: HashSet<u64> = pairs_wanted.iter().flat_map(|p| [p.mesh.0, p.pixel.0]).collect();
     let t = Instant::now();
-    // The IR run's own record of its bindings where the snapshot has one,
-    // else the index.
-    let meta = ["meta.jsonl", "index.jsonl"].iter().map(|f| snapshot.join(f)).find(|p| p.exists()).unwrap_or_else(|| snapshot.join("index.jsonl"));
-    let records = index::read(&meta, &keys).map_err(|e| anyhow!(e))?;
-    println!("records: {} read from {} in {:.2} s", records.len(), meta.display(), t.elapsed().as_secs_f32());
+    catalogue.read_records(&pairs_wanted).map_err(|e| anyhow!(e))?;
+    println!("records: {} read from {} in {:.2} s", catalogue.records.len(), catalogue.meta().display(), t.elapsed().as_secs_f32());
     let (adapter, device, queue) = super::device::offscreen().map_err(|e| anyhow!(e))?;
     let mut shared = Shared::new(&device, &queue);
     // The driver's pipeline cache, kept in the cache folder
     // (`VG_PIPELINE_CACHE=off` for cold timings).
     let programs = ProgramCache::open(&device, &adapter.get_info(), Some(&options.cache.join("gpu-title")), started);
-    let (pairs, failed) = make_pipelines(&device, &programs, &pack, &records, &pairs_wanted, &mut shared, options.probe);
-    report_pairs(&pairs, &failed, &records);
-
-    // Upload and draw.
-    let mut chosen_ok = Vec::new();
-    for (c, name) in chosen {
-        let part = &models[c.model].as_ref().map(|m| &m.parts[c.part]);
-        let triangles = part.map_or(0, |p| u64::from(p.triangles));
-        match failed.get(&c.pair) {
-            Some(why) => coverage.add(Outcome::Failed(why.chars().take(80).collect()), &name, triangles, placements_of[c.model]),
-            None => {
-                coverage.add(Outcome::Drawn, &name, triangles, placements_of[c.model]);
-                chosen_ok.push(c);
-            }
+    let (mut pairs, failed) = make_pipelines(&device, &programs, &catalogue, &pairs_wanted, &mut shared, options.probe);
+    for b in pairs.values_mut().flat_map(|p| p.bound.iter_mut()) {
+        // The transforms keep theirs: their layout takes an offset a draw.
+        if b.feed != super::emulate::Feed::Transforms && options.zero_feeds.contains(&format!("{:?}", b.feed)) {
+            b.feed = super::emulate::Feed::Zero;
         }
     }
+    report_pairs(&pairs, &failed, &catalogue.records);
+
+    // Upload and draw.
+    let chosen_ok = keep_made(chosen, &failed, &loaded, &catalogue, &mut coverage, &mut log);
     let size = [options.width.unwrap_or(options.size * 3 / 2), options.size];
-    geometry_check(&models, &chosen_ok);
+    let chosen_parts: Vec<(usize, usize, PairKey)> = chosen_ok.iter().map(|(c, _)| (c.model, c.part, c.pair)).collect();
+    geometry_check(models, &chosen_parts);
     let t = Instant::now();
     let placed: Vec<(usize, [[f32; 4]; 3])> = region.instances.iter().map(|&(slot, p)| (slot as usize, world.index.placements[p as usize].matrix())).collect();
-    let chosen_parts: Vec<(usize, usize, PairKey)> = chosen_ok.iter().map(|c| (c.model, c.part, c.pair)).collect();
     let mut uploader = upload::Uploader::new(&device, &queue, &library, options.texture_side);
-    let scene = uploader.scene(&models, &chosen_parts, &placed, &camera, size[0] as f32 / size[1] as f32);
+    let scene = uploader.scene(models, &chosen_parts, &placed, &camera, size[0] as f32 / size[1] as f32);
     uploader.textures_seen.print();
     let texture_bytes: u64 = scene.textures.values().map(|u| u.bytes).sum();
     println!("upload: {} parts, {} materials, {} textures ({} MiB), {} draws in {:.2} s", scene.parts.len(), scene.materials.len(), scene.textures.len(), texture_bytes >> 20, scene.draws.len(), t.elapsed().as_secs_f32());
     let locations: Vec<u32> = (0..pipeline::GBUFFER.len() as u32).collect();
     let targets = Targets::new(&device, size, &locations);
     let t = Instant::now();
-    let triangles = draw_pairs(&device, &queue, &pairs, &shared, &scene, &targets, &records)?;
+    let drawn = draw_pairs(&device, &queue, &pairs, &shared, &scene, &targets, &catalogue.records);
+    log_timings(&drawn, &chosen_ok, &loaded, &catalogue, &mut log);
+    finish_log(&log, options.cache);
+    if let Err((pair, _)) = &drawn {
+        // Refused by the next run, here and in the window.
+        let name = |key: &(u64, u32)| catalogue.records.get(key).map_or_else(|| "?".to_owned(), |r| r.name.clone());
+        fallback::add_hung(options.cache, &catalogue.snapshot_name, (pair.mesh, pair.pixel), [&name(&pair.mesh), &name(&pair.pixel)]);
+    }
+    let (triangles, _) = drawn.map_err(|(_, why)| anyhow!(why))?;
     println!("drawn: {} draws, {triangles} triangles, in {:.2} s (bind groups, encoding and the GPU, a submission per pair)", scene.draws.len(), t.elapsed().as_secs_f32());
-    write_targets(&device, &queue, &targets, options.out)?;
+    let colour = write_targets(&device, &queue, &targets, options.out)?;
+    if options.overlay {
+        overlay(colour, models, &chosen_parts, &placed, &camera, options.out)?;
+    }
     coverage.print();
     if let Some(writer) = programs.persist() {
         let _ = writer.join();
@@ -313,16 +255,139 @@ pub fn run(options: &Options) -> Result<()> {
     Ok(())
 }
 
+/// The region's models as raw geometry (`None` where one does not read),
+/// each one's placements, and the world they are in.
+struct Loaded<'a> {
+    models: Vec<Option<RawModel>>,
+    placements_of: Vec<Vec<u32>>,
+    world: &'a vg_content::world::World,
+}
+
+impl Loaded<'_> {
+    /// Part `part` of model `model` where it is used, for the fallback log.
+    fn use_of(&self, model: usize, part: usize) -> fallback::Use {
+        let raw = self.models[model].as_ref();
+        let triangles = raw.map_or(0, |m| u64::from(m.parts[part].triangles));
+        use_of(raw, &self.placements_of[model], self.world, triangles)
+    }
+}
+
+/// Each part's pair, or its fallback counted and logged (`--only` and
+/// `--skip` applied).
+fn choose(loaded: &Loaded, catalogue: &mut Catalogue, options: &Options, coverage: &mut Coverage, log: &mut fallback::Log) -> Vec<(Chosen, String)> {
+    let hung = fallback::Hung::read(&fallback::hung_path(options.cache, &catalogue.snapshot_name));
+    let wrong = fallback::Wrong::read(options.cache, &catalogue.snapshot_name);
+    let mut chosen = Vec::new();
+    for (m, model) in loaded.models.iter().enumerate() {
+        let Some(model) = model else { continue };
+        let count = loaded.placements_of[m].len() as u64;
+        for (p, part) in model.parts.iter().enumerate() {
+            let Some(material) = model.materials.get(part.material) else { continue };
+            let name = catalogue.shader_name(material.shader);
+            if options.only.as_ref().is_some_and(|only| !only.contains(&name)) {
+                coverage.add("not-asked", &name, u64::from(part.triangles), count);
+                continue;
+            }
+            let outcome = catalogue.pair(material.shader, material.bucket == CUTOUT_BUCKET).and_then(|pair| refusal(catalogue, (&hung, &wrong), &options.skip, &name, pair));
+            match outcome {
+                Ok(pair) => chosen.push((Chosen { model: m, part: p, pair }, name)),
+                Err(fall) => {
+                    coverage.add(&reason_name(fall.reason), &name, u64::from(part.triangles), count);
+                    log.add(&fall, loaded.use_of(m, p));
+                }
+            }
+        }
+    }
+    chosen
+}
+
+/// `pair` of material shader `name`, or why it is refused before its
+/// pipeline: a mesh program found to draw wrong, a pair (or its mesh
+/// program) that hung, or `--skip`.
+fn refusal(catalogue: &Catalogue, (hung, wrong): (&fallback::Hung, &fallback::Wrong), skip: &[String], name: &str, pair: PairKey) -> Result<PairKey, fallback::Fallback> {
+    let fall = |reason: Reason, error: Option<String>| fallback::Fallback { shader: name.to_owned(), reason, programs: catalogue.pair_ids(pair), detail: Box::new(fallback::Detail { error, ..Default::default() }) };
+    if let Some(why) = wrong.refuses(&catalogue.program_name(pair.mesh.0)) {
+        return Err(fall(Reason::Mismatch, Some(format!("its mesh program draws wrong here: {why}"))));
+    }
+    if let Some(why) = hung.refuses((pair.mesh, pair.pixel)) {
+        return Err(fall(Reason::GpuTimeLimit, Some(why.into())));
+    }
+    if catalogue.skipped(pair, skip) {
+        return Err(fall(Reason::Skipped, None));
+    }
+    Ok(pair)
+}
+
+/// The chosen parts whose pair's pipeline was made; the others counted
+/// and logged.
+fn keep_made(chosen: Vec<(Chosen, String)>, failed: &HashMap<PairKey, pipeline::Refused>, loaded: &Loaded, catalogue: &Catalogue, coverage: &mut Coverage, log: &mut fallback::Log) -> Vec<(Chosen, String)> {
+    let mut kept = Vec::new();
+    for (c, name) in chosen {
+        let use_ = loaded.use_of(c.model, c.part);
+        let triangles = use_.triangles;
+        match failed.get(&c.pair) {
+            Some(why) => {
+                coverage.add(&reason_name(why.reason), &name, triangles, use_.draws);
+                log.add(&catalogue.refused(&name, c.pair, why), use_);
+            }
+            None => {
+                coverage.add("drawn", &name, triangles, use_.draws);
+                log.drawn(&use_);
+                let flags = pipeline::stale_flags(&catalogue.records, c.pair);
+                if !flags.is_empty() {
+                    let mut note = pipeline::Refused::new(Reason::StaleFlag, "drawn; the pixel program's FLAGGED label is stale".into());
+                    note.detail.approximations = flags;
+                    log.add(&catalogue.refused(&name, c.pair, &note), use_);
+                }
+                kept.push((c, name));
+            }
+        }
+    }
+    kept
+}
+
+/// Logs the slow pairs' parts, and those of a pair that did not finish.
+fn log_timings(drawn: &Result<(u64, HashMap<PairKey, fallback::Timing>), (PairKey, String)>, chosen: &[(Chosen, String)], loaded: &Loaded, catalogue: &Catalogue, log: &mut fallback::Log) {
+    let refused = |c: &Chosen| -> Option<pipeline::Refused> {
+        match drawn {
+            Ok((_, timings)) => timings.get(&c.pair).filter(|t| t.median_us > SLOW_DRAW_US).map(|timing| {
+                let mut slow = pipeline::Refused::new(Reason::Slow, format!("{:.0} us a draw", timing.median_us));
+                slow.detail.timing = Some(*timing);
+                slow
+            }),
+            // The run stops after: the device is lost to it.
+            Err((pair, why)) => (c.pair == *pair).then(|| {
+                let mut limit = pipeline::Refused::new(Reason::GpuTimeLimit, why.clone());
+                limit.detail.error = Some(why.clone());
+                limit
+            }),
+        }
+    };
+    for (c, name) in chosen {
+        if let Some(why) = refused(c) {
+            log.add(&catalogue.refused(name, c.pair, &why), loaded.use_of(c.model, c.part));
+        }
+    }
+}
+
+/// Writes the fallback log and says where, with its summary.
+fn finish_log(log: &fallback::Log, cache: &Path) {
+    match log.write(cache) {
+        Ok(path) => eprintln!("title fallbacks: {} ({})", log.summary(), path.display()),
+        Err(e) => eprintln!("title fallbacks: {} (not written: {e})", log.summary()),
+    }
+}
+
 /// Checks each drawn part's triangles as the title draws them (its group's
 /// head) against those ViceGripz's own decode of the group gives (what
 /// the WGSL renderer draws), and whether ViceGripz would draw the part at
 /// all (its references within the vertex block). Prints the totals and
 /// the parts that differ.
-fn geometry_check(models: &[Option<RawModel>], chosen: &[Chosen]) {
+fn geometry_check(models: &[Option<RawModel>], chosen: &[(usize, usize, PairKey)]) {
     let (mut head, mut decoded, mut refused, mut differ) = (0u64, 0u64, 0usize, Vec::new());
-    for c in chosen {
-        let Some(model) = &models[c.model] else { continue };
-        let part = &model.parts[c.part];
+    for &(m, p, _) in chosen {
+        let Some(model) = &models[m] else { continue };
+        let part = &model.parts[p];
         let ours = vg_content::mesh::group(&part.meshlet_group);
         let count = vg_content::mesh::Block::read(&part.vertex_block).map(|b| b.count()).unwrap_or(0);
         head += u64::from(part.triangles);
@@ -330,12 +395,12 @@ fn geometry_check(models: &[Option<RawModel>], chosen: &[Chosen]) {
             Some((triangles, largest)) if (largest as usize) < count => {
                 decoded += triangles.len() as u64;
                 if triangles.len() != part.triangles as usize {
-                    differ.push(format!("{:?} part {}: head {} decoded {}", model.name, c.part, part.triangles, triangles.len()));
+                    differ.push(format!("{:?} part {p}: head {} decoded {}", model.name, part.triangles, triangles.len()));
                 }
             }
             _ => {
                 refused += 1;
-                differ.push(format!("{:?} part {}: head {} triangles, ViceGripz's decode refuses it", model.name, c.part, part.triangles));
+                differ.push(format!("{:?} part {p}: head {} triangles, ViceGripz's decode refuses it", model.name, part.triangles));
             }
         }
     }
@@ -348,12 +413,19 @@ fn geometry_check(models: &[Option<RawModel>], chosen: &[Chosen]) {
 /// How long one pair's draws may take on the GPU before the run stops: a
 /// translated program fed zeros where the title feeds data can loop
 /// without end.
-const PAIR_TIMEOUT: Duration = Duration::from_secs(10);
+const PAIR_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// A pair's draws that take longer than this each on the GPU are logged
+/// as slow.
+const SLOW_DRAW_US: f64 = 2000.0;
 
 /// Draws each pair's draws in a submission of its own, waiting for each
 /// with a time limit so that a program that never ends is named, not
-/// waited for.
-fn draw_pairs(device: &wgpu::Device, queue: &wgpu::Queue, pairs: &HashMap<PairKey, PairPipeline>, shared: &Shared, scene: &draw::Scene, targets: &Targets, records: &HashMap<(u64, u32), index::Program>) -> Result<u64> {
+/// waited for (each pair's time
+/// a draw into `timings`: the submission's wall time over its draws, an
+/// upper bound of the GPU's mean, not a median).
+fn draw_pairs(device: &wgpu::Device, queue: &wgpu::Queue, pairs: &HashMap<PairKey, PairPipeline>, shared: &Shared, scene: &draw::Scene, targets: &Targets, records: &HashMap<(u64, u32), index::Program>) -> Result<(u64, HashMap<PairKey, fallback::Timing>), (PairKey, String)> {
+    let mut timings = HashMap::new();
     let mut order: Vec<PairKey> = Vec::new();
     for d in &scene.draws {
         let pair = scene.parts[d.part].pair;
@@ -373,27 +445,28 @@ fn draw_pairs(device: &wgpu::Device, queue: &wgpu::Queue, pairs: &HashMap<PairKe
         let submission = queue.submit([encoder.finish()]);
         let waited = device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(PAIR_TIMEOUT) });
         if waited.is_err() || started.elapsed() >= PAIR_TIMEOUT {
-            bail!("the pair {} + {} did not finish on the GPU within {:?}: stopped", name(pair.mesh), name(pair.pixel), PAIR_TIMEOUT);
+            return Err((pair, format!("the pair {} + {} did not finish on the GPU within {:?}: stopped", name(pair.mesh), name(pair.pixel), PAIR_TIMEOUT)));
         }
         if let Some(error) = super::device::block_on(scope.pop()) {
-            bail!("drawing {} + {}: {error}", name(pair.mesh), name(pair.pixel));
+            return Err((pair, format!("drawing {} + {}: {error}", name(pair.mesh), name(pair.pixel))));
         }
+        if let Some(words) = groups.get(&pair).and_then(|g| g.report.as_ref()).and_then(|r| super::live::read_report(device, queue, r)) {
+            println!("loop report {} + {}: header offset + 1 = {}, capped hits = {}", name(pair.mesh), name(pair.pixel), words[0], words[1]);
+        }
+        let draws = scene.draws.iter().filter(|d| scene.parts[d.part].pair == pair).count() as u64;
+        timings.insert(pair, fallback::Timing { median_us: started.elapsed().as_secs_f64() * 1e6 / draws.max(1) as f64, draws });
     }
-    Ok(triangles)
+    Ok((triangles, timings))
 }
 
 /// Makes every pair's pipeline; the pipelines and why the others failed.
-fn make_pipelines(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records: &HashMap<(u64, u32), index::Program>, wanted: &HashSet<PairKey>, shared: &mut Shared, probe: Option<super::probe::Probe>) -> (HashMap<PairKey, PairPipeline>, HashMap<PairKey, String>) {
+fn make_pipelines(device: &wgpu::Device, programs: &ProgramCache, catalogue: &Catalogue, wanted: &HashSet<PairKey>, shared: &mut Shared, probe: Option<super::probe::Probe>) -> (HashMap<PairKey, PairPipeline>, HashMap<PairKey, pipeline::Refused>) {
     let mut pairs = HashMap::new();
     let mut failed = HashMap::new();
     for &pair in wanted {
-        match pipeline::make(device, programs, pack, records, pair, probe) {
+        match pipeline::make(device, programs, &catalogue.pack, &catalogue.records, pair, probe) {
             Ok(made) => {
-                for b in &made.bound {
-                    if let super::emulate::Feed::Sampler { words } = b.feed {
-                        shared.sampler(device, words, matches!(b.slot.shape, super::bindings::Shape::Sampler { comparison: true }));
-                    }
-                }
+                shared.prepare(device, &made.bound);
                 pairs.insert(pair, made);
             }
             Err(why) => {
@@ -405,28 +478,29 @@ fn make_pipelines(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, r
 }
 
 /// Prints what each pair cost and how each of its bindings is fed.
-fn report_pairs(pairs: &HashMap<PairKey, PairPipeline>, failed: &HashMap<PairKey, String>, records: &HashMap<(u64, u32), index::Program>) {
+fn report_pairs(pairs: &HashMap<PairKey, PairPipeline>, failed: &HashMap<PairKey, pipeline::Refused>, records: &HashMap<(u64, u32), index::Program>) {
     let name = |key: (u64, u32)| records.get(&key).map_or_else(|| format!("{:016x}", key.0), |r| r.name.clone());
     let mut total = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
     for (key, pair) in pairs {
         let t = pair.timing;
         total = (total.0 + t.deserialise, total.1 + t.modules, total.2 + t.pipeline);
-        println!("pair {} + {}: deserialise {:.1} ms, modules {:.1} ms, pipeline {:.1} ms", name(key.mesh), name(key.pixel), t.deserialise.as_secs_f64() * 1e3, t.modules.as_secs_f64() * 1e3, t.pipeline.as_secs_f64() * 1e3);
+        println!("pair {} + {} ({:016x} + {:016x}): deserialise {:.1} ms, modules {:.1} ms, pipeline {:.1} ms", name(key.mesh), name(key.pixel), key.mesh.0, key.pixel.0, t.deserialise.as_secs_f64() * 1e3, t.modules.as_secs_f64() * 1e3, t.pipeline.as_secs_f64() * 1e3);
         for b in &pair.bound {
             let record = records.get(if b.stage == super::emulate::Stage::Mesh { &key.mesh } else { &key.pixel }).and_then(|r| r.binding(b.own_binding));
             let what = record.map_or_else(|| "view_info".to_owned(), |r| format!("{}{} space {} stride {} ({})", r.class, r.register.map_or("-".into(), |v| v.to_string()), r.space.map_or("-".into(), |v| v.to_string()), r.stride, r.key_text));
-            println!("  {} {}/{}: {what} -> {:?}{}", draw::stage_name(b.stage), b.slot.group, b.own_binding, b.feed, if b.feed.untraced() { " (untraced)" } else { "" });
+            let count = b.slot.count.map_or_else(String::new, |n| format!(" x{n}"));
+            println!("  {} {}/{}{count}: {what} -> {:?}{}", draw::stage_name(b.stage), b.slot.group, b.own_binding, b.feed, if b.feed.untraced() { " (untraced)" } else { "" });
         }
     }
     for (key, why) in failed {
-        println!("pair {} + {}: not made: {why}", name(key.mesh), name(key.pixel));
+        println!("pair {} + {}: not made: {}", name(key.mesh), name(key.pixel), why.message);
     }
     println!("pipelines: {} made, {} failed; deserialise {:.1} ms, modules {:.1} ms, pipelines {:.1} ms in all", pairs.len(), failed.len(), total.0.as_secs_f64() * 1e3, total.1.as_secs_f64() * 1e3, total.2.as_secs_f64() * 1e3);
 }
 
 /// Writes the colour target at `out` and every target side by side at
 /// `<stem>-gbuffer.png`.
-fn write_targets(device: &wgpu::Device, queue: &wgpu::Queue, targets: &Targets, out: &Path) -> Result<()> {
+fn write_targets(device: &wgpu::Device, queue: &wgpu::Queue, targets: &Targets, out: &Path) -> Result<vg_content::pixels::Image> {
     let mut pictures = Vec::new();
     for (location, texture) in &targets.colour {
         pictures.push((*location, draw::read_back(device, queue, texture).map_err(|e| anyhow!(e))?));
@@ -439,6 +513,39 @@ fn write_targets(device: &wgpu::Device, queue: &wgpu::Queue, targets: &Targets, 
     let path: PathBuf = out.with_file_name(format!("{stem}-gbuffer.png"));
     crate::export::write_png(&path, &sheet)?;
     println!("pictures: {} (target 0), {} (targets {:?})", out.display(), path.display(), targets.colour.iter().map(|(l, _)| *l).collect::<Vec<_>>());
+    pictures.into_iter().next().map(|(_, p)| p).ok_or_else(|| anyhow!("no colour target"))
+}
+
+/// Writes `<stem>-overlay.png`: `colour` with the points of the drawn
+/// parts as ViceGripz decodes them (`mesh::Block::points`), placed and
+/// projected by `camera`, in red: where the title's mesh programs put the
+/// same points, the red lies on the drawn surfaces.
+fn overlay(mut colour: vg_content::pixels::Image, models: &[Option<RawModel>], chosen: &[(usize, usize, PairKey)], placed: &[(usize, [[f32; 4]; 3])], camera: &Camera, out: &Path) -> Result<()> {
+    let (width, height) = (colour.width as usize, colour.height as usize);
+    let aspect = width as f32 / height as f32;
+    let mut points_of: HashMap<usize, Vec<[f32; 3]>> = HashMap::new();
+    for &(m, p, _) in chosen {
+        let Some(model) = &models[m] else { continue };
+        if let Ok(block) = vg_content::mesh::Block::read(&model.parts[p].vertex_block) {
+            points_of.entry(m).or_default().extend(block.points());
+        }
+    }
+    for (m, matrix) in placed {
+        for point in points_of.get(m).into_iter().flatten() {
+            let world: [f32; 3] = std::array::from_fn(|r| matrix[r][0] * point[0] + matrix[r][1] * point[1] + matrix[r][2] * point[2] + matrix[r][3]);
+            let Some(seen) = camera.project(world, aspect) else { continue };
+            let x = ((seen[0] * 0.5 + 0.5) * width as f32) as isize;
+            let y = ((0.5 - seen[1] * 0.5) * height as f32) as isize;
+            if (0..width as isize).contains(&x) && (0..height as isize).contains(&y) {
+                let at = (y as usize * width + x as usize) * 4;
+                colour.rgba[at..at + 4].copy_from_slice(&[255, 0, 0, 255]);
+            }
+        }
+    }
+    let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("title");
+    let path = out.with_file_name(format!("{stem}-overlay.png"));
+    crate::export::write_png(&path, &colour)?;
+    println!("overlay: {}", path.display());
     Ok(())
 }
 

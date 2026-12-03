@@ -586,6 +586,21 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     setup.device_descriptor = Arc::new(|adapter| {
         let base = if adapter.get_info().backend == wgpu::Backend::Gl { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::default() };
         let features = gpu::device::wanted_features(adapter);
+        // The title path's features (mesh shaders, binding arrays,
+        // subgroups) and the adapter's own limits, where it has them all
+        // (`gpu/title/device.rs`).
+        if adapter.features().contains(gpu::title::device::NEEDED) {
+            return wgpu::DeviceDescriptor {
+                label: Some("vicegripz"),
+                required_features: features | gpu::title::device::wanted_features(adapter),
+                required_limits: adapter.limits(),
+                // SAFETY: (of the token, not of memory) mesh shaders are
+                // wgpu's experimental feature; only the title path, behind
+                // its switch, draws with them.
+                experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+                ..Default::default()
+            };
+        }
         wgpu::DeviceDescriptor {
             label: Some("vicegripz"),
             required_features: features,
@@ -628,6 +643,8 @@ pub fn run(options: Options) -> Result<()> {
         Box::new(move |cc| {
             if let Some(state) = &cc.wgpu_render_state {
                 gpu::device::install(state, &dir, &options.cache, started);
+                let title = state.device.features().contains(gpu::title::device::NEEDED);
+                gpu::TITLE_AVAILABLE.store(title && std::env::var_os("VG_TITLE_PACK").is_some(), std::sync::atomic::Ordering::Relaxed);
                 world::set_texture_budget(&state.adapter.get_info());
                 view_textures::set_native(state.device.features().contains(eframe::egui_wgpu::wgpu::Features::TEXTURE_COMPRESSION_BC));
             }

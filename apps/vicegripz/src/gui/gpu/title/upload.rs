@@ -111,7 +111,8 @@ impl<'a> Uploader<'a> {
                 *slot = found.filter(|_| mean.is_some());
             }
         }
-        self.materials.push(Material { constants: resources::buffer(self.device, "title material", &resources::material_constants(material)), textures: by_place });
+        let record = resources::buffer(self.device, "title material record", &resources::material_record(&by_place));
+        self.materials.push(Material { constants: resources::buffer(self.device, "title material", &resources::material_constants(material)), record, textures: by_place });
         self.material_of.insert((index, number), self.materials.len() - 1);
         self.materials.len() - 1
     }

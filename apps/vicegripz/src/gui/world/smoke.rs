@@ -113,9 +113,18 @@ impl WorldView {
             }
         };
         match step.as_str() {
-            s if crate::gui::snap::name(s).is_some() => self.snap = crate::gui::snap::name(s).map(str::to_owned),
+            s if crate::gui::snap::name(s).is_some() => {
+                // The camera and the view's size in pixels, so an offscreen
+                // picture (`title-render --eye`) can be matched to it.
+                let camera = self.view.camera();
+                let pixels = rect.size() * ctx.pixels_per_point();
+                println!("snap camera: eye {:.3?}, looking at {:.3?}, {:.3} rad from top to bottom, view {}x{} px", camera.eye, camera.target, camera.angle, pixels.x.round(), pixels.y.round());
+                self.snap = crate::gui::snap::name(s).map(str::to_owned);
+            }
             "wire" => self.view.wire = true,
             "night" => self.view.set_night(true),
+            // The title path on or off (`gpu/title/live.rs`).
+            "title" | "wgsl" => crate::gui::gpu::TITLE.store(step == "title", Ordering::Relaxed),
             "day" => self.view.set_night(false),
             s if self.view.wind.step(s) => {}
             "lists" => self.lists_open = true,

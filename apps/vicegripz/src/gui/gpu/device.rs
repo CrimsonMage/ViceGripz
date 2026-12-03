@@ -323,7 +323,7 @@ fn scene_and_atmosphere(program: &SceneProgram<'_>, target: wgpu::TextureFormat)
 
 /// The sources of the programs (`sources.rs`, which the build script
 /// packs as naga IR).
-pub use super::sources::{COMPOSITE_WGSL, IBL_WGSL, IMPOSTER_WGSL, MIPS_WGSL, SCENE_WGSL, SSAO_WGSL, TRANSMIT_WGSL};
+pub use super::sources::{COMPOSITE_WGSL, IBL_WGSL, IMPOSTER_WGSL, MIPS_WGSL, SCENE_WGSL, SSAO_WGSL, TITLE_LIGHT_WGSL, TRANSMIT_WGSL};
 
 /// The device features the views ask for when the window opens: immediate
 /// data for each part's few values, lines for the wireframe, timestamps
@@ -720,7 +720,7 @@ mod tests {
 
     #[test]
     fn the_programs_are_valid_wgsl() {
-        for source in [SCENE_WGSL, TRANSMIT_WGSL, COMPOSITE_WGSL, MIPS_WGSL, IBL_WGSL, SSAO_WGSL, IMPOSTER_WGSL] {
+        for source in [SCENE_WGSL, TRANSMIT_WGSL, TITLE_LIGHT_WGSL, COMPOSITE_WGSL, MIPS_WGSL, IBL_WGSL, SSAO_WGSL, IMPOSTER_WGSL] {
             validate(source);
         }
     }
