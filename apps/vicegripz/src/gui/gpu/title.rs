@@ -26,6 +26,8 @@
 
 mod bindings;
 mod camera;
+mod capture;
+mod capture_run;
 mod catalogue;
 pub mod command;
 pub mod device;
@@ -41,5 +43,6 @@ mod pack;
 mod pipeline;
 mod probe;
 mod programs;
+mod prune;
 mod resources;
 mod upload;

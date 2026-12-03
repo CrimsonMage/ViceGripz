@@ -427,6 +427,11 @@ enum Command {
         /// `Transforms`...), to tell an input from a translation fault.
         #[arg(long)]
         zero_feeds: Option<String>,
+        /// Draw the first draw of this mesh program (its key, 16 hex
+        /// digits) again with its positions copied out, and set them beside
+        /// ViceGripz's decode of the same points (`<stem>-capture.txt`).
+        #[arg(long)]
+        capture: Option<String>,
     },
     /// Browse a dump in a window: its files, textures and shader records.
     #[cfg(feature = "gui")]
@@ -724,7 +729,7 @@ fn main() -> Result<()> {
         Command::Clips { file, filter, clip } => clips::run(&file, &cache()?, filter.as_deref(), clip.as_deref()),
         Command::Check { path, every } => check::run(&path, every, &cache()?),
         #[cfg(feature = "gui")]
-        Command::TitleRender { dir, center, radius, view, out, size, width, skip, pack, only, texture_side, probe, overlay, zero_feeds } => {
+        Command::TitleRender { dir, center, radius, view, out, size, width, skip, pack, only, texture_side, probe, overlay, zero_feeds, capture } => {
             let pack = pack.or_else(|| std::env::var_os("VG_TITLE_PACK").map(PathBuf::from)).ok_or_else(|| anyhow::anyhow!("name the shader lab's snapshot with --pack or VG_TITLE_PACK"))?;
             gui::title_render::run(&gui::title_render::Options {
                 dump: &dir,
@@ -742,6 +747,7 @@ fn main() -> Result<()> {
                 probe: probe.map(|p| gui::title_render::probe(&p)).transpose()?,
                 overlay,
                 zero_feeds: zero_feeds.map_or_else(Vec::new, |s| s.split(',').map(|w| w.trim().to_owned()).collect()),
+                capture: capture.map(|k| u64::from_str_radix(&k, 16)).transpose().map_err(|_| anyhow::anyhow!("--capture takes a mesh program's key, 16 hex digits"))?,
             })
         }
         #[cfg(feature = "gui")]

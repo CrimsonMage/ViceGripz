@@ -45,9 +45,34 @@ pub struct Bound {
     pub own_binding: u32,
 }
 
+/// The mesh output memory every Vulkan device has (the least
+/// `maxMeshOutputMemorySize` allows; NVIDIA's).
+const MESH_OUTPUT_BYTES: u32 = 32 << 10;
+/// The scalar outputs a vertex may have (`maxMeshOutputComponents`, the
+/// least allowed; NVIDIA's).
+const MESH_OUTPUT_COMPONENTS: u32 = 128;
+/// The workgroup memory a mesh program may have
+/// (`maxMeshSharedMemorySize`, the least allowed; NVIDIA's).
+const MESH_SHARED_BYTES: u32 = 28 << 10;
+
+/// Why a mesh program is over a budget every device has, if it is: wgpu
+/// does not check these, and a program over them is drawn wrong.
+fn over_budget(budget: &super::prune::Budget) -> Option<String> {
+    if budget.vertex_components > MESH_OUTPUT_COMPONENTS {
+        return Some(format!("a vertex has {} output components, over the {MESH_OUTPUT_COMPONENTS} every device has (maxMeshOutputComponents)", budget.vertex_components));
+    }
+    if budget.workgroup_bytes > MESH_SHARED_BYTES {
+        return Some(format!("its workgroup memory is {} bytes, over the {MESH_SHARED_BYTES} every device has (maxMeshSharedMemorySize)", budget.workgroup_bytes));
+    }
+    (budget.output_bytes > MESH_OUTPUT_BYTES).then(|| format!("the mesh output takes {} bytes (vertices and primitives at 32-granularity), over the {MESH_OUTPUT_BYTES} every device has (maxMeshOutputMemorySize)", budget.output_bytes))
+}
+
 /// A pair's pipeline and how to bind it.
 pub struct PairPipeline {
     pub pipeline: wgpu::RenderPipeline,
+    /// What its mesh program asks of the per-workgroup budgets, after
+    /// the unread outputs went (`prune.rs`).
+    pub budget: super::prune::Budget,
     pub layouts: Vec<wgpu::BindGroupLayout>,
     pub bound: Vec<Bound>,
     pub timing: Timing,
@@ -329,10 +354,18 @@ fn operands(function: &naga::Function, e: naga::Handle<naga::Expression>, changi
     }
 }
 
+/// Diagnostic changes to a pair's programs.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Instruments {
+    /// The pixel program shows this probe (`probe.rs`).
+    pub probe: Option<super::probe::Probe>,
+    /// The mesh program copies its positions out (`capture.rs`).
+    pub capture: bool,
+}
+
 /// Makes the pipeline of `pair`: the programs out of `pack`, their
-/// records out of `records`; the pixel program changed to show `probe`
-/// where one is asked.
-pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records: &HashMap<(u64, u32), index::Program>, pair: PairKey, probe: Option<super::probe::Probe>) -> Result<PairPipeline, Refused> {
+/// records out of `records`, changed as `instruments` asks.
+pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records: &HashMap<(u64, u32), index::Program>, pair: PairKey, instruments: Instruments) -> Result<PairPipeline, Refused> {
     let mut timing = Timing::default();
     let started = Instant::now();
     let mut mesh = pack.module(pair.mesh.0, pair.mesh.1)?;
@@ -349,10 +382,20 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
         }
     }
     interface::meet(&mut mesh, &pixel).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+    // Outputs no pixel program reads go: the mesh output's memory has a
+    // limit, and a program over it is drawn wrong (`prune.rs`).
+    super::prune::drop_unread(&mut mesh, &interface::fragment_inputs(&pixel)).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+    let budget = super::prune::budget(&mesh).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+    if let Some(why) = over_budget(&budget) {
+        return Err(Refused::error(why));
+    }
     bindings::shrink_heaps(&mut mesh);
     bindings::shrink_heaps(&mut pixel);
-    if let Some(probe) = probe {
+    if let Some(probe) = instruments.probe {
         super::probe::apply(&mut pixel, probe)?;
+    }
+    if instruments.capture {
+        super::capture::instrument(&mut mesh).map_err(|e| Refused::error(format!("capture: {e}")))?;
     }
     bindings::renumber(&mut pixel, PIXEL_BINDINGS);
     let outputs = fragment_outputs(&pixel);
@@ -361,6 +404,21 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
     }
     let mut bound = bound_of(Stage::Mesh, &mesh, mesh_record, 0)?;
     bound.extend(bound_of(Stage::Pixel, &pixel, pixel_record, PIXEL_BINDINGS)?);
+    // An image's memory as a buffer (the lab's contract 6) is not bound
+    // yet: never run such a program on anything else.
+    if let Some((record, memory)) = [mesh_record, pixel_record].iter().find_map(|r| r.bindings.iter().find(|b| b.image_memory.is_some()).map(|b| (*r, b))) {
+        let mut refused = Refused::new(Reason::BindingUnresolved, format!("{} binds an image's memory as a buffer at {} (not bound yet)", record.name, memory.binding));
+        refused.detail.binding = Some(fallback::BindingMiss {
+            class: memory.class.clone(),
+            register: memory.register,
+            space: memory.space,
+            kind: memory.kind.clone(),
+            stride: memory.stride,
+            key: memory.key_text.clone(),
+            had: "nothing (image memory as a buffer is not bound yet)".into(),
+        });
+        return Err(refused);
+    }
     // The palette record is bound inside the draw's slot.
     let alignment = device.limits().min_storage_buffer_offset_alignment as usize;
     if bound.iter().any(|b| b.feed == Feed::TintRows) && !super::camera::TINT_RECORD.is_multiple_of(alignment) {
@@ -421,7 +479,7 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
         return Err(Refused::error(format!("pipeline: {error}")));
     }
     timing.pipeline = started.elapsed();
-    Ok(PairPipeline { pipeline, layouts, bound, timing })
+    Ok(PairPipeline { pipeline, budget, layouts, bound, timing })
 }
 
 /// The pair's bind group layouts, groups 0 to 2.

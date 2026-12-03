@@ -732,6 +732,29 @@ pub fn group(bytes: &[u8]) -> Option<(Vec<[u32; 3]>, u32)> {
     Some((out, largest))
 }
 
+/// Each meshlet's vertices of a meshlet group (`group`'s layout): the
+/// vertex block's vertex numbers it references, in its own order (what a
+/// mesh program's workgroup puts out, a vertex a lane).
+pub fn meshlet_vertices(bytes: &[u8]) -> Option<Vec<Vec<u32>>> {
+    if bytes.len() < 12 || word(bytes, 0) >> 31 == 0 {
+        return None;
+    }
+    let (meshlets, triangles, references) = ((word(bytes, 0) & 0x1_ffff) as usize, word(bytes, 1) as usize, word(bytes, 2) as usize);
+    let refs = 12usize.checked_add(meshlets.checked_mul(16)?)?.checked_add(triangles.checked_mul(4)?)?;
+    if refs.checked_add(references.checked_mul(2)?)? > bytes.len() {
+        return None;
+    }
+    (0..meshlets)
+        .map(|m| {
+            let at = 12 + 16 * m;
+            let counts = word(bytes, at / 4);
+            let vertices = (counts & 0x7f) as usize + 1;
+            let first = usize::from(u16::from_le_bytes([bytes[at + 4], bytes[at + 5]])) | ((counts >> 14 & 1) as usize) << 16;
+            (first + vertices <= references).then(|| (first..first + vertices).map(|n| u32::from(u16::from_le_bytes([bytes[refs + 2 * n], bytes[refs + 2 * n + 1]]))).collect())
+        })
+        .collect()
+}
+
 /// The bytes of `buffer` in the image's graphics segment.
 pub fn bytes_of<'a>(image: &'a Image, buffer: &Buffer) -> &'a [u8] {
     let len = buffer.count as usize * usize::from(buffer.element);
@@ -1195,6 +1218,9 @@ pub(crate) mod tests {
         let mut unmarked = bytes.clone();
         unmarked[3] = 0;
         assert_eq!(group(&unmarked), None);
+        // Each meshlet's vertices in its own order.
+        assert_eq!(meshlet_vertices(&bytes), Some(vec![vec![0, 1, 2], vec![2, 1, 3]]));
+        assert_eq!(meshlet_vertices(&unmarked), None);
     }
 
     #[test]

@@ -68,6 +68,19 @@ pub struct Binding {
     pub written: bool,
     #[serde(rename = "key")]
     pub key_text: String,
+    /// An image's memory bound as a storage buffer (the lab's runtime
+    /// contract 6, from its round 5 packs): a header, then the texels
+    /// addressed linearly, for the program's image atomics.
+    #[serde(default)]
+    pub image_memory: Option<ImageMemory>,
+}
+
+/// The shape of an image whose memory a binding holds.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct ImageMemory {
+    pub dim: String,
+    pub texel_bytes: u32,
+    pub header_bytes: u32,
 }
 
 impl Binding {
@@ -156,5 +169,12 @@ mod tests {
         let program = &read[&(0xab, 0)];
         assert_eq!((program.name.as_str(), program.ok), ("PS_x", true));
         assert_eq!(program.binding(0).map(Binding::source), Some(Source::UserData));
+    }
+
+    #[test]
+    fn an_image_memory_binding_is_read() {
+        let text = r#"{"binding":3,"class":"u","register":1,"space":1,"kind":"Buffer","stride":0,"written":true,"atomic":true,"key":"Table { ud: 9, offset: 0 }","image_memory":{"dim":"2d","texel_bytes":8,"header_bytes":256}}"#;
+        let binding: Binding = serde_json::from_str(text).unwrap();
+        assert_eq!(binding.image_memory, Some(ImageMemory { dim: "2d".into(), texel_bytes: 8, header_bytes: 256 }));
     }
 }
