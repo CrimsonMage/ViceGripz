@@ -127,6 +127,56 @@ pub struct Program {
     /// lab finds them (from its round 5g packs; `None` in older ones).
     #[serde(default)]
     pub invariant_loop_exits: Option<Vec<u64>>,
+    /// Each descriptor word the program reads and what serves its bits
+    /// (the lab's `desc_reads`, from its 8dfe7cf packs; `None` in older
+    /// ones).
+    #[serde(default)]
+    pub desc_reads: Option<Vec<DescRead>>,
+    /// A mesh program's compute form, where the lab made one (contract 10,
+    /// from its 8dfe7cf packs): its pack entry, the dump buffer's binding
+    /// and words a workgroup, the locations in dump order and the most
+    /// vertices and primitives a workgroup emits.
+    #[serde(default)]
+    pub compute_program: Option<u32>,
+    #[serde(default)]
+    pub dump_binding: Option<DumpBinding>,
+    #[serde(default)]
+    pub dump_stride_words: Option<u32>,
+    #[serde(default)]
+    pub dump_locations: Option<Vec<u32>>,
+    #[serde(default)]
+    pub mesh_max: Option<[u32; 2]>,
+}
+
+/// Where a compute form's dump buffer is bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub struct DumpBinding {
+    pub group: u32,
+    pub binding: u32,
+}
+
+/// One descriptor word a program reads, as the lab records it: the
+/// descriptor (`T#`, `V#`), the word, the bits it observes from the
+/// descriptor table and their fields, and what serves them (`query`,
+/// `desc_table` or `unobserved`).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct DescRead {
+    #[serde(default)]
+    pub source: serde_json::Value,
+    pub descriptor: String,
+    pub word: u32,
+    #[serde(default)]
+    pub table_bits: String,
+    #[serde(default)]
+    pub table_fields: Vec<String>,
+    pub served: String,
+}
+
+impl DescRead {
+    /// The bits read from the descriptor table (0 where none).
+    pub fn table_mask(&self) -> u32 {
+        u32::from_str_radix(self.table_bits.trim_start_matches("0x"), 16).unwrap_or(0)
+    }
 }
 
 impl Program {
@@ -187,6 +237,13 @@ mod tests {
         let program = &read[&(0xab, 0)];
         assert_eq!((program.name.as_str(), program.ok), ("PS_x", true));
         assert_eq!(program.binding(0).map(Binding::source), Some(Source::UserData));
+    }
+
+    #[test]
+    fn descriptor_reads_are_read() {
+        let text = r#"{"source":{"ud":8,"offset":1600},"descriptor":"V#","word":3,"query_bits":"0x00000000","query_fields":[],"table_bits":"0x00511000","table_fields":["format"],"served":"desc_table"}"#;
+        let read: DescRead = serde_json::from_str(text).unwrap();
+        assert_eq!((read.descriptor.as_str(), read.word, read.table_mask(), read.served.as_str()), ("V#", 3, 0x0051_1000, "desc_table"));
     }
 
     #[test]

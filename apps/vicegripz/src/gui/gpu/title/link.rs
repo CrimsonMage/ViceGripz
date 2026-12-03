@@ -1,5 +1,5 @@
 //! Copied from 6StarWarrant's shader lab (the user's own code), `crates/lab/src/link.rs`
-//! at commit 6fb441d of its `gaps` branch, naga 30 only. Kept as the lab wrote it so it
+//! at commit 8dfe7cf of its `gaps` branch, naga 30 only. Kept as the lab wrote it so it
 //! can be compared with the lab's copy; ViceGripz's changes are marked `ViceGripz:`.
 //!
 //! Pair linker: fits a mesh program's outputs to the pixel program it is
@@ -86,14 +86,75 @@ pub fn outputs(ms: &Module) -> Result<Vec<(u32, String)>, String> {
     }).collect())
 }
 
+/// What the linker does with one output location (also for the compute
+/// form's pull vertex shader, so both forms present the same inputs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Kept as written.
+    Keep,
+    /// Not read by the pixel program.
+    Prune,
+    /// Four dwords of packed halves: halves of dwords 0-1 to the same
+    /// location (`lo`), of dwords 2-3 to location + 16 (`hi`).
+    Unpack { lo: bool, hi: bool },
+}
+
+/// The action per output location (`outputs`: location and member name,
+/// `p{n}` dwords or `h{n}` compressed halves) for pixel module `ps`.
+/// Fails when the pixel program reads a location the outputs cannot supply
+/// in the form it reads.
+pub fn plan(outputs: &[(u32, String)], ps: &Module) -> Result<Vec<(u32, Action)>, String> {
+    let ins = inputs(ps)?;
+    let halves = |l: u32| ins.iter().any(|(loc, n)| *loc == l && n.starts_with("inh"));
+    let dwords = |l: u32| ins.iter().any(|(loc, n)| *loc == l && !n.starts_with("inh"));
+    let mut out = Vec::new();
+    for (n, name) in outputs {
+        let n = *n;
+        let packed = name.starts_with('h');
+        out.push((n, action_of(n, packed, (halves(n), halves(n + 16), dwords(n)))?));
+    }
+    check_written(outputs, &ins)?;
+    Ok(out)
+}
+
+// ViceGripz: `action_of` and `check_written` split out of `plan` for the
+// repository's complexity limit (the same statements, in the same order).
+
+/// The action for output location `n` (`packed`: a compressed export),
+/// read as halves of dwords 0-1, of dwords 2-3, and as f32 dwords.
+fn action_of(n: u32, packed: bool, (lo, hi, f): (bool, bool, bool)) -> Result<Action, String> {
+    if f && (lo || packed) {
+        return Err(format!("location {n}: read as f32 dwords, but {}", if packed { "the mesh program exports compressed halves" } else { "also read as halves" }));
+    }
+    if packed && hi {
+        return Err(format!("location {}: halves of dwords 2-3 of a compressed export (which has none)", n + 16));
+    }
+    Ok(if f || (packed && lo) {
+        Action::Keep
+    } else if lo || hi {
+        Action::Unpack { lo, hi }
+    } else {
+        Action::Prune
+    })
+}
+
+/// Fails when a pixel input is not written in any form.
+fn check_written(outputs: &[(u32, String)], ins: &[(u32, String)]) -> Result<(), String> {
+    let written: Vec<u32> = outputs.iter().map(|o| o.0).collect();
+    for (l, name) in ins {
+        let ok = if name.starts_with("inh") { written.contains(l) || (*l >= 16 && written.contains(&(l - 16))) } else { written.contains(l) };
+        if !ok {
+            return Err(format!("the pixel program reads location {l}, which the mesh program does not write"));
+        }
+    }
+    Ok(())
+}
+
 /// Links mesh module `ms` to pixel module `ps`: the linked mesh module and
 /// the report. Fails when the pixel program reads a location the mesh
 /// program cannot supply in the form it reads.
 pub fn link(ms: &Module, ps: &Module) -> Result<(Module, LinkReport), String> {
     let mut m = ms.clone();
-    let ins = inputs(ps)?;
-    let halves = |l: u32| ins.iter().any(|(loc, n)| *loc == l && n.starts_with("inh"));
-    let dwords = |l: u32| ins.iter().any(|(loc, n)| *loc == l && !n.starts_with("inh"));
     let ep = m.entry_points.iter().position(|e| e.stage == naga::ShaderStage::Mesh).ok_or("no mesh entry point")?;
     let info = m.entry_points[ep].mesh_info.clone().ok_or("mesh entry point without mesh info")?;
     let vty = info.vertex_output_type;
@@ -117,45 +178,40 @@ pub fn link(ms: &Module, ps: &Module) -> Result<(Module, LinkReport), String> {
         new_members.push(mm);
         new_members.len() as u32 - 1
     };
-    let mut written = Vec::new();
+    let outs: Vec<(u32, String)> = members.iter().filter_map(|mm| match mm.binding {
+        Some(Binding::Location { location, .. }) => Some((location, mm.name.clone().unwrap_or_default())),
+        _ => None,
+    }).collect();
+    let actions = plan(&outs, ps)?;
+    let mut k = 0;
     for mm in &members {
         let Some(Binding::Location { location: n, .. }) = mm.binding else {
             plans.push(Plan::Keep(add(&mut new_members, mm, mm.name.clone().unwrap_or_default(), None)));
             continue;
         };
-        written.push(n);
         let name = mm.name.clone().unwrap_or_default();
-        let packed = name.starts_with('h');
-        let (lo, hi, f) = (halves(n), halves(n + 16), dwords(n));
-        if f && (lo || packed) {
-            return Err(format!("location {n}: read as f32 dwords, but {}", if packed { "the mesh program exports compressed halves" } else { "also read as halves" }));
-        }
-        if packed && hi {
-            return Err(format!("location {}: halves of dwords 2-3 of a compressed export (which has none)", n + 16));
-        }
-        let plan = if f || (packed && lo) {
-            report.kept.push(n);
-            Plan::Keep(add(&mut new_members, mm, name, None))
-        } else if lo || hi {
-            report.unpacked.push(n);
-            let a = lo.then(|| add(&mut new_members, mm, format!("h{n}"), None));
-            let b = hi.then(|| add(&mut new_members, mm, format!("h{}", n + 16), Some(n + 16)));
-            if hi {
-                report.added.push(n + 16);
+        let action = actions[k].1;
+        k += 1;
+        let plan = match action {
+            Action::Keep => {
+                report.kept.push(n);
+                Plan::Keep(add(&mut new_members, mm, name, None))
             }
-            Plan::Unpack(a, b)
-        } else {
-            report.pruned.push(n);
-            Plan::Prune
+            Action::Unpack { lo, hi } => {
+                report.unpacked.push(n);
+                let a = lo.then(|| add(&mut new_members, mm, format!("h{n}"), None));
+                let b = hi.then(|| add(&mut new_members, mm, format!("h{}", n + 16), Some(n + 16)));
+                if hi {
+                    report.added.push(n + 16);
+                }
+                Plan::Unpack(a, b)
+            }
+            Action::Prune => {
+                report.pruned.push(n);
+                Plan::Prune
+            }
         };
         plans.push(plan);
-    }
-    // Every pixel input must be written.
-    for (l, name) in &ins {
-        let ok = if name.starts_with("inh") { written.contains(l) || (*l >= 16 && written.contains(&(l - 16))) } else { written.contains(l) };
-        if !ok {
-            return Err(format!("the pixel program reads location {l}, which the mesh program does not write"));
-        }
     }
     let new_pos = match plans[pos as usize] {
         Plan::Keep(i) => i,
@@ -299,38 +355,9 @@ fn rewrite_block(f: &mut naga::Function, block: &mut naga::Block, old_index: &st
                 match plans.get(i as usize) {
                     Some(Plan::Prune) => *s = Statement::Block(naga::Block::new()),
                     Some(Plan::Unpack(a, b)) => {
-                        let (ptr, v) = (*pointer, *value);
-                        let Expression::AccessIndex { base, .. } = f.expressions[ptr] else { continue };
-                        let mut out = naga::Block::new();
-                        let first = f.expressions.len();
-                        let mut new = |e: Expression| f.expressions.append(e, Span::UNDEFINED);
-                        let half = |new: &mut dyn FnMut(Expression) -> Handle<Expression>, c: u32| {
-                            let x = new(Expression::AccessIndex { base: v, index: c });
-                            let u = new(Expression::As { expr: x, kind: ScalarKind::Uint, convert: None });
-                            new(Expression::Math { fun: MathFunction::Unpack2x16float, arg: u, arg1: None, arg2: None, arg3: None })
-                        };
-                        let mut stores = Vec::new();
-                        if a.is_some() {
-                            let (p, q) = (half(&mut new, 0), half(&mut new, 1));
-                            let c = new(Expression::Compose { ty: vec4f, components: vec![p, q] });
-                            stores.push((ptr, c));
+                        if let Some(out) = unpack_store(f, (*pointer, *value), (*a, *b), vec4f) {
+                            *s = Statement::Block(out);
                         }
-                        if let Some(bi) = b {
-                            let (p, q) = (half(&mut new, 2), half(&mut new, 3));
-                            let c = new(Expression::Compose { ty: vec4f, components: vec![p, q] });
-                            let hp = new(Expression::AccessIndex { base, index: *bi });
-                            stores.push((hp, c));
-                        }
-                        let last = f.expressions.len();
-                        if last > first {
-                            let h0 = f.expressions.iter().nth(first).map(|(h, _)| h).expect("first");
-                            let h1 = f.expressions.iter().nth(last - 1).map(|(h, _)| h).expect("last");
-                            out.push(Statement::Emit(naga::Range::new_from_bounds(h0, h1)), Span::UNDEFINED);
-                        }
-                        for (p, c) in stores {
-                            out.push(Statement::Store { pointer: p, value: c }, Span::UNDEFINED);
-                        }
-                        *s = Statement::Block(out);
                     }
                     _ => {}
                 }
@@ -338,4 +365,43 @@ fn rewrite_block(f: &mut naga::Function, block: &mut naga::Block, old_index: &st
             _ => {}
         }
     }
+}
+
+// ViceGripz: split out of `rewrite_block` for the repository's complexity
+// limit (the same statements).
+
+/// The statements that store an unpacked parameter: `(ptr, v)` the
+/// original store, `(a, b)` the members for dwords 0-1's and 2-3's halves.
+fn unpack_store(f: &mut naga::Function, (ptr, v): (Handle<Expression>, Handle<Expression>), (a, b): (Option<u32>, Option<u32>), vec4f: Handle<Type>) -> Option<naga::Block> {
+    let Expression::AccessIndex { base, .. } = f.expressions[ptr] else { return None };
+    let mut out = naga::Block::new();
+    let first = f.expressions.len();
+    let mut new = |e: Expression| f.expressions.append(e, Span::UNDEFINED);
+    let half = |new: &mut dyn FnMut(Expression) -> Handle<Expression>, c: u32| {
+        let x = new(Expression::AccessIndex { base: v, index: c });
+        let u = new(Expression::As { expr: x, kind: ScalarKind::Uint, convert: None });
+        new(Expression::Math { fun: MathFunction::Unpack2x16float, arg: u, arg1: None, arg2: None, arg3: None })
+    };
+    let mut stores = Vec::new();
+    if a.is_some() {
+        let (p, q) = (half(&mut new, 0), half(&mut new, 1));
+        let c = new(Expression::Compose { ty: vec4f, components: vec![p, q] });
+        stores.push((ptr, c));
+    }
+    if let Some(bi) = b {
+        let (p, q) = (half(&mut new, 2), half(&mut new, 3));
+        let c = new(Expression::Compose { ty: vec4f, components: vec![p, q] });
+        let hp = new(Expression::AccessIndex { base, index: bi });
+        stores.push((hp, c));
+    }
+    let last = f.expressions.len();
+    if last > first {
+        let h0 = f.expressions.iter().nth(first).map(|(h, _)| h).expect("first");
+        let h1 = f.expressions.iter().nth(last - 1).map(|(h, _)| h).expect("last");
+        out.push(Statement::Emit(naga::Range::new_from_bounds(h0, h1)), Span::UNDEFINED);
+    }
+    for (p, c) in stores {
+        out.push(Statement::Store { pointer: p, value: c }, Span::UNDEFINED);
+    }
+    Some(out)
 }

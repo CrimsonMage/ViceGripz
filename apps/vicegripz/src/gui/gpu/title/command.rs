@@ -492,7 +492,33 @@ fn draw_pairs(device: &wgpu::Device, queue: &wgpu::Queue, pairs: &HashMap<PairKe
         let draws = scene.draws.iter().filter(|d| scene.parts[d.part].pair == pair).count() as u64;
         timings.insert(pair, fallback::Timing { median_us: started.elapsed().as_secs_f64() * 1e6 / draws.max(1) as f64, draws });
     }
+    if let Some(repeats) = std::env::var("VG_TITLE_TIME_PAIRS").ok().and_then(|n| n.parse::<usize>().ok()) {
+        time_pairs(device, queue, (pairs, &groups), scene, targets, &order, repeats, &name);
+    }
     Ok((triangles, timings))
+}
+
+/// A diagnostic (`VG_TITLE_TIME_PAIRS=n`): each pair's draws submitted
+/// again `n` times, the median of each submission's wall time to done
+/// printed (the encoding outside it; a compute form's dispatches inside).
+#[allow(clippy::too_many_arguments)]
+fn time_pairs(device: &wgpu::Device, queue: &wgpu::Queue, (pairs, groups): (&HashMap<PairKey, PairPipeline>, &HashMap<PairKey, draw::Groups>), scene: &draw::Scene, targets: &Targets, order: &[PairKey], repeats: usize, name: &dyn Fn((u64, u32)) -> String) {
+    for &pair in order {
+        let mut times: Vec<f64> = (0..repeats.max(1))
+            .map(|_| {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                draw::encode(&mut encoder, pairs, groups, scene, targets, &draw::PassOptions { only: Some(pair), one_draw: None, clear: false, timestamps: None });
+                let started = Instant::now();
+                let submission = queue.submit([encoder.finish()]);
+                let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(PAIR_TIMEOUT) });
+                started.elapsed().as_secs_f64() * 1e6
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        let form = if pairs.get(&pair).is_some_and(|p| p.compute.is_some()) { "compute form" } else { "mesh form" };
+        let draws = scene.draws.iter().filter(|d| scene.parts[d.part].pair == pair).count();
+        println!("pair time: {} + {} ({form}): median {:.0} us, min {:.0} us over {} submissions of {draws} draws", name(pair.mesh), name(pair.pixel), times[times.len() / 2], times[0], times.len());
+    }
 }
 
 /// Makes every pair's pipeline; the pipelines and why the others failed.

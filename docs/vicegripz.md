@@ -2789,7 +2789,7 @@ window's device beside the WGSL families (below).
 - **Linking a pair** (`pipeline::link`, one place). Packs whose pixel
   programs name their inputs' forms (`in{L}` dwords, `inh{L}` halves;
   the lab's 6fb441d on) go through **the lab's own pair linker**
-  (`link.rs`, copied from the lab at that commit, contract 10): it
+  (`link.rs`, copied from the lab at commit 8dfe7cf, contract 10): it
   unpacks the packed f16 parameters the pixel program reads as halves,
   prunes the outputs it never reads, and reports the linked workgroup
   bytes. Older packs keep ViceGripz's path: packed f16 interpolants split

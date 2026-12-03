@@ -65,6 +65,10 @@ pub enum Feed {
     /// The console's descriptor words of a table or heap (contract 9),
     /// built for what this path binds there (`descriptors.rs`).
     DescriptorTable,
+    /// A compute form's dump (`computeform.rs`), in a group of its own
+    /// (`computeform::DUMP_GROUP`): the draw's region of the dump buffer,
+    /// written by the compute program and read by the pull vertex program.
+    Dump,
 }
 
 impl Feed {
@@ -96,8 +100,11 @@ pub const LOOP_REPORT_BINDING: u32 = 1;
 /// The stage a binding belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
+    /// The mesh program, or its compute form.
     Mesh,
     Pixel,
+    /// A compute form's pull vertex program (`computeform.rs`).
+    Vertex,
 }
 
 /// The binding numbers of the storage buffers `module` reads word 0 of
@@ -105,8 +112,10 @@ pub enum Stage {
 /// group's head (the meshlet count is its low 17 bits).
 pub fn masked_heads(module: &Module) -> Vec<u32> {
     let mut out = Vec::new();
-    for entry in &module.entry_points {
-        let expressions = &entry.function.expressions;
+    // A compute form keeps the mesh body in a function of its own.
+    let functions = module.entry_points.iter().map(|e| &e.function).chain(module.functions.iter().map(|(_, f)| f));
+    for function in functions {
+        let expressions = &function.expressions;
         for (_, expression) in expressions.iter() {
             let Expression::Binary { op: BinaryOperator::And, left, right } = *expression else { continue };
             let (load, mask) = match (&expressions[left], &expressions[right]) {

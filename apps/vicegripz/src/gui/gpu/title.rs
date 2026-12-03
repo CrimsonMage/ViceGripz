@@ -15,6 +15,8 @@
 //! - `programs.rs`: a material shader's G-buffer pair;
 //! - `interface.rs`: the packed interpolants split so the pair meets;
 //!   `link.rs`: the lab's own pair linker, for packs that name the forms;
+//!   `computeform.rs`: a mesh program over its budgets drawn through the
+//!   lab's compute form and a pull vertex program;
 //! - `bindings.rs`, `emulate.rs`, `resources.rs`, `camera.rs`: what each
 //!   binding is and is fed; `descriptors.rs`: the console's descriptor
 //!   words of what is bound (the lab's contract 9);
@@ -31,6 +33,7 @@ mod camera;
 mod capture;
 mod capture_run;
 mod catalogue;
+mod computeform;
 mod descriptors;
 pub mod command;
 pub mod device;

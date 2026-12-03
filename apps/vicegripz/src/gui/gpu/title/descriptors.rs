@@ -344,6 +344,27 @@ pub fn untraced_reads(stage: &str, reads: &[Read], kind_at: impl Fn(u32, Element
     out
 }
 
+/// The lab's reads (`desc_reads`) served by the descriptor table whose
+/// observed bits this path does not trace, as lines for the fallback log.
+pub fn untraced_lab_reads(stage: &str, reads: &[super::index::DescRead]) -> Vec<String> {
+    let mut out = Vec::new();
+    for read in reads.iter().filter(|r| r.served == "desc_table") {
+        let kind = match read.descriptor.as_str() {
+            "T#" => Kind::Image,
+            "V#" => Kind::Buffer,
+            _ => Kind::Nothing,
+        };
+        let word = read.word as usize;
+        let untraced = read.table_mask() & kind.untraced(word);
+        if untraced != 0 {
+            out.push(format!("{stage} {} word {word} at {}: untraced bits {untraced:#010x} observed ({}; the lab: {})", read.descriptor, read.source, kind.fields(word, untraced), read.table_fields.join(", ")));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// A descriptor table's words, built entry by entry.
 #[derive(Debug, Default)]
 pub struct Table {
