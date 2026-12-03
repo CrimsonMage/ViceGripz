@@ -224,9 +224,12 @@ impl TitleView {
     }
 
     /// Whether the title's programs draw part `part` of model `key`: its
-    /// pair's pipeline made and its bind groups ready.
+    /// pair's pipeline made (and not refused since: a compute form's draw
+    /// over the dump arena refuses its pair after its groups were made)
+    /// and its bind groups ready.
     pub fn covers(&self, key: u64, part: usize) -> bool {
-        self.models.get(&key).and_then(|m| m.parts.get(part)).is_some_and(|p| p.group.is_some() && p.pair.is_some_and(|pair| self.models[&key].materials[p.material].groups.contains_key(&pair)))
+        let made = |pair: &PairKey| matches!(self.pipelines.get(pair), Some(Ok(_)));
+        self.models.get(&key).and_then(|m| m.parts.get(part)).is_some_and(|p| p.group.is_some() && p.pair.is_some_and(|pair| made(&pair) && self.models[&key].materials[p.material].groups.contains_key(&pair)))
     }
 
     /// Uploads what waits, makes the pipelines of new pairs and the bind
