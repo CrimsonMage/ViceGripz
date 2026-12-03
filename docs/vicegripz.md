@@ -256,7 +256,7 @@ it); `vicegripz cache-textures <dump>` fills it for every database at
 once, `--threads` side by side (default 4), passing over what is kept.
 Measured on the dump: a full fill decodes 108,472 parts of the 57
 databases into 15.6 GiB in 60 s on 6 threads (the packed parts take
-12.45 GB in the databases). The region about (-988, 342), radius 150,
+12.45 GB in the databases). The region about a test point, radius 150,
 reads 56 MiB of such parts: with the cache empty it settled in 29.9 s,
 with it filled in 38.1 and 28.6 s, and without it in 24.4 and 26.4 s,
 so for a region the cache's gain is within the run-to-run spread (the
@@ -519,7 +519,7 @@ paired by sizes any more.
   references (4,042 in the databases, 1,725 in its own dictionaries, 67
   in the shared ones), `shared_minigame000.rpf` 65,868 of 73,426 (64,601
   in the databases), `data.rpf` 10,603 of 13,413 (10,378); the region
-  about (-988, 342), radius 150, 56,166 of 65,726 (54,553), and 9,861 of
+  about a test point, radius 150, 56,166 of 65,726 (54,553), and 9,861 of
   its 10,076 parts have a colour texture (9,732 from the databases
   alone).
 
@@ -1036,7 +1036,7 @@ streamer and reads every mip up to 512 texels at once.
 
 Measured with the window's self-test at 2560x1440 (the picture taken
 once everything settled, larger mips included), against the pixel path
-before: the region about (-988, 342), radius 150, settles in 24 to 26 s
+before: the region about a test point, radius 150, settles in 24 to 26 s
 instead of 101 to 104 s, with 5,557 textures taking 402 MiB on the GPU
 instead of 4,730 taking 512 MiB (the budget, spent before all were
 read: the rest were drawn untextured, white). Character fr1 takes 8.8

@@ -110,8 +110,8 @@ mod tests {
 
     #[test]
     fn places_and_filters_read_as_typed() {
-        let p = parse_place("-832, 808").unwrap();
-        assert_eq!((p[0], p[1]), (-832.0, 808.0));
+        let p = parse_place("-12, 34").unwrap();
+        assert_eq!((p[0], p[1]), (-12.0, 34.0));
         assert!(p[2].is_nan());
         assert_eq!(parse_place("1 2 3"), Some([1.0, 2.0, 3.0]));
         assert_eq!(parse_place("1, x"), None);
