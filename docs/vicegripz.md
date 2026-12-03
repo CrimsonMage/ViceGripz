@@ -2820,7 +2820,13 @@ window's device beside the WGSL families (below).
   computes. This path writes its materials' heap indices itself, each
   already the element bound there, so the table (`resources::heap_remap`,
   one word for each of the title heap's 1,245,184 slots) maps those slots
-  to themselves and every other slot to element 0.
+  to themselves and every other slot to element 0. From the 0a0a63e
+  packs a heap buffer array reads its structured stride per element
+  (`heap_view_info`, group 2 binding 1001): all 0 here, as every heap
+  buffer element this path binds is the zero buffer; a descriptor-choice
+  buffer array reads its options' strides (`choice_view_info`, group 1
+  binding 2): the stride of the table view each option names, as the
+  program records that view.
 - **Compute forms** (`computeform.rs`, the lab's 8dfe7cf packs on): a
   mesh program still over a budget once linked is drawn through the
   compute form the lab made of it (pack entry `program + 0x100`): the
@@ -2851,9 +2857,15 @@ window's device beside the WGSL families (below).
   families' instances carry them, so the bridge's lighting lights title
   pixels indoors as the families light theirs (a pixel program that
   cannot take it is lit as outdoors).
-- **`--capture <mesh key>`** redraws the largest draw of a mesh program
-  with every position it writes copied out and sets each beside
-  ViceGripz's decode of the same meshlet vertex (`<stem>-capture.txt`).
+- **`--capture <mesh key>[:<model name part>]`** redraws the largest draw
+  of a mesh program (of a model so named) with every position and every
+  output at a location it writes copied out, sets each position beside
+  ViceGripz's decode of the same meshlet vertex, its clip w and depth
+  beside the camera matrix's worked in f64, and each output component
+  beside the vertex streams ViceGripz decodes (the matching stream, a
+  constant, a half-float reading, or the stream it follows by rank), with
+  the linked pair's output and input names per location
+  (`<stem>-capture.txt`).
 - **What is not translated is skipped and counted**, by parts and by
   triangles drawn, never drawn another way (offscreen; in the World
   view it is drawn by its WGSL family, below).
@@ -2888,8 +2900,14 @@ title's programs into the G-buffer at the view's own placements and
 camera (the view's clip matrix made relative to the eye, so both
 renderers write the same depth), every other part by its WGSL family in
 the same frame. The G-buffer's depth goes into the view's depth in its
-depth pass (the ambient occlusion and the families' parts meet it), and
-its pixels are lit by the scene's own lighting in the colour pass
+depth pass (the ambient occlusion and the families' parts meet it); as
+a WGSL stand-in until the title draws its decals, the families' blended
+parts (the fallback decals) are drawn over it with a depth bias of
+slope factor 1 (`Pass::OverTitle`), as the G-buffer's depth arrives one
+value per pixel while the 4x multisampled decals are tested per sample
+(half a pixel off the centre along x plus y); measured at a street test
+point, no constant bias brought the decals back and this did. Its
+pixels are lit by the scene's own lighting in the colour pass
 (`title_light.wgsl`: the sun through the shadow cascades, the lights of
 the pixel's cell, the sky's irradiance and reflections, the ambient
 occlusion, then the atmosphere and the grading as for the rest). The
