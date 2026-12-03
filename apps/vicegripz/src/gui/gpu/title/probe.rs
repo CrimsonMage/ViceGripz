@@ -170,10 +170,11 @@ fn input_at(pixel: &Module, entry_index: usize, location: u32) -> Result<Input, 
 /// The input's value as the colour (missing components 0, alpha 1).
 fn input_colour(expressions: &mut naga::Arena<Expression>, input: &Input, colour_type: Handle<naga::Type>) -> (Handle<Expression>, usize) {
     let span = Span::UNDEFINED;
-    let first = expressions.len();
+    // Arguments and literals are never emitted: only what follows them.
     let argument = expressions.append(Expression::FunctionArgument(input.argument), span);
     let zero = expressions.append(Expression::Literal(Literal::F32(0.0)), span);
     let one = expressions.append(Expression::Literal(Literal::F32(1.0)), span);
+    let first = expressions.len();
     let component = |expressions: &mut naga::Arena<Expression>, index: u32| match input.components {
         1 if index == 0 => argument,
         n if index < n => expressions.append(Expression::AccessIndex { base: argument, index }, span),
@@ -247,4 +248,41 @@ fn rewrite(expressions: &mut naga::Arena<Expression>, block: naga::Block, make: 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pixel program shaped as the lab writes them: inputs as arguments,
+    /// a struct of outputs returned.
+    const PIXEL: &str = r#"
+struct Out {
+    @location(0) colour: vec4<f32>,
+    @location(1) normal: vec4<f32>,
+}
+@fragment
+fn main(@location(0) in0: vec4<f32>, @location(3) in3: vec2<f32>) -> Out {
+    if (in0.x > 0.5) {
+        return Out(vec4<f32>(in3, 0.0, 1.0), in0);
+    }
+    return Out(in0, in0);
+}
+"#;
+
+    fn validate(module: &Module) -> Result<(), String> {
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(module).map(|_| ()).map_err(|e| format!("{e:?}"))
+    }
+
+    #[test]
+    fn an_input_probe_leaves_a_valid_program() {
+        for location in [0, 3] {
+            let mut pixel = naga::front::wgsl::parse_str(PIXEL).unwrap();
+            apply(&mut pixel, Probe::Input(location)).unwrap();
+            validate(&pixel).unwrap();
+        }
+        let mut pixel = naga::front::wgsl::parse_str(PIXEL).unwrap();
+        assert!(apply(&mut pixel, Probe::Input(5)).is_err());
+        assert_eq!(Probe::named("input:2"), Some(Probe::Input(2)));
+    }
 }

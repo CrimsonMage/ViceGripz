@@ -91,8 +91,9 @@ pub struct TitleView {
     /// same textures), with the textures found when made.
     heaps: HashMap<(PairKey, Vec<Option<u64>>), (wgpu::BindGroup, usize)>,
     records: HashMap<(u64, u32), index::Program>,
-    /// The tint palettes' one-dimensional views, by texture id.
-    palettes: HashMap<u64, wgpu::TextureView>,
+    /// The tint palettes, uploaded whole by the title path (their 2-D and
+    /// 1-D views), by texture id.
+    palettes: HashMap<u64, resources::Uploaded>,
     /// Textures stored as sRGB (their sRGB view is bound).
     srgb: HashSet<u64>,
     camera: wgpu::Buffer,
@@ -124,14 +125,24 @@ pub struct TitleView {
 /// The WGSL view's textures and the palettes, as the heaps take them.
 struct LiveTextures<'a> {
     wgsl: &'a HashMap<u64, GpuTexture>,
-    palettes: &'a HashMap<u64, wgpu::TextureView>,
+    palettes: &'a HashMap<u64, resources::Uploaded>,
     srgb: &'a HashSet<u64>,
 }
 
 impl Textures for LiveTextures<'_> {
     fn view(&self, key: u64, dimension: wgpu::TextureViewDimension) -> Option<&wgpu::TextureView> {
+        // A palette's own upload first: the mesh program takes the
+        // palette's shape from its 2-D view's width, and the WGSL view's
+        // texture is viewed from its largest mip streamed in so far (a
+        // narrower width: every lookup past the row, black).
+        if let Some(palette) = self.palettes.get(&key) {
+            return match dimension {
+                wgpu::TextureViewDimension::D1 => palette.row.as_ref(),
+                wgpu::TextureViewDimension::D2 => Some(&palette.plain),
+                _ => None,
+            };
+        }
         match dimension {
-            wgpu::TextureViewDimension::D1 => self.palettes.get(&key),
             wgpu::TextureViewDimension::D2 => self.wgsl.get(&key).filter(|t| !t.cube).map(|t| if self.srgb.contains(&key) { &t.srgb } else { &t.view }),
             _ => None,
         }
@@ -213,9 +224,9 @@ impl TitleView {
         }
         let wanted: HashSet<PairKey> = self.models.values().flat_map(|m| m.parts.iter().filter_map(|p| p.pair)).filter(|p| !self.pipelines.contains_key(p)).collect();
         for pair in wanted {
-            let mesh_name = self.records.get(&pair.mesh).map_or("", |r| r.name.as_str());
-            if let Some(why) = self.wrong.refuses(mesh_name) {
-                let mut refused = Refused::new(Reason::Mismatch, format!("its mesh program draws wrong here: {why}"));
+            let name = |key| self.records.get(&key).map_or("", |r: &index::Program| r.name.as_str());
+            if let Some(why) = self.wrong.refuses_pair(name(pair.mesh), name(pair.pixel)) {
+                let mut refused = Refused::new(Reason::Mismatch, format!("the pair draws wrong here: {why}"));
                 refused.detail.error = Some(refused.message.clone());
                 self.pipelines.insert(pair, Err(Box::new(refused)));
                 continue;
@@ -226,12 +237,12 @@ impl TitleView {
                 self.pipelines.insert(pair, Err(Box::new(refused)));
                 continue;
             }
-            let made = self.source.with(|c| pipeline::make(device, programs, &c.pack, &self.records, pair, None)).unwrap_or_else(|| Err(Refused::error("the catalogue is poisoned".into())));
+            let made = self.source.with(|c| pipeline::make(device, programs, &c.pack, &self.records, pair, pipeline::Instruments::default())).unwrap_or_else(|| Err(Refused::error("the catalogue is poisoned".into())));
             if let Ok(made) = &made {
                 self.shared.prepare(device, &made.bound);
-                let (group, report) = draw::view_info_group(device, made);
-                self.view_info.insert(pair, group);
-                if let Some(report) = report {
+                let one = draw::view_info_group(device, made);
+                self.view_info.insert(pair, one.group);
+                if let Some(report) = one.report {
                     self.loop_reports.insert(pair, report);
                 }
             }
@@ -276,9 +287,9 @@ impl TitleView {
         let palette_id = material.textures.get(2).copied().flatten().map(|(id, _)| id);
         if let (Some(id), Some(image)) = (palette_id, &material.palette)
             && !self.palettes.contains_key(&id)
-            && let Some(row) = resources::row(device, queue, image, self.srgb.contains(&id), device.limits().max_texture_dimension_1d)
         {
-            self.palettes.insert(id, row);
+            let uploaded = resources::upload(device, queue, image, self.srgb.contains(&id), device.limits().max_texture_dimension_1d);
+            self.palettes.insert(id, uploaded);
         }
         let places: Vec<Option<u64>> = material.textures.iter().map(|t| t.map(|(id, _)| id)).collect();
         let record = resources::buffer(device, "title material record", &resources::material_record(&places));

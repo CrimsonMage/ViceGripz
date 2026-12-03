@@ -16,6 +16,8 @@ use super::resources::{self, Shared, Uploaded};
 /// One part to draw: its pair, its geometry on the GPU, its material.
 pub struct Part {
     pub pair: PairKey,
+    /// The model and part (of the run's models) it was made from.
+    pub origin: (usize, usize),
     pub vertex_block: wgpu::Buffer,
     pub meshlet_group: wgpu::Buffer,
     pub meshlets: u32,
@@ -46,6 +48,8 @@ pub struct Scene {
     pub materials: Vec<Material>,
     pub textures: HashMap<u64, Uploaded>,
     pub draws: Vec<Draw>,
+    /// Each slot's placement: matrix and palette row.
+    pub placements: Vec<([[f32; 4]; 3], u8)>,
     pub transforms: wgpu::Buffer,
     pub camera: wgpu::Buffer,
 }
@@ -84,6 +88,8 @@ pub struct Groups {
     view_info: Option<wgpu::BindGroup>,
     /// The lab's loop report, where the pair's programs declare one.
     pub report: Option<wgpu::Buffer>,
+    /// The captured positions, where the mesh program copies them.
+    pub capture: Option<wgpu::Buffer>,
     by_part: HashMap<usize, wgpu::BindGroup>,
     by_material: HashMap<usize, wgpu::BindGroup>,
 }
@@ -154,18 +160,31 @@ fn heap_views<'a>(shared: &'a Shared, textures: &'a dyn Textures, places: &[Opti
         .collect()
 }
 
+/// A pair's group 1 and the buffers its programs write there.
+pub struct GroupOne {
+    pub group: wgpu::BindGroup,
+    /// The lab's loop report (zeros at first: both programs' in one).
+    pub report: Option<wgpu::Buffer>,
+    /// The captured positions (`capture.rs`).
+    pub capture: Option<wgpu::Buffer>,
+}
+
+/// A zeroed buffer a program writes and the run reads back.
+fn written(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+}
+
 /// The pair's group-1 bind group: each program's `view_info`, the
-/// strides of its views by its own binding numbers, and the lab's loop
-/// report where a program declares one (the buffer returned, zeros: both
-/// programs' reports in one).
-pub fn view_info_group(device: &wgpu::Device, pair: &PairPipeline) -> (wgpu::BindGroup, Option<wgpu::Buffer>) {
-    let report = pair.bound.iter().any(|b| b.feed == Feed::LoopReport).then(|| {
-        device.create_buffer(&wgpu::BufferDescriptor { label: Some("title loop report"), size: LOOP_REPORT_BYTES, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
-    });
+/// strides of its views by its own binding numbers, the lab's loop
+/// report where a program declares one and the capture where the mesh
+/// program has one.
+pub fn view_info_group(device: &wgpu::Device, pair: &PairPipeline) -> GroupOne {
+    let report = pair.bound.iter().any(|b| b.feed == Feed::LoopReport).then(|| written(device, "title loop report", LOOP_REPORT_BYTES));
+    let capture = pair.bound.iter().any(|b| b.feed == Feed::Capture).then(|| written(device, "title capture", super::capture::CAPTURE_BYTES));
     let buffers: Vec<(u32, wgpu::Buffer)> = pair
         .bound
         .iter()
-        .filter(|b| b.slot.group == 1 && b.feed != Feed::LoopReport)
+        .filter(|b| b.slot.group == 1 && !matches!(b.feed, Feed::LoopReport | Feed::Capture))
         .map(|b| {
             let mut strides = vec![0u32; 128];
             for other in pair.bound.iter().filter(|o| o.stage == b.stage && o.slot.group != 1) {
@@ -181,8 +200,11 @@ pub fn view_info_group(device: &wgpu::Device, pair: &PairPipeline) -> (wgpu::Bin
     if let Some(report) = &report {
         entries.extend(pair.bound.iter().filter(|b| b.feed == Feed::LoopReport).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: report.as_entire_binding() }));
     }
+    if let Some(capture) = &capture {
+        entries.extend(pair.bound.iter().filter(|b| b.feed == Feed::Capture).map(|b| wgpu::BindGroupEntry { binding: b.slot.binding, resource: capture.as_entire_binding() }));
+    }
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("title view info"), layout: &pair.layouts[1], entries: &entries });
-    (group, report)
+    GroupOne { group, report, capture }
 }
 
 /// Bytes of the lab's loop report: two words.
@@ -253,9 +275,10 @@ pub fn bind_groups(device: &wgpu::Device, pairs: &HashMap<PairKey, PairPipeline>
         let Some(pair) = pairs.get(&part.pair) else { continue };
         let g = groups.entry(part.pair).or_default();
         if g.view_info.is_none() {
-            let (group, report) = view_info_group(device, pair);
-            g.view_info = Some(group);
-            g.report = report;
+            let one = view_info_group(device, pair);
+            g.view_info = Some(one.group);
+            g.report = one.report;
+            g.capture = one.capture;
         }
         let buffers = scene_buffers(scene, part);
         let places = &scene.materials[part.material].textures;
@@ -270,6 +293,8 @@ pub fn bind_groups(device: &wgpu::Device, pairs: &HashMap<PairKey, PairPipeline>
 /// written into `timestamps` (its two queries) where given.
 pub struct PassOptions<'a> {
     pub only: Option<PairKey>,
+    /// Only this draw (its number in the scene's draws): a capture's.
+    pub one_draw: Option<usize>,
     pub clear: bool,
     pub timestamps: Option<&'a wgpu::QuerySet>,
 }
@@ -296,7 +321,8 @@ pub fn encode(encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairP
     });
     let mut triangles = 0u64;
     let mut current: Option<PairKey> = None;
-    for draw in scene.draws.iter().filter(|d| wanted(&scene.parts[d.part])) {
+    let chosen = |k: usize| options.one_draw.is_none_or(|one| one == k);
+    for draw in scene.draws.iter().enumerate().filter(|(k, d)| chosen(*k) && wanted(&scene.parts[d.part])).map(|(_, d)| d) {
         let part = &scene.parts[draw.part];
         let (Some(pair), Some(g)) = (pairs.get(&part.pair), groups.get(&part.pair)) else { continue };
         if current != Some(part.pair) {

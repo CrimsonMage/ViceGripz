@@ -182,7 +182,7 @@ fn add_high_member(module: &mut Module, vertex: Handle<Type>, low: u32) -> Resul
 
 /// Makes the arrays of the vertex struct and the output struct holding
 /// them agree with the struct's new size.
-fn relayout(module: &mut Module, vertex: Handle<Type>, output: Handle<naga::GlobalVariable>) -> Result<(), String> {
+pub(super) fn relayout(module: &mut Module, vertex: Handle<Type>, output: Handle<naga::GlobalVariable>) -> Result<(), String> {
     let mut layouter = naga::proc::Layouter::default();
     layouter.update(module.to_ctx()).map_err(|e| e.to_string())?;
     let stride = layouter[vertex].to_stride();
@@ -226,7 +226,7 @@ fn replace(types: &mut naga::UniqueArena<Type>, old: Handle<Type>, new: Type) {
 
 /// The number of the output struct's member that is the array of
 /// vertices.
-fn vertices_member(types: &naga::UniqueArena<Type>, holder: &Handle<Type>, vertex: Handle<Type>) -> Result<u32, String> {
+pub(super) fn vertices_member(types: &naga::UniqueArena<Type>, holder: &Handle<Type>, vertex: Handle<Type>) -> Result<u32, String> {
     match &types[*holder].inner {
         TypeInner::Struct { members, .. } => members
             .iter()

@@ -13,6 +13,10 @@ use super::draw::{self, Draw, Material, Part, Scene};
 use super::pipeline::PairKey;
 use super::resources::{self, Uploaded};
 
+/// Textures of at most this many texels are uploaded whole (`load.rs`'s
+/// palette rule).
+const WHOLE_TEXELS: u32 = 16_384;
+
 /// Uploads what a scene draws, each material and texture once.
 pub struct Uploader<'a> {
     device: &'a wgpu::Device,
@@ -26,6 +30,9 @@ pub struct Uploader<'a> {
     material_of: HashMap<(usize, usize), usize>,
     /// What became of the materials' textures, for the report.
     pub textures_seen: TextureReport,
+    /// Each uploaded material's textures by place, a line for the parts
+    /// list: (model, its material's number) to `place=key(state)` words.
+    pub described: HashMap<(usize, usize), String>,
 }
 
 /// What became of the materials' textures: by table place, how many were
@@ -66,7 +73,7 @@ fn mean_colour(image: &vg_content::pixels::Image) -> [f64; 3] {
 
 impl<'a> Uploader<'a> {
     pub fn new(device: &'a wgpu::Device, queue: &'a wgpu::Queue, library: &'a Library, texture_side: u32) -> Uploader<'a> {
-        Uploader { device, queue, library, texture_side, widest_row: device.limits().max_texture_dimension_1d, textures: HashMap::new(), materials: Vec::new(), material_of: HashMap::new(), textures_seen: TextureReport::default() }
+        Uploader { device, queue, library, texture_side, widest_row: device.limits().max_texture_dimension_1d, textures: HashMap::new(), materials: Vec::new(), material_of: HashMap::new(), textures_seen: TextureReport::default(), described: HashMap::new() }
     }
 
     /// Uploads texture `key` unless it is up already; its mean colour
@@ -75,8 +82,13 @@ impl<'a> Uploader<'a> {
         if let Some(up) = self.textures.get(&key) {
             return Some(up.mean);
         }
-        let image = self.library.decode(key, self.texture_side).ok()?;
-        let srgb = self.library.info(key).is_some_and(|i| vg_content::textures::is_srgb(i.format));
+        // A texture of few texels (a tint palette: a row the mesh program
+        // reads texel by texel, its shape told by its width) is decoded
+        // whole, whatever the side asked.
+        let info = self.library.info(key);
+        let small = info.as_ref().is_some_and(|i| u64::from(i.width) * u64::from(i.height) <= u64::from(WHOLE_TEXELS));
+        let image = self.library.decode(key, if small { WHOLE_TEXELS } else { self.texture_side }).ok()?;
+        let srgb = info.is_some_and(|i| vg_content::textures::is_srgb(i.format));
         let mean = mean_colour(&image);
         let mut uploaded = resources::upload(self.device, self.queue, &image, srgb, self.widest_row);
         uploaded.mean = mean;
@@ -92,9 +104,15 @@ impl<'a> Uploader<'a> {
         }
         let material = &model.materials[number];
         let mut by_place: Vec<Option<u64>> = vec![None; resources::HEAP];
+        let mut words = Vec::new();
         for (reference, &place) in material.textures.iter().zip(&material.places) {
             let found = self.library.key(reference, model.own());
             let mean = found.and_then(|k| self.texture(k));
+            words.push(match (found, mean) {
+                (Some(k), Some(m)) => format!("{place}={k:016x}(rgb {:.0} {:.0} {:.0})", m[0], m[1], m[2]),
+                (Some(k), None) => format!("{place}={k:016x}(not decoded)"),
+                (None, _) => format!("{place}=id {:016x}(not found)", reference.id),
+            });
             let seen = self.textures_seen.by_place.entry(place).or_default();
             match (found, mean) {
                 (Some(_), Some(m)) => {
@@ -111,6 +129,7 @@ impl<'a> Uploader<'a> {
                 *slot = found.filter(|_| mean.is_some());
             }
         }
+        self.described.insert((index, number), words.join(" "));
         let record = resources::buffer(self.device, "title material record", &resources::material_record(&by_place));
         self.materials.push(Material { constants: resources::buffer(self.device, "title material", &resources::material_constants(material)), record, textures: by_place });
         self.material_of.insert((index, number), self.materials.len() - 1);
@@ -130,6 +149,7 @@ impl<'a> Uploader<'a> {
             let material = self.material(index, model, raw.material);
             parts.push(Part {
                 pair,
+                origin: (index, number),
                 vertex_block: resources::buffer(self.device, "title vertex block", &raw.vertex_block),
                 meshlet_group: resources::buffer(self.device, "title meshlet group", &raw.meshlet_group),
                 meshlets: raw.meshlets,
@@ -148,6 +168,6 @@ impl<'a> Uploader<'a> {
         }
         draws.sort_by_key(|d| (parts[d.part].pair.mesh, parts[d.part].pair.pixel, parts[d.part].material, d.part));
         let (camera_buffer, transforms) = draw::frame_buffers(self.device, camera, aspect, &placements);
-        Scene { parts, materials: std::mem::take(&mut self.materials), textures: std::mem::take(&mut self.textures), draws, transforms, camera: camera_buffer }
+        Scene { parts, materials: std::mem::take(&mut self.materials), textures: std::mem::take(&mut self.textures), draws, placements, transforms, camera: camera_buffer }
     }
 }

@@ -340,11 +340,13 @@ impl Hung {
     }
 }
 
-/// Mesh programs whose draws are wrong under the emulation, found by
-/// comparing pictures (a bisect against the WGSL view): the snapshot's
-/// file `<snapshot>-wrong.txt` beside its hung file, a line each, the
-/// program's name and then why. Their pairs are refused and logged as
-/// `mismatch` with that note.
+/// Programs whose draws are wrong under the emulation, found by
+/// comparing pictures (a bisect against the WGSL view) or by a capture:
+/// the snapshot's file `<snapshot>-wrong.txt` beside its hung file, a line
+/// each, the program's name and then why. A pair with either program
+/// listed is refused and logged as `mismatch` with that note (a pixel
+/// program is listed where its mesh program also draws pairs that are
+/// right, as `MS_VS_TransformD` does).
 #[derive(Debug, Default)]
 pub struct Wrong {
     notes: std::collections::HashMap<String, String>,
@@ -358,10 +360,16 @@ impl Wrong {
         Wrong { notes }
     }
 
-    /// Why a mesh program named `name` is refused, if it is (the shader
+    /// Why a program named `name` is refused, if it is (the shader
     /// file's names and the lab's differ by a `_Wrapped` ending).
     pub fn refuses(&self, name: &str) -> Option<&str> {
         self.notes.get(bare(name)).map(String::as_str)
+    }
+
+    /// Why the pair of programs named `mesh` and `pixel` is refused, if
+    /// it is.
+    pub fn refuses_pair(&self, mesh: &str, pixel: &str) -> Option<&str> {
+        self.refuses(mesh).or_else(|| self.refuses(pixel))
     }
 }
 
@@ -470,6 +478,18 @@ mod tests {
         assert!(hung.refuses(((1, 0), (9, 0))).is_some());
         assert!(hung.refuses(((4, 0), (5, 0))).is_some());
         assert!(hung.refuses(((6, 0), (5, 0))).is_none());
+    }
+
+    #[test]
+    fn a_wrong_program_refuses_its_pairs() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().join("title-fallbacks");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("snap-wrong.txt"), "MS_a_Wrapped fans\nPS_b strays\n").unwrap();
+        let wrong = Wrong::read(folder.path(), "snap");
+        assert_eq!(wrong.refuses_pair("MS_a", "PS_x"), Some("fans"));
+        assert_eq!(wrong.refuses_pair("MS_y", "PS_b_Wrapped"), Some("strays"));
+        assert_eq!(wrong.refuses_pair("MS_y", "PS_x"), None);
     }
 
     #[test]
