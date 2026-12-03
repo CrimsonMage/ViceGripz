@@ -16,6 +16,8 @@
 //! | a mesh program's buffer whose word 0 it masks with `0x1ffff` | [`Feed::MeshletGroup`]: the archive's meshlet group (its head counts the meshlets in those bits, `mesh.rs`) |
 //! | `b0` space 1 | [`Feed::Camera`]: the 480-byte camera (6StarWarrant, `camera.md`) |
 //! | `b4` space 2 | [`Feed::Material`]: the material's constants, rebuilt from its value parameters by offset |
+//! | `t244` or `t245` space 1, 64-byte records (a batched prop's placements, this frame's and the last's) | [`Feed::Placements`]: the placement's record as the archive's instance lists hold it (`camera::placement_record`, read off `MS_VS_TransformD`'s batched form) |
+//! | `t246` space 1, 4-byte words (a batch's instance list) | [`Feed::InstanceList`]: every word `0xFFFF0000`, record 0 at full cross-fade and distance fade (6StarWarrant: the culling writes `record \| crossfade << 16 \| distance fade << 24`; this path draws one placement a draw) |
 //! | a view of 64-byte records in space 1 | [`Feed::Transforms`]: two row-vector matrices, this frame's and the last, model to camera-relative world (read off `MS_VS_TransformD`) |
 //! | the raw view at `Table { ud: 8, offset: 2752 }` (the shared table's slot 86) | [`Feed::MaterialRecord`]: the title's material pool, here the draw's material's record alone: a heap index a table place (low 27 bits), ended by a zero word (6StarWarrant, from its captures) |
 //! | the 96-byte records at `Table { ud: 8, offset: 1536 }` | [`Feed::UvTransforms`]: identity coordinate transforms (**inferred**) |
@@ -50,6 +52,10 @@ pub enum Feed {
     Camera,
     Material,
     Transforms,
+    /// The placement's batch record, in its draw's slot.
+    Placements,
+    /// A batch's instance list: one placement at full fade.
+    InstanceList,
     /// The placement's palette record, in its draw's slot.
     TintRows,
     MaterialRecord,
@@ -90,7 +96,7 @@ impl Feed {
     /// Whether the feed is a view of the draw's slot, bound at a dynamic
     /// offset per draw.
     pub fn per_draw(self) -> bool {
-        matches!(self, Feed::Transforms | Feed::TintRows)
+        matches!(self, Feed::Transforms | Feed::Placements | Feed::TintRows)
     }
 
     /// Whether the feed is a guess or nothing at all (listed as such in
@@ -105,6 +111,12 @@ impl Feed {
 const MATERIAL_POOL: Source = Source::Table { ud: 8, offset: 2752 };
 /// Where the coordinate transforms' table arrives.
 const UV_TRANSFORMS: Source = Source::Table { ud: 8, offset: 1536 };
+/// The registers of a batched prop's placements (this frame's, the
+/// last's) and its instance list (6StarWarrant's ground placement trace;
+/// the same in every batched program read).
+const BATCH_PLACEMENTS: u32 = 244;
+const BATCH_PLACEMENTS_LAST: u32 = 245;
+const BATCH_INSTANCES: u32 = 246;
 /// Where a mesh program's palette records arrive.
 const TINT_ROWS: Source = Source::Table { ud: 8, offset: 2336 };
 
@@ -213,6 +225,8 @@ fn buffer_feed(stage: Stage, slot: &Slot, binding: &Binding, meshlet_heads: &[u3
         _ if stage == Stage::Mesh && meshlet_heads.contains(&slot.binding) => Feed::MeshletGroup,
         ("b", Some(0), 1, _) => Feed::Camera,
         ("b", Some(4), 2, _) => Feed::Material,
+        ("t", Some(BATCH_PLACEMENTS | BATCH_PLACEMENTS_LAST), 1, 64) => Feed::Placements,
+        ("t", Some(BATCH_INSTANCES), 1, 4) => Feed::InstanceList,
         ("t", _, 1, 64) => Feed::Transforms,
         ("t", _, 0, 1) if binding.source() == MATERIAL_POOL => Feed::MaterialRecord,
         ("t", _, 0, 96) if binding.source() == UV_TRANSFORMS => Feed::UvTransforms,
@@ -282,6 +296,9 @@ mod tests {
         assert_eq!(feed_of(Stage::Pixel, &recorded("b", Some(0), Some(1), 0, "Table { ud: 9, offset: 160 }"), &[]), Feed::Camera);
         assert_eq!(feed_of(Stage::Pixel, &recorded("b", Some(4), Some(2), 0, "Table { ud: 10, offset: 0 }"), &[]), Feed::Material);
         assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(7), Some(1), 64, "Table { ud: 9, offset: 128 }"), &[]), Feed::Transforms);
+        assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(244), Some(1), 64, "Table { ud: 9, offset: 96 }"), &[]), Feed::Placements);
+        assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(245), Some(1), 64, "Table { ud: 9, offset: 32 }"), &[]), Feed::Placements);
+        assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(246), Some(1), 4, "Table { ud: 9, offset: 192 }"), &[]), Feed::InstanceList);
         assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(24), Some(0), 1, "Table { ud: 8, offset: 2752 }"), &[]), Feed::MaterialRecord);
         assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(69), Some(0), 8, "Table { ud: 8, offset: 2336 }"), &[]), Feed::TintRows);
         assert_eq!(feed_of(Stage::Pixel, &recorded("h", None, None, 4, "HeapRemap"), &[]), Feed::HeapRemap);

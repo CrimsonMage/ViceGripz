@@ -461,7 +461,7 @@ impl TitleView {
                 let matrix: [[f32; 4]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| rows[r * 4 + c]));
                 let slot = (transforms.len() / TRANSFORM_SLOT) as u32;
                 let packed = frame.instances[instance as usize * INSTANCE + 15];
-                transforms.extend(camera::transforms(&matrix, frame.eye, tint_row(packed), packed));
+                transforms.extend(camera::transforms(&matrix, frame.eye, tint_row(packed), packed, tint_colour(frame, instance)));
                 draws.extend(covered.iter().map(|&(part, pair)| Draw { pair, key, part, slot }));
             }
         }
@@ -709,6 +709,13 @@ impl TitleView {
 /// marks it indoors (`view3d::palette_row`: the row plus 256 times a room).
 fn tint_row(packed: f32) -> u8 {
     (packed.max(0.0) % 256.0) as u8
+}
+
+/// An instance's tint colour (rgb, how much) from its floats 16 to 19
+/// (`gpu::INSTANCE`: each over 255).
+fn tint_colour(frame: &Frame, instance: u32) -> [u8; 4] {
+    let floats = &frame.instances[instance as usize * INSTANCE + 16..][..4];
+    std::array::from_fn(|k| (floats[k] * 255.0).round().clamp(0.0, 255.0) as u8)
 }
 
 /// A model's instances in `frame` as the fallback log takes them.

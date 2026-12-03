@@ -2751,12 +2751,21 @@ never part of the repository). Offscreen it has a device of its own
 with wgpu's experimental mesh shaders; in the World view it runs on the
 window's device beside the WGSL families (below).
 
-- **The pair.** A material shader's description lists all its programs;
-  those of one pass end in the same eight hex digits. The G-buffer pair
-  is its deferred pixel program (the alpha-tested one for a cut-out
-  material) and the mesh program of the same pass. A program is found
-  in the pack by the 64-bit FNV-1a of its shader container
-  (`ShaderFile::key`).
+- **The pair.** A material shader's description lists all its programs,
+  then its techniques, each a list of passes naming a vertex (or mesh)
+  and a pixel program in those lists (`vg_game::shader_states`: the
+  layout there). The G-buffer pair is the pass of its
+  `deferred_drawmeshlets` technique (`deferredalphaclip_drawmeshlets`
+  for a cut-out material). The names alone mislead: `prop_batch` pairs
+  `PS_DeferredTextured_<a>` with `MS_VS_TransformD_<b>`, while its forward
+  pass's `MS_VS_Transform_<c>` meets the same pixel program's inputs.
+  Where a description's techniques are not read or it has neither, the
+  pair is inferred: the deferred pixel program and the mesh program of
+  the same eight-digit suffix, else the first that may draw a G-buffer
+  whose outputs meet its inputs. A program is found in the pack by the
+  64-bit FNV-1a of its shader container (`ShaderFile::key`); two records
+  of one name can differ (the batched `MS_VS_TransformD` is not the
+  single placement's).
 - **The interface.** Where the pixel program reads location L + 16, the
   console passed L as pairs of half floats in one word; the mesh
   program's store to L is split in the IR (low halves to L, high halves
@@ -2776,7 +2785,17 @@ window's device beside the WGSL families (below).
   placement's palette row (the mesh program's 8-byte records at
   `Table { ud: 8, offset: 2336 }`: word 0 as a float picks the tint
   palette's row, a negative one the material's own `b4[0]`; fed the
-  placement's `tintValue`, the row the WGSL families take). Everything
+  placement's `tintValue`, the row the WGSL families take). A batched
+  prop's mesh program reads instead 64-byte placement records (`t244`,
+  `t245` the last frame's) through an instance list (`t246`), and the
+  eye as a position in its 32 m cell (`b0` at `0xd0`) with the cell
+  (word 55, x and y as signed halves); each record is three float4s, the
+  k-th the turn's column k with the position on axis k last, in the
+  world's space, then the tint word (13) and word 15 (metalness and
+  roughness bytes, the culling's distance scale; not in the kept
+  instance, zero). The instance list's words are `0xFFFF0000`: record 0
+  at full cross-fade and distance fade (the title's culling writes
+  `record | crossfade << 16 | distance fade << 24`). Everything
   else is zeros or a blank texture and is listed as untraced in the run's
   report.
 - **Probes** (`--probe`): the pixel program's colour output changed in

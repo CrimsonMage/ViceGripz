@@ -209,6 +209,9 @@ pub struct ShaderPrograms {
     pub pixel: Vec<Listed>,
     /// The blend state its description declares (`vg_game::shader_states`).
     pub blend: vg_game::shader_states::Declared,
+    /// Its techniques, each pass by its programs' places in `vertex` and
+    /// `pixel` (empty where the description is not read).
+    pub techniques: Vec<vg_game::shader_states::Technique>,
 }
 
 impl ShaderFile {
@@ -221,11 +224,13 @@ impl ShaderFile {
         let listed = |record: usize| Listed { name: programs.get(record).and_then(|p| p.name.clone()), record };
         let mut out = std::collections::HashMap::new();
         for block in sgd5::shader_blocks(self.file.bytes(), programs.len() as u32) {
+            let described = vg_game::shader_states::describe(self.file.bytes(), &block);
             let shader = ShaderPrograms {
                 name: block.name.to_owned(),
                 vertex: block.vertex.iter().map(|&v| listed(v as usize)).collect(),
                 pixel: block.pixel.iter().map(|&p| listed(first_pixel + p as usize)).collect(),
-                blend: vg_game::shader_states::declared_blend(self.file.bytes(), &block),
+                blend: described.blend,
+                techniques: described.techniques,
             };
             out.entry(crate::schema::hash(&block.name.to_lowercase())).or_insert(shader);
         }
