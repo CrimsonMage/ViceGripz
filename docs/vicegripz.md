@@ -2856,7 +2856,7 @@ window's device beside the WGSL families (below).
   camera: ...`), so the two pictures can be taken alike; `--overlay`
   writes the colour target with every drawn part's points as ViceGripz
   decodes them, projected by the same camera, in red. Measured at
-  1846,110 (the same eye, 937 by 628): the points lie on the title's
+  a street test point (the same eye, 937 by 628): the points lie on the title's
   surfaces, and the near geometry of both pictures lines up to the pixel.
 
 **In the World view** (the toolbar's *Title* switch, shown where the
