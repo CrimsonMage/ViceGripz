@@ -14,7 +14,10 @@
 // - target 2: rgb the reflectance at normal incidence f0, stored as
 //   sqrt(1 - sqrt(1 - f0)); alpha not read here;
 // - target 3 (emissive, wetness, the material's kind) is not read: its
-//   inputs are frame constants and draw records the path feeds zeros.
+//   inputs are frame constants and draw records the path feeds zeros;
+// - target 6 (the bridge's, `title/room.rs`): the drawn placement's
+//   palette row and room packed as its instance colour's w, so a pixel is
+//   lit indoors and in its room as the families light their instances.
 //
 // Two programs: `fs_title_depth` puts the G-buffer's depth into the view's
 // depth (the depth pass), `fs_title_light` lights each covered pixel into
@@ -27,6 +30,7 @@
 @group(1) @binding(3) var title_depth: texture_depth_2d;
 // The inverse of the frame's clip matrix (depth reversed), columns first.
 @group(1) @binding(4) var<uniform> title_unclip: mat4x4<f32>;
+@group(1) @binding(5) var title_room: texture_2d<f32>;
 
 @vertex
 fn vs_title_full(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -93,8 +97,9 @@ fn fs_title_light(@builtin(position) position: vec4<f32>) -> TitleLit {
     s.emissive = vec3<f32>(0.0);
     s.alpha = 1.0;
     let world = title_world(position.xy, depth);
+    let room = textureLoad(title_room, pixel, 0).r;
     var out: TitleLit;
-    out.colour = vec4<f32>(title_lit(s, world, position.xy), 1.0);
+    out.colour = vec4<f32>(title_lit(s, world, position.xy, room), 1.0);
     out.depth = depth;
     return out;
 }
@@ -127,10 +132,13 @@ fn fs_title_normal(@builtin(position) position: vec4<f32>) -> TitleLit {
     return out;
 }
 
-// `shade`'s light on an opaque surface outdoors: the sun through the
-// shadow cascades, the lights of the pixel's cell, the sky's irradiance
-// and reflections under the ambient occlusion, at the frame's exposure.
-fn title_lit(s: Surface, world: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
+// `shade`'s light on an opaque surface: the sun through the shadow
+// cascades, the lights of the pixel's cell kept to its room, the sky's
+// irradiance and reflections under the ambient occlusion (indoors the
+// sky's share through the windows, a known room's own light, or the sun's
+// light bounced about a room not known), at the frame's exposure.
+// `packed` is the placement's palette row and room (`INDOORS`).
+fn title_lit(s: Surface, world: vec3<f32>, pixel: vec2<f32>, packed: f32) -> vec3<f32> {
     let v = normalize(frame.eye.xyz - world);
     let l = normalize(frame.sun.xyz);
     let sun = frame.sun_colour.rgb * frame.sun.w;
@@ -139,15 +147,24 @@ fn title_lit(s: Surface, world: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
     let no_wrap = vec3<f32>(0.0);
     let lobes = sun_light(s, l, v, no_wrap);
     var direct = (s.albedo * lobes.diffuse + lobes.specular) * sun * shadow;
-    direct += point_lights(s, world, v, no_wrap, pixel, ROOM_OUTSIDE);
+    direct += point_lights(s, world, v, no_wrap, pixel, surface_room(packed));
     let env = env_terms(nov, s.roughness);
     let f90 = f90_of(s.f0);
     let r = reflect(-v, s.normal);
     let ao_texel = textureLoad(ambient_occlusion, vec2<i32>(pixel), 0).r;
     let occlusion = s.occlusion * mix(1.0, ao_texel, frame.forward.w);
-    let sky = frame.sun_colour.a;
-    let diffuse_sky = textureSampleLevel(irradiance, linear_clamp, s.normal, 0.0).rgb * s.albedo * env.z;
+    let indoors = packed >= INDOORS - 0.5;
+    let room = u32(max(floor(packed / INDOORS) - 1.0, 0.0));
+    let in_room = indoors && f32(room) < frame.indoor.x;
+    let sky = frame.sun_colour.a * select(1.0, frame.lights.w, indoors);
+    var diffuse_sky = textureSampleLevel(irradiance, linear_clamp, s.normal, 0.0).rgb * s.albedo * env.z;
+    if in_room {
+        diffuse_sky = room_light(room, world, s.normal) * s.albedo * env.z / max(sky, 1e-6);
+    }
     let specular_sky = sky_specular(r, s.roughness) * (s.f0 * env.x + vec3<f32>(f90 * env.y));
-    let ambient = (diffuse_sky + specular_sky * mix(0.4, 1.0, occlusion)) * occlusion * sky;
+    var ambient = (diffuse_sky + specular_sky * mix(0.4, 1.0, occlusion)) * occlusion * sky;
+    if indoors && !in_room {
+        ambient += s.albedo * frame.sun_colour.rgb * frame.sun.w * (1.0 - frame.lights.w) * INDOOR_BOUNCE / PI * occlusion;
+    }
     return (direct + ambient + s.emissive) * frame.eye.w;
 }

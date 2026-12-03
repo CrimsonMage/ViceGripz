@@ -2786,9 +2786,31 @@ window's device beside the WGSL families (below).
   at location 0). In the World view `VG_TITLE_SHOW=albedo` or `normal`
   shows the title G-buffer's colour target or decoded normal unlit
   instead of its lighting, to tell the G-buffer from the light.
+- **Linking a pair** (`pipeline::link`, one place, to be replaced by the
+  lab's pair linker): packed f16 interpolants are split as the pixel
+  program reads them (older packs: low halves at L, high at L + 16; the
+  lab's round 5 packs, contract 10: halves of dwords 0-1 at L's
+  components 2c + h, of dwords 2-3 at L + 16 — a workaround while the
+  lab's mesh side still writes packed dwords), mesh outputs no pixel
+  program reads are taken out (`prune.rs`), and a pair is refused where
+  its mesh program is over a budget every device has: 128 output
+  components a vertex, 32 KiB of output, and 28 KiB of workgroup memory
+  counting the output naga stages there (measured with `--capture`:
+  over it, co-resident workgroups overwrite each other's vertices).
+  Programs that bind an image's memory as a buffer (contract 6) or the
+  console's descriptor words (contract 9) are refused until those are
+  bound.
 - **The G-buffer** is written in the title's formats (sRGB colour, three
   plain targets, half-float velocity); the colour target is written as
   the picture and all targets beside it.
+- **The bridge's room** (`room.rs`): each pixel program also writes a
+  target of its own, the placement's palette row and room packed as the
+  families' instances carry them, so the bridge's lighting lights title
+  pixels indoors as the families light theirs (a pixel program that
+  cannot take it is lit as outdoors).
+- **`--capture <mesh key>`** redraws the largest draw of a mesh program
+  with every position it writes copied out and sets each beside
+  ViceGripz's decode of the same meshlet vertex (`<stem>-capture.txt`).
 - **What is not translated is skipped and counted**, by parts and by
   triangles drawn, never drawn another way (offscreen; in the World
   view it is drawn by its WGSL family, below).

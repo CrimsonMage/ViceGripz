@@ -58,6 +58,7 @@ impl Light {
                 texture_entry(1, float),
                 texture_entry(2, float),
                 texture_entry(3, wgpu::TextureSampleType::Depth),
+                texture_entry(5, float),
                 wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
             ],
         });
@@ -95,6 +96,7 @@ impl Light {
         let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
         let colour: Vec<wgpu::TextureView> = targets.colour.iter().take(3).map(|(_, t)| view(t)).collect();
         let depth = view(&targets.depth);
+        let room = targets.colour.iter().find(|(l, _)| *l == super::room::ROOM_TARGET).map(|(_, t)| view(t)).unwrap_or_else(|| colour[0].clone());
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("title light"),
             layout: &self.layout,
@@ -104,6 +106,7 @@ impl Light {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&colour[2]) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&depth) },
                 wgpu::BindGroupEntry { binding: 4, resource: unclip.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&room) },
             ],
         });
         Frame { size, targets, unclip, bind }

@@ -45,4 +45,5 @@ mod probe;
 mod programs;
 mod prune;
 mod resources;
+mod room;
 mod upload;

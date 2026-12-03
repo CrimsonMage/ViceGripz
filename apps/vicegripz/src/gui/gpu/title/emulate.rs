@@ -154,6 +154,7 @@ pub fn feed(stage: Stage, slot: &Slot, recorded: Option<&Binding>, meshlet_heads
         return match (slot.group, slot.binding, slot.shape) {
             (1, LOOP_REPORT_BINDING, Shape::Buffer { writable: true }) => Feed::LoopReport,
             (1, super::capture::CAPTURE_BINDING, Shape::Buffer { writable: true }) => Feed::Capture,
+            (0, super::room::ROOM_RECORD_BINDING, Shape::Buffer { writable: false }) => Feed::TintRows,
             (1, _, _) => Feed::ViewInfo,
             _ => Feed::Zero,
         };
@@ -231,7 +232,7 @@ mod tests {
     use eframe::egui_wgpu::wgpu;
 
     fn recorded(class: &str, register: Option<u32>, space: Option<u32>, stride: u32, key: &str) -> Binding {
-        Binding { binding: 0, class: class.into(), register, space, kind: "Buffer".into(), stride, written: false, key_text: key.into(), image_memory: None }
+        Binding { binding: 0, class: class.into(), register, space, kind: "Buffer".into(), stride, written: false, key_text: key.into(), image_memory: None, descriptor_table: None }
     }
 
     fn buffer(binding: u32) -> Slot {

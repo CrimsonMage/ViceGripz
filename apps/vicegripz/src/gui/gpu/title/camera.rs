@@ -119,9 +119,10 @@ pub fn buffer_from_clip(clip: &Matrix, eye: [f32; 3], axes: [[f32; 3]; 3]) -> Ve
 /// A placement's slot for a draw: its matrix (three rows of four,
 /// column-vector, `World::matrix`) as a row-vector matrix to the world
 /// relative to the eye, this frame's and the last's, and its palette
-/// record: its `tintValue` as the row (the row the WGSL families take,
-/// `view3d::palette_row`).
-pub fn transforms(matrix: &[[f32; 4]; 3], eye: [f32; 3], tint_row: u8) -> Vec<u8> {
+/// record: its `tintValue` as the row (the row the WGSL families take),
+/// then its row and room packed as `view3d::palette_row` packs them (the
+/// bridge's room, `room.rs`).
+pub fn transforms(matrix: &[[f32; 4]; 3], eye: [f32; 3], tint_row: u8, packed_room: f32) -> Vec<u8> {
     let mut m: Matrix = [[0.0; 4]; 4];
     for column in 0..3 {
         for row in 0..3 {
@@ -134,6 +135,7 @@ pub fn transforms(matrix: &[[f32; 4]; 3], eye: [f32; 3], tint_row: u8) -> Vec<u8
     put(&mut bytes, 0, &m);
     put(&mut bytes, 64, &m);
     bytes[TINT_RECORD..TINT_RECORD + 4].copy_from_slice(&f32::from(tint_row).to_le_bytes());
+    bytes[TINT_RECORD + 4..TINT_RECORD + 8].copy_from_slice(&packed_room.to_le_bytes());
     bytes
 }
 
@@ -165,7 +167,7 @@ mod tests {
     #[test]
     fn a_placement_is_moved_relative_to_the_eye() {
         let matrix = [[0.0, -1.0, 0.0, 100.0], [1.0, 0.0, 0.0, 200.0], [0.0, 0.0, 1.0, 5.0]];
-        let bytes = transforms(&matrix, [90.0, 190.0, 0.0], 7);
+        let bytes = transforms(&matrix, [90.0, 190.0, 0.0], 7, 519.0);
         let m: Vec<f32> = bytes[..64].chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
         let m: Matrix = std::array::from_fn(|i| std::array::from_fn(|j| m[4 * i + j]));
         // The model's x axis turned to the world's y, placed 10, 10, 5 from the eye.
@@ -173,6 +175,7 @@ mod tests {
         assert_eq!(&bytes[..64], &bytes[64..128]);
         // The palette row follows, as a float.
         assert_eq!(f32::from_le_bytes(bytes[TINT_RECORD..TINT_RECORD + 4].try_into().unwrap()), 7.0);
+        assert_eq!(f32::from_le_bytes(bytes[TINT_RECORD + 4..TINT_RECORD + 8].try_into().unwrap()), 519.0);
     }
 
     #[test]

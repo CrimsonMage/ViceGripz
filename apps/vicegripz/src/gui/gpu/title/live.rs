@@ -426,7 +426,8 @@ impl TitleView {
                 let rows = &frame.instances[instance as usize * INSTANCE..][..12];
                 let matrix: [[f32; 4]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| rows[r * 4 + c]));
                 let slot = (transforms.len() / TRANSFORM_SLOT) as u32;
-                transforms.extend(camera::transforms(&matrix, frame.eye, tint_row(frame, instance)));
+                let packed = frame.instances[instance as usize * INSTANCE + 15];
+                transforms.extend(camera::transforms(&matrix, frame.eye, tint_row(packed), packed));
                 draws.extend(covered.iter().map(|&(part, pair)| Draw { pair, key, part, slot }));
             }
         }
@@ -561,10 +562,9 @@ impl TitleView {
     }
 }
 
-/// An instance's palette row: the fourth of its colour, less what marks
-/// it indoors (`view3d::palette_row`: the row plus 256 times a room).
-fn tint_row(frame: &Frame, instance: u32) -> u8 {
-    let packed = frame.instances[instance as usize * INSTANCE + 15];
+/// An instance's palette row from the fourth of its colour, less what
+/// marks it indoors (`view3d::palette_row`: the row plus 256 times a room).
+fn tint_row(packed: f32) -> u8 {
     (packed.max(0.0) % 256.0) as u8
 }
 

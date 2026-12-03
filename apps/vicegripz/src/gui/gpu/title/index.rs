@@ -73,6 +73,19 @@ pub struct Binding {
     /// addressed linearly, for the program's image atomics.
     #[serde(default)]
     pub image_memory: Option<ImageMemory>,
+    /// The console's own descriptor words of a table or heap (the lab's
+    /// runtime contract 9, from round 5 packs): what the program reads a
+    /// descriptor's fields from as numbers.
+    #[serde(default)]
+    pub descriptor_table: Option<DescriptorTable>,
+}
+
+/// Where a descriptor table binding's words come from: the user-data
+/// register holding its pointer, and whether it is a heap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub struct DescriptorTable {
+    pub ud: u32,
+    pub heap: bool,
 }
 
 /// The shape of an image whose memory a binding holds.
@@ -89,6 +102,11 @@ impl Binding {
         Source::parse(&self.key_text)
     }
 }
+
+/// The lab's approximation key of the f16 interpolant layout its round 5
+/// packs use (contract 10): dwords 0-1's halves in the location's own
+/// components (no split needed).
+pub const F16_IN_COMPONENTS: &str = "f16 interpolants: halves of dwords 0-1 at components 2*dword+half of the location";
 
 /// One program's record.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]

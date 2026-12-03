@@ -77,7 +77,7 @@ pub fn run(run: &Run, shared: &mut Shared, mesh: u64) -> Result<(), String> {
     println!("capture {} ({:016x}) + {}: model {:?} part {number}, {} meshlets, {} decoded points", name(part.pair.mesh), part.pair.mesh.0, name(part.pair.pixel), run.models[model].as_ref().and_then(|m| m.name.clone()), part.meshlets, points.len());
     println!("{}", report.summary);
     let budget = pairs.get(&part.pair).map(|p| p.budget).unwrap_or_default();
-    println!("capture budget: mesh output {} bytes, {} components a vertex, workgroup memory {} bytes", budget.output_bytes, budget.vertex_components, budget.workgroup_bytes);
+    println!("capture budget: mesh output {} bytes, {} components a vertex, workgroup memory {} + {} staged bytes", budget.output_bytes, budget.vertex_components, budget.workgroup_bytes, budget.staged_output_bytes);
     let stem = run.out.file_stem().and_then(|s| s.to_str()).unwrap_or("title");
     let path = run.out.with_file_name(format!("{stem}-capture.txt"));
     std::fs::write(&path, &report.rows).map_err(|e| e.to_string())?;

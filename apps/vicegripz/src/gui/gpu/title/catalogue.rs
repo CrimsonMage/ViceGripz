@@ -164,6 +164,14 @@ impl Catalogue {
         &self.meta
     }
 
+    /// The names of the programs a material shader (by its name's hash)
+    /// lists: its vertex and mesh programs, then its pixel programs.
+    pub fn listed_names(&self, shader: u32) -> Option<(Vec<String>, Vec<String>)> {
+        let listed = self.by_hash.get(&shader)?;
+        let names = |l: &[vg_content::shaders::Listed]| l.iter().map(|p| p.name.clone().unwrap_or_default()).collect();
+        Some((names(&listed.vertex), names(&listed.pixel)))
+    }
+
     /// The name of the program of container `key` (empty if not known).
     pub fn program_name(&self, key: u64) -> String {
         self.keys.iter().find(|(_, k)| **k == Some(key)).and_then(|(r, _)| self.programs.get(*r)).and_then(|p| p.name.clone()).unwrap_or_default()
@@ -205,8 +213,22 @@ fn read_untranslated(meta: &Path) -> HashMap<(u64, u32), Untranslated> {
 
 /// Whether the pair's programs meet (`interface::meet`).
 fn meets(pack: &Pack, pair: PairKey) -> bool {
-    let (Ok(mut mesh), Ok(pixel)) = (pack.module(pair.mesh.0, pair.mesh.1), pack.module(pair.pixel.0, pair.pixel.1)) else { return false };
-    super::interface::meet(&mut mesh, &pixel).is_ok()
+    let (mut mesh, pixel) = match (pack.module(pair.mesh.0, pair.mesh.1), pack.module(pair.pixel.0, pair.pixel.1)) {
+        (Ok(mesh), Ok(pixel)) => (mesh, pixel),
+        (mesh, pixel) => {
+            let why = [mesh.err(), pixel.err()].into_iter().flatten().collect::<Vec<_>>().join("; ");
+            eprintln!("title: {:016x} + {:016x} not read from the pack: {why}", pair.mesh.0, pair.pixel.0);
+            return false;
+        }
+    };
+    // Either convention: the pipeline decides by the pixel program's record.
+    match super::interface::meet(&mut mesh, &pixel, super::interface::Halves::HighAt16) {
+        Ok(_) => true,
+        Err(why) => {
+            eprintln!("title: {:016x} + {:016x} do not meet: {why}", pair.mesh.0, pair.pixel.0);
+            false
+        }
+    }
 }
 
 #[cfg(test)]
