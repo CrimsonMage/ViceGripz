@@ -12,10 +12,16 @@ pub const NEAR: f32 = 0.15;
 pub const FAR: f32 = 10_000.0;
 /// Bytes of the camera buffer.
 pub const CAMERA_BYTES: usize = 480;
-/// Bytes of one draw's transforms: this frame's and the last frame's
-/// model-to-camera-relative matrix (64 bytes each), in a slot aligned for
-/// a dynamic offset.
+/// Bytes of one draw's slot: this frame's and the last frame's
+/// model-to-camera-relative matrix (64 bytes each), then at
+/// [`TINT_RECORD`] its palette record, in a slot aligned for a dynamic
+/// offset.
 pub const TRANSFORM_SLOT: usize = 256;
+/// Where in a draw's slot its palette record starts (`t69`, 8 bytes:
+/// word 0 the row of the tint palettes as a float, a negative row taking
+/// the material's own, `b4[0]`; read off `MS_VS_TransformD`). Bound at
+/// this offset, which must meet the device's storage offset alignment.
+pub const TINT_RECORD: usize = 128;
 
 type Matrix = [[f32; 4]; 4];
 
@@ -110,10 +116,12 @@ pub fn buffer_from_clip(clip: &Matrix, eye: [f32; 3], axes: [[f32; 3]; 3]) -> Ve
     bytes
 }
 
-/// A placement's transforms for a draw: its matrix (three rows of four,
+/// A placement's slot for a draw: its matrix (three rows of four,
 /// column-vector, `World::matrix`) as a row-vector matrix to the world
-/// relative to the eye, this frame's and the last's.
-pub fn transforms(matrix: &[[f32; 4]; 3], eye: [f32; 3]) -> Vec<u8> {
+/// relative to the eye, this frame's and the last's, and its palette
+/// record: its `tintValue` as the row (the row the WGSL families take,
+/// `view3d::palette_row`).
+pub fn transforms(matrix: &[[f32; 4]; 3], eye: [f32; 3], tint_row: u8) -> Vec<u8> {
     let mut m: Matrix = [[0.0; 4]; 4];
     for column in 0..3 {
         for row in 0..3 {
@@ -125,6 +133,7 @@ pub fn transforms(matrix: &[[f32; 4]; 3], eye: [f32; 3]) -> Vec<u8> {
     let mut bytes = vec![0u8; TRANSFORM_SLOT];
     put(&mut bytes, 0, &m);
     put(&mut bytes, 64, &m);
+    bytes[TINT_RECORD..TINT_RECORD + 4].copy_from_slice(&f32::from(tint_row).to_le_bytes());
     bytes
 }
 
@@ -156,12 +165,14 @@ mod tests {
     #[test]
     fn a_placement_is_moved_relative_to_the_eye() {
         let matrix = [[0.0, -1.0, 0.0, 100.0], [1.0, 0.0, 0.0, 200.0], [0.0, 0.0, 1.0, 5.0]];
-        let bytes = transforms(&matrix, [90.0, 190.0, 0.0]);
+        let bytes = transforms(&matrix, [90.0, 190.0, 0.0], 7);
         let m: Vec<f32> = bytes[..64].chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
         let m: Matrix = std::array::from_fn(|i| std::array::from_fn(|j| m[4 * i + j]));
         // The model's x axis turned to the world's y, placed 10, 10, 5 from the eye.
         assert_eq!(row_times([1.0, 0.0, 0.0, 1.0], &m), [10.0, 11.0, 5.0, 1.0]);
         assert_eq!(&bytes[..64], &bytes[64..128]);
+        // The palette row follows, as a float.
+        assert_eq!(f32::from_le_bytes(bytes[TINT_RECORD..TINT_RECORD + 4].try_into().unwrap()), 7.0);
     }
 
     #[test]

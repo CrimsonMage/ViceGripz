@@ -8,6 +8,8 @@
 //!   where the coordinates arrive.
 //! - [`Probe::FirstTexture`]: that sample's texture at heap element 0
 //!   (the texture at the material's table place 0) at those coordinates.
+//! - [`Probe::Input`]: the program's input at a location as it arrives
+//!   (`MS_VS_TransformD` writes the tint palette's texel at location 0).
 //!
 //! The rewrite finds the sample, rebuilds its coordinates from the entry
 //! point's arguments (the program's inputs) and its sampler from the
@@ -21,15 +23,18 @@ use naga::{Expression, Handle, Literal, MathFunction, Module, Span, Statement, T
 pub enum Probe {
     Coordinates,
     FirstTexture,
+    /// The input at this location, its first four components.
+    Input(u32),
 }
 
 impl Probe {
-    /// The probe a command line names (`coordinates`, `texture`).
+    /// The probe a command line names (`coordinates`, `texture`,
+    /// `input:<location>`).
     pub fn named(name: &str) -> Option<Probe> {
         match name {
             "coordinates" | "uv" => Some(Probe::Coordinates),
             "texture" => Some(Probe::FirstTexture),
-            _ => None,
+            _ => name.strip_prefix("input:").and_then(|l| l.parse().ok()).map(Probe::Input),
         }
     }
 }
@@ -126,14 +131,58 @@ fn first_heap_sample(module: &Module, function: &naga::Function) -> Result<HeapS
 /// shows.
 pub fn apply(pixel: &mut Module, probe: Probe) -> Result<String, String> {
     let entry_index = pixel.entry_points.iter().position(|e| e.stage == naga::ShaderStage::Fragment).ok_or("no pixel entry point")?;
-    let sample = first_heap_sample(pixel, &pixel.entry_points[entry_index].function)?;
     let result_type = pixel.entry_points[entry_index].function.result.as_ref().map(|r| r.ty).ok_or("no output")?;
     let TypeInner::Struct { members, .. } = &pixel.types[result_type].inner else { return Err("the output is not a struct".into()) };
     let colour_type = members.first().map(|m| m.ty).ok_or("no first output")?;
+    if let Probe::Input(location) = probe {
+        let input = input_at(pixel, entry_index, location)?;
+        let function = &mut pixel.entry_points[entry_index].function;
+        let body = std::mem::take(&mut function.body);
+        function.body = rewrite(&mut function.expressions, body, &mut |e| input_colour(e, &input, colour_type));
+        return Ok(format!("{probe:?}: argument {} ({} components)", input.argument, input.components));
+    }
+    let sample = first_heap_sample(pixel, &pixel.entry_points[entry_index].function)?;
     let function = &mut pixel.entry_points[entry_index].function;
     let body = std::mem::take(&mut function.body);
-    function.body = rewrite(&mut function.expressions, body, &sample, colour_type, probe);
+    function.body = rewrite(&mut function.expressions, body, &mut |e| colour(e, &sample, colour_type, probe));
     Ok(format!("{probe:?}: input {} components {:?}, heap element 0", sample.argument, sample.components))
+}
+
+/// An input of the entry point: its argument and how many float
+/// components it has.
+struct Input {
+    argument: u32,
+    components: u32,
+}
+
+/// The entry point's input at `location` (a float scalar or vector).
+fn input_at(pixel: &Module, entry_index: usize, location: u32) -> Result<Input, String> {
+    let arguments = &pixel.entry_points[entry_index].function.arguments;
+    let (argument, found) = arguments.iter().enumerate().find(|(_, a)| matches!(a.binding, Some(naga::Binding::Location { location: l, .. }) if l == location)).ok_or_else(|| format!("no input at location {location}"))?;
+    let components = match pixel.types[found.ty].inner {
+        TypeInner::Scalar(scalar) if scalar == naga::Scalar::F32 => 1,
+        TypeInner::Vector { size, scalar } if scalar == naga::Scalar::F32 => size as u32,
+        _ => return Err(format!("the input at location {location} is not float")),
+    };
+    Ok(Input { argument: argument as u32, components })
+}
+
+/// The input's value as the colour (missing components 0, alpha 1).
+fn input_colour(expressions: &mut naga::Arena<Expression>, input: &Input, colour_type: Handle<naga::Type>) -> (Handle<Expression>, usize) {
+    let span = Span::UNDEFINED;
+    let first = expressions.len();
+    let argument = expressions.append(Expression::FunctionArgument(input.argument), span);
+    let zero = expressions.append(Expression::Literal(Literal::F32(0.0)), span);
+    let one = expressions.append(Expression::Literal(Literal::F32(1.0)), span);
+    let component = |expressions: &mut naga::Arena<Expression>, index: u32| match input.components {
+        1 if index == 0 => argument,
+        n if index < n => expressions.append(Expression::AccessIndex { base: argument, index }, span),
+        _ if index == 3 => one,
+        _ => zero,
+    };
+    let components: Vec<Handle<Expression>> = (0..4).map(|i| component(expressions, i)).collect();
+    let value = expressions.append(Expression::Compose { ty: colour_type, components }, span);
+    (value, first)
 }
 
 /// The probe's colour, its expressions appended; the first expression
@@ -154,7 +203,7 @@ fn colour(expressions: &mut naga::Arena<Expression>, sample: &HeapSample, colour
             let fv = expressions.append(Expression::Math { fun: MathFunction::Fract, arg: v, arg1: None, arg2: None, arg3: None }, span);
             expressions.append(Expression::Compose { ty: colour_type, components: vec![fu, fv, zero, one] }, span)
         }
-        Probe::FirstTexture => {
+        Probe::FirstTexture | Probe::Input(_) => {
             let coordinate = expressions.append(Expression::Compose { ty: sample.coordinate_type, components: vec![u, v] }, span);
             let image = expressions.append(Expression::AccessIndex { base: image_heap, index: 0 }, span);
             let sampler = expressions.append(Expression::AccessIndex { base: sampler_heap, index: sample.sampler_element }, span);
@@ -167,8 +216,12 @@ fn colour(expressions: &mut naga::Arena<Expression>, sample: &HeapSample, colour
     (value, first)
 }
 
+/// The probe's colour made in an arena: the value and the first
+/// expression that needs emitting.
+type MakeColour<'a> = dyn FnMut(&mut naga::Arena<Expression>) -> (Handle<Expression>, usize) + 'a;
+
 /// `block` with each return's first output replaced by the probe's.
-fn rewrite(expressions: &mut naga::Arena<Expression>, block: naga::Block, sample: &HeapSample, colour_type: Handle<naga::Type>, probe: Probe) -> naga::Block {
+fn rewrite(expressions: &mut naga::Arena<Expression>, block: naga::Block, make: &mut MakeColour) -> naga::Block {
     let mut out = naga::Block::new();
     for (statement, span) in block.span_into_iter() {
         match statement {
@@ -177,19 +230,19 @@ fn rewrite(expressions: &mut naga::Arena<Expression>, block: naga::Block, sample
                     out.push(Statement::Return { value: Some(value) }, span);
                     continue;
                 };
-                let (colour, first) = colour(expressions, sample, colour_type, probe);
+                let (colour, first) = make(expressions);
                 let mut components = components;
                 components[0] = colour;
                 let replaced = expressions.append(Expression::Compose { ty, components }, span);
                 out.push(Statement::Emit(expressions.range_from(first)), span);
                 out.push(Statement::Return { value: Some(replaced) }, span);
             }
-            Statement::Block(b) => out.push(Statement::Block(rewrite(expressions, b, sample, colour_type, probe)), span),
+            Statement::Block(b) => out.push(Statement::Block(rewrite(expressions, b, make)), span),
             Statement::If { condition, accept, reject } => out.push(
-                Statement::If { condition, accept: rewrite(expressions, accept, sample, colour_type, probe), reject: rewrite(expressions, reject, sample, colour_type, probe) },
+                Statement::If { condition, accept: rewrite(expressions, accept, make), reject: rewrite(expressions, reject, make) },
                 span,
             ),
-            Statement::Loop { body, continuing, break_if } => out.push(Statement::Loop { body: rewrite(expressions, body, sample, colour_type, probe), continuing, break_if }, span),
+            Statement::Loop { body, continuing, break_if } => out.push(Statement::Loop { body: rewrite(expressions, body, make), continuing, break_if }, span),
             other => out.push(other, span),
         }
     }
