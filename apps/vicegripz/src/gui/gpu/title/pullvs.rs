@@ -1,5 +1,5 @@
 //! Copied from 6StarWarrant's shader lab (the user's own code), `crates/lab/src/pullvs.rs`
-//! at commit 97b841e of its `gaps` branch, naga 30 only. Kept as the lab wrote it so it
+//! at commit 0d8043e of its `gaps` branch, naga 30 only. Kept as the lab wrote it so it
 //! can be compared with the lab's copy; ViceGripz's changes are marked `ViceGripz:`.
 //!
 //! The pull vertex shader of the compute form (README, contract 10), built
@@ -120,67 +120,29 @@ impl B<'_> {
     }
 }
 
-// ViceGripz: `output_members` and `record_value` split out of `build` for
-// the repository's complexity limit (the same statements, in the same
-// order; `member`'s unused `mut` dropped).
-
-/// The output members (the position first) and, per member, where its
-/// value comes from: (word offset in the vertex record, unpacked halves).
-fn output_members(lay: &Layout, action: &dyn Fn(usize) -> Action, quals: &dyn Fn(u32) -> (Option<Interpolation>, Option<Sampling>), t_vec4: Handle<Type>) -> (Vec<StructMember>, Vec<(u32, bool)>) {
-    let mut members = vec![StructMember { name: Some("pos".into()), ty: t_vec4, binding: Some(Binding::BuiltIn(BuiltIn::Position { invariant: false })), offset: 0 }];
-    let mut sources: Vec<(u32, bool)> = vec![(0, false)];
-    let member = |members: &mut Vec<StructMember>, name: String, loc: u32| {
-        let (interpolation, sampling) = quals(loc);
-        let offset = 16 * members.len() as u32;
-        members.push(StructMember { name: Some(name), ty: t_vec4, binding: Some(Binding::Location { location: loc, interpolation, sampling, blend_src: None, per_primitive: false }), offset });
-    };
-    for (k, loc) in lay.locations.iter().enumerate() {
-        let at = 4 + 4 * k as u32;
-        match action(k) {
-            Action::Keep => {
-                member(&mut members, format!("{}{loc}", if lay.packed.contains(loc) { "h" } else { "p" }), *loc);
-                sources.push((at, false));
-            }
-            Action::Prune => {}
-            Action::Unpack { lo, hi } => {
-                if lo {
-                    member(&mut members, format!("h{loc}"), *loc);
-                    sources.push((at, true));
-                }
-                if hi {
-                    member(&mut members, format!("h{}", loc + 16), loc + 16);
-                    sources.push((at + 2, true));
-                }
-            }
-        }
-    }
-    (members, sources)
-}
-
-/// One output's value from the vertex record at word `w`: four f32 words,
-/// or two words of packed halves.
-fn record_value(b: &mut B, at: &dyn Fn(&mut B, u32) -> Handle<Expression>, (w, halves): (u32, bool), t_vec4: Handle<Type>) -> Handle<Expression> {
-    if halves {
-        let mut hv = Vec::new();
-        for d in 0..2 {
-            let x = at(b, w + d);
-            hv.push(b.math(MathFunction::Unpack2x16float, x, None));
-        }
-        b.e(Expression::Compose { ty: t_vec4, components: hv })
-    } else {
-        let mut fv = Vec::new();
-        for d in 0..4 {
-            let x = at(b, w + d);
-            fv.push(b.e(Expression::As { expr: x, kind: ScalarKind::Float, convert: None }));
-        }
-        b.e(Expression::Compose { ty: t_vec4, components: fv })
-    }
-}
-
 /// The pull vertex shader for `lay`: `plan` from `link::plan(&lay.outputs(),
 /// ps)` (None: every location kept), qualifiers from pixel module `ps`.
 /// Validated before it is returned.
 pub fn build(lay: &Layout, plan: Option<&[(u32, Action)]>, ps: Option<&Module>) -> Result<Module, String> {
+    build_with(lay, plan, ps, None)
+}
+
+/// The pull vertex shader for a semantic plan (`linksem::plan` on
+/// `lay.outputs()`-ordered mesh outputs): output j at `sem[j].location`,
+/// each component from its dump word or half, 0.0 where none.
+pub fn build_semantic(lay: &Layout, sem: &[super::linksem::Out]) -> Result<Module, String> {
+    build_with(lay, None, None, Some(sem))
+}
+
+/// One output's value: four f32 words, two words of halves, or per
+/// component a word (f32 bits), a half of a word, or 0.0.
+enum Source {
+    F32(u32),
+    Halves(u32),
+    Comps([Option<(u32, Option<bool>)>; 4]),
+}
+
+fn build_with(lay: &Layout, plan: Option<&[(u32, Action)]>, ps: Option<&Module>, sem: Option<&[super::linksem::Out]>) -> Result<Module, String> {
     if lay.mv == 0 || lay.mp == 0 {
         return Err("empty dump layout".into());
     }
@@ -201,9 +163,8 @@ pub fn build(lay: &Layout, plan: Option<&[(u32, Action)]>, ps: Option<&Module>) 
     let t_u32 = ty(&mut m, TypeInner::Scalar(u32s));
     let t_vec4 = ty(&mut m, TypeInner::Vector { size: VectorSize::Quad, scalar: f32s });
     let t_arr = ty(&mut m, TypeInner::Array { base: t_u32, size: ArraySize::Dynamic, stride: 4 });
-    // Output members, and per member where its value comes from: (word
-    // offset in the vertex record, unpacked halves).
-    let (members, sources) = output_members(lay, &action, &quals, t_vec4);
+    // ViceGripz: the members and the record values split out (below).
+    let (members, sources) = output_members(lay, &action, &quals, sem, t_vec4);
     let span = 16 * members.len() as u32;
     let t_out = m.types.insert(Type { name: Some("PullOut".into()), inner: TypeInner::Struct { members, span } }, Span::UNDEFINED);
     let dump = m.global_variables.append(
@@ -266,8 +227,8 @@ pub fn build(lay: &Layout, plan: Option<&[(u32, Action)]>, ps: Option<&Module>) 
         word(b, i)
     };
     let mut comps = Vec::new();
-    for (k, &(w, halves)) in sources.iter().enumerate() {
-        let v = record_value(&mut b, &at, (w, halves), t_vec4);
+    for (k, src) in sources.iter().enumerate() {
+        let v = source_value(&mut b, &at, src, t_vec4);
         if k == 0 {
             // The position: a degenerate point for skipped primitives.
             let (z, one) = (b.e(Expression::Literal(Literal::F32(0.0))), b.e(Expression::Literal(Literal::F32(1.0))));
@@ -285,11 +246,113 @@ pub fn build(lay: &Layout, plan: Option<&[(u32, Action)]>, ps: Option<&Module>) 
     Ok(m)
 }
 
+// ViceGripz: `output_members` and `source_value` split out of `build_with`
+// for the repository's complexity limit (the same statements, in the same
+// order; `member`'s unused `mut` dropped).
+
+/// The output members (the position first) and, per member, where its
+/// value comes from in the vertex record.
+fn output_members(lay: &Layout, action: &dyn Fn(usize) -> Action, quals: &dyn Fn(u32) -> (Option<Interpolation>, Option<Sampling>), sem: Option<&[super::linksem::Out]>, t_vec4: Handle<Type>) -> (Vec<StructMember>, Vec<Source>) {
+    // Output members, and per member where its value comes from: (word
+    // offset in the vertex record, unpacked halves).
+    let mut members = vec![StructMember { name: Some("pos".into()), ty: t_vec4, binding: Some(Binding::BuiltIn(BuiltIn::Position { invariant: false })), offset: 0 }];
+    let mut sources: Vec<Source> = vec![Source::F32(0)];
+    let member = |members: &mut Vec<StructMember>, name: String, loc: u32| {
+        let (interpolation, sampling) = quals(loc);
+        let offset = 16 * members.len() as u32;
+        members.push(StructMember { name: Some(name), ty: t_vec4, binding: Some(Binding::Location { location: loc, interpolation, sampling, blend_src: None, per_primitive: false }), offset });
+    };
+    for o in sem.unwrap_or(&[]) {
+        let offset = 16 * members.len() as u32;
+        members.push(StructMember { name: Some(format!("l{}", o.location)), ty: t_vec4, binding: Some(o.binding.clone()), offset });
+        sources.push(Source::Comps(o.comps.map(|c| c.map(|c| match c {
+            super::linksem::Src::Comp { member, c } => (4 + 4 * member as u32 + c, None),
+            super::linksem::Src::Half { member, dword, high } => (4 + 4 * member as u32 + dword, Some(high)),
+        }))));
+    }
+    for (k, loc) in lay.locations.iter().enumerate() {
+        if sem.is_some() {
+            break;
+        }
+        let at = 4 + 4 * k as u32;
+        match action(k) {
+            Action::Keep => {
+                member(&mut members, format!("{}{loc}", if lay.packed.contains(loc) { "h" } else { "p" }), *loc);
+                sources.push(Source::F32(at));
+            }
+            Action::Prune => {}
+            Action::Unpack { lo, hi } => {
+                if lo {
+                    member(&mut members, format!("h{loc}"), *loc);
+                    sources.push(Source::Halves(at));
+                }
+                if hi {
+                    member(&mut members, format!("h{}", loc + 16), loc + 16);
+                    sources.push(Source::Halves(at + 2));
+                }
+            }
+        }
+    }
+    (members, sources)
+}
+
+/// One output's value from the vertex record (`at` reads a word of it).
+fn source_value(b: &mut B<'_>, at: &dyn Fn(&mut B, u32) -> Handle<Expression>, src: &Source, t_vec4: Handle<Type>) -> Handle<Expression> {
+    match *src {
+        Source::Halves(w) => {
+            let mut hv = Vec::new();
+            for d in 0..2 {
+                let x = at(b, w + d);
+                hv.push(b.math(MathFunction::Unpack2x16float, x, None));
+            }
+            b.e(Expression::Compose { ty: t_vec4, components: hv })
+        }
+        Source::F32(w) => {
+            let mut fv = Vec::new();
+            for d in 0..4 {
+                let x = at(b, w + d);
+                fv.push(b.e(Expression::As { expr: x, kind: ScalarKind::Float, convert: None }));
+            }
+            b.e(Expression::Compose { ty: t_vec4, components: fv })
+        }
+        Source::Comps(cs) => {
+            let mut fv = Vec::new();
+            for c in cs {
+                fv.push(match c {
+                    Some((w, None)) => {
+                        let x = at(b, w);
+                        b.e(Expression::As { expr: x, kind: ScalarKind::Float, convert: None })
+                    }
+                    Some((w, Some(high))) => {
+                        let x = at(b, w);
+                        let h = b.math(MathFunction::Unpack2x16float, x, None);
+                        b.e(Expression::AccessIndex { base: h, index: u32::from(high) })
+                    }
+                    None => b.e(Expression::Literal(Literal::F32(0.0))),
+                });
+            }
+            b.e(Expression::Compose { ty: t_vec4, components: fv })
+        }
+    }
+}
+
 /// Links the compute form of mesh module `ms` to pixel module `ps`: the
 /// pull vertex shader under the linker's plan, with the pixel side's
 /// qualifiers.
 pub fn build_linked(ms: &Module, ps: &Module) -> Result<Module, String> {
     let lay = Layout::of(ms).ok_or("no mesh entry point")?;
+    // Packs with signature names: by semantic, at the pixel locations
+    // (`link::link`); see `build_linked_pair` for the renumbered form.
+    if let Some(sem) = super::linksem::plan(&link::outputs(ms)?, ps, false)? {
+        return build_semantic(&lay, &sem);
+    }
     let plan = link::plan(&lay.outputs(), ps)?;
     build(&lay, Some(&plan), Some(ps))
+}
+
+/// The pull vertex shader matching `linksem::link_pair` (dense locations).
+pub fn build_linked_pair(ms: &Module, ps: &Module) -> Result<Module, String> {
+    let lay = Layout::of(ms).ok_or("no mesh entry point")?;
+    let sem = super::linksem::plan(&link::outputs(ms)?, ps, true)?.ok_or("modules without signature names")?;
+    build_semantic(&lay, &sem)
 }

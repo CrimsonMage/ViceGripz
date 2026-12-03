@@ -26,6 +26,7 @@
 //! | a heap of textures | [`Feed::MaterialTextures`]: element `k` the texture at the material's table place `k` |
 //! | a heap of samplers | [`Feed::DefaultSamplers`]: every element one trilinear, wrapping sampler (**untraced**) |
 //! | a heap of buffers | [`Feed::Zero`] in every element (**untraced**) |
+//! | the heap remap table (`HeapRemap`, the lab's contract 11) | [`Feed::HeapRemap`]: each title heap slot this path fills its own element (the material's heap indices are already this path's elements), 0 at every other slot |
 //! | a descriptor table's words (the lab's contract 9) | [`Feed::DescriptorTable`]: the T#, V# and S# words of what is bound at each table offset and heap element (`descriptors.rs`) |
 
 use naga::{BinaryOperator, Expression, Literal, Module};
@@ -65,6 +66,9 @@ pub enum Feed {
     /// The console's descriptor words of a table or heap (contract 9),
     /// built for what this path binds there (`descriptors.rs`).
     DescriptorTable,
+    /// The lab's heap remap table (contract 11): per title heap slot, the
+    /// element of the heap arrays bound there (`resources::heap_remap`).
+    HeapRemap,
     /// A compute form's dump (`computeform.rs`), in a group of its own
     /// (`computeform::DUMP_GROUP`): the draw's region of the dump buffer,
     /// written by the compute program and read by the pull vertex program.
@@ -190,6 +194,7 @@ fn buffer_feed(stage: Stage, slot: &Slot, binding: &Binding, meshlet_heads: &[u3
     match (binding.class.as_str(), binding.register, space, binding.stride) {
         // The lab's loop report, named by its key in packs that list it.
         _ if binding.key_text == "LoopReport" => Feed::LoopReport,
+        _ if binding.key_text == "HeapRemap" => Feed::HeapRemap,
         ("c", ..) => Feed::UserData,
         ("r", ..) if stage == Stage::Mesh => Feed::VertexBlock,
         _ if stage == Stage::Mesh && meshlet_heads.contains(&slot.binding) => Feed::MeshletGroup,
@@ -266,6 +271,7 @@ mod tests {
         assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(7), Some(1), 64, "Table { ud: 9, offset: 128 }"), &[]), Feed::Transforms);
         assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(24), Some(0), 1, "Table { ud: 8, offset: 2752 }"), &[]), Feed::MaterialRecord);
         assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(69), Some(0), 8, "Table { ud: 8, offset: 2336 }"), &[]), Feed::TintRows);
+        assert_eq!(feed_of(Stage::Pixel, &recorded("h", None, None, 4, "HeapRemap"), &[]), Feed::HeapRemap);
         assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(24), Some(0), 1, "Table { ud: 8, offset: 64 }"), &[]), Feed::Zero);
         assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(17), Some(0), 2044, "Table { ud: 8, offset: 1600 }"), &[]), Feed::Zero);
         // The pixel program's views are never the mesh's geometry.

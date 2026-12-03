@@ -65,9 +65,26 @@ pub fn material_record(places: &[Option<u64>]) -> Vec<u8> {
     words(indices.chain([0]))
 }
 
+/// Slots of the title's shader-visible resource heap: what the lab's heap
+/// remap table is indexed by (contract 11; 6StarWarrant's log of the
+/// title's heap creation).
+pub const TITLE_HEAP_SLOTS: usize = 1_245_184;
+
+/// The heap remap table (the lab's contract 11): a program reads heap
+/// element `table[slot]` for the title heap slot it computes. This path
+/// writes its material's heap indices itself, every one under
+/// [`super::bindings::HEAP_TEXTURES`] and each already the element bound
+/// there (`material_record`, `draw::heap_views`), so those slots map to
+/// themselves and every other slot to element 0.
+pub fn heap_remap() -> impl Iterator<Item = u32> {
+    (0..TITLE_HEAP_SLOTS as u32).map(|slot| if slot < super::bindings::HEAP_TEXTURES { slot } else { 0 })
+}
+
 /// What every draw shares.
 pub struct Shared {
     pub zeros: wgpu::Buffer,
+    /// The heap remap table (`heap_remap`).
+    pub heap_remap: wgpu::Buffer,
     pub user_data: wgpu::Buffer,
     pub uv_transforms: wgpu::Buffer,
     blanks: HashMap<(wgpu::TextureViewDimension, bool), wgpu::TextureView>,
@@ -101,6 +118,7 @@ impl Shared {
         }
         Shared {
             zeros: storage(device, "title zeros", &vec![0u8; ZERO_BYTES as usize]),
+            heap_remap: storage(device, "title heap remap", &words(heap_remap())),
             user_data: storage(device, "title root constants", &vec![0u8; 4 * USER_DATA_WORDS]),
             uv_transforms: storage(device, "title uv transforms", &uv_bytes),
             blanks,
@@ -353,6 +371,8 @@ mod tests {
     fn a_material_record_names_its_places_and_ends_with_zero() {
         let words = |bytes: Vec<u8>| bytes.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<u32>>();
         assert_eq!(words(material_record(&[Some(9), None, Some(7), None])), [1, RECORD_BLANK, 3, 0]);
+        let remap: Vec<u32> = heap_remap().collect();
+        assert_eq!((remap.len(), remap[3], remap[RECORD_BLANK as usize], remap[super::super::bindings::HEAP_TEXTURES as usize]), (TITLE_HEAP_SLOTS, 3, RECORD_BLANK, 0));
         // Without textures: the end alone.
         assert_eq!(words(material_record(&[None, None])), [0]);
     }
