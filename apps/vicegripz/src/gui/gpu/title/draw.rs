@@ -149,6 +149,7 @@ fn part_resource<'a>(bound: &Bound, shared: &'a Shared, buffers: &PartBuffers<'a
         Feed::MaterialRecord => buffers.record.as_entire_binding(),
         Feed::UvTransforms => shared.uv_transforms.as_entire_binding(),
         Feed::HeapRemap => shared.heap_remap.as_entire_binding(),
+        Feed::HeapViewInfo => shared.heap_view_info.as_entire_binding(),
         Feed::Sampler { words } => wgpu::BindingResource::Sampler(shared.made_sampler(words, matches!(bound.slot.shape, Shape::Sampler { comparison: true }))),
         Feed::DefaultSamplers => wgpu::BindingResource::Sampler(if matches!(bound.slot.shape, Shape::Sampler { comparison: true }) { &shared.default_comparison } else { &shared.default_sampler }),
         _ => match bound.slot.shape {
@@ -189,9 +190,9 @@ fn written(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
 }
 
 /// The pair's group-1 bind group: each program's `view_info`, the
-/// strides of its views by its own binding numbers, the lab's loop
-/// report where a program declares one and the capture where the mesh
-/// program has one.
+/// strides of its views by its own binding numbers, its choice strides
+/// (`Feed::ChoiceViewInfo`), the lab's loop report where a program
+/// declares one and the capture where the mesh program has one.
 pub fn view_info_group(device: &wgpu::Device, side: Side) -> GroupOne {
     let report = side.bound.iter().any(|b| b.feed == Feed::LoopReport).then(|| written(device, "title loop report", LOOP_REPORT_BYTES));
     let capture = side.bound.iter().any(|b| b.feed == Feed::Capture).then(|| written(device, "title capture", super::capture::CAPTURE_BYTES));
@@ -200,7 +201,14 @@ pub fn view_info_group(device: &wgpu::Device, side: Side) -> GroupOne {
         .iter()
         .filter(|b| b.slot.group == 1 && !matches!(b.feed, Feed::LoopReport | Feed::Capture))
         .map(|b| {
+            if b.feed == Feed::ChoiceViewInfo {
+                // At least one word: a storage binding is never empty.
+                let words = if b.words.is_empty() { vec![0] } else { b.words.clone() };
+                let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+                return (b.slot.binding, resources::buffer(device, "title choice view info", &bytes));
+            }
             let mut strides = vec![0u32; 128];
+            // (The choice strides at group 1 are not a view of the program.)
             for other in side.bound.iter().filter(|o| o.stage == b.stage && o.slot.group != 1) {
                 if let Some(s) = strides.get_mut(other.own_binding as usize) {
                     *s = other.stride;
@@ -548,7 +556,7 @@ pub fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Tex
 }
 
 /// A half float's value.
-fn f16_to_f32(bits: u16) -> f32 {
+pub(super) fn f16_to_f32(bits: u16) -> f32 {
     let sign = if bits >> 15 == 1 { -1.0 } else { 1.0 };
     let exponent = i32::from((bits >> 10) & 0x1f);
     let mantissa = f32::from(bits & 0x3ff);

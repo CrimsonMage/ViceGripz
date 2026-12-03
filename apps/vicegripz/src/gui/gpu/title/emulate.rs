@@ -27,6 +27,8 @@
 //! | a heap of samplers | [`Feed::DefaultSamplers`]: every element one trilinear, wrapping sampler (**untraced**) |
 //! | a heap of buffers | [`Feed::Zero`] in every element (**untraced**) |
 //! | the heap remap table (`HeapRemap`, the lab's contract 11) | [`Feed::HeapRemap`]: each title heap slot this path fills its own element (the material's heap indices are already this path's elements), 0 at every other slot |
+//! | the heap buffers' strides (`HeapViewInfo`, contract 11 from 0a0a63e) | [`Feed::HeapViewInfo`]: 0 for every compact slot (each heap buffer element bound is the zero buffer, not structured) |
+//! | the choice arrays' option strides (`ChoiceViewInfo`, group 1) | [`Feed::ChoiceViewInfo`]: per option the stride of the table view it names, as the program records that view (0 where it does not) |
 //! | a descriptor table's words (the lab's contract 9) | [`Feed::DescriptorTable`]: the T#, V# and S# words of what is bound at each table offset and heap element (`descriptors.rs`) |
 
 use naga::{BinaryOperator, Expression, Literal, Module};
@@ -69,6 +71,15 @@ pub enum Feed {
     /// The lab's heap remap table (contract 11): per title heap slot, the
     /// element of the heap arrays bound there (`resources::heap_remap`).
     HeapRemap,
+    /// The structured strides of the heap's buffers per compact slot
+    /// (contract 11 from 0a0a63e, `heap_view_info`): all 0, as every heap
+    /// buffer element this path binds is the zero buffer, not structured
+    /// (`resources::Shared::heap_view_info`).
+    HeapViewInfo,
+    /// The strides of a descriptor-choice array's options (contract 11
+    /// from 0a0a63e, `choice_view_info`, group 1):
+    /// `index::Program::choice_strides`, in the bound's `words`.
+    ChoiceViewInfo,
     /// A compute form's dump (`computeform.rs`), in a group of its own
     /// (`computeform::DUMP_GROUP`): the draw's region of the dump buffer,
     /// written by the compute program and read by the pull vertex program.
@@ -195,6 +206,8 @@ fn buffer_feed(stage: Stage, slot: &Slot, binding: &Binding, meshlet_heads: &[u3
         // The lab's loop report, named by its key in packs that list it.
         _ if binding.key_text == "LoopReport" => Feed::LoopReport,
         _ if binding.key_text == "HeapRemap" => Feed::HeapRemap,
+        _ if binding.key_text == "HeapViewInfo" => Feed::HeapViewInfo,
+        _ if binding.key_text == "ChoiceViewInfo" => Feed::ChoiceViewInfo,
         ("c", ..) => Feed::UserData,
         ("r", ..) if stage == Stage::Mesh => Feed::VertexBlock,
         _ if stage == Stage::Mesh && meshlet_heads.contains(&slot.binding) => Feed::MeshletGroup,
@@ -253,7 +266,7 @@ mod tests {
     use eframe::egui_wgpu::wgpu;
 
     fn recorded(class: &str, register: Option<u32>, space: Option<u32>, stride: u32, key: &str) -> Binding {
-        Binding { binding: 0, class: class.into(), register, space, kind: "Buffer".into(), stride, written: false, key_text: key.into(), image_memory: None, descriptor_table: None }
+        Binding { binding: 0, class: class.into(), register, space, kind: "Buffer".into(), stride, written: false, key_text: key.into(), group: None, view_info_base: None, image_memory: None, descriptor_table: None }
     }
 
     fn buffer(binding: u32) -> Slot {
@@ -272,6 +285,8 @@ mod tests {
         assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(24), Some(0), 1, "Table { ud: 8, offset: 2752 }"), &[]), Feed::MaterialRecord);
         assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(69), Some(0), 8, "Table { ud: 8, offset: 2336 }"), &[]), Feed::TintRows);
         assert_eq!(feed_of(Stage::Pixel, &recorded("h", None, None, 4, "HeapRemap"), &[]), Feed::HeapRemap);
+        assert_eq!(feed_of(Stage::Pixel, &recorded("h", None, None, 4, "HeapViewInfo"), &[]), Feed::HeapViewInfo);
+        assert_eq!(feed_of(Stage::Pixel, &recorded("h", None, None, 4, "ChoiceViewInfo"), &[]), Feed::ChoiceViewInfo);
         assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(24), Some(0), 1, "Table { ud: 8, offset: 64 }"), &[]), Feed::Zero);
         assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(17), Some(0), 2044, "Table { ud: 8, offset: 1600 }"), &[]), Feed::Zero);
         // The pixel program's views are never the mesh's geometry.

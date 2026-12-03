@@ -66,12 +66,18 @@ fn put(bytes: &mut [u8], at: usize, m: &Matrix) {
     }
 }
 
+/// The row-vector matrix `buffer` gives the programs from the world
+/// relative to the eye to clip space (view times projection).
+pub fn view_projection(camera: &Camera, aspect: f32) -> Matrix {
+    multiply(&view(camera), &projection(camera.angle, aspect))
+}
+
 /// The camera buffer for `camera` seen at `aspect`: this frame and the
 /// last the same (a still view).
 pub fn buffer(camera: &Camera, aspect: f32) -> Vec<u8> {
     let v = view(camera);
     let p = projection(camera.angle, aspect);
-    let vp = multiply(&v, &p);
+    let vp = view_projection(camera, aspect);
     let mut bytes = vec![0u8; CAMERA_BYTES];
     put(&mut bytes, 0x000, &v);
     put(&mut bytes, 0x040, &p);

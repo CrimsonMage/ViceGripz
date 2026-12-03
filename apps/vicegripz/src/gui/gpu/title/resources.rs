@@ -80,11 +80,19 @@ pub fn heap_remap() -> impl Iterator<Item = u32> {
     (0..TITLE_HEAP_SLOTS as u32).map(|slot| if slot < super::bindings::HEAP_TEXTURES { slot } else { 0 })
 }
 
+/// The compact slots of the heap arrays (the lab's `heap_elements`,
+/// 65,536 in its packs): the words of the heap buffers' strides.
+pub const HEAP_ELEMENTS: usize = 65_536;
+
 /// What every draw shares.
 pub struct Shared {
     pub zeros: wgpu::Buffer,
     /// The heap remap table (`heap_remap`).
     pub heap_remap: wgpu::Buffer,
+    /// The heap buffers' structured strides per compact slot (contract 11
+    /// from 0a0a63e): [`HEAP_ELEMENTS`] zeros, as each heap buffer element
+    /// this path binds is the zero buffer, which has no structure.
+    pub heap_view_info: wgpu::Buffer,
     pub user_data: wgpu::Buffer,
     pub uv_transforms: wgpu::Buffer,
     blanks: HashMap<(wgpu::TextureViewDimension, bool), wgpu::TextureView>,
@@ -119,6 +127,7 @@ impl Shared {
         Shared {
             zeros: storage(device, "title zeros", &vec![0u8; ZERO_BYTES as usize]),
             heap_remap: storage(device, "title heap remap", &words(heap_remap())),
+            heap_view_info: storage(device, "title heap view info", &vec![0u8; 4 * HEAP_ELEMENTS]),
             user_data: storage(device, "title root constants", &vec![0u8; 4 * USER_DATA_WORDS]),
             uv_transforms: storage(device, "title uv transforms", &uv_bytes),
             blanks,

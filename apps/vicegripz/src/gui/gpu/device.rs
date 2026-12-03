@@ -85,7 +85,24 @@ pub enum Pass {
     /// channel, by a second blend source (where the device blends by two;
     /// else as `Blended`).
     Transmit,
+    /// A WGSL stand-in while the title path draws the world: `Blended`
+    /// tested against the title's depth, nudged nearer by
+    /// [`OVER_TITLE_BIAS`] (a decal's depth is not that of the title
+    /// surface under it at every sample, and would fail the test).
+    OverTitle,
 }
+
+/// How much nearer the WGSL blended parts are drawn over the title
+/// path's depth (`Pass::OverTitle`; positive is nearer, depth reversed),
+/// a WGSL stand-in until the title draws its decals. The title's depth
+/// reaches the view's 4x multisampled depth one value per pixel (its
+/// pixel centre's, `title_light.wgsl` `fs_title_depth`), while a decal is
+/// tested per sample, up to half a pixel from the centre along x plus
+/// along y (the standard 4x positions): a slope factor of 1 covers that.
+/// Measured at the street test point: no constant up to 4,096 brings the
+/// road decals back; a slope factor of 0.5 or 1 does (the same pixels
+/// within run-to-run noise), and 4 only adds leaks at edges.
+const OVER_TITLE_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState { constant: 0, slope_scale: 1.0, clamp: 0.0 };
 
 /// The pipelines of one vertex layout (those a layout lacks are `None`).
 pub struct Pipelines {
@@ -97,6 +114,7 @@ pub struct Pipelines {
     shadow: Option<wgpu::RenderPipeline>,
     hair: Option<wgpu::RenderPipeline>,
     transmit: Option<wgpu::RenderPipeline>,
+    over_title: Option<wgpu::RenderPipeline>,
 }
 
 impl Pipelines {
@@ -108,6 +126,7 @@ impl Pipelines {
             Pass::Shadow => self.shadow.as_ref(),
             Pass::Hair => self.hair.as_ref(),
             Pass::Transmit => self.transmit.as_ref().or(self.blended.as_ref()),
+            Pass::OverTitle => self.over_title.as_ref().or(self.blended.as_ref()),
             Pass::Flat => None,
             Pass::Wire => Some(&self.wire),
         };
@@ -235,7 +254,7 @@ impl SceneProgram<'_> {
         }
         let fragment_entry = match pass {
             Pass::Depth | Pass::Shadow => "fs_depth",
-            Pass::Opaque | Pass::Blended | Pass::Hair => "fs_main",
+            Pass::Opaque | Pass::Blended | Pass::OverTitle | Pass::Hair => "fs_main",
             Pass::Transmit => "fs_transmit",
             Pass::Flat => "fs_flat",
             Pass::Wire => "fs_wire",
@@ -246,7 +265,7 @@ impl SceneProgram<'_> {
         ];
         let colour = !matches!(pass, Pass::Depth | Pass::Shadow);
         let blend = match pass {
-            Pass::Blended => Some(OVER),
+            Pass::Blended | Pass::OverTitle => Some(OVER),
             Pass::Transmit => Some(TRANSMIT),
             _ => None,
         };
@@ -269,7 +288,11 @@ impl SceneProgram<'_> {
                 depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                 stencil: wgpu::StencilState::default(),
                 // A shadow caster is pushed away from the sun by its slope.
-                bias: if shadow { wgpu::DepthBiasState { constant: -2, slope_scale: -2.0, clamp: 0.0 } } else { wgpu::DepthBiasState::default() },
+                bias: match pass {
+                    Pass::Shadow => wgpu::DepthBiasState { constant: -2, slope_scale: -2.0, clamp: 0.0 },
+                    Pass::OverTitle => OVER_TITLE_BIAS,
+                    _ => wgpu::DepthBiasState::default(),
+                },
             }),
             multisample: wgpu::MultisampleState { count: if shadow { 1 } else { SAMPLES }, alpha_to_coverage_enabled: pass == Pass::Hair, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
@@ -291,6 +314,7 @@ impl SceneProgram<'_> {
             let full = |pass: Pass| (!points).then(|| spawn(pass));
             let (depth, opaque, blended, shadow, hair) = (full(Pass::Depth), full(Pass::Opaque), full(Pass::Blended), full(Pass::Shadow), full(Pass::Hair));
             let transmit = self.transmit.and_then(|_| full(Pass::Transmit));
+            let over_title = full(Pass::OverTitle);
             let (flat, wire) = (spawn(Pass::Flat), spawn(Pass::Wire));
             Pipelines {
                 depth: depth.map(joined),
@@ -301,6 +325,7 @@ impl SceneProgram<'_> {
                 shadow: shadow.map(joined),
                 hair: hair.map(joined),
                 transmit: transmit.map(joined),
+                over_title: over_title.map(joined),
             }
         })
     }

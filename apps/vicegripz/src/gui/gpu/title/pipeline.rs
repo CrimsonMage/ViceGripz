@@ -37,7 +37,7 @@ pub const GBUFFER: [wgpu::TextureFormat; 7] = [
 pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// One binding of the pair, what it is fed and its layout.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Bound {
     pub stage: Stage,
     pub slot: Slot,
@@ -50,6 +50,9 @@ pub struct Bound {
     /// Where it arrives on the console, as far as a descriptor table
     /// names it (`descriptors.rs` writes its words there).
     pub arrives: Arrives,
+    /// The words of a table this path builds from the program's record
+    /// ([`Feed::ChoiceViewInfo`]'s strides); empty for the rest.
+    pub words: Vec<u32>,
 }
 
 /// Where a binding's descriptor sits on the console, for the descriptor
@@ -232,11 +235,17 @@ fn bound_of(stage: Stage, module: &naga::Module, record: &index::Program, moved:
     for slot in bindings::slots(module)? {
         let own_binding = slot.binding - moved;
         // The lab lists bindings of groups 0 and 2 by number; group 1 is
-        // `view_info`, which it does not list.
-        let recorded = (slot.group == 0 || slot.group == 2).then(|| record.binding(own_binding)).flatten();
+        // `view_info`, which it does not list, but for the choice strides
+        // (from its 0a0a63e packs, with their group).
+        let recorded = match slot.group {
+            0 | 2 => record.binding(own_binding),
+            1 => record.group_one_binding(own_binding),
+            _ => None,
+        };
         // A compute form's dump, moved to a group of its own.
         let feed = if slot.group == super::computeform::DUMP_GROUP { Feed::Dump } else { emulate::feed(stage, &Slot { binding: own_binding, ..slot }, recorded, &heads) };
-        out.push(Bound { stage, slot, feed, stride: recorded.map_or(0, |b| b.stride), own_binding, arrives: recorded.map_or(Arrives::Elsewhere, Arrives::of) });
+        let words = if feed == Feed::ChoiceViewInfo { record.choice_strides() } else { Vec::new() };
+        out.push(Bound { stage, slot, feed, stride: recorded.map_or(0, |b| b.stride), own_binding, arrives: recorded.map_or(Arrives::Elsewhere, Arrives::of), words });
     }
     Ok(out)
 }
