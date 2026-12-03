@@ -19,6 +19,9 @@ pub const HEAP: usize = 256;
 pub const MATERIAL_BYTES: usize = 288;
 /// Root constants a program may read (`user_data[i]`).
 const USER_DATA_WORDS: usize = 64;
+/// An instance-list word for record 0 at full cross-fade and distance
+/// fade (`record | crossfade << 16 | distance fade << 24`).
+const FULL_FADE: u32 = 0xffff_0000;
 /// Records of the coordinate transform table filled (it is indexed by a
 /// batch's record and the material's selector, both small).
 const UV_TRANSFORMS: usize = 64;
@@ -95,6 +98,9 @@ pub struct Shared {
     pub heap_view_info: wgpu::Buffer,
     pub user_data: wgpu::Buffer,
     pub uv_transforms: wgpu::Buffer,
+    /// A batch's instance list (`emulate::Feed::InstanceList`): every word
+    /// `0xFFFF0000`, record 0 at full fade, as many as the zeros.
+    pub instance_list: wgpu::Buffer,
     blanks: HashMap<(wgpu::TextureViewDimension, bool), wgpu::TextureView>,
     samplers: HashMap<([u32; 4], bool), wgpu::Sampler>,
     /// Scratch storage textures by format: what a program's write-only
@@ -130,6 +136,7 @@ impl Shared {
             heap_view_info: storage(device, "title heap view info", &vec![0u8; 4 * HEAP_ELEMENTS]),
             user_data: storage(device, "title root constants", &vec![0u8; 4 * USER_DATA_WORDS]),
             uv_transforms: storage(device, "title uv transforms", &uv_bytes),
+            instance_list: storage(device, "title instance list", &words(vec![FULL_FADE; ZERO_BYTES as usize / 4])),
             blanks,
             samplers: HashMap::new(),
             scratch: HashMap::new(),

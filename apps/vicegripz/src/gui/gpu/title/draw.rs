@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use eframe::egui_wgpu::wgpu;
 
 use super::bindings::Shape;
-use super::camera::{self, TINT_RECORD, TRANSFORM_SLOT};
+use super::camera::{self, PLACEMENT_BYTES, PLACEMENT_RECORD, TINT_RECORD, TRANSFORM_SLOT};
 use super::descriptors;
 use super::emulate::{Feed, Stage};
 use super::pipeline::{self, Bound, PairKey, PairPipeline, Side};
@@ -145,7 +145,9 @@ fn part_resource<'a>(bound: &Bound, shared: &'a Shared, buffers: &PartBuffers<'a
         Feed::Camera => buffers.camera.as_entire_binding(),
         Feed::Material => buffers.constants.as_entire_binding(),
         Feed::Transforms => wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buffers.transforms, offset: 0, size: wgpu::BufferSize::new(TINT_RECORD as u64) }),
-        Feed::TintRows => wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buffers.transforms, offset: TINT_RECORD as u64, size: wgpu::BufferSize::new((TRANSFORM_SLOT - TINT_RECORD) as u64) }),
+        Feed::TintRows => wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buffers.transforms, offset: TINT_RECORD as u64, size: wgpu::BufferSize::new((PLACEMENT_RECORD - TINT_RECORD) as u64) }),
+        Feed::Placements => wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buffers.transforms, offset: PLACEMENT_RECORD as u64, size: wgpu::BufferSize::new(PLACEMENT_BYTES as u64) }),
+        Feed::InstanceList => shared.instance_list.as_entire_binding(),
         Feed::MaterialRecord => buffers.record.as_entire_binding(),
         Feed::UvTransforms => shared.uv_transforms.as_entire_binding(),
         Feed::HeapRemap => shared.heap_remap.as_entire_binding(),
@@ -515,7 +517,8 @@ pub fn frame_buffers(device: &wgpu::Device, view: &vg_content::raster::Camera, a
     let camera_buffer = resources::buffer(device, "title camera", &camera::buffer(view, aspect));
     let mut transforms = Vec::with_capacity(placements.len().max(1) * TRANSFORM_SLOT);
     for (matrix, tint_row) in placements {
-        transforms.extend(camera::transforms(matrix, view.eye, *tint_row, f32::from(*tint_row)));
+        // The offscreen placements carry no tint colour.
+        transforms.extend(camera::transforms(matrix, view.eye, *tint_row, f32::from(*tint_row), [0; 4]));
     }
     transforms.resize(transforms.len().max(TRANSFORM_SLOT), 0);
     (camera_buffer, resources::buffer(device, "title transforms", &transforms))
