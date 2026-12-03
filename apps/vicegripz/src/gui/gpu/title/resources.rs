@@ -9,6 +9,7 @@ use eframe::egui_wgpu::wgpu;
 use vg_content::model::Material;
 use wgpu::util::DeviceExt as _;
 
+use super::bindings::Shape;
 use super::emulate::{self, ZERO_BYTES};
 
 /// Elements of a descriptor heap (the lab's `binding_array<…, 256>`).
@@ -48,24 +49,38 @@ fn words(values: impl IntoIterator<Item = u32>) -> Vec<u8> {
     values.into_iter().flat_map(u32::to_le_bytes).collect()
 }
 
+/// The heap element a material record names for a table place without a
+/// texture (a blank; element 0 is never named: a zero word ends a record).
+pub const RECORD_BLANK: u32 = super::bindings::HEAP_TEXTURES - 1;
+
+/// A material's record in the title's material pool, as its programs read
+/// it at `user_data[14]`: for each table place up to its last texture's,
+/// the heap index of that texture (element place + 1 of the heaps,
+/// `draw::heap_views`; [`RECORD_BLANK`] where it has none), then a zero
+/// word that ends the record (6StarWarrant: the list ends at its first
+/// zero word).
+pub fn material_record(places: &[Option<u64>]) -> Vec<u8> {
+    let last = places.iter().take(RECORD_BLANK as usize - 1).rposition(Option::is_some);
+    let indices = (0..last.map_or(0, |l| l + 1)).map(|place| if places[place].is_some() { place as u32 + 1 } else { RECORD_BLANK });
+    words(indices.chain([0]))
+}
+
 /// What every draw shares.
 pub struct Shared {
     pub zeros: wgpu::Buffer,
     pub user_data: wgpu::Buffer,
-    pub word_table: wgpu::Buffer,
     pub uv_transforms: wgpu::Buffer,
     blanks: HashMap<(wgpu::TextureViewDimension, bool), wgpu::TextureView>,
     samplers: HashMap<([u32; 4], bool), wgpu::Sampler>,
+    /// Scratch storage textures by format: what a program's write-only
+    /// side output is bound to (`scratch`).
+    scratch: HashMap<wgpu::TextureFormat, wgpu::TextureView>,
     pub default_sampler: wgpu::Sampler,
     pub default_comparison: wgpu::Sampler,
 }
 
 impl Shared {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Shared {
-        // The material's word table: word k the heap number of the
-        // texture at table place k, and the heaps are filled so that the
-        // texture at place k is element k.
-        let word_table = storage(device, "title word table", &words(0..HEAP as u32));
         // The coordinate transforms: each record a row for u at +0 and one
         // for v at +48 (twelve bytes a row: the factors of u and v, then
         // the offset), every selector the identity.
@@ -87,10 +102,10 @@ impl Shared {
         Shared {
             zeros: storage(device, "title zeros", &vec![0u8; ZERO_BYTES as usize]),
             user_data: storage(device, "title root constants", &vec![0u8; 4 * USER_DATA_WORDS]),
-            word_table,
             uv_transforms: storage(device, "title uv transforms", &uv_bytes),
             blanks,
             samplers: HashMap::new(),
+            scratch: HashMap::new(),
             default_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("title heap sampler"),
                 address_mode_u: wgpu::AddressMode::Repeat,
@@ -111,6 +126,27 @@ impl Shared {
         self.blanks.get(&(dimension, depth)).or_else(|| self.blanks.get(&(dimension, false))).unwrap_or(&self.blanks[&(wgpu::TextureViewDimension::D2, false)])
     }
 
+    /// Makes what `bound` takes that is made once: its samplers and its
+    /// scratch storage textures.
+    pub fn prepare(&mut self, device: &wgpu::Device, bound: &[super::pipeline::Bound]) {
+        for b in bound {
+            match (b.feed, b.slot.shape) {
+                (emulate::Feed::Sampler { words }, Shape::Sampler { comparison }) => {
+                    self.sampler(device, words, comparison);
+                }
+                (_, Shape::StorageTexture { format: Some(format), .. }) => {
+                    self.scratch.entry(format).or_insert_with(|| scratch_texture(device, format));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The scratch storage texture of `format` (`prepare` made it).
+    pub fn scratch(&self, format: Option<wgpu::TextureFormat>) -> &wgpu::TextureView {
+        format.and_then(|f| self.scratch.get(&f)).or_else(|| self.scratch.values().next()).expect("a pair with a storage texture is prepared first (`Shared::prepare`)")
+    }
+
     /// The sampler of the console's four words.
     pub fn sampler(&mut self, device: &wgpu::Device, words: [u32; 4], comparison: bool) -> &wgpu::Sampler {
         self.samplers.entry((words, comparison)).or_insert_with(|| device.create_sampler(&emulate::sampler_descriptor(words, comparison)))
@@ -125,6 +161,22 @@ impl Shared {
 /// A one-texel texture of `dimension` holding [`BLANK`] (a depth of 0
 /// where `depth`: the far plane, the title's depth being reversed; a 1-D
 /// one a row of white, [`BLANK_ROW`]).
+/// A scratch storage texture (256 by 256): a side output nothing reads;
+/// kept so it could be read later.
+fn scratch_texture(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("title scratch storage"),
+        size: wgpu::Extent3d { width: 256, height: 256, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
 fn blank(device: &wgpu::Device, queue: &wgpu::Queue, dimension: wgpu::TextureViewDimension, depth: bool) -> wgpu::TextureView {
     let layers = match dimension {
         wgpu::TextureViewDimension::Cube | wgpu::TextureViewDimension::CubeArray => 6,
@@ -210,7 +262,22 @@ pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, image: &vg_content::pi
         &mips.concat(),
     );
     let texels = image.width * image.height;
-    let row = (texels <= widest_row).then(|| {
+    let row = row(device, queue, image, srgb, widest_row);
+    Uploaded {
+        plain: texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), ..Default::default() }),
+        layered: texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }),
+        row,
+        bytes: mips.iter().map(|m| m.len() as u64).sum::<u64>() + u64::from(texels) * 4,
+        mean: [0.0; 3],
+    }
+}
+
+/// `image`'s texels as one row (a one-dimensional texture), where they fit
+/// `widest_row`: what a mesh program reads a tint palette by.
+pub fn row(device: &wgpu::Device, queue: &wgpu::Queue, image: &vg_content::pixels::Image, srgb: bool, widest_row: u32) -> Option<wgpu::TextureView> {
+    let texels = image.width * image.height;
+    (texels <= widest_row && texels > 0).then(|| {
+        let format = if srgb { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm };
         let texture = device.create_texture_with_data(
             queue,
             &wgpu::TextureDescriptor {
@@ -227,14 +294,7 @@ pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, image: &vg_content::pi
             &image.rgba,
         );
         texture.create_view(&wgpu::TextureViewDescriptor::default())
-    });
-    Uploaded {
-        plain: texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), ..Default::default() }),
-        layered: texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }),
-        row,
-        bytes: mips.iter().map(|m| m.len() as u64).sum::<u64>() + u64::from(texels) * 4,
-        mean: [0.0; 3],
-    }
+    })
 }
 
 /// The mips of an RGBA8 image, the first the image itself, each half the
@@ -278,6 +338,14 @@ mod tests {
         assert_eq!(bytes.len(), MATERIAL_BYTES);
         let float = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
         assert_eq!((float(0), float(8), float(16), float(20), float(24), float(28)), (0.0, -1.0, 0.5, 0.25, 2.0, 0.0));
+    }
+
+    #[test]
+    fn a_material_record_names_its_places_and_ends_with_zero() {
+        let words = |bytes: Vec<u8>| bytes.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<u32>>();
+        assert_eq!(words(material_record(&[Some(9), None, Some(7), None])), [1, RECORD_BLANK, 3, 0]);
+        // Without textures: the end alone.
+        assert_eq!(words(material_record(&[None, None])), [0]);
     }
 
     #[test]

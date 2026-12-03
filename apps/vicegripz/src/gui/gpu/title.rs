@@ -10,6 +10,8 @@
 //!
 //! - `pack.rs`, `index.rs`: the lab's IR pack and its record of each
 //!   program's bindings;
+//! - `catalogue.rs`: a material's pair, or why there is none;
+//! - `fallback.rs`: the bounded record of what was not drawn, for the lab;
 //! - `programs.rs`: a material shader's G-buffer pair;
 //! - `interface.rs`: the packed interpolants split so the pair meets;
 //! - `bindings.rs`, `emulate.rs`, `resources.rs`, `camera.rs`: what each
@@ -17,16 +19,24 @@
 //! - `pipeline.rs`, `upload.rs`, `draw.rs`, `device.rs`: the pipelines,
 //!   what is uploaded, the draws, the device;
 //! - `probe.rs`: a pixel program made to show its inputs;
-//! - `command.rs`: `vicegripz title-render`.
+//! - `command.rs`: `vicegripz title-render`;
+//! - `load.rs`, `live.rs`, `light.rs`: the World view's title path on the
+//!   window's device, the families drawing what it does not, its G-buffer
+//!   lit by the scene's lighting (`title_light.wgsl`).
 
 mod bindings;
 mod camera;
+mod catalogue;
 pub mod command;
-mod device;
+pub mod device;
 mod draw;
 mod emulate;
+mod fallback;
 mod index;
 mod interface;
+mod light;
+pub mod live;
+pub mod load;
 mod pack;
 mod pipeline;
 mod probe;

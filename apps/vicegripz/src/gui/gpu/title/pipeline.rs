@@ -11,6 +11,7 @@ use eframe::egui_wgpu::wgpu;
 
 use super::bindings::{self, PIXEL_BINDINGS, Shape, Slot};
 use super::emulate::{self, Feed, Stage};
+use super::fallback::{self, Reason};
 use super::index;
 use super::interface;
 use super::pack::Pack;
@@ -100,40 +101,284 @@ fn bound_of(stage: Stage, module: &naga::Module, record: &index::Program, moved:
     Ok(out)
 }
 
+/// Why a pair's pipeline was not made: the reason for the fallback log,
+/// a line for the report, and the detail 6StarWarrant acts on.
+#[derive(Debug, Clone)]
+pub struct Refused {
+    pub reason: Reason,
+    pub message: String,
+    pub detail: Box<fallback::Detail>,
+}
+
+impl Refused {
+    pub fn new(reason: Reason, message: String) -> Refused {
+        Refused { reason, message, detail: Box::default() }
+    }
+
+    /// wgpu's or naga's error, kept whole.
+    pub fn error(message: String) -> Refused {
+        Refused { reason: Reason::PipelineError, detail: Box::new(fallback::Detail { error: Some(message.clone()), ..Default::default() }), message }
+    }
+}
+
+impl From<String> for Refused {
+    fn from(message: String) -> Refused {
+        Refused::error(message)
+    }
+}
+
+/// The lab's approximation that rebuilds a descriptor's fields from
+/// texture or buffer queries: where it stands for a loop's counter the
+/// loop's exit test never changes (6StarWarrant: the foliage pixel
+/// program's 3x3x3 loop). Such a program is not drawn where a loop's exit
+/// test depends on a query (`loop_exit_reads_query`) until the lab's fixed
+/// pack.
+pub const REBUILT_DESCRIPTOR: &str = "descriptor fields rebuilt from texture or buffer queries";
+
+/// Why a program is not drawn, if it is not: the lab flags it as wrong at
+/// NVIDIA's 32-lane subgroups, or it may loop for ever (`REBUILT_DESCRIPTOR`).
+fn refusal(record: &index::Program, module: &naga::Module) -> Option<Refused> {
+    let flags = flagged(record);
+    // A pixel program's label is stale (6StarWarrant, from r5g-137c12c:
+    // pixel programs' cross-lane uses are proven width-safe): drawn, the
+    // label noted (`stale_flags`).
+    if let Some(flag) = flags.first().filter(|_| record.stage != "Ps") {
+        let mut refused = Refused::new(Reason::Flagged, format!("{} flagged by the lab ({})", record.name, flag.chars().take(60).collect::<String>()));
+        refused.detail.approximations = flags;
+        return Some(refused);
+    }
+    // The lab's own finding where its record has it, else ours.
+    if let Some(headers) = &record.invariant_loop_exits {
+        return (!headers.is_empty()).then(|| {
+            let mut refused = Refused::new(Reason::LoopRisk, format!("{} has loops whose exit never changes (the lab's invariant_loop_exits at {headers:?})", record.name));
+            refused.detail.error = Some(format!("invariant_loop_exits {headers:?}"));
+            refused
+        });
+    }
+    (record.approximations.contains_key(REBUILT_DESCRIPTOR) && loop_exit_reads_query(module)).then(|| {
+        let mut refused = Refused::new(Reason::LoopRisk, format!("{} has a loop whose exit reads only a size query, and rebuilt descriptor fields (may never end)", record.name));
+        refused.detail.approximations = vec![REBUILT_DESCRIPTOR.to_owned()];
+        refused
+    })
+}
+
+/// The lab's `FLAGGED` approximation keys of a program.
+fn flagged(record: &index::Program) -> Vec<String> {
+    record.approximations.keys().filter(|k| k.starts_with("FLAGGED")).cloned().collect()
+}
+
+/// The stale `FLAGGED` labels of a pair's pixel program, drawn all the
+/// same, for the log's notes.
+pub fn stale_flags(records: &HashMap<(u64, u32), index::Program>, pair: PairKey) -> Vec<String> {
+    records.get(&pair.pixel).filter(|r| r.stage == "Ps").map(flagged).unwrap_or_default()
+}
+
+/// Whether a loop of any function of `module` leaves by a test that
+/// depends on a texture's or buffer's size query and on nothing that
+/// changes from one turn to the next (6StarWarrant's signature of the
+/// hang): no local variable stored in the loop, no load from memory, no
+/// atomic, subgroup or call result. `i < arrayLength(buf)` or a loop to
+/// `textureNumLevels` also reads its counter, and is drawn.
+pub fn loop_exit_reads_query(module: &naga::Module) -> bool {
+    let functions = module.functions.iter().map(|(_, f)| f).chain(module.entry_points.iter().map(|e| &e.function));
+    functions.into_iter().any(|f| {
+        exits(&f.body, None).iter().any(|&(condition, turn)| {
+            let mut found = Found::default();
+            trace(f, condition, &stored_in(f, turn), &mut found);
+            found.query && !found.carried
+        })
+    })
+}
+
+/// A loop's body and continuing block: what one turn runs.
+type Turn<'a> = (&'a naga::Block, &'a naga::Block);
+
+/// The conditions a loop is left by in `block`, each with its loop's
+/// turn: each loop's `break if` and the condition of an `if` whose branch
+/// breaks straight out (`turn`: `block` is in that loop).
+fn exits<'a>(block: &'a naga::Block, turn: Option<Turn<'a>>) -> Vec<(naga::Handle<naga::Expression>, Turn<'a>)> {
+    let breaks = |b: &naga::Block| b.iter().any(|s| matches!(s, naga::Statement::Break));
+    let mut out = Vec::new();
+    for statement in block.iter() {
+        match statement {
+            naga::Statement::Loop { body, continuing, break_if } => {
+                let own = (body, continuing);
+                out.extend(exits(body, Some(own)));
+                out.extend(exits(continuing, Some(own)));
+                out.extend(break_if.map(|c| (c, own)));
+            }
+            naga::Statement::If { condition, accept, reject } => {
+                if let Some(turn) = turn.filter(|_| breaks(accept) || breaks(reject)) {
+                    out.push((*condition, turn));
+                }
+                out.extend(exits(accept, turn));
+                out.extend(exits(reject, turn));
+            }
+            naga::Statement::Block(inner) => out.extend(exits(inner, turn)),
+            naga::Statement::Switch { cases, .. } => cases.iter().for_each(|case| out.extend(exits(&case.body, None))),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What an exit test was found to depend on.
+#[derive(Default)]
+struct Found {
+    query: bool,
+    carried: bool,
+}
+
+/// The local variable (or global) a pointer is a part of.
+fn root(function: &naga::Function, mut pointer: naga::Handle<naga::Expression>) -> naga::Handle<naga::Expression> {
+    while let naga::Expression::Access { base, .. } | naga::Expression::AccessIndex { base, .. } = function.expressions[pointer] {
+        pointer = base;
+    }
+    pointer
+}
+
+/// The local variables stored to in one turn of a loop.
+fn stored_in(function: &naga::Function, (body, continuing): Turn) -> Vec<naga::Handle<naga::LocalVariable>> {
+    let mut out = Vec::new();
+    for (pointer, _) in stores(function, body).into_iter().chain(stores(function, continuing)) {
+        if let naga::Expression::LocalVariable(v) = function.expressions[pointer] {
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// Every store in `block`: the stored-to variable's root and the value.
+fn stores(function: &naga::Function, block: &naga::Block) -> Vec<(naga::Handle<naga::Expression>, naga::Handle<naga::Expression>)> {
+    let mut out = Vec::new();
+    for statement in block.iter() {
+        match statement {
+            naga::Statement::Store { pointer, value } => out.push((root(function, *pointer), *value)),
+            naga::Statement::Block(b) => out.extend(stores(function, b)),
+            naga::Statement::If { accept, reject, .. } => {
+                out.extend(stores(function, accept));
+                out.extend(stores(function, reject));
+            }
+            naga::Statement::Loop { body, continuing, .. } => {
+                out.extend(stores(function, body));
+                out.extend(stores(function, continuing));
+            }
+            naga::Statement::Switch { cases, .. } => cases.iter().for_each(|c| out.extend(stores(function, &c.body))),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Follows `expression`'s operands (and, for a local variable stored only
+/// outside the loop, the values stored to it), noting a size query and
+/// anything that changes from turn to turn (`changing`: the variables the
+/// loop stores to).
+fn trace(function: &naga::Function, expression: naga::Handle<naga::Expression>, changing: &[naga::Handle<naga::LocalVariable>], found: &mut Found) {
+    let mut seen = Vec::new();
+    let mut work = vec![expression];
+    while let Some(e) = work.pop() {
+        if seen.contains(&e) {
+            continue;
+        }
+        seen.push(e);
+        work.extend(operands(function, e, changing, found));
+    }
+}
+
+/// The operands of `e` to follow; notes what `e` itself is.
+fn operands(function: &naga::Function, e: naga::Handle<naga::Expression>, changing: &[naga::Handle<naga::LocalVariable>], found: &mut Found) -> Vec<naga::Handle<naga::Expression>> {
+    use naga::Expression as E;
+    match function.expressions[e] {
+        E::ImageQuery { .. } | E::ArrayLength(_) => {
+            found.query = true;
+            Vec::new()
+        }
+        E::AtomicResult { .. } | E::SubgroupBallotResult | E::SubgroupOperationResult { .. } | E::CallResult(_) | E::WorkGroupUniformLoadResult { .. } | E::ImageLoad { .. } | E::ImageSample { .. } => {
+            found.carried = true;
+            Vec::new()
+        }
+        E::Load { pointer } => match function.expressions[root(function, pointer)] {
+            E::LocalVariable(v) if changing.contains(&v) => {
+                found.carried = true;
+                Vec::new()
+            }
+            E::LocalVariable(_) => {
+                let at = root(function, pointer);
+                let mut values: Vec<_> = stores(function, &function.body).into_iter().filter(|(r, _)| *r == at).map(|(_, v)| v).collect();
+                values.push(pointer);
+                values
+            }
+            // A load from memory may change from turn to turn.
+            _ => {
+                found.carried = true;
+                Vec::new()
+            }
+        },
+        E::Binary { left, right, .. } => vec![left, right],
+        E::Unary { expr, .. } | E::As { expr, .. } => vec![expr],
+        E::Select { condition, accept, reject } => vec![condition, accept, reject],
+        E::Math { arg, arg1, arg2, arg3, .. } => [Some(arg), arg1, arg2, arg3].into_iter().flatten().collect(),
+        E::Access { base, index } => vec![base, index],
+        E::AccessIndex { base, .. } => vec![base],
+        E::Swizzle { vector, .. } => vec![vector],
+        E::Splat { value, .. } => vec![value],
+        E::Relational { argument, .. } => vec![argument],
+        E::Compose { ref components, .. } => components.clone(),
+        _ => Vec::new(),
+    }
+}
+
 /// Makes the pipeline of `pair`: the programs out of `pack`, their
 /// records out of `records`; the pixel program changed to show `probe`
 /// where one is asked.
-pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records: &HashMap<(u64, u32), index::Program>, pair: PairKey, probe: Option<super::probe::Probe>) -> Result<PairPipeline, String> {
+pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records: &HashMap<(u64, u32), index::Program>, pair: PairKey, probe: Option<super::probe::Probe>) -> Result<PairPipeline, Refused> {
     let mut timing = Timing::default();
     let started = Instant::now();
     let mut mesh = pack.module(pair.mesh.0, pair.mesh.1)?;
     let mut pixel = pack.module(pair.pixel.0, pair.pixel.1)?;
     timing.deserialise = started.elapsed();
-    let mesh_record = records.get(&pair.mesh).ok_or("the mesh program is not in the index")?;
-    let pixel_record = records.get(&pair.pixel).ok_or("the pixel program is not in the index")?;
+    let mesh_record = records.get(&pair.mesh).ok_or_else(|| Refused::new(Reason::Untranslated, "the mesh program is not in the index".into()))?;
+    let pixel_record = records.get(&pair.pixel).ok_or_else(|| Refused::new(Reason::Untranslated, "the pixel program is not in the index".into()))?;
     // The lab flags a program whose translation is known to be wrong
     // where the subgroup is narrower than the console's 64 lanes (NVIDIA's
     // 32): not drawn, counted.
-    for record in [mesh_record, pixel_record] {
-        if let Some(flag) = record.approximations.keys().find(|k| k.starts_with("FLAGGED")) {
-            return Err(format!("{} flagged by the lab ({})", record.name, flag.chars().take(60).collect::<String>()));
+    for (record, module) in [(mesh_record, &mesh), (pixel_record, &pixel)] {
+        if let Some(why) = refusal(record, module) {
+            return Err(why);
         }
     }
-    interface::meet(&mut mesh, &pixel)?;
+    interface::meet(&mut mesh, &pixel).map_err(|e| Refused::new(Reason::PairingFailed, e))?;
+    bindings::shrink_heaps(&mut mesh);
+    bindings::shrink_heaps(&mut pixel);
     if let Some(probe) = probe {
         super::probe::apply(&mut pixel, probe)?;
     }
     bindings::renumber(&mut pixel, PIXEL_BINDINGS);
     let outputs = fragment_outputs(&pixel);
     if outputs.iter().any(|&l| l as usize >= GBUFFER.len()) {
-        return Err(format!("the pixel program writes location {:?}, past the G-buffer's targets", outputs.last()));
+        return Err(Refused::error(format!("the pixel program writes location {:?}, past the G-buffer's targets", outputs.last())));
     }
     let mut bound = bound_of(Stage::Mesh, &mesh, mesh_record, 0)?;
     bound.extend(bound_of(Stage::Pixel, &pixel, pixel_record, PIXEL_BINDINGS)?);
     // A storage texture is written outside the G-buffer (a side effect
     // the title's other passes read); not emulated, so not drawn.
-    if let Some(b) = bound.iter().find(|b| matches!(b.slot.shape, Shape::StorageTexture { .. })) {
-        return Err(format!("a storage texture at {}/{} (not emulated)", b.slot.group, b.own_binding));
+    // A storage texture other than a 2-D one of a mapped format is not
+    // emulated (a 2-D one is a write-only side output, bound to a scratch:
+    // 6StarWarrant, `PS_TexturedDeferred_62941270`).
+    if let Some(b) = bound.iter().find(|b| matches!(b.slot.shape, Shape::StorageTexture { dimension, format, .. } if dimension != wgpu::TextureViewDimension::D2 || format.is_none())) {
+        let record = if b.stage == Stage::Mesh { mesh_record } else { pixel_record };
+        let mut refused = Refused::new(Reason::BindingUnresolved, format!("a storage texture at {}/{} (not emulated)", b.slot.group, b.own_binding));
+        refused.detail.binding = record.binding(b.own_binding).map(|m| fallback::BindingMiss {
+            class: m.class.clone(),
+            register: m.register,
+            space: m.space,
+            kind: m.kind.clone(),
+            stride: m.stride,
+            key: m.key_text.clone(),
+            had: "nothing (storage textures are not emulated)".into(),
+        });
+        return Err(refused);
     }
     let layouts = layouts(device, &bound);
     let started = Instant::now();
@@ -141,7 +386,7 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
     let mesh_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("title mesh"), source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(mesh)) });
     let pixel_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("title pixel"), source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(pixel)) });
     if let Some(error) = super::device::block_on(scope.pop()) {
-        return Err(format!("module: {error}"));
+        return Err(Refused::error(format!("module: {error}")));
     }
     timing.modules = started.elapsed();
     let started = Instant::now();
@@ -168,7 +413,7 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
         cache: programs.cache(),
     });
     if let Some(error) = super::device::block_on(scope.pop()) {
-        return Err(format!("pipeline: {error}"));
+        return Err(Refused::error(format!("pipeline: {error}")));
     }
     timing.pipeline = started.elapsed();
     Ok(PairPipeline { pipeline, layouts, bound, timing })
@@ -199,5 +444,46 @@ impl PairPipeline {
     /// order: the order of a draw's dynamic offsets.
     pub fn dynamic(&self) -> usize {
         self.bound.iter().filter(|b| b.slot.group == 0 && b.feed == Feed::Transforms).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(approximations: &[&str]) -> index::Program {
+        let mut program: index::Program = serde_json::from_str(r#"{"key":"00000000000000ab","program":0,"name":"PS_x","stage":"Ps","ok":true,"approximations":{},"bindings":[]}"#).unwrap();
+        program.approximations = approximations.iter().map(|a| (a.to_string(), 1)).collect();
+        program
+    }
+
+    /// The hang's shape: the exit compares two things that never change.
+    const QUERY_LOOP: &str = "@group(0) @binding(0) var t: texture_2d<f32>; @fragment fn main() -> @location(0) vec4<f32> { var n = 0u; let size = textureDimensions(t).x; loop { if size < 4u { break; } n += 1u; } return vec4<f32>(f32(n)); }";
+    /// A legitimate loop to a texture's size: its counter changes.
+    const COUNTED_QUERY_LOOP: &str = "@group(0) @binding(0) var t: texture_2d<f32>; @fragment fn main() -> @location(0) vec4<f32> { var n = 0u; let size = textureNumLevels(t); for (var i = 0u; i < size; i++) { n += i; } return vec4<f32>(f32(n)); }";
+    const PLAIN_LOOP: &str = "@fragment fn main() -> @location(0) vec4<f32> { var n = 0; for (var i = 0; i < 3; i++) { if i > 1 { n += i; } } return vec4<f32>(f32(n)); }";
+    const STRAIGHT: &str = "@group(0) @binding(0) var t: texture_2d<f32>; @fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(f32(textureDimensions(t).x)); }";
+
+    #[test]
+    fn a_loop_left_by_a_query_with_rebuilt_descriptors_is_refused() {
+        let parse = |text: &str| naga::front::wgsl::parse_str(text).unwrap();
+        let (query, plain, straight) = (parse(QUERY_LOOP), parse(PLAIN_LOOP), parse(STRAIGHT));
+        assert!(loop_exit_reads_query(&query));
+        assert!(!loop_exit_reads_query(&parse(COUNTED_QUERY_LOOP)));
+        assert!(!loop_exit_reads_query(&plain) && !loop_exit_reads_query(&straight));
+        assert!(refusal(&record(&[REBUILT_DESCRIPTOR]), &query).is_some());
+        assert!(refusal(&record(&[REBUILT_DESCRIPTOR]), &plain).is_none());
+        assert!(refusal(&record(&["float mode register writes ignored"]), &query).is_none());
+        // A pixel program's label is stale and drawn; another stage's refused.
+        assert!(refusal(&record(&["FLAGGED: cross-lane op"]), &straight).is_none());
+        let mut mesh = record(&["FLAGGED: cross-lane op"]);
+        mesh.stage = "Ms".into();
+        assert!(refusal(&mesh, &straight).is_some_and(|r| r.reason == Reason::Flagged));
+        // The lab's own finding, where its record has one, decides.
+        let mut found = record(&[REBUILT_DESCRIPTOR]);
+        found.invariant_loop_exits = Some(vec![]);
+        assert!(refusal(&found, &query).is_none());
+        found.invariant_loop_exits = Some(vec![0x1a0]);
+        assert!(refusal(&found, &plain).is_some_and(|r| r.reason == Reason::LoopRisk));
     }
 }

@@ -384,7 +384,8 @@ enum Command {
         #[arg(long, default_value_t = 40.0)]
         radius: f32,
         /// Where to look from: turn,tilt in degrees (default 30,20), or
-        /// `world` for the World view's own framing of the region.
+        /// `world` for the World view's own framing of the region, or
+        /// `eye:x:y:z:turn:tilt` as the window's self-test step sets it.
         #[arg(long, allow_hyphen_values = true)]
         view: Option<String>,
         /// The colour target's picture (PNG, outside the repository); the
@@ -416,6 +417,16 @@ enum Command {
         /// material's table place 0).
         #[arg(long)]
         probe: Option<String>,
+        /// Also write `<stem>-overlay.png`: the colour target with each
+        /// drawn part's points as ViceGripz decodes them, projected by the
+        /// same camera (red), to check where the title's programs put them.
+        #[arg(long)]
+        overlay: bool,
+        /// Feed zeros instead to the bindings of these feeds (comma-separated
+        /// names as the report prints them: `WordTable`, `UvTransforms`,
+        /// `Transforms`...), to tell an input from a translation fault.
+        #[arg(long)]
+        zero_feeds: Option<String>,
     },
     /// Browse a dump in a window: its files, textures and shader records.
     #[cfg(feature = "gui")]
@@ -713,7 +724,7 @@ fn main() -> Result<()> {
         Command::Clips { file, filter, clip } => clips::run(&file, &cache()?, filter.as_deref(), clip.as_deref()),
         Command::Check { path, every } => check::run(&path, every, &cache()?),
         #[cfg(feature = "gui")]
-        Command::TitleRender { dir, center, radius, view, out, size, width, skip, pack, only, texture_side, probe } => {
+        Command::TitleRender { dir, center, radius, view, out, size, width, skip, pack, only, texture_side, probe, overlay, zero_feeds } => {
             let pack = pack.or_else(|| std::env::var_os("VG_TITLE_PACK").map(PathBuf::from)).ok_or_else(|| anyhow::anyhow!("name the shader lab's snapshot with --pack or VG_TITLE_PACK"))?;
             gui::title_render::run(&gui::title_render::Options {
                 dump: &dir,
@@ -729,6 +740,8 @@ fn main() -> Result<()> {
                 width,
                 texture_side,
                 probe: probe.map(|p| gui::title_render::probe(&p)).transpose()?,
+                overlay,
+                zero_feeds: zero_feeds.map_or_else(Vec::new, |s| s.split(',').map(|w| w.trim().to_owned()).collect()),
             })
         }
         #[cfg(feature = "gui")]

@@ -913,6 +913,7 @@ impl View3d {
         }
         kit::divider(ui);
         super::gpu::shading_switch(ui);
+        super::gpu::title_switch(ui);
         let mut night = self.night;
         if kit::toggle(ui, &mut night, kit::glyph::MOON, "Night", "Night: a moon for the sun, the lamps and signs lit") {
             self.set_night(night);

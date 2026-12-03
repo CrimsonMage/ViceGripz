@@ -92,6 +92,10 @@ pub struct Program {
     pub approximations: BTreeMap<String, u64>,
     #[serde(default)]
     pub bindings: Vec<Binding>,
+    /// The loop headers (offsets) whose exit test never changes, as the
+    /// lab finds them (from its round 5g packs; `None` in older ones).
+    #[serde(default)]
+    pub invariant_loop_exits: Option<Vec<u64>>,
 }
 
 impl Program {

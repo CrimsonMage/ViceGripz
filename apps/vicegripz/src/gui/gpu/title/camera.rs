@@ -81,6 +81,35 @@ pub fn buffer(camera: &Camera, aspect: f32) -> Vec<u8> {
     bytes
 }
 
+/// The camera buffer for a view whose clip matrix (rows first, column
+/// vectors, the World view's: depth reversed) is `clip`, seen from `eye`
+/// along `axes` (right, up, forward): the title's programs then put each
+/// point where the World view's own programs do, at the same depth.
+pub fn buffer_from_clip(clip: &Matrix, eye: [f32; 3], axes: [[f32; 3]; 3]) -> Vec<u8> {
+    // The positions arrive relative to the eye: the eye's clip position
+    // goes into the translation.
+    let mut relative = *clip;
+    for (row, out) in clip.iter().zip(relative.iter_mut()) {
+        out[3] = row[0] * eye[0] + row[1] * eye[1] + row[2] * eye[2] + row[3];
+    }
+    let vp = transpose(&relative);
+    let [right, up, forward] = axes;
+    let v: Matrix = [[right[0], up[0], -forward[0], 0.0], [right[1], up[1], -forward[1], 0.0], [right[2], up[2], -forward[2], 0.0], [0.0, 0.0, 0.0, 1.0]];
+    let p = multiply(&transpose(&v), &vp);
+    let mut bytes = vec![0u8; CAMERA_BYTES];
+    put(&mut bytes, 0x000, &v);
+    put(&mut bytes, 0x040, &p);
+    put(&mut bytes, 0x080, &transpose(&v));
+    for (k, value) in [-eye[0], -eye[1], -eye[2], 1.0].iter().enumerate() {
+        bytes[0xc0 + 4 * k..0xc0 + 4 * k + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    put(&mut bytes, 0x0e0, &v);
+    put(&mut bytes, 0x120, &p);
+    put(&mut bytes, 0x160, &vp);
+    put(&mut bytes, 0x1a0, &vp);
+    bytes
+}
+
 /// A placement's transforms for a draw: its matrix (three rows of four,
 /// column-vector, `World::matrix`) as a row-vector matrix to the world
 /// relative to the eye, this frame's and the last's.
@@ -133,6 +162,31 @@ mod tests {
         // The model's x axis turned to the world's y, placed 10, 10, 5 from the eye.
         assert_eq!(row_times([1.0, 0.0, 0.0, 1.0], &m), [10.0, 11.0, 5.0, 1.0]);
         assert_eq!(&bytes[..64], &bytes[64..128]);
+    }
+
+    #[test]
+    fn a_clip_matrix_becomes_the_same_projection_relative_to_the_eye() {
+        // A clip matrix of world points (column vectors): the WGSL view's.
+        let camera = Camera { eye: [10.0, -20.0, 5.0], target: [10.0, 0.0, 5.0], angle: 0.9, span: 20.0, near: 0.1, far: 100.0 };
+        let clip = camera.clip_matrix(1.5);
+        let bytes = buffer_from_clip(&clip, camera.eye, camera.axes());
+        let float = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let vp: Matrix = std::array::from_fn(|i| std::array::from_fn(|j| float(0x160 + 4 * (4 * i + j))));
+        let world = [13.0, 4.0, 7.0];
+        let expected: [f32; 4] = std::array::from_fn(|r| (0..3).map(|c| clip[r][c] * world[c]).sum::<f32>() + clip[r][3]);
+        let got = row_times([world[0] - camera.eye[0], world[1] - camera.eye[1], world[2] - camera.eye[2], 1.0], &vp);
+        for k in 0..4 {
+            assert!((expected[k] - got[k]).abs() < 1e-3, "{expected:?} {got:?}");
+        }
+        // V times P is the product written.
+        let v: Matrix = std::array::from_fn(|i| std::array::from_fn(|j| float(4 * (4 * i + j))));
+        let p: Matrix = std::array::from_fn(|i| std::array::from_fn(|j| float(0x40 + 4 * (4 * i + j))));
+        let product = multiply(&v, &p);
+        for i in 0..4 {
+            for j in 0..4 {
+                assert!((product[i][j] - vp[i][j]).abs() < 1e-4);
+            }
+        }
     }
 
     #[test]

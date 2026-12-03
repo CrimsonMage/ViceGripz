@@ -11,14 +11,14 @@
 //!
 //! | rule | fed |
 //! | --- | --- |
-//! | the root constants (`c`) | [`Feed::UserData`]: zeros, but `user_data[14]` (the material's word table's offset) 0 and `user_data[13]` (bit 28: an instance list) 0 |
+//! | the root constants (`c`) | [`Feed::UserData`]: zeros: `user_data[14]` (the draw's material record's byte offset in the pool) 0, `user_data[13]` (bit 28: an instance list) 0 |
 //! | a root view (`r`) of the mesh program | [`Feed::VertexBlock`]: the archive's vertex block (6StarWarrant, `world-frame.md`) |
 //! | a mesh program's buffer whose word 0 it masks with `0x1ffff` | [`Feed::MeshletGroup`]: the archive's meshlet group (its head counts the meshlets in those bits, `mesh.rs`) |
 //! | `b0` space 1 | [`Feed::Camera`]: the 480-byte camera (6StarWarrant, `camera.md`) |
 //! | `b4` space 2 | [`Feed::Material`]: the material's constants, rebuilt from its value parameters by offset |
 //! | a view of 64-byte records in space 1 | [`Feed::Transforms`]: two row-vector matrices, this frame's and the last, model to camera-relative world (read off `MS_VS_TransformD`) |
-//! | a raw view (stride 1) in space 0 | [`Feed::WordTable`]: the material's textures' heap numbers, a word per table place (**inferred**) |
-//! | a view of 96-byte records in space 0 | [`Feed::UvTransforms`]: identity coordinate transforms (**inferred**) |
+//! | the raw view at `Table { ud: 8, offset: 2752 }` (the shared table's slot 86) | [`Feed::MaterialRecord`]: the title's material pool, here the draw's material's record alone: a heap index a table place (low 27 bits), ended by a zero word (6StarWarrant, from its captures) |
+//! | the 96-byte records at `Table { ud: 8, offset: 1536 }` | [`Feed::UvTransforms`]: identity coordinate transforms (**inferred**) |
 //! | any other buffer | [`Feed::Zero`]: zeros (**untraced**) |
 //! | a texture in a table | [`Feed::BlankTexture`] (**untraced**) |
 //! | a sampler stated in the program | [`Feed::Sampler`]: its four words decoded (RDNA 2 ISA, "Image Sampler Definition") |
@@ -45,9 +45,12 @@ pub enum Feed {
     Camera,
     Material,
     Transforms,
-    WordTable,
+    MaterialRecord,
     UvTransforms,
     ViewInfo,
+    /// The lab's loop-cap diagnostic (`LAB_LOOP_CAP` snapshots): word 0
+    /// the capped loop's header offset + 1, word 1 its capped hits.
+    LoopReport,
     Zero,
     BlankTexture,
     Sampler { words: [u32; 4] },
@@ -59,9 +62,19 @@ impl Feed {
     /// Whether the feed is a guess or nothing at all (listed as such in
     /// the run's report).
     pub fn untraced(self) -> bool {
-        matches!(self, Feed::WordTable | Feed::UvTransforms | Feed::Zero | Feed::BlankTexture | Feed::DefaultSamplers)
+        matches!(self, Feed::UvTransforms | Feed::Zero | Feed::BlankTexture | Feed::DefaultSamplers)
     }
 }
+
+/// Where the title's material pool arrives (a raw view in the shared
+/// table, slot 86): a draw's material record at `user_data[14]`.
+const MATERIAL_POOL: Source = Source::Table { ud: 8, offset: 2752 };
+/// Where the coordinate transforms' table arrives.
+const UV_TRANSFORMS: Source = Source::Table { ud: 8, offset: 1536 };
+
+/// The binding (group 1) of the lab's loop report, where a program
+/// declares one.
+pub const LOOP_REPORT_BINDING: u32 = 1;
 
 /// The stage a binding belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +138,11 @@ pub fn feed(stage: Stage, slot: &Slot, recorded: Option<&Binding>, meshlet_heads
         };
     }
     let Some(binding) = recorded else {
-        return if slot.group == 1 { Feed::ViewInfo } else { Feed::Zero };
+        return match (slot.group, slot.binding, slot.shape) {
+            (1, LOOP_REPORT_BINDING, Shape::Buffer { writable: true }) => Feed::LoopReport,
+            (1, _, _) => Feed::ViewInfo,
+            _ => Feed::Zero,
+        };
     };
     match slot.shape {
         Shape::Buffer { .. } => buffer_feed(stage, slot, binding, meshlet_heads),
@@ -146,8 +163,8 @@ fn buffer_feed(stage: Stage, slot: &Slot, binding: &Binding, meshlet_heads: &[u3
         ("b", Some(0), 1, _) => Feed::Camera,
         ("b", Some(4), 2, _) => Feed::Material,
         ("t", _, 1, 64) => Feed::Transforms,
-        ("t", _, 0, 1) => Feed::WordTable,
-        ("t", _, 0, 96) => Feed::UvTransforms,
+        ("t", _, 0, 1) if binding.source() == MATERIAL_POOL => Feed::MaterialRecord,
+        ("t", _, 0, 96) if binding.source() == UV_TRANSFORMS => Feed::UvTransforms,
         _ => Feed::Zero,
     }
 }
@@ -213,13 +230,16 @@ mod tests {
         assert_eq!(feed_of(Stage::Pixel, &recorded("b", Some(0), Some(1), 0, "Table { ud: 9, offset: 160 }"), &[]), Feed::Camera);
         assert_eq!(feed_of(Stage::Pixel, &recorded("b", Some(4), Some(2), 0, "Table { ud: 10, offset: 0 }"), &[]), Feed::Material);
         assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(7), Some(1), 64, "Table { ud: 9, offset: 128 }"), &[]), Feed::Transforms);
-        assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(24), Some(0), 1, "Table { ud: 8, offset: 2752 }"), &[]), Feed::WordTable);
+        assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(24), Some(0), 1, "Table { ud: 8, offset: 2752 }"), &[]), Feed::MaterialRecord);
+        assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(24), Some(0), 1, "Table { ud: 8, offset: 64 }"), &[]), Feed::Zero);
         assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(17), Some(0), 2044, "Table { ud: 8, offset: 1600 }"), &[]), Feed::Zero);
         // The pixel program's views are never the mesh's geometry.
         assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(73), Some(1), 1, "Table { ud: 9, offset: 64 }"), &[3]), Feed::Zero);
         let heap = Slot { group: 2, binding: 10, shape: Shape::Texture { dimension: wgpu::TextureViewDimension::D2, depth: false, integer: false, multisampled: false }, count: Some(256) };
         assert_eq!(feed(Stage::Pixel, &heap, None, &[]), Feed::MaterialTextures);
         assert_eq!(feed(Stage::Mesh, &Slot { group: 1, ..buffer(0) }, None, &[]), Feed::ViewInfo);
+        let report = Slot { group: 1, binding: LOOP_REPORT_BINDING, shape: Shape::Buffer { writable: true }, count: None };
+        assert_eq!(feed(Stage::Pixel, &report, None, &[]), Feed::LoopReport);
     }
 
     #[test]

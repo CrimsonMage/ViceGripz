@@ -489,12 +489,12 @@ fn columns(m: &[[f32; 4]; 4]) -> impl Iterator<Item = f32> + '_ {
 
 /// The clip matrix with its depth reversed (1 near, 0 far: the depth row
 /// becomes w minus depth).
-fn reversed(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+pub(super) fn reversed(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
     [m[0], m[1], std::array::from_fn(|c| m[3][c] - m[2][c]), m[3]]
 }
 
 /// The inverse of a 4 by 4 matrix (rows first), by cofactors.
-fn inverse(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+pub(super) fn inverse(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let a: Vec<f64> = m.iter().flatten().map(|&v| f64::from(v)).collect();
     let mut inv = [0f64; 16];
     let minor = |r: usize, c: usize| {
@@ -962,6 +962,9 @@ impl Gpu {
                 continue;
             };
             for (n, part) in model.parts.iter().enumerate() {
+                if self.title_covers(key, n) {
+                    continue;
+                }
                 let (ids, flags) = self.bound(part, frame, studio);
                 let draw = Draw { key, part: n, first, count, material: materials.slot(ids), flags, clipped: d >= clipped_from };
                 if studio && part.look.family.blended() {
@@ -1119,6 +1122,7 @@ impl Gpu {
                 }),
                 ..Default::default()
             });
+            self.title_into(&mut pass, &view.frame_bare, true);
             pass.set_bind_group(0, &view.frame_bare, &[]);
             pass.set_vertex_buffer(1, view.instances.slice(..));
             self.record(&mut pass, shared, frame, solid, Pass::Depth, 0);
@@ -1159,6 +1163,7 @@ impl Gpu {
             }),
             ..Default::default()
         });
+        self.title_into(&mut pass, &view.frame_bind, false);
         pass.set_bind_group(0, &view.frame_bind, &[]);
         pass.set_vertex_buffer(1, view.instances.slice(..));
         let triangles = self.record(&mut pass, shared, frame, solid, Pass::Opaque, 0) + self.record(&mut pass, shared, frame, blended, Pass::Blended, 0);
@@ -1177,6 +1182,7 @@ impl Gpu {
     fn encode(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, shared: &Shared, frame: &Frame) -> (u64, u64) {
         let studio = STUDIO.load(Ordering::Relaxed) && !frame.flat && !frame.wire;
         let lit = studio && frame.tan_half > 0.0;
+        self.title_begin(device, queue, shared, lit && !frame.flat && !frame.wire);
         let mut laps = super::phases::Laps::start();
         let (solid, blended) = self.plan(frame, studio);
         laps.lap(super::phases::Phase::Plan);
@@ -1235,6 +1241,8 @@ impl Gpu {
             queue.write_buffer(&view.instances, 0, &bytes);
         }
         send_lights(queue, view, frame);
+        let size = view.size;
+        self.title_gbuffer(device, queue, encoder, shared, frame, size);
         laps.lap(super::phases::Phase::Writes);
         let Some(view) = &self.view else {
             return (0, 0);

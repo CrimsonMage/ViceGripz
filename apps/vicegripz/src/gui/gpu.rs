@@ -83,6 +83,26 @@ pub fn shading_switch(ui: &mut eframe::egui::Ui) {
     }
 }
 
+/// The World view draws what it can by the title's own programs (the
+/// title path, `title/live.rs`) and the rest by the families; off by
+/// default until it matches the WGSL view.
+pub static TITLE: AtomicBool = AtomicBool::new(false);
+/// Whether the title path can run: the device has its features and a
+/// shader lab snapshot is named (`VG_TITLE_PACK`).
+pub static TITLE_AVAILABLE: AtomicBool = AtomicBool::new(false);
+
+/// The switch between the title's programs and the WGSL families, in the
+/// World view's row, where the title path can run.
+pub fn title_switch(ui: &mut eframe::egui::Ui) {
+    if !TITLE_AVAILABLE.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut title = TITLE.load(Ordering::Relaxed);
+    if super::kit::toggle(ui, &mut title, super::kit::glyph::LIGHT, "Title", "Draw by the title's own programs where they are translated (the rest by the WGSL families); off: WGSL only") {
+        TITLE.store(title, Ordering::Relaxed);
+    }
+}
+
 /// What the families' shading takes from the view: the tints by number
 /// (`look::tint`), whether lamps are lit, how much grime shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -462,6 +482,14 @@ pub struct Gpu {
     waiting_stars: Option<std::sync::Arc<SkyTexture>>,
     /// The tree imposters' atlases (`imposter.rs`), kept for the session.
     imposters: imposter::Imposters,
+    /// The title path (`title/live.rs`): its snapshot, the models made
+    /// ready before its first frame, its state; whether this frame draws
+    /// through it.
+    title_source: Option<std::sync::Arc<title::load::Source>>,
+    title_cache: std::path::PathBuf,
+    title_waiting: Vec<(u64, title::load::TitleModel)>,
+    title: Option<title::live::TitleView>,
+    title_active: bool,
 }
 
 /// The title's microdetail atlas (`view_textures::detail_atlas`): layers
@@ -545,7 +573,26 @@ impl Gpu {
     }
 
     /// Drops every model and texture (at the next frame).
+    /// Gives the title path its snapshot (once the world is open) and the
+    /// cache folder its log is written in.
+    pub fn set_title_source(&mut self, source: std::sync::Arc<title::load::Source>, cache: &std::path::Path) {
+        self.title_source = Some(source);
+        self.title_cache = cache.to_path_buf();
+    }
+
+    /// A model made ready for the title path.
+    pub fn add_title_model(&mut self, key: u64, model: title::load::TitleModel) {
+        match &mut self.title {
+            Some(view) => view.add(key, model),
+            None => self.title_waiting.push((key, model)),
+        }
+    }
+
     pub fn clear(&mut self) {
+        self.title_waiting.clear();
+        if let Some(view) = &mut self.title {
+            view.clear();
+        }
         self.uses.clear();
         self.waiting_models.clear();
         self.waiting_textures.clear();
@@ -614,6 +661,9 @@ impl Gpu {
     fn drop_evicted(&mut self) {
         if self.evicted.is_empty() {
             return;
+        }
+        if let Some(view) = &mut self.title {
+            view.evict(&self.evicted);
         }
         let mut unused = Vec::new();
         for key in std::mem::take(&mut self.evicted) {

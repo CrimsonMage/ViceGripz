@@ -19,6 +19,9 @@ pub const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), include_str!("r
 /// The scene's program with glass's and liquids' second blend source
 /// (`families/transmit.wgsl`), made where the device blends by two.
 pub const TRANSMIT_WGSL: &str = concat!("enable dual_source_blending;\n", include_str!("scene.wgsl"), include_str!("rooms.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"), include_str!("families/hair.wgsl"), include_str!("families/vehicle.wgsl"), include_str!("families/interior.wgsl"), include_str!("families/lobes.wgsl"), include_str!("families/peds.wgsl"), include_str!("families/transmit.wgsl"));
+/// The title's G-buffer lit by the scene's lighting (`title_light.wgsl`,
+/// joined after the scene's program for its helpers; `title/live.rs`).
+pub const TITLE_LIGHT_WGSL: &str = concat!(include_str!("scene.wgsl"), include_str!("rooms.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"), include_str!("families/hair.wgsl"), include_str!("families/vehicle.wgsl"), include_str!("families/interior.wgsl"), include_str!("families/lobes.wgsl"), include_str!("families/peds.wgsl"), include_str!("title_light.wgsl"));
 pub const COMPOSITE_WGSL: &str = include_str!("composite.wgsl");
 pub const MIPS_WGSL: &str = include_str!("mips.wgsl");
 pub const IBL_WGSL: &str = include_str!("ibl.wgsl");
@@ -38,6 +41,7 @@ pub const WATER_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("wat
 pub const ALL: &[(&str, &str)] = &[
     ("scene", SCENE_WGSL),
     ("transmit", TRANSMIT_WGSL),
+    ("title_light", TITLE_LIGHT_WGSL),
     ("composite", COMPOSITE_WGSL),
     ("mips", MIPS_WGSL),
     ("ibl", IBL_WGSL),
