@@ -89,8 +89,8 @@ pub fn meet(mesh: &mut Module, pixel: &Module, halves: Halves) -> Result<Split, 
 
 /// Gives each mesh output the pixel program reads the interpolation the
 /// pixel program asks for (the pixel side decides how it interpolates;
-/// the lab's mesh programs state perspective for all, and its pair linker
-/// keeps that).
+/// the lab's mesh programs state perspective for all). Older packs only:
+/// the lab's linker does this itself.
 pub fn match_interpolation(mesh: &mut Module, pixel: &Module) -> Result<(), String> {
     let wanted = fragment_bindings(pixel);
     let (vertex, _) = mesh_types(mesh)?;

@@ -97,39 +97,14 @@ pub struct Groups {
     compute: Option<ComputeGroups>,
 }
 
-/// The bind groups of a pair's compute form, and the dump buffer every
-/// draw of the pair has a region of (in scene order), bound by both the
-/// compute program and the pull vertex program at the draw's region.
+/// The bind groups of a pair's compute form, and its groups of the dump
+/// arena every pair shares (bound by the compute program and the pull
+/// vertex program at the draw's region).
 struct ComputeGroups {
     view_info: wgpu::BindGroup,
     by_part: HashMap<usize, wgpu::BindGroup>,
     by_material: HashMap<usize, wgpu::BindGroup>,
-    dump: Dump,
-}
-
-/// A dump buffer and its bind groups: the compute program's and the pull
-/// vertex program's, each at a region of `region` bytes.
-pub struct Dump {
-    pub region: u64,
-    /// Regions it holds.
-    pub regions: u64,
-    pub compute_group: wgpu::BindGroup,
-    pub pull_group: wgpu::BindGroup,
-}
-
-impl Dump {
-    /// A dump of `regions` regions of `region` bytes for `pair`'s two
-    /// sides.
-    pub fn new(device: &wgpu::Device, pair: &PairPipeline, form: &pipeline::ComputeForm, region: u64, regions: u64) -> Dump {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("title compute form dump"), size: region * regions.max(1), usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
-        let group = |layout: &wgpu::BindGroupLayout| {
-            let resource = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &buffer, offset: 0, size: wgpu::BufferSize::new(region) });
-            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("title dump"), layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource }] })
-        };
-        let dump_group = super::computeform::DUMP_GROUP as usize;
-        let (compute_group, pull_group) = (group(&form.layouts[dump_group]), group(&pair.layouts[dump_group]));
-        Dump { region, regions: regions.max(1), compute_group, pull_group }
-    }
+    dump: Option<super::computeform::DumpGroups>,
 }
 
 /// The buffers a part's bindings take: its own geometry and material
@@ -361,35 +336,14 @@ fn scene_buffers<'a>(scene: &'a Scene, part: &'a Part) -> PartBuffers<'a> {
     PartBuffers { vertex_block: &part.vertex_block, meshlet_group: &part.meshlet_group, constants: &material.constants, record: &material.record, camera: &scene.camera, transforms: &scene.transforms }
 }
 
-/// A compute form's dump for every draw of `pair` in `scene`: a region a
-/// draw, as large as the draw of most meshlets needs (at the device's
-/// storage offset alignment).
-fn dump_buffer(device: &wgpu::Device, scene: &Scene, key: PairKey, pair: &PairPipeline, form: &pipeline::ComputeForm) -> Dump {
-    let parts = scene.draws.iter().map(|d| &scene.parts[d.part]).filter(|p| p.pair == key);
-    let (count, most) = parts.fold((0u64, 0u32), |(n, most), p| (n + 1, most.max(p.meshlets)));
-    Dump::new(device, pair, form, region_bytes(device, form, most), count)
-}
-
-/// The bytes of a dump region for a draw of `meshlets` workgroups (at the
-/// device's storage offset alignment).
-pub fn region_bytes(device: &wgpu::Device, form: &pipeline::ComputeForm, meshlets: u32) -> u64 {
-    let alignment = u64::from(device.limits().min_storage_buffer_offset_alignment);
-    (u64::from(meshlets.max(1)) * form.stride_bytes).next_multiple_of(alignment)
-}
-
-/// The region of each draw of a compute-form pair in its dump: the
-/// draw's number among the pair's draws, in scene order.
-fn dump_slots(scene: &Scene) -> Vec<u32> {
-    let mut seen: HashMap<PairKey, u32> = HashMap::new();
-    scene
-        .draws
-        .iter()
-        .map(|d| {
-            let n = seen.entry(scene.parts[d.part].pair).or_default();
-            *n += 1;
-            *n - 1
-        })
-        .collect()
+/// The dump regions of `scene`'s draws: every compute-form draw's, in
+/// scene order, in the arena every pair shares (`computeform::plan_dumps`).
+fn scene_plan(pairs: &HashMap<PairKey, PairPipeline>, scene: &Scene) -> super::computeform::DumpPlan {
+    let regions: Vec<Option<u64>> = scene.draws.iter().map(|d| {
+        let part = &scene.parts[d.part];
+        pairs.get(&part.pair).and_then(|p| p.compute.as_ref()).map(|form| form.region(part.meshlets))
+    }).collect();
+    super::computeform::plan_dumps(&regions, 0)
 }
 
 /// The bind groups every draw of `scene` needs, by pair (made once; a
@@ -407,8 +361,7 @@ pub fn bind_groups(device: &wgpu::Device, pairs: &HashMap<PairKey, PairPipeline>
             g.capture = one.capture;
         }
         if let Some(form) = pair.compute.as_ref().filter(|_| g.compute.is_none()) {
-            let dump = dump_buffer(device, scene, part.pair, pair, form);
-            g.compute = Some(ComputeGroups { view_info: view_info_group(device, form.side()).group, by_part: HashMap::new(), by_material: HashMap::new(), dump });
+            g.compute = Some(ComputeGroups { view_info: view_info_group(device, form.side()).group, by_part: HashMap::new(), by_material: HashMap::new(), dump: None });
         }
         let buffers = scene_buffers(scene, part);
         let places = &scene.materials[part.material].textures;
@@ -419,12 +372,26 @@ pub fn bind_groups(device: &wgpu::Device, pairs: &HashMap<PairKey, PairPipeline>
             c.by_material.entry(part.material).or_insert_with(|| material_group(device, form.side(), shared, &buffers, places, &scene.textures));
         }
     }
+    // One arena for every compute form's draws, chunked under its cap.
+    let plan = scene_plan(pairs, scene);
+    if plan.chunks > 0 {
+        let arena = super::computeform::DumpArena::new(device, plan.binding);
+        for (key, g) in &mut groups {
+            if let (Some(pair), Some(c)) = (pairs.get(key), g.compute.as_mut()) {
+                c.dump = pair.compute.as_ref().map(|form| arena.groups(device, pair, form));
+            }
+        }
+    }
+    if !plan.refused.is_empty() {
+        eprintln!("title: {} compute-form draws over the dump's most ({} bytes) not drawn", plan.refused.len(), super::computeform::DUMP_MOST);
+    }
     groups
 }
 
 /// What one recorded pass draws: the draws of the pair `only` (all where
 /// `None`), the targets cleared first where `clear`, the GPU's time
 /// written into `timestamps` (its two queries) where given.
+#[derive(Clone, Copy)]
 pub struct PassOptions<'a> {
     pub only: Option<PairKey>,
     /// Only this draw (its number in the scene's draws): a capture's.
@@ -434,8 +401,8 @@ pub struct PassOptions<'a> {
 }
 
 /// The compute forms' dispatches of the draws numbered `computed`, each
-/// into its dump region (`slots`: its number among its pair's draws).
-fn dispatch(encoder: &mut wgpu::CommandEncoder, (pairs, groups): (&HashMap<PairKey, PairPipeline>, &HashMap<PairKey, Groups>), scene: &Scene, computed: &[usize], slots: &[u32]) {
+/// into its dump region (`plan`).
+fn dispatch(encoder: &mut wgpu::CommandEncoder, (pairs, groups): (&HashMap<PairKey, PairPipeline>, &HashMap<PairKey, Groups>), scene: &Scene, computed: &[usize], plan: &super::computeform::DumpPlan) {
     if computed.is_empty() {
         return;
     }
@@ -443,20 +410,43 @@ fn dispatch(encoder: &mut wgpu::CommandEncoder, (pairs, groups): (&HashMap<PairK
     for &k in computed {
         let draw = &scene.draws[k];
         let part = &scene.parts[draw.part];
-        let (Some(form), Some(c)) = (pairs.get(&part.pair).and_then(|p| p.compute.as_ref()), groups.get(&part.pair).and_then(|g| g.compute.as_ref())) else { continue };
+        let (Some(form), Some(c), Some(placed)) = (pairs.get(&part.pair).and_then(|p| p.compute.as_ref()), groups.get(&part.pair).and_then(|g| g.compute.as_ref()), plan.placed[k]) else { continue };
+        let Some(dump) = &c.dump else { continue };
         pass.set_pipeline(&form.pipeline);
         pass.set_bind_group(0, &c.by_part[&draw.part], &form.side().offsets(draw.slot * TRANSFORM_SLOT as u32));
         pass.set_bind_group(1, &c.view_info, &[]);
         pass.set_bind_group(2, &c.by_material[&part.material], &[]);
-        pass.set_bind_group(super::computeform::DUMP_GROUP, &c.dump.compute_group, &[slots[k] * c.dump.region as u32]);
+        pass.set_bind_group(super::computeform::DUMP_GROUP, &dump.compute, &[placed.offset]);
         pass.dispatch_workgroups(part.meshlets, 1, 1);
     }
 }
 
-/// Records a G-buffer pass; returns the triangles drawn.
+/// Records a G-buffer pass (one a chunk of the compute forms' dumps:
+/// each chunk's dispatches, then its draws; the mesh-form draws in the
+/// first); returns the triangles drawn.
 pub fn encode(encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairPipeline>, groups: &HashMap<PairKey, Groups>, scene: &Scene, targets: &Targets, options: &PassOptions) -> u64 {
-    let (only, clear) = (options.only, options.clear);
+    let only = options.only;
     let wanted = |part: &Part| only.is_none_or(|o| o == part.pair);
+    let chosen = |k: usize| options.one_draw.is_none_or(|one| one == k);
+    let selected: Vec<usize> = (0..scene.draws.len()).filter(|&k| chosen(k) && wanted(&scene.parts[scene.draws[k].part])).collect();
+    let plan = scene_plan(pairs, scene);
+    let chunks = selected.iter().filter_map(|&k| plan.placed[k]).map(|p| p.chunk + 1).max().unwrap_or(0);
+    let first_chunk = selected.iter().filter_map(|&k| plan.placed[k]).map(|p| p.chunk).min().unwrap_or(0);
+    let mut triangles = 0;
+    for chunk in first_chunk..chunks.max(first_chunk + 1) {
+        let in_chunk: Vec<usize> = selected.iter().copied().filter(|&k| plan.placed[k].is_some_and(|p| p.chunk == chunk)).collect();
+        dispatch(encoder, (pairs, groups), scene, &in_chunk, &plan);
+        let mesh_forms: Vec<usize> = if chunk == first_chunk { selected.iter().copied().filter(|&k| plan.placed[k].is_none() && !plan.refused.contains(&k)).collect() } else { Vec::new() };
+        let draws: Vec<usize> = mesh_forms.into_iter().chain(in_chunk).collect();
+        let first = chunk == first_chunk;
+        triangles += render_pass(encoder, (pairs, groups), scene, targets, &draws, &plan, PassOptions { clear: options.clear && first, timestamps: options.timestamps.filter(|_| first), ..*options });
+    }
+    triangles
+}
+
+/// One G-buffer render pass of the draws numbered `draws`.
+fn render_pass(encoder: &mut wgpu::CommandEncoder, (pairs, groups): (&HashMap<PairKey, PairPipeline>, &HashMap<PairKey, Groups>), scene: &Scene, targets: &Targets, draws: &[usize], plan: &super::computeform::DumpPlan, options: PassOptions) -> u64 {
+    let clear = options.clear;
     let views: Vec<(u32, wgpu::TextureView)> = targets.colour.iter().map(|(l, t)| (*l, t.create_view(&Default::default()))).collect();
     let highest = views.iter().map(|(l, _)| *l).max().unwrap_or(0);
     let attachments: Vec<Option<wgpu::RenderPassColorAttachment>> = (0..=highest)
@@ -465,11 +455,6 @@ pub fn encode(encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairP
         })
         .collect();
     let depth = targets.depth.create_view(&Default::default());
-    let chosen = |k: usize| options.one_draw.is_none_or(|one| one == k);
-    let slots = dump_slots(scene);
-    // The compute forms first: each draw's exports into its dump region.
-    let computed: Vec<usize> = (0..scene.draws.len()).filter(|&k| chosen(k) && wanted(&scene.parts[scene.draws[k].part]) && pairs.get(&scene.parts[scene.draws[k].part].pair).is_some_and(|p| p.compute.is_some())).collect();
-    dispatch(encoder, (pairs, groups), scene, &computed, &slots);
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("title gbuffer"),
         color_attachments: &attachments,
@@ -480,7 +465,8 @@ pub fn encode(encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairP
     });
     let mut triangles = 0u64;
     let mut current: Option<PairKey> = None;
-    for (k, draw) in scene.draws.iter().enumerate().filter(|(k, d)| chosen(*k) && wanted(&scene.parts[d.part])) {
+    for &k in draws {
+        let draw = &scene.draws[k];
         let part = &scene.parts[draw.part];
         let (Some(pair), Some(g)) = (pairs.get(&part.pair), groups.get(&part.pair)) else { continue };
         if current != Some(part.pair) {
@@ -492,14 +478,15 @@ pub fn encode(encoder: &mut wgpu::CommandEncoder, pairs: &HashMap<PairKey, PairP
         }
         pass.set_bind_group(0, &g.by_part[&draw.part], &pair.side().offsets(draw.slot * TRANSFORM_SLOT as u32));
         pass.set_bind_group(2, &g.by_material[&part.material], &[]);
-        if let Some(c) = &g.compute {
-            pass.set_bind_group(super::computeform::DUMP_GROUP, &c.dump.pull_group, &[slots[k] * c.dump.region as u32]);
-        }
-        match &pair.compute {
+        match (&pair.compute, g.compute.as_ref().and_then(|c| c.dump.as_ref()), plan.placed[k]) {
             // The pull vertex program: three corners of every primitive
             // record of every workgroup.
-            Some(form) => pass.draw(0..3 * part.meshlets * form.primitives, 0..1),
-            None => pass.draw_mesh_tasks(part.meshlets, 1, 1),
+            (Some(form), Some(dump), Some(placed)) => {
+                pass.set_bind_group(super::computeform::DUMP_GROUP, &dump.pull, &[placed.offset]);
+                pass.draw(0..3 * part.meshlets * form.primitives, 0..1);
+            }
+            (Some(_), _, _) => continue,
+            (None, _, _) => pass.draw_mesh_tasks(part.meshlets, 1, 1),
         }
         triangles += u64::from(part.triangles);
     }
