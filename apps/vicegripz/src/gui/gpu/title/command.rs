@@ -585,7 +585,7 @@ fn write_targets(device: &wgpu::Device, queue: &wgpu::Queue, targets: &Targets, 
 /// Writes `<stem>-parts.txt`: each drawn part's model, number, material
 /// shader, pair and textures by table place (to find a surface's inputs).
 fn write_parts(models: &[Option<RawModel>], chosen: &[(Chosen, String)], described: &HashMap<(usize, usize), String>, catalogue: &Catalogue, out: &Path) -> Result<()> {
-    let mut text = String::from("model part shader mesh pixel textures(place=key)\n");
+    let mut text = String::from("model part shader mesh pixel keys textures(place=key)\n");
     let mut listed: BTreeMap<String, String> = BTreeMap::new();
     for (c, shader) in chosen {
         if let Some(model) = &models[c.model]
@@ -596,7 +596,7 @@ fn write_parts(models: &[Option<RawModel>], chosen: &[(Chosen, String)], describ
         let Some(model) = &models[c.model] else { continue };
         let material = model.parts[c.part].material;
         let textures = described.get(&(c.model, material)).map_or("", String::as_str);
-        text.push_str(&format!("{} {} {shader} {} {} {textures}\n", model.name.as_deref().unwrap_or("?"), c.part, catalogue.program_name(c.pair.mesh.0), catalogue.program_name(c.pair.pixel.0)));
+        text.push_str(&format!("{} {} {shader} {} {} {:016x}+{:016x} {textures}\n", model.name.as_deref().unwrap_or("?"), c.part, catalogue.program_name(c.pair.mesh.0), catalogue.program_name(c.pair.pixel.0), c.pair.mesh.0, c.pair.pixel.0));
     }
     text.extend(listed.into_values());
     let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("title");

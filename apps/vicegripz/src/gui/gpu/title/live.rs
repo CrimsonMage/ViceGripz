@@ -344,8 +344,10 @@ impl TitleView {
     }
 
     /// Draws `frame`'s instances of the parts the title covers into the
-    /// G-buffer at the view's size (made or remade there).
-    fn encode(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, frame: &Frame, view: &ViewMatrices, shared: &crate::gui::gpu::device::Shared) {
+    /// G-buffer at the view's size (made or remade there); whether it drew
+    /// (not when the transforms' buffer had to grow, which unmade every
+    /// part's group: the frame's parts are not counted then).
+    fn encode(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, frame: &Frame, view: &ViewMatrices, shared: &crate::gui::gpu::device::Shared) -> bool {
         let (clip, unclip, size) = (&view.clip, &view.unclip, view.size);
         let light = self.light.get_or_insert_with(|| Light::new(device, &shared.programs, &shared.frame_layout));
         if self.frame.as_ref().is_none_or(|f| f.size != size) {
@@ -357,19 +359,23 @@ impl TitleView {
             // A larger buffer: every part's group binds the old one.
             self.slots = slots.next_power_of_two();
             self.transforms = transforms_buffer(device, self.slots);
-            self.models.values_mut().flat_map(|m| m.parts.iter_mut()).for_each(|p| p.group = None);
-            return;
+            self.models.values_mut().flat_map(|m| m.parts.iter_mut()).for_each(|p| {
+                p.group = None;
+                p.compute_group = None;
+            });
+            return false;
         }
         queue.write_buffer(&self.camera, 0, &camera::buffer_from_clip(clip, frame.eye, frame.axes));
         if !transforms.is_empty() {
             queue.write_buffer(&self.transforms, 0, &transforms);
         }
-        let Some(target) = &self.frame else { return };
+        let Some(target) = &self.frame else { return false };
         target.set_unclip(queue, unclip);
         self.size_dumps(device, &draws);
         self.qualify(device, queue, &draws);
-        let Some(target) = &self.frame else { return };
+        let Some(target) = &self.frame else { return false };
         self.drawn = self.record(encoder, &draws, target);
+        true
     }
 
     /// Draws each pair not drawn before in a submission of its own and
@@ -737,7 +743,9 @@ impl crate::gui::gpu::Gpu {
         let matrices = ViewMatrices { clip, unclip: crate::gui::gpu::draw::inverse(&clip), size };
         let models = &self.models;
         let Some(view) = &mut self.title else { return };
-        view.encode(device, queue, encoder, frame, &matrices, shared);
+        if !view.encode(device, queue, encoder, frame, &matrices, shared) {
+            return;
+        }
         let family = |key: u64, n: usize| models.get(&key).and_then(|m| m.parts.get(n)).map_or_else(|| "unknown".to_owned(), |p| format!("{:?}", p.look.family));
         if view.count(frame, family) {
             view.log_due = true;
