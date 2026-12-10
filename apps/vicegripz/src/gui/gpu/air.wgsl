@@ -48,7 +48,8 @@ struct Air {
     // light bounced off the ground.
     ambient: vec4<f32>,
     // x the sea's height (the shore above it is wet), y whether the
-    // water quads are drawn (else the flat sea at `fog_direct.w`).
+    // water quads are drawn (else the flat sea at `fog_direct.w`), z the
+    // wind's clock (seconds) that moves the waves.
     water: vec4<f32>,
     // Reversed clip space to the world, and the world to it.
     unclip: mat4x4<f32>,

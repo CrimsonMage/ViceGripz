@@ -60,6 +60,7 @@ pub mod kind {
     pub const U8: u8 = 0x11;
     pub const I16: u8 = 0x12;
     pub const U16: u8 = 0x13;
+    pub const I32: u8 = 0x14;
     pub const U32: u8 = 0x15;
     pub const F32: u8 = 0x21;
     /// Three floats in 12 bytes.
@@ -119,6 +120,12 @@ impl Struct {
             .iter()
             .find(|m| m.name == wanted && m.kind == kind)
             .map(|m| m.offset as usize)
+    }
+
+    /// Where the member whose name hashes to `name` lies, whatever its
+    /// type: for members whose names are not known, only their hashes.
+    pub fn member_offset(&self, name: u32) -> Option<usize> {
+        self.members.iter().find(|m| m.name == name).map(|m| m.offset as usize)
     }
 
     /// Where the array member called `name` lies and what its elements

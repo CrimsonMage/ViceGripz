@@ -305,7 +305,8 @@ fn sky_toward(view: vec3<f32>, screen: vec2<f32>) -> vec3<f32> {
 
 // The water's surface normal: a few waves, each faded out where it is
 // finer than the pixel's footprint (`footprint` metres), so the far
-// water does not shimmer.
+// water does not shimmer, each moving at its deep-water speed
+// (`wave_phase`) by the wind's clock.
 fn water_normal(p: vec2<f32>, footprint: f32) -> vec3<f32> {
     var slope = vec2<f32>(0.0);
     let waves = array<vec4<f32>, 4>(
@@ -317,9 +318,17 @@ fn water_normal(p: vec2<f32>, footprint: f32) -> vec3<f32> {
     for (var k = 0; k < 4; k++) {
         let w = waves[k];
         let resolved = exp(-4.0 * (w.z * footprint) * (w.z * footprint));
-        slope += w.xy * w.z * w.w * cos(dot(p, w.xy) * w.z) * 6.0 * resolved;
+        slope += w.xy * w.z * w.w * cos(wave_phase(p, w, air.water.z)) * 6.0 * resolved;
     }
     return normalize(vec3<f32>(-slope, 1.0));
+}
+
+// A wave's phase at `p` after `seconds`: its direction `w.xy`, its
+// wavenumber `w.z` (radians a metre), moving at the deep-water
+// dispersion the title's ocean uses, omega = sqrt(g k) (the evaluator's
+// feed 53, read; no depth term).
+fn wave_phase(p: vec2<f32>, w: vec4<f32>, seconds: f32) -> f32 {
+    return dot(p, w.xy) * w.z - sqrt(9.81 * w.z) * seconds;
 }
 
 // The light leaving the water's surface toward the eye (exposed), at

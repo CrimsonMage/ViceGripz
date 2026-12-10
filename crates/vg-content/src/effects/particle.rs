@@ -143,7 +143,8 @@ pub struct ParticleRule {
     /// The byte at +0x410, uninterpreted.
     pub draw_low: u8,
     pub draw: DrawKind,
-    /// The pre-baked keyframe texture for the GPU, if it reads.
+    /// The draw-variable texture (+0x388), if it reads; not the
+    /// behaviours' curves ([`KeyframeTexture`]).
     pub keyframe_texture: Option<KeyframeTexture>,
     /// Its bytes as they are.
     pub raw: Vec<u8>,

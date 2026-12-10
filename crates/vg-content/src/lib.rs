@@ -15,6 +15,7 @@ pub mod archive;
 pub mod audio;
 pub mod bc;
 pub mod bounds;
+pub mod branches;
 pub mod bcpack_tables;
 pub mod bccache;
 pub mod cachekey;

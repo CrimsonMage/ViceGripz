@@ -429,7 +429,7 @@ fn air_floats(conditions: &vg_content::timecycle::Conditions, frame: &Frame, cas
     let unclip: [f32; 16] = unclip.try_into().unwrap_or([0.0; 16]);
     let clip: Vec<f32> = columns(&reversed(&frame.clip)).collect();
     let clip: [f32; 16] = clip.try_into().unwrap_or([0.0; 16]);
-    let view = super::air::View { eye: frame.eye, forward: frame.axes[2], unclip: &unclip, clip: &clip, size, cascades, number, sea: frame.sea, quads: !frame.water.is_empty() };
+    let view = super::air::View { eye: frame.eye, forward: frame.axes[2], unclip: &unclip, clip: &clip, size, cascades, number, sea: frame.sea, quads: !frame.water.is_empty(), seconds: frame.wind[2] };
     super::air::air_floats(conditions, &view)
 }
 

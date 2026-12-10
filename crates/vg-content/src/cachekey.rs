@@ -91,6 +91,42 @@ pub fn archive_file(cache: &Path, archive: &Path, ending: &str) -> PathBuf {
     new
 }
 
+/// A note kept for an archive of which payload a search found something
+/// in: its file's ending and the magic it starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundItem {
+    pub ending: &'static str,
+    pub magic: [u8; 8],
+}
+
+/// The payload of `archive` (of `items` payloads) the note `note` says a
+/// search found its thing in, if one was kept for this very file.
+pub fn found_item(cache: &Path, archive: &Path, note: FoundItem, items: usize) -> Option<usize> {
+    let bytes = std::fs::read(archive_file(cache, archive, note.ending)).ok()?;
+    let (magic, rest) = bytes.split_first_chunk::<8>()?;
+    let words: Vec<u64> = rest.chunks_exact(8).map(|w| u64::from_le_bytes(w.try_into().unwrap_or_default())).collect();
+    let (size, modified) = stamp(archive).ok()?;
+    match words[..] {
+        [s, m, n, at, ..] if *magic == note.magic && (s, m, n) == (size, modified, items as u64) => usize::try_from(at).ok(),
+        _ => None,
+    }
+}
+
+/// Keeps the note `note` that payload `at` of `archive` holds the thing
+/// searched for (nothing kept if the cache cannot be written: the next
+/// search reads the payloads again).
+pub fn keep_found_item(cache: &Path, archive: &Path, note: FoundItem, items: usize, at: usize) {
+    let Ok((size, modified)) = stamp(archive) else { return };
+    let mut out = note.magic.to_vec();
+    for word in [size, modified, items as u64, at as u64] {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    let path = archive_file(cache, archive, note.ending);
+    if crate::ensure_outside_repo(&path).is_ok() {
+        let _ = std::fs::create_dir_all(cache).and_then(|()| std::fs::write(path, out));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +168,19 @@ mod tests {
         assert_eq!(std::fs::read(&new).unwrap(), b"kept");
         // Nothing under the old name: nothing made.
         assert!(!archive_file(&cache, &archive, "index").exists());
+    }
+
+    #[test]
+    fn a_found_item_is_kept_for_the_same_file_and_list_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("dump/x.rpf");
+        made_up(&archive, b"RPF9 made up", 1_700_000_000);
+        let cache = dir.path().join("cache");
+        let note = FoundItem { ending: "thing", magic: *b"VGTHING1" };
+        assert_eq!(found_item(&cache, &archive, note, 10), None);
+        keep_found_item(&cache, &archive, note, 10, 7);
+        assert_eq!(found_item(&cache, &archive, note, 10), Some(7));
+        assert_eq!(found_item(&cache, &archive, note, 11), None);
+        assert_eq!(found_item(&cache, &archive, FoundItem { magic: *b"VGOTHER1", ..note }, 10), None);
     }
 }

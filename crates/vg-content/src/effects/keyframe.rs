@@ -1,6 +1,6 @@
 //! Keyframe properties (`ptxKeyframeProp`), the one curve every part of
-//! an effect is described with, and the keyframe texture a particle
-//! rule carries for the GPU.
+//! an effect is described with, and the draw-variable texture a
+//! particle rule carries for the sprite renderer.
 //!
 //! A keyframe property is 0x40 bytes:
 //!
@@ -23,11 +23,15 @@
 //! blends linearly between the two entries around the time and holds the
 //! first and last values outside them.
 //!
-//! The keyframe texture ([`KeyframeTexture`]) is the GPU's copy: 8 rows
-//! of 16 RGBA16F samples in the graphics segment. Which curve each row
-//! holds is not known: on the steam and fire examples its rows are
-//! constant over the life where the behaviours' curves are not (measured),
-//! so they are not the size or colour curves. It is kept as it is.
+//! The draw-variable texture ([`KeyframeTexture`], +0x388 of a particle
+//! rule) is 4 rows of 16 RGBA16F samples at a 256-byte pitch in the
+//! graphics segment, read by the sprite vertex program and the CPU
+//! batches' pre-render (the evaluator's feed 55). It is not the
+//! behaviours' curves: on the steam and fire examples its rows stay
+//! constant where the size and colour curves change (measured). The
+//! behaviours' own curve texture (+0x1b8) exists only on the GPU-
+//! simulated rules; the title evaluates the CPU rules' keyframes on the
+//! CPU. It is kept as stored.
 
 use super::resource::Resource;
 
@@ -142,18 +146,25 @@ pub fn read_run(resource: &Resource, at: usize, count: usize) -> Option<Vec<Keyf
     (0..count).map(|k| read(resource, at + KEYFRAME_PROPERTY_SIZE * k)).collect()
 }
 
-/// Rows of the keyframe texture.
-pub const TEXTURE_ROWS: usize = 8;
+/// Rows of the draw-variable texture.
+pub const TEXTURE_ROWS: usize = 4;
 /// Samples in a row.
 pub const TEXTURE_SAMPLES: usize = 16;
+/// Texels from one row's start to the next's: rows lie 256 bytes apart,
+/// the second half of each zero (the evaluator's feed 55, measured).
+pub const TEXTURE_ROW_PITCH: usize = 32;
 /// The buffer record's element count, element size and data pointer
 /// (`image.rs`: count +8, element size +0xc, pointer +0x18).
 const TEXTURE_COUNT: usize = 0x8;
 const TEXTURE_ELEMENT: usize = 0xc;
 const TEXTURE_DATA: usize = 0x18;
 
-/// A particle rule's keyframe texture: 8 rows of 16 RGBA16F samples, as
-/// the half floats are stored.
+/// A particle rule's draw-variable texture (+0x388): 4 rows of 16
+/// RGBA16F samples at a 256-byte pitch, as the half floats are stored.
+/// The sprite vertex program and the CPU batches' pre-render read it
+/// (the evaluator's feed 55, read); it is not the behaviours' curves,
+/// which the CPU-simulated rules keep as keyframes alone. What its 13
+/// values mean is not known.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyframeTexture {
     /// Row-major, four halves a sample.
@@ -163,7 +174,10 @@ pub struct KeyframeTexture {
 impl KeyframeTexture {
     /// Sample `sample` of row `row`, as floats.
     pub fn texel(&self, row: usize, sample: usize) -> Option<[f32; 4]> {
-        let halves = self.halves.get(row * TEXTURE_SAMPLES + sample)?;
+        if row >= TEXTURE_ROWS || sample >= TEXTURE_SAMPLES {
+            return None;
+        }
+        let halves = self.halves.get(row * TEXTURE_ROW_PITCH + sample)?;
         Some(halves.map(crate::pixels::half_to_f32))
     }
 
@@ -180,16 +194,17 @@ impl KeyframeTexture {
     }
 }
 
-/// The keyframe texture whose buffer record is at `at`: 128 elements of
-/// 8 bytes.
+/// The draw-variable texture whose buffer record is at `at`: its count
+/// (128) is one row's bytes, the data four rows at the pitch (1,024
+/// bytes, read as 128 texels of 8 bytes).
 pub fn read_texture(resource: &Resource, at: usize) -> Option<KeyframeTexture> {
     let count = resource.u32(at + TEXTURE_COUNT)? as usize;
     let element = usize::from(resource.u16(at + TEXTURE_ELEMENT)?);
-    if count != TEXTURE_ROWS * TEXTURE_SAMPLES || element != 8 {
+    if count != TEXTURE_SAMPLES * 8 || element != 8 {
         return None;
     }
     let data = resource.pointer(at + TEXTURE_DATA)?;
-    let bytes = resource.bytes(data, count * element)?;
+    let bytes = resource.bytes(data, TEXTURE_ROWS * TEXTURE_ROW_PITCH * element)?;
     let halves = bytes
         .chunks_exact(8)
         .map(|texel| std::array::from_fn(|k| u16::from_le_bytes([texel[2 * k], texel[2 * k + 1]])))

@@ -825,7 +825,9 @@ fn water_normal(world: vec3<f32>, n: vec3<f32>, footprint: f32) -> vec3<f32> {
     );
     for (var k = 0; k < 4; k++) {
         let w = waves[k];
-        let phase = dot(p, w.xy) * w.z;
+        // Moving at the deep-water speed, omega = sqrt(g k) (the title's
+        // ocean, feed 53), by the wind's clock.
+        let phase = dot(p, w.xy) * w.z - sqrt(9.81 * w.z) * frame.wind.z;
         let resolved = exp(-4.0 * (w.z * footprint) * (w.z * footprint));
         slope += w.xy * w.z * w.w * cos(phase) * 6.0 * resolved;
     }
@@ -1082,12 +1084,16 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
             discard;
         }
         if has(1u) {
-            let share = layer_share(layer_input(in.shade.x, in.uv, in.uv2));
-            // A two-layer decal covers by its layers' alphas mixed as its
-            // colours are: a highway's edge lines are painted by the
-            // second layer alone, and by the first's alpha they had not
-            // shown at all.
-            let alpha = select(colour.a, mix(colour.a, t.layer.a, share), f == DECAL);
+            var share = layer_share(layer_input(in.shade.x, in.uv, in.uv2));
+            var alpha = colour.a;
+            // A two-layer decal covers by its layers' alphas as its
+            // program does (`decal_layers`): a highway's edge lines are
+            // painted by the second layer alone.
+            if f == DECAL {
+                let layers = decal_layers(colour.a, t.layer.a, share);
+                alpha = layers.x;
+                share = layers.y;
+            }
             colour = vec4<f32>(layer_mix(colour.rgb, t.layer.rgb, share, in.palette_first, in.palette_second, uv, in.uv2), alpha);
         }
         // A grime map is laid on only as a traced program lays it (bit 12,
@@ -1121,7 +1127,11 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     } else if is_lettering(f) {
         albedo = select(to_linear(colour.rgb), colour.rgb, textured) * in.palette_first;
     }
-    let dirt = dirt_cover(in.uv2, in.stream.a);
+    // A two-layer decal weighs its dirt by the second colour stream's
+    // green, not the first's alpha (traced in
+    // `standard_2lyr_retroreflection_decal_blend`, the evaluator's feed 52:
+    // by the alpha a highway line took more than twice its dirt).
+    let dirt = dirt_cover(in.uv2, select(in.stream.a, in.second.g, f == DECAL && has(1u)));
     albedo = dirt_colour(albedo, dirt);
 
     let v = normalize(frame.eye.xyz - in.world);

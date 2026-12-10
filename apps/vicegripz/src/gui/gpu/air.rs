@@ -76,6 +76,9 @@ pub struct View<'a> {
     /// quads are drawn in place of the flat sea.
     pub sea: Option<f32>,
     pub quads: bool,
+    /// The wind's clock (seconds; 0 while the wind is off): what moves
+    /// the water's waves.
+    pub seconds: f32,
 }
 
 /// A matrix given rows first as floats columns first.
@@ -99,7 +102,7 @@ fn air_coefficients(out: &mut Vec<f32>, c: &Conditions, eye_height: f32) {
 }
 
 /// The lights, the fog and the ambient (`sun` to `ambient` of `Air`).
-fn air_lights(out: &mut Vec<f32>, c: &Conditions, direct: &Direct, (sea, quads): (Option<f32>, bool)) {
+fn air_lights(out: &mut Vec<f32>, c: &Conditions, direct: &Direct, (sea, quads, seconds): (Option<f32>, bool, f32)) {
     push(out, c.sun, 0.0);
     push(out, c.sun_light, c.atmosphere.sky_intensity);
     push(out, c.moon, c.atmosphere.aerial_intensity);
@@ -111,7 +114,7 @@ fn air_lights(out: &mut Vec<f32>, c: &Conditions, direct: &Direct, (sea, quads):
     push(out, f.fill.map(|v| v * FILL_SCALE), SKY_DISTANCE);
     push(out, c.direct_tint, f32::from(u8::from(direct.moon)));
     push(out, c.sky_light, c.bounce);
-    out.extend([sea.unwrap_or(-1e9), f32::from(u8::from(quads)), 0.0, 0.0]);
+    out.extend([sea.unwrap_or(-1e9), f32::from(u8::from(quads)), seconds, 0.0]);
 }
 
 /// The exposure and the tone curve (`exposure` to `tonemap_more`).
@@ -187,7 +190,7 @@ pub fn air_floats(c: &Conditions, view: &View) -> Vec<f32> {
     let direct = direct(c, view.eye[2]);
     let mut out = Vec::with_capacity(AIR_BYTES as usize / 4);
     air_coefficients(&mut out, c, view.eye[2]);
-    air_lights(&mut out, c, &direct, (view.sea, view.quads));
+    air_lights(&mut out, c, &direct, (view.sea, view.quads, view.seconds));
     out.extend_from_slice(view.unclip);
     out.extend_from_slice(view.clip);
     push(&mut out, view.eye, view.number as f32);
@@ -235,7 +238,7 @@ mod tests {
     #[test]
     fn the_uniforms_fill_their_struct() {
         let unclip = [0.0; 16];
-        let view = View { eye: [0.0, 0.0, 50.0], forward: [0.0, 1.0, 0.0], unclip: &unclip, clip: &unclip, size: [640, 480], cascades: &[], number: 3, sea: Some(0.0), quads: false };
+        let view = View { eye: [0.0, 0.0, 50.0], forward: [0.0, 1.0, 0.0], unclip: &unclip, clip: &unclip, size: [640, 480], cascades: &[], number: 3, sea: Some(0.0), quads: false, seconds: 0.0 };
         let floats = air_floats(&conditions(12.0), &view);
         assert_eq!(floats.len() * 4, AIR_BYTES as usize);
         let mut curved = conditions(12.0);
@@ -253,7 +256,7 @@ mod tests {
     #[test]
     fn the_whole_screen_is_metered_by_default() {
         let unclip = [0.0; 16];
-        let view = View { eye: [0.0, 0.0, 50.0], forward: [0.0, 1.0, 0.0], unclip: &unclip, clip: &unclip, size: [640, 480], cascades: &[], number: 0, sea: None, quads: false };
+        let view = View { eye: [0.0, 0.0, 50.0], forward: [0.0, 1.0, 0.0], unclip: &unclip, clip: &unclip, size: [640, 480], cascades: &[], number: 0, sea: None, quads: false, seconds: 0.0 };
         let floats = air_floats(&conditions(12.0), &view);
         let spot = &floats[SKY_LOOK_AT + SKY_LOOK_FLOATS..][..4];
         assert_eq!(spot, &[0.0, 0.0, 1.0, 1.0]);

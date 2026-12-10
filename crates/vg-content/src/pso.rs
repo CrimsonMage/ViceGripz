@@ -148,6 +148,16 @@ fn structs(body: &[u8]) -> Vec<Struct> {
 #[cfg(test)]
 pub(crate) fn synthetic(structs: &[(&str, u32, &[(&str, u32, u8)])], blocks: &[(&str, Vec<u8>)]) -> Vec<u8> {
     use crate::schema::hash;
+    let structs: Vec<_> = structs.iter().map(|(name, size, members)| (hash(name), *size, members.iter().map(|(m, offset, kind)| (hash(m), *offset, *kind, 0)).collect())).collect();
+    let blocks: Vec<_> = blocks.iter().map(|(name, bytes)| (hash(name), bytes.clone())).collect();
+    synthetic_of(&structs, &blocks)
+}
+
+/// The same by hashes: `structs` as (name, size, members (name, offset,
+/// type, the struct type it is or holds)), `blocks` as (type, bytes); a
+/// block is numbered from 1 in this order (as references count them).
+#[cfg(test)]
+pub(crate) fn synthetic_of(structs: &[(u32, u32, Vec<(u32, u32, u8, u32)>)], blocks: &[(u32, Vec<u8>)]) -> Vec<u8> {
     let section = |tag: &[u8], body: Vec<u8>| {
         let mut out = tag.to_vec();
         out.extend_from_slice(&(body.len() as u32 + 8).to_be_bytes());
@@ -155,8 +165,8 @@ pub(crate) fn synthetic(structs: &[(&str, u32, &[(&str, u32, u8)])], blocks: &[(
         out
     };
     let mut data = Vec::new();
-    for (name, bytes) in blocks {
-        data.extend_from_slice(&hash(name).to_le_bytes());
+    for (kind, bytes) in blocks {
+        data.extend_from_slice(&kind.to_le_bytes());
         data.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
         data.extend_from_slice(&[0xaa; 8]);
     }
@@ -168,7 +178,7 @@ pub(crate) fn synthetic(structs: &[(&str, u32, &[(&str, u32, u8)])], blocks: &[(
     }
     let mut schema = Vec::new();
     for (name, size, members) in structs {
-        schema.extend_from_slice(&hash(name).to_le_bytes());
+        schema.extend_from_slice(&name.to_le_bytes());
         schema.extend_from_slice(&[0; 12]);
         schema.extend_from_slice(&[0xaa; 8]);
         schema.extend_from_slice(&size.to_le_bytes());
@@ -176,10 +186,11 @@ pub(crate) fn synthetic(structs: &[(&str, u32, &[(&str, u32, u8)])], blocks: &[(
         schema.extend_from_slice(&(members.len() as u16).to_le_bytes());
     }
     for (_, _, members) in structs {
-        for (name, offset, kind) in members.iter() {
-            schema.extend_from_slice(&hash(name).to_le_bytes());
+        for &(name, offset, kind, more) in members {
+            schema.extend_from_slice(&name.to_le_bytes());
             schema.extend_from_slice(&offset.to_le_bytes());
-            schema.extend_from_slice(&[*kind, 0, 0, 0, 0, 0, 0, 0]);
+            schema.extend_from_slice(&[kind, 0, 0, 0]);
+            schema.extend_from_slice(&more.to_le_bytes());
         }
     }
     let mut out = section(b"PSIN", data);

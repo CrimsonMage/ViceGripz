@@ -66,24 +66,20 @@ struct Layout {
     corona: Option<(usize, usize)>,
 }
 
-fn offset_of(s: &Struct, name: u32) -> Option<usize> {
-    s.members.iter().find(|m| m.name == name).map(|m| m.offset as usize)
-}
-
 impl Layout {
     fn of(s: &Struct) -> Option<Layout> {
         Some(Layout {
             size: s.size as usize,
-            position: offset_of(s, schema::hash("posn"))?,
-            colour: offset_of(s, schema::hash("colour"))?,
-            intensity: offset_of(s, schema::hash("intensity"))?,
-            falloff: offset_of(s, schema::hash("falloff"))?,
-            light_type: offset_of(s, schema::hash("lightType"))?,
-            hours: offset_of(s, schema::hash("timeFlags")),
-            direction: offset_of(s, schema::hash("direction")),
-            cone: offset_of(s, schema::hash("coneOuterAngle")),
-            bone: offset_of(s, schema::hash("boneId")),
-            corona: offset_of(s, schema::hash("coronaSize")).zip(offset_of(s, schema::hash("coronaIntensity"))),
+            position: s.member_offset(schema::hash("posn"))?,
+            colour: s.member_offset(schema::hash("colour"))?,
+            intensity: s.member_offset(schema::hash("intensity"))?,
+            falloff: s.member_offset(schema::hash("falloff"))?,
+            light_type: s.member_offset(schema::hash("lightType"))?,
+            hours: s.member_offset(schema::hash("timeFlags")),
+            direction: s.member_offset(schema::hash("direction")),
+            cone: s.member_offset(schema::hash("coneOuterAngle")),
+            bone: s.member_offset(schema::hash("boneId")),
+            corona: s.member_offset(schema::hash("coronaSize")).zip(s.member_offset(schema::hash("coronaIntensity"))),
         })
     }
 

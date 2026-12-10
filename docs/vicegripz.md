@@ -2733,7 +2733,7 @@ for and said so:
   tip's weight in the colour stream's red). Stand-ins: the title's noise
   texture (value noise), its wind field (the steady wind), and the
   branches' bending, which the title does per branch from a per-model
-  buffer the viewer does not read: here the whole tree, leaves and trunk
+  buffer the window does not use yet: here the whole tree, leaves and trunk
   (`trunk*_wind`) alike, leans with the wind by the square of the height.
   A plain `trunk` (6.2 M instanced props, about 14% of what is placed)
   takes the trunk's program standing still: the title's mesh program
@@ -2892,6 +2892,17 @@ Traced in the title's tiled lighting program for skin
   `G = 1 + 4u (2u + sqrt(4u² + 1))`), weighs each by the profile at its
   distance over its density, and divides by the weights per channel.
   The renderer draws forward, so the same samples are laid on a sphere
+  That buffer is read (`vg_content::branches`): each tree model has a
+  metadata file (`#mt`) in `data.rpf`'s nested archive of them, named by
+  the model's 64-bit name hash, holding the whole tree's entry and one
+  0x70-byte entry per branch (level, ancestor path, length, bend profile,
+  curve and gain halves, axes in the parent's frame, model space to the
+  branch's frame). Converted to the 80-byte records the wind program
+  reads (the branches, then the whole tree; the length's half rounded
+  toward zero, the pivot through a general inverse), they match the
+  title's uploaded buffer on all 30 trees of the memory dump, heads byte
+  for byte and floats within 1e-4 (measured; the evaluator's feeds 60 and
+  62). The vertex's colour red is its branch index.
   of the surface's own curvature (the normal's turn across the pixel)
   and each is lit by its own normal: on a flat surface the light is
   unchanged, round a nose or an ear it wraps redder. The title also
@@ -3788,8 +3799,8 @@ lookup takes the first list that has the name.
 - **Particle rule** (0x430 bytes): +0x170 the first flipbook frame's
   range, +0x178 its name, +0x188 its behaviours, +0x2f0 eleven 64-bit
   texture ids, +0x370 shader option pairs (lighting, projection and
-  diffuse mode, soft, refract, alpha threshold, trail), +0x388 a
-  keyframe texture for the GPU, +0x411 how it is drawn: 0 sprite (7,200),
+  diffuse mode, soft, refract, alpha threshold, trail), +0x388 the
+  draw-variable texture, +0x411 how it is drawn: 0 sprite (7,200),
   1 model (625; these list drawables at +0x3b0, but 24), 2 trail (404;
   each with a trail behaviour and the `trail` option), measured.
 - **Behaviours** start with their keyframe properties (no header), so
@@ -3797,17 +3808,90 @@ lookup takes the first list that has the name.
   draw and others, not told apart). An animate-texture behaviour's last
   frame number follows its one property (+0x4c): the steam's is 63, 64
   frames in a 2048×2048 atlas.
-- The keyframe texture is 8 rows of 16 RGBA16F samples; on the steam
-  and fire rules its rows are constant over the life where the size and
-  colour curves are not (measured), so which curves it holds is open;
-  it is kept as stored.
+- The draw-variable texture (+0x388) is 4 rows of 16 RGBA16F samples
+  at a 256-byte pitch (its count, 128, is one row's bytes), read by the
+  sprite vertex program and the CPU batches' pre-render; its 13 values'
+  meanings are open. It is not the behaviours' curves: those are a
+  texture at +0x1b8 that only the 2,445 GPU-simulated rules have (a
+  two-row header of 29 slots, then one 16-sample row per curve, each
+  its keyframes evaluated at c/15); the title evaluates the CPU rules'
+  keyframes on the CPU. The live textures in the captured frame match
+  the stored ones byte for byte (the evaluator's feed 55).
 
 Not read yet: the GPU's keyframe slot table at the root's +0x20, the
 evolution lists (+0x48 of an effect rule) that scale curves by game
 values, the model particles' drawables, the behaviours' own fields after
-their curves (kept raw), and what drives the placement of effects in the
-world (extensions and the vfx tables). Every structure keeps its bytes
-raw beside what is read.
+their curves (kept raw); what places effects in the world is the next
+section. Every structure keeps its bytes raw beside what is read.
+
+## Particle effects: where the world places them
+
+Most effects in the world are carried by models: a
+`CExtensionDefParticleEffect` (160 bytes) on an archetype, on an
+interior's entity or on a map's entity says where in its owner's space
+an effect stands (`offsetPosition`, `offsetRotation`), which
+(`fxName`, a key) and what starts it (`fxType`: 0 ambient, running by
+itself; 1 collision, 2 shot, 3 break, 4 destroy, 7 in water, which wait
+for an event), with `boneTag`, `scale`, `probability` (0 to 100),
+`flags`, `color` and `guid`. The names are the directories' own type
+descriptions'; eight more members (four values, four arrays) have only
+hashes and are kept raw
+(`vg_content::effects::extension`). The records are not in an owner's
+`extensions` array themselves but in containers it references (two
+types, with inline arrays of records); the reader finds them by the
+descriptions. A record's array 01e4b6bd holds what the reader calls
+instances (64 bytes: an offset, a turn, a scale, a colour, and a hash
+that, where set, goes with an offset of its own, as if relative to
+something it names; inferred). They are kept, not placed: the record's
+own offset is the placed one.
+
+The key leads through the entity effect info (`data/effects/
+vfxentityinfo`, a plain `PSIN` payload of `data.rpf`; its root's 13
+maps stand in the order of `fxType`) to an entry whose `ptFxHashName`
+is the effect rule's key in the library. An ambient entry (312 bytes)
+also gives `ptFxAssetName`, `minWindSpeed`, its evolutions (`evoName`
+and a value), and, by offset, a culling distance (+136: moths 15 m,
+flies 10, most 100) and four hours (+160 to +172: fade in from, to,
+fade out from, to; moths and fireflies 19, 20, 5, 6), both inferred;
+the rest is kept raw (`effects::entity_info`). Which payload it is is
+kept in the cache folder after the first search.
+
+A pass over an archive's directories (only those whose first page
+describes the record's type) reads every record of every `fxType` and
+keeps them in the cache folder (`<archive>.particles`): 33 to 42 s
+for `levels.rpf` the first time, read back at once after. An archetype's definition is found in many
+directories, with the same records in each; the first is kept. On the
+dump: 63,185 records on archetypes, 3,880 on map entities, 2,894 on
+interiors' entities; 52,223 ambient. Every ambient key is in the map.
+
+`effects::ambient_in_region(world, extensions, info, centre, radius)`
+places the ambient records of what stands in a region: an archetype's
+at each of its placements there (an interior's entities among them),
+an interior definition's at its instances, an entity's at its own
+placement. An effect's frame is its owner's matrix times the record's
+offset and turn (the turn applied as stored, inferred); each comes with
+the effect, scale, colour, probability, culling distance, hours, its
+room where it stands in an interior, and what placed it (to find its
+record and instances again). It does not draw them. For the 300 m about
+the evaluator's test point (-747, 190) it takes 1.6 to 1.7 ms (three
+runs) and places 3,146 effects of 26 kinds: moths 1,076, the meshes'
+drips 1,036, air conditioners' haze 431, flies 192, gutters 100,
+cockroaches 70. World-wide: 283,693 of 145 kinds in 161 ms, the
+meshes' drips 73,991 and the moths 71,161 first.
+
+The evaluator counted 3,628 and 305,539. Its archetypes' part agrees
+(2,965 near the point against 3,077 here, which also counts the
+interiors' entities' placements); the difference is its count of the
+interiors' entities' records, which it multiplied by every placement
+of the entity's model in the world (657 near the point, 63,354
+world-wide) where they are placed here once per placed entity (63 and
+14,747). The moths' world-wide lead in its count comes from there.
+
+`vicegripz effect-placements <levels.rpf> --world=x,y,radius [--data
+<data.rpf>]` prints the records per `fxType`, the effects a region
+places by owner, the distinct effects with their counts and culling
+distances (named by the library), and a few with their places. It
+prints only.
 
 ## Scripts
 

@@ -151,6 +151,24 @@ fn layer_share(red: f32) -> f32 {
     return clamp(hardened * min(uber.uv_set.y, 3.0) + uber.uv_set.z, 0.0, 1.0);
 }
 
+// A two-layer decal's coverage and colour share, as
+// `standard_2lyr_retroreflection_decal_blend`'s program forms them (the
+// evaluator's feed 52, read): the second layer's weight B is its alpha
+// times the hardened share; the alpha is the first layer's where the
+// second is clear, the second's times B where the first is clear, else
+// the two mixed by B; the colours mix by B, the second layer alone where
+// the first is clear. Returns (alpha, colour share).
+fn decal_layers(first_alpha: f32, second_alpha: f32, share: f32) -> vec2<f32> {
+    let weight = second_alpha * share;
+    if second_alpha == 0.0 {
+        return vec2<f32>(first_alpha, weight);
+    }
+    if first_alpha < 0.025 {
+        return vec2<f32>(second_alpha * weight, 1.0);
+    }
+    return vec2<f32>(mix(first_alpha, second_alpha, weight), weight);
+}
+
 // A dirt shader's dirt (bit 12; `look::with_dirt`; the material's values
 // where a four-layer material's are: transform_a = bias xy, factor,
 // colour intensity; transform_b.xyz = roughness, overlay, threshold).

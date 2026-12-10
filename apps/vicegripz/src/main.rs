@@ -7,6 +7,7 @@ mod census;
 mod check;
 mod clips;
 mod collision;
+mod effect_placements;
 mod effects;
 mod export;
 mod gltf;
@@ -379,6 +380,19 @@ enum Command {
         #[arg(long)]
         textures: Option<PathBuf>,
     },
+    /// The ambient particle effects a region of the world places: how
+    /// many, the distinct effects with their counts, a few with their
+    /// places. Prints to the terminal only.
+    EffectPlacements {
+        /// The world's archive (`levels.rpf`), scanned.
+        file: PathBuf,
+        /// The region: x,y,radius.
+        #[arg(long, allow_hyphen_values = true)]
+        world: String,
+        /// The dump's `data.rpf`, scanned (default: beside `file`).
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
     /// The clip dictionaries of an animation archive (listed once into
     /// the cache folder), and what a clip's animations hold. Prints to
     /// the terminal only.
@@ -545,7 +559,6 @@ fn capture_choice(text: &str) -> Result<(u64, Option<String>)> {
 }
 
 /// A region as typed: x,y,radius.
-#[cfg(feature = "gui")]
 fn region(text: &str) -> Result<[f32; 3]> {
     let parts: Vec<f32> = text
         .split(',')
@@ -761,6 +774,7 @@ fn main() -> Result<()> {
             collision::run(&dir, &cache()?, [x, y], radius, balls)
         }
         Command::Effects { file, effect, textures } => effects::run(&file, &cache()?, effect.as_deref(), textures.as_deref()),
+        Command::EffectPlacements { file, world, data } => effect_placements::run(&file, &cache()?, region(&world)?, data.as_deref()),
         Command::Clips { file, filter, clip } => clips::run(&file, &cache()?, filter.as_deref(), clip.as_deref()),
         Command::Check { path, every } => check::run(&path, every, &cache()?),
         #[cfg(feature = "gui")]

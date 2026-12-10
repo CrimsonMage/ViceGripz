@@ -7,47 +7,7 @@ type M = (u32, u32, u8, u32);
 /// Writes a made-up `PSIN` payload: `structs` as (name, size, members),
 /// `blocks` as (type, bytes); a block is numbered from 1 in this order.
 fn payload(structs: &[(u32, u32, Vec<M>)], blocks: &[(u32, Vec<u8>)]) -> Vec<u8> {
-    let mut body = Vec::new();
-    for (kind, bytes) in blocks {
-        body.extend_from_slice(&kind.to_le_bytes());
-        body.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-        body.extend_from_slice(&[0xaa; 8]);
-    }
-    // Blocks start at multiples of 16 in the payload, whose body starts
-    // 8 bytes in.
-    let align = |body: &mut Vec<u8>, fill: u8| body.resize((body.len() + 8).next_multiple_of(16) - 8, fill);
-    body.push(b'p');
-    align(&mut body, b'p');
-    for (_, bytes) in blocks {
-        align(&mut body, 0);
-        body.extend_from_slice(bytes);
-    }
-    let mut schema = Vec::new();
-    for (name, size, members) in structs {
-        schema.extend_from_slice(&name.to_le_bytes());
-        schema.extend_from_slice(&[0; 12]);
-        schema.extend_from_slice(&[0xaa; 8]);
-        schema.extend_from_slice(&size.to_le_bytes());
-        schema.extend_from_slice(&[0, 0]);
-        schema.extend_from_slice(&(members.len() as u16).to_le_bytes());
-    }
-    for (_, _, members) in structs {
-        for &(name, offset, of_kind, more) in members {
-            schema.extend_from_slice(&name.to_le_bytes());
-            schema.extend_from_slice(&offset.to_le_bytes());
-            schema.extend_from_slice(&[of_kind, 0, 0, 0]);
-            schema.extend_from_slice(&more.to_le_bytes());
-        }
-    }
-    let section = |tag: &[u8], body: Vec<u8>| {
-        let mut out = tag.to_vec();
-        out.extend_from_slice(&(body.len() as u32 + 8).to_be_bytes());
-        out.extend(body);
-        out
-    };
-    let mut out = section(b"PSIN", body);
-    out.extend(section(b"LSCH", schema));
-    out
+    crate::pso::synthetic_of(structs, blocks)
 }
 
 fn reference(block: u64, offset: u64) -> u64 {

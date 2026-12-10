@@ -29,18 +29,34 @@
 //! table of contents is not read, so the nested archive whose first image
 //! reads as an effect list is taken to be the library, and every image
 //! after it, up to the next nested archive, that reads as one is a list.
+//!
+//! Where the world places effects: the particle effect extensions of
+//! archetypes and entities ([`extension`], read over an archive by
+//! [`extension_pass`]), the entity effect info that turns their keys into
+//! effects ([`entity_info`]), and the two joined into the ambient effects
+//! of a region ([`placed`]).
 
+pub mod entity_info;
+pub mod extension;
+pub mod extension_pass;
 pub mod keyframe;
 pub mod particle;
+pub mod placed;
 pub mod properties;
 pub mod resource;
 pub mod rules;
 
 #[cfg(test)]
+mod placement_tests;
+#[cfg(test)]
 mod tests;
 
 pub use keyframe::{Keyframe, KeyframeProperty, KeyframeTexture};
+pub use entity_info::{AmbientInfo, EntityInfo, EntityInfoEntry};
+pub use extension::{ParticleEffectExtension, ParticleEffectInstance};
+pub use extension_pass::ParticleExtensions;
 pub use particle::{Behaviour, DrawKind, ParticleRule, ShaderOption};
+pub use placed::{PlacedEffect, Source, ambient_in_region};
 pub use properties::BehaviourKind;
 pub use resource::Resource;
 pub use rules::{Domain, DomainShape, EffectRule, EmitterRule, EventEmitter};

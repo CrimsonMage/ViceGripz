@@ -115,7 +115,7 @@ const BOOL: u8 = 0x01;
 pub fn find<'a>(cache: &Path, archives: impl IntoIterator<Item = (&'a Path, &'a [u8], &'a [crate::scan::Item])>) -> Water {
     let archives: Vec<_> = archives.into_iter().collect();
     for &(path, bytes, items) in &archives {
-        if let Some(at) = kept(cache, path, items.len())
+        if let Some(at) = crate::cachekey::found_item(cache, path, FOUND, items.len())
             && let Some(quads) = items.get(at).and_then(|item| crate::scan::read(bytes, item, usize::MAX).ok()).and_then(|d| quads_in(&d))
         {
             return Water { quads, source: Some((path.to_path_buf(), at)) };
@@ -130,7 +130,7 @@ pub fn find<'a>(cache: &Path, archives: impl IntoIterator<Item = (&'a Path, &'a 
                 continue;
             };
             if let Some(quads) = quads_in(&data) {
-                keep(cache, path, items.len(), at);
+                crate::cachekey::keep_found_item(cache, path, FOUND, items.len(), at);
                 return Water { quads, source: Some((path.to_path_buf(), at)) };
             }
         }
@@ -138,34 +138,8 @@ pub fn find<'a>(cache: &Path, archives: impl IntoIterator<Item = (&'a Path, &'a 
     Water::default()
 }
 
-const MAGIC: &[u8; 8] = b"VVWATER1";
-
-/// The archive's size and time of change, which a kept note must match.
-fn stamp(archive: &Path) -> Option<(u64, u64)> {
-    let meta = std::fs::metadata(archive).ok()?;
-    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    Some((meta.len(), modified))
-}
-
-/// The payload of `archive` (of `items` payloads) a search found its
-/// water in, if one kept it for this very file.
-fn kept(cache: &Path, archive: &Path, items: usize) -> Option<usize> {
-    let bytes = std::fs::read(crate::cachekey::archive_file(cache, archive, "water")).ok()?;
-    let word = |n: usize| Some(u64::from_le_bytes(bytes.get(8 + 8 * n..16 + 8 * n)?.try_into().ok()?));
-    let (size, modified) = stamp(archive)?;
-    (bytes.get(..8) == Some(&MAGIC[..]) && word(0)? == size && word(1)? == modified && word(2)? == items as u64).then_some(word(3)? as usize)
-}
-
-/// Keeps which payload of `archive` holds its water (nothing kept if the
-/// cache cannot be written: the next search reads the payloads again).
-fn keep(cache: &Path, archive: &Path, items: usize, at: usize) {
-    let Some((size, modified)) = stamp(archive) else { return };
-    let mut out = MAGIC.to_vec();
-    for word in [size, modified, items as u64, at as u64] {
-        out.extend_from_slice(&word.to_le_bytes());
-    }
-    let _ = std::fs::create_dir_all(cache).and_then(|()| std::fs::write(crate::cachekey::archive_file(cache, archive, "water"), out));
-}
+/// What the cache folder keeps of which payload holds the water.
+const FOUND: crate::cachekey::FoundItem = crate::cachekey::FoundItem { ending: "water", magic: *b"VVWATER1" };
 
 #[cfg(test)]
 mod tests {
@@ -224,10 +198,10 @@ mod tests {
         let cache = dir.path().join("cache");
         let found = find(&cache, [(archive.as_path(), bytes.as_slice(), items.as_slice())]);
         assert_eq!((found.quads.len(), found.source.clone().map(|s| s.1)), (1, Some(1)));
-        assert_eq!(kept(&cache, &archive, items.len()), Some(1));
+        assert_eq!(crate::cachekey::found_item(&cache, &archive, FOUND, items.len()), Some(1));
         // The kept note is used, and a note of another list is not.
         assert_eq!(find(&cache, [(archive.as_path(), bytes.as_slice(), items.as_slice())]), found);
-        assert_eq!(kept(&cache, &archive, 3), None);
+        assert_eq!(crate::cachekey::found_item(&cache, &archive, FOUND, 3), None);
     }
 
 }

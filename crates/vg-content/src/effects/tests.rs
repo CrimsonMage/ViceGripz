@@ -259,17 +259,18 @@ fn a_curve_of_one_entry_is_a_constant_and_one_of_none_is_zero() {
 #[test]
 fn keyframe_texture_rows_are_sampled_at_the_age() {
     // Row 1 ramps from 0 to 15 over its samples (half floats of k).
-    let mut halves = vec![[0u16; 4]; keyframe::TEXTURE_ROWS * keyframe::TEXTURE_SAMPLES];
+    let mut halves = vec![[0u16; 4]; keyframe::TEXTURE_ROWS * keyframe::TEXTURE_ROW_PITCH];
     let half = |k: u16| if k == 0 { 0 } else { ((15 + k.ilog2() as u16) << 10) | ((k << (10 - k.ilog2())) & 0x3ff) };
     for k in 0..16u16 {
-        halves[16 + usize::from(k)] = [half(k); 4];
+        halves[keyframe::TEXTURE_ROW_PITCH + usize::from(k)] = [half(k); 4];
     }
     let texture = KeyframeTexture { halves };
     assert_eq!(texture.texel(1, 15), Some([15.0; 4]));
     assert!((texture.sample(1, 1.0 / 3.0).unwrap()[0] - 5.0).abs() < 1e-4);
     assert_eq!(texture.sample(1, 0.5).unwrap()[0], 7.5);
     assert_eq!(texture.sample(0, 0.5), Some([0.0; 4]));
-    assert_eq!(texture.sample(8, 0.5), None);
+    assert_eq!(texture.sample(4, 0.5), None);
+    assert_eq!(texture.texel(0, 16), None);
 }
 
 #[test]
