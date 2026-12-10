@@ -601,16 +601,16 @@ pub fn region_materials(path: &Path, cache: &Path, centre: &str, radius: f32) ->
     let flat = [centre[0], centre[1]];
     let target = [flat[0], flat[1], ground(&world, flat, radius)];
     let region = scene::region(&world, target, radius, scene::Rule::Levels(&FINEST));
-    // shader -> (materials, textures, geometries, an example: archive, item, material)
-    let mut by_shader: std::collections::BTreeMap<u32, (usize, usize, usize, (u8, u32, usize))> =
+    // shader -> (materials, textures, geometries, an example: archive, item, material, model slot)
+    let mut by_shader: std::collections::BTreeMap<u32, (usize, usize, usize, (u8, u32, usize, usize))> =
         std::collections::BTreeMap::new();
-    for entry in &region.models {
+    for (slot, entry) in region.models.iter().enumerate() {
         let Ok(model) = scene::load(&archives, entry) else {
             continue;
         };
         for (n, material) in model.materials.iter().enumerate() {
             let uses = model.parts.iter().filter(|p| p.material == n).count();
-            let row = by_shader.entry(material.shader).or_insert((0, 0, 0, (entry.archive, entry.item, n)));
+            let row = by_shader.entry(material.shader).or_insert((0, 0, 0, (entry.archive, entry.item, n, slot)));
             row.0 += 1;
             row.1 = row.1.max(material.textures.len());
             row.2 += uses;
@@ -618,11 +618,14 @@ pub fn region_materials(path: &Path, cache: &Path, centre: &str, radius: f32) ->
     }
     let names: std::collections::HashMap<u32, String> = shader_names(path);
     println!("{} models about ({:.0}, {:.0}), radius {radius}", region.models.len(), flat[0], flat[1]);
-    for (shader, (materials, textures, parts, (archive, item, n))) in by_shader {
+    for (shader, (materials, textures, parts, (archive, item, n, slot))) in by_shader {
         let name = names.get(&shader).map_or("", String::as_str);
         let file = archives[usize::from(archive)].path.file_name().unwrap_or_default().to_string_lossy();
+        // Where the example model is first placed, to fly to it.
+        let at = region.instances.iter().find(|(s, _)| *s as usize == slot).map(|&(_, p)| world.index.placements[p as usize].matrix());
+        let at = at.map_or_else(String::new, |m| format!(", placed at ({:.0}, {:.0}, {:.0})", m[0][3], m[1][3], m[2][3]));
         println!(
-            "shader {shader:08x} {name:<28} {materials:>5} materials, up to {textures:>2} textures, {parts:>6} parts; e.g. {file} {item} --material {n}"
+            "shader {shader:08x} {name:<28} {materials:>5} materials, up to {textures:>2} textures, {parts:>6} parts; e.g. {file} {item} --material {n}{at}"
         );
     }
     Ok(())
@@ -652,21 +655,65 @@ fn coordinates(image: &image::Image, number: usize) {
         }
         format!("({:.3}, {:.3}) to ({:.3}, {:.3})", lo[0], lo[1], hi[0], hi[1])
     };
+    let box_of = |points: &[[f32; 3]]| {
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in points {
+            for a in 0..3 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a]);
+            }
+        }
+        format!("({:.1}, {:.1}, {:.1}) to ({:.1}, {:.1}, {:.1})", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2])
+    };
     for part in loaded.parts.iter().filter(|p| p.material == number) {
         let m = &part.mesh;
         println!(
-            "  a part of {} corners: first texture coordinates {}, second {}",
+            "  a part of {} corners within {} (its own space): first texture coordinates {}, second {}",
             m.points.len(),
+            box_of(&m.points),
             range(&m.uvs),
             range(&m.uvs2)
         );
     }
 }
 
+/// Prints what a material's tint is read from: the textures the image
+/// holds itself (tint palettes: id, size, mips, format), and the first
+/// colour stream's byte 2 (the palette column) over material `number`'s
+/// geometries of the finest level, with the texel each picks in row 0 of
+/// every palette held (as `gpu/scene.wgsl`'s `palette_tint` reads it).
+fn print_tint_inputs(image: &image::Image, drawable: &model::Drawable, number: usize) {
+    let held = drawable.own_textures.map(|group| vg_content::dictionary::own_textures(&image.system, group)).unwrap_or_default();
+    let palettes: Vec<(u64, vg_content::pixels::Image)> = held
+        .iter()
+        .filter_map(|(id, texture)| {
+            println!("  held {id:016x}: {} {}x{}, {} mips", vg_content::pixels::format_name(texture.format), texture.width, texture.height, texture.mips);
+            let row = vg_content::dictionary::in_image(texture, &image.graphics, *id)?.decode().ok()?;
+            Some((*id, row))
+        })
+        .collect();
+    let mut columns: std::collections::BTreeMap<u8, usize> = std::collections::BTreeMap::new();
+    for geometry in drawable.finest().iter().filter(|g| g.material == number) {
+        for colour in model::mesh(image, geometry).map(|mesh| mesh.colours).unwrap_or_default() {
+            *columns.entry(colour[2]).or_default() += 1;
+        }
+    }
+    for (column, count) in columns {
+        let texels: Vec<String> = palettes
+            .iter()
+            .map(|(id, row)| {
+                let at = usize::from(column) * 4;
+                row.rgba.get(at..at + 4).map_or_else(|| format!("{id:016x}: past the row"), |t| format!("{id:016x}: {t:?}"))
+            })
+            .collect();
+        println!("  column {column:>3} ({count} corners): row 0 {}", texels.join(", "));
+    }
+}
+
 pub fn materials(
     file: &Path,
     cache: &Path,
-    entry: usize,
+    (entry, at): (usize, Option<usize>),
     number: usize,
     textures: &Path,
     out: Option<&Path>,
@@ -675,14 +722,21 @@ pub fn materials(
     let scanned = crate::items::index_of(cache, file)?;
     let mapped = Mapped::open(file)?;
     let image = image::load(mapped.bytes(), &scanned.items, entry)?;
-    let found = model::read(&image.system).ok_or_else(|| anyhow!("no model in this image"))?;
-    let (_, drawable) = &found.drawables[0];
+    let drawable = match at {
+        Some(at) => model::drawable(&image.system, at).ok_or_else(|| anyhow!("no drawable at {at:#x}"))?,
+        None => model::read(&image.system).ok_or_else(|| anyhow!("no model in this image"))?.drawables.swap_remove(0).1,
+    };
+    let drawable = &drawable;
     let library = Library::open(textures)?.0.with_cache(cache);
+    let families = vg_content::look::shader_families(&library);
     for (n, material) in drawable.materials.iter().enumerate() {
         let uses = drawable.finest().iter().filter(|g| g.material == n).count();
+        let levels: Vec<usize> = (0..model::LEVELS).filter(|&l| drawable.levels[l].iter().any(|g| g.material == n)).collect();
         println!(
-            "material {n}: shader {:08x}, {} textures, {uses} geometries of the finest level",
+            "material {n}: shader {:08x} ({}, family {:?}), {} textures, {uses} geometries of the finest level, used in levels {levels:?}",
             material.shader,
+            families.name(material.shader).unwrap_or("unnamed"),
+            families.get(material.shader),
             material.textures.len()
         );
     }
@@ -691,6 +745,11 @@ pub fn materials(
         .get(number)
         .ok_or_else(|| anyhow!("no material {number}"))?;
     coordinates(&image, number);
+    for value in &material.values {
+        let shown = &value.value[..usize::from(value.count).clamp(1, 4)];
+        println!("  value {:08x} at +{:#x}: {shown:?}", value.parameter, value.offset);
+    }
+    print_tint_inputs(&image, drawable, number);
     let columns = 5u32;
     let rows = (material.textures.len() as u32).div_ceil(columns).max(1);
     let mut sheet = vg_content::pixels::Image {
@@ -709,7 +768,13 @@ pub fn materials(
                 format!("{name} {}x{} ({place})", e.width, e.height)
             },
         );
-        println!("  slot {slot:>2}: parameter {:08x}  {what}", texture.parameter);
+        println!("  slot {slot:>2}: parameter {:08x} id {:016x}  {what}", texture.parameter, texture.id);
+        if let Some(name_hash) = texture.name_hash.filter(|_| library.find(texture.id).is_none()) {
+            for (archive, info) in library.holders(name_hash, Some(file)) {
+                let name = vg_content::pixels::format_name(info.format);
+                println!("           named {name_hash:08x} in {}: {name} {}x{}", archive.display(), info.width, info.height);
+            }
+        }
         let Some(Ok(picture)) = key.map(|key| library.decode(key, CELL)) else {
             continue;
         };

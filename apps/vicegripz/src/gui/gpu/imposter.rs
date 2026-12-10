@@ -93,7 +93,7 @@ pub fn card(key: u64) -> CpuModel {
         vertices.extend_from_slice(&vertex);
     }
     let look = Look { colour: Some(colour), packed: Some(normal), family: Family::Foliage, flora: Some(Flora::imposter()), ..Look::default() };
-    CpuModel { vertices, indices: vec![0, 1, 2, 2, 3, 0], parts: vec![Part { first: 0, count: 6, look, centre: [0.0; 3] }], stride: super::VERTEX }
+    CpuModel { vertices, indices: vec![0, 1, 2, 2, 3, 0], parts: vec![Part { first: 0, count: 6, look, centre: [0.0; 3], level: 0 }], stride: super::VERTEX, level_distances: Vec::new() }
 }
 
 /// The unit direction at `uv` (0 to 1 each way) of the hemi-octahedron
@@ -239,7 +239,7 @@ pub struct Imposters {
     /// drawn again once those are on the GPU.
     partial: Vec<Waiting>,
     /// By the colour's id.
-    atlases: HashMap<u64, Atlas>,
+    atlases: super::counted::Counted<Atlas>,
     baker: Option<Baker>,
     /// Bytes the atlases take on the GPU.
     pub bytes: usize,
@@ -250,6 +250,11 @@ pub struct Imposters {
 }
 
 impl Imposters {
+    /// How many times the atlases made have changed (`counted.rs`).
+    pub fn changes(&self) -> u64 {
+        self.atlases.changes()
+    }
+
     /// Has the imposter model `card`'s atlas drawn from `tree` (its tree's
     /// model) once the tree's textures are on the GPU, unless it is made
     /// or waits already.
@@ -336,7 +341,7 @@ impl Imposters {
 
     /// The trees drawn without some of their colour textures whose
     /// textures are all on the GPU now: back to waiting, to be drawn again.
-    fn complete_partial(&mut self, textures: &HashMap<u64, GpuTexture>) {
+    fn complete_partial(&mut self, textures: &super::IdMap<GpuTexture>) {
         let mut k = 0;
         while k < self.partial.len() {
             if self.partial[k].tree.parts.iter().filter_map(|p| p.look.colour).all(|id| textures.contains_key(&id)) {
@@ -353,7 +358,7 @@ impl Imposters {
     /// (or, none of them `queued` to be uploaded, that waited long
     /// enough: drawn again once they come), a few a frame; the ids of the
     /// atlases made again (whose bind groups hold the old ones).
-    pub fn make(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, shared: &Shared, textures: &HashMap<u64, GpuTexture>, queued: &std::collections::HashSet<u64>) -> Vec<u64> {
+    pub fn make(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, shared: &Shared, textures: &super::IdMap<GpuTexture>, queued: &std::collections::HashSet<u64>) -> Vec<u64> {
         self.complete_partial(textures);
         let mut again = Vec::new();
         let mut made = 0;
@@ -517,7 +522,7 @@ impl Baker {
 
     /// Draws `tree` into a new atlas from every view, then fills its
     /// levels.
-    fn bake(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, shared: &Shared, textures: &HashMap<u64, GpuTexture>, tree: &CpuModel) -> Atlas {
+    fn bake(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, shared: &Shared, textures: &super::IdMap<GpuTexture>, tree: &CpuModel) -> Atlas {
         let sphere = sphere(tree);
         let tile = tile_for(sphere[3]);
         let side = FRAMES * tile;
@@ -552,7 +557,7 @@ impl Baker {
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        (shared, textures): (&Shared, &HashMap<u64, GpuTexture>),
+        (shared, textures): (&Shared, &super::IdMap<GpuTexture>),
         tree: &CpuModel,
         (sphere, tile, depth): ([f32; 4], u32, &wgpu::TextureView),
         targets: [&wgpu::Texture; 2],

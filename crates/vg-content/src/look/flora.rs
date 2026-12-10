@@ -41,8 +41,8 @@ pub enum Program {
     /// (calm, windy); 5 along the normal (calm, windy), which in the
     /// shaders without wind are the micro-movement's two amplitudes.
     Leaves = 1,
-    /// A tree's trunk and branches in the wind (`trunk*_wind`): the
-    /// standard surface; its mesh program bends it with the leaves.
+    /// A tree's trunk and branches (`trunk*`): the standard surface; in
+    /// the wind variants its mesh program bends it with the leaves.
     Trunk = 2,
     /// Grass (`grass_batch*`; traced in `PS_DeferredTexturedStdNC` and its
     /// mesh program). Rows: 0 the alpha's scale, the roughness's rise at
@@ -87,6 +87,13 @@ pub enum Program {
     /// the atlas is made: row 0 the tree's middle in its model's space and
     /// its radius, row 1 x its leaves' tint luminance scale.
     Imposter = 8,
+    /// The far terrain's ground (`terrain_lod_grass_wetness`; traced in
+    /// its deferred program by the evaluator): the bump map a normal in
+    /// the world's axes, the specular map's green the gloss and blue the
+    /// roughness toward grazing, never metal, and the mask's grass turning
+    /// the normal toward the eye from 50 m out. It reads no material
+    /// value.
+    Terrain = 9,
 }
 
 /// What a family program draws a material with.
@@ -191,6 +198,13 @@ mod grass {
     pub const ALONG_SECOND: u32 = 0x195e_2abe;
     pub const ALONG_FIRST: u32 = 0xfee4_1d27;
     pub const PHASE: u32 = 0xd8c1_7a7c;
+    /// How much of the shaded normal is the ground's (+176; 0.7 on the
+    /// short grass), the normal map's slope scale (+44), the luminance
+    /// recolour's scale (+188; 0 leaves the colour alone): the
+    /// evaluator's feed 43.
+    pub const GROUND_SHARE: u32 = 0x9331_bcb6;
+    pub const NORMAL_SCALE: u32 = 0xf671_2b81;
+    pub const RECOLOUR: u32 = 0x493a_b1b6;
 }
 
 /// A cable's values whose names are not known, by their names' hashes.
@@ -208,6 +222,9 @@ mod transmission {
     pub const PATH_CAP: u32 = 0x5775_351a;
     pub const OPACITY_DIVISOR: u32 = 0x368c_c2a5;
     pub const REFRACTION: u32 = 0xfdb5_d5a7;
+    /// `standard_alpha`'s opaque threshold: the alpha from which its
+    /// colour shows, opaque at 1 (breakable glass states none).
+    pub const OPAQUE_THRESHOLD: u32 = 0x6be5_1f18;
 }
 
 mod cable {
@@ -224,7 +241,7 @@ pub fn of(shader: &str, material: &Material) -> Option<Flora> {
     let wind = shader.contains("wind") || program == Program::Cable;
     let rows = match program {
         Program::Leaves => leaves_values(material),
-        Program::Trunk | Program::Imposter => [[0.0; 4]; FLORA_ROWS],
+        Program::Trunk | Program::Imposter | Program::Terrain => [[0.0; 4]; FLORA_ROWS],
         Program::Grass => grass_values(material),
         Program::Cable => cable_values(material),
         Program::Emissive => emissive_values(shader, material),
@@ -238,19 +255,30 @@ pub fn of(shader: &str, material: &Material) -> Option<Flora> {
 }
 
 /// The program a shader's name says. Vehicles', characters' and
-/// weapons' shaders are their own families'.
+/// weapons' shaders are their own families'; trees' `_vehicle_clip`
+/// variants are not vehicles' (the title draws them with their plain
+/// twins' mesh programs; their pixel programs only thin the leaves
+/// inside the cabin of the vehicle the camera is in, which a viewer has
+/// none of). A `trunk` without wind takes the trunk's program unmoved:
+/// the title's moves its vertices a little by six material values (not
+/// traced yet), much nearer that than a plain surface.
 fn program_of(shader: &str) -> Option<Program> {
+    if shader.starts_with("trees") {
+        return Some(Program::Leaves);
+    }
+    if shader.starts_with("trunk") {
+        return Some(Program::Trunk);
+    }
+    // The two-layer terrain (`terrain_lod_2lyr_grass_wetness`) mixes two
+    // sets of these maps; not yet.
+    if shader == "terrain_lod_grass_wetness" {
+        return Some(Program::Terrain);
+    }
     if ["vehicle", "ped_", "weapon"].iter().any(|w| shader.contains(w)) {
         return None;
     }
     if shader.starts_with("standard_emissive_layer") || shader.starts_with("standard_emissive_animated") {
         return Some(Program::Emissive);
-    }
-    if shader.starts_with("trees") {
-        return Some(Program::Leaves);
-    }
-    if shader.starts_with("trunk") && shader.contains("wind") {
-        return Some(Program::Trunk);
     }
     if shader.starts_with("grass_batch") && !shader.contains("decal") {
         return Some(Program::Grass);
@@ -263,6 +291,13 @@ fn program_of(shader: &str) -> Option<Program> {
     }
     if shader.starts_with("standard_alpha_liquid") {
         return Some(Program::Liquid);
+    }
+    // `standard_alpha` is glass's absorbing model with its own values
+    // (the evaluator's trace of its forward program), not a decal: an
+    // opaque share from a threshold of alpha besides glass's coverage.
+    // Its water, fur and other variants are not traced.
+    if shader == "standard_alpha" {
+        return Some(Program::Glass);
     }
     (shader == "cable").then_some(Program::Cable)
 }
@@ -288,7 +323,7 @@ fn transmission_values(material: &Material) -> [[f32; 4]; FLORA_ROWS] {
     [
         [absorption[0], absorption[1], absorption[2], one(material, LEAST_THICKNESS, 0.01)],
         [one(material, THICKNESS, 0.0), one(material, PATH_GROWTH, 0.0), one(material, PATH_CAP, 1.0), one(material, OPACITY_DIVISOR, 1.0)],
-        [one(material, REFRACTION, 1.0), 0.0, 0.0, 0.0],
+        [one(material, REFRACTION, 1.0), one(material, OPAQUE_THRESHOLD, -1.0), 0.0, 0.0],
         [0.0; 4],
         [0.0; 4],
         [0.0; 4],
@@ -332,11 +367,11 @@ fn grass_values(material: &Material) -> [[f32; 4]; FLORA_ROWS] {
     let second = two(material, grass::ALONG_SECOND, [0.0, 0.0]);
     let first = two(material, grass::ALONG_FIRST, [0.0, 0.0]);
     [
-        [one(material, grass::ALPHA_SCALE, 1.0), one(material, leaves::GRAZING, 0.0), 0.0, 0.0],
+        [one(material, grass::ALPHA_SCALE, 1.0), one(material, leaves::GRAZING, 0.0), one(material, grass::GROUND_SHARE, 0.0), one(material, grass::NORMAL_SCALE, 1.0)],
         [distances[0], distances[1], noise[0], noise[1]],
         [third[0], third[1], second[0], second[1]],
         [first[0], first[1], one(material, grass::PHASE, 0.0), 0.0],
-        [0.0; 4],
+        [one(material, grass::RECOLOUR, 0.0), 0.0, 0.0, 0.0],
         [0.0; 4],
         [0.0; 4],
     ]
@@ -461,11 +496,14 @@ mod tests {
 
     #[test]
     fn trunks_sway_only_in_their_wind_variants_and_grass_is_not_its_decal() {
-        assert_eq!(of("trunk_wind", &Material::default()).map(|f| f.program), Some(Program::Trunk));
-        assert_eq!(of("trunk", &Material::default()), None);
+        assert_eq!(of("trunk_wind", &Material::default()).map(|f| (f.program, f.wind)), Some((Program::Trunk, true)));
+        assert_eq!(of("trunk", &Material::default()).map(|f| (f.program, f.wind)), Some((Program::Trunk, false)));
+        assert_eq!(of("trunk_vehicle_clip_wind", &Material::default()).map(|f| (f.program, f.wind)), Some((Program::Trunk, true)));
+        assert_eq!(of("trees_standard_vehicle_clip_wind", &Material::default()).map(|f| (f.program, f.wind)), Some((Program::Leaves, true)));
         assert_eq!(of("grass_batch_lod_wind", &Material::default()).map(|f| (f.program, f.wind)), Some((Program::Grass, true)));
         assert_eq!(of("grass_batch_decal", &Material::default()), None);
-        assert_eq!(of("terrain_lod_grass_wetness", &Material::default()), None);
+        assert_eq!(of("terrain_lod_grass_wetness", &Material::default()).map(|f| (f.program, f.wind, f.cuts())), Some((Program::Terrain, false, false)));
+        assert_eq!(of("terrain_lod_2lyr_grass_wetness", &Material::default()), None);
     }
 
     #[test]
@@ -507,7 +545,12 @@ mod tests {
         let f = glass.floats();
         assert_eq!(f[0], [6.0, 1.5, 2.0, -0.1]);
         assert_eq!(f[1], [0.01, 0.5, 0.2, 0.2]);
-        assert_eq!(f[2], [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(f[2], [1.0, -1.0, 0.0, 0.0]);
+        // standard_alpha: glass's model with an opaque threshold.
+        let alpha = Material { values: vec![value(transmission::OPAQUE_THRESHOLD, 0xec, &[0.3])], ..Material::default() };
+        let plastic = of("standard_alpha", &alpha).unwrap();
+        assert_eq!((plastic.program, plastic.floats()[2][1]), (Program::Glass, 0.3));
+        assert_eq!(of("standard_alpha_water", &alpha), None);
         assert_eq!(of("standard_alpha_liquid_open_vessel", &Material::default()).map(|f| f.program), Some(Program::Liquid));
         assert_eq!(of("standard_vehicle_glass", &Material::default()), None);
     }

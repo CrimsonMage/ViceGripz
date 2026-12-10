@@ -2,8 +2,13 @@
 //! holds a `PropInstanceList` of `rage__fwPropInstanceListDef` records:
 //! each has an entity's members (`archetypeName`, `lodDist`, ...) and an
 //! `InstanceList` of `rage__fwPropInstanceListDef__InstanceData`, 64
-//! bytes each: a 3x4 matrix in the world's space (three rows of the turn
-//! and scale, the position last in each), then `Tint` at +52. The
+//! bytes each: a 3x4 matrix in the world's space, then `Tint` at +52.
+//! Each of its three 16-byte rows holds a column of the turn and scale
+//! (the model's x, y and z axis in the world) and, last, the position on
+//! that row's axis (as the title's mesh program reads it; read as rows of
+//! the turn, a stand-in sheet scaled hundreds of times across its zero
+//! thickness lay as a strip tens of metres long over the ground, and
+//! every scattered prop was turned the mirror way). The
 //! instances lie in a block of the image's graphics segment, which the
 //! array's reference names (`schema::reference_in`).
 //!
@@ -19,11 +24,11 @@
 //! are read as a region asks
 //! for them.
 //!
-//! The `rage__fwGrassInstanceListDef` records of the same maps are not
-//! read: they state an archetype, a box (most over a hundred metres
-//! across) and a draw distance, but no instances (196,530 of 202,144 have
-//! none, the rest hold names and 64-bit keys): the grass itself is not in
-//! the files.
+//! The `rage__fwGrassInstanceListDef` records of the same maps are read
+//! by `grass.rs`: their instances lie in an array member no name we know
+//! names (the two named arrays, of 64-bit keys and typed records, are
+//! empty in all but a few lists, which once led us to think the grass was
+//! not in the files).
 
 use std::collections::HashMap;
 use std::io::{BufWriter, Write};
@@ -41,7 +46,7 @@ pub const INSTANCE_TYPE: &str = "rage__fwPropInstanceListDef__InstanceData";
 
 /// Bytes an instance takes in the kept file.
 pub const INSTANCE: usize = 30;
-const MAGIC: &[u8; 8] = b"VVPROPS4";
+const MAGIC: &[u8; 8] = b"VVPROPS5";
 const HEADER: usize = 64;
 /// Bytes a list takes in the kept file.
 const LIST: usize = 56;
@@ -240,6 +245,14 @@ pub fn lists_in(image: &Image) -> Vec<Read> {
     out
 }
 
+/// The matrix of an instance record (rows, the position last in each):
+/// the record's rows hold the turn's columns, each with the position on
+/// its own axis last.
+fn record_matrix(bytes: &[u8]) -> [[f32; 4]; 3] {
+    let at = |offset: usize| f32_at(bytes, offset).unwrap_or(0.0);
+    std::array::from_fn(|row| std::array::from_fn(|column| if column == 3 { at(16 * row + 12) } else { at(16 * column + 4 * row) }))
+}
+
 /// The `count` instances of `step` bytes the reference `value` leads to.
 fn instances(image: &Image, value: u64, count: usize, step: usize, tint_at: Option<usize>) -> Vec<Prop> {
     let Some(reached) = schema::reference_in(&image.system, value) else {
@@ -256,7 +269,7 @@ fn instances(image: &Image, value: u64, count: usize, step: usize, tint_at: Opti
     (0..count)
         .filter_map(|k| {
             let bytes = &segment[reached.at + k * step..reached.at + (k + 1) * step];
-            let matrix: [[f32; 4]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| f32_at(bytes, 16 * r + 4 * c).unwrap_or(0.0)));
+            let matrix = record_matrix(bytes);
             let word = tint_at.and_then(|at| u32_at(bytes, at)).unwrap_or(0);
             let (tint, colour) = (tint_row(word), tint_colour(word));
             matrix.iter().flatten().all(|v| v.is_finite() && v.abs() < 1e6).then_some(Prop { matrix, tint, colour })

@@ -27,14 +27,17 @@ const FLORA_EMISSIVE: u32 = 5u;
 const FLORA_GLASS: u32 = 6u;
 const FLORA_LIQUID: u32 = 7u;
 const FLORA_IMPOSTER: u32 = 8u;
+const FLORA_TERRAIN: u32 = 9u;
 
 const FLORA_TAU: f32 = 6.2831853;
 // Cells of the value noise across the unit square the title's noise
 // texture is read over (its size is not known).
 const FLORA_NOISE_CELLS: f32 = 64.0;
-// The distance a cable has faded out by (the title's per-draw distance,
-// which is not read): it fades from a tenth to three quarters of it.
-const CABLE_FADE_DISTANCE: f32 = 400.0;
+// The distance a cable has faded out by: it fades from a tenth to three
+// quarters of it. The title's is a per-draw value, not read here; 1,200 to
+// 2,800 m on its captured frames, so power lines reach past a kilometre.
+// The middle of that.
+const CABLE_FADE_DISTANCE: f32 = 2000.0;
 // The emissive layers' glow per unit of their multiplier, in the scene's
 // emissive scale (`emissive_layer`).
 const EMISSIVE_PER_MULTIPLIER: f32 = 0.02;
@@ -290,8 +293,9 @@ fn grass_sway(v: Vertex, i: Instance, world: vec3<f32>) -> vec3<f32> {
 // set's x is 0 to 1 and its y runs below 0, so the side is the first set's
 // and the sway's weight is kept to 0 to 1.) The wind
 // swings it (in x, y, and up as it swings out); the strip is widened
-// across the view to the radius, never under half a pixel (in a shadow
-// cascade, across the sun, to the radius). It passes the coordinates
+// across the view to the radius, padded by half its own width in pixels
+// up to half a pixel (so a far cable stays thin; in a shadow cascade,
+// across the sun, to the radius). It passes the coordinates
 // across (0 to 1) and along (scaled), and in the second set its coverage
 // of the pixel and the alpha its screen door keeps.
 fn cable_vertex(base: FloraVertex, v: Vertex, shadow: bool) -> FloraVertex {
@@ -324,7 +328,9 @@ fn cable_vertex(base: FloraVertex, v: Vertex, shadow: bool) -> FloraVertex {
         width = radius;
     }
     out.world = p + side * width * side_sign;
-    let coverage = min(1.0, radius_pixels);
+    // The title measures the coverage against the whole target's height
+    // (its pixels per metre over the half height, as here, doubled).
+    let coverage = min(1.0, 2.0 * radius_pixels);
     let distance = length(to_eye);
     let fade = 1.0 - smoothstep(0.1 * CABLE_FADE_DISTANCE, 0.75 * CABLE_FADE_DISTANCE, distance);
     let alpha = max(0.5 * fade, max(values.y * fade, coverage));
@@ -356,7 +362,9 @@ fn flora_vertex(base: FloraVertex, v: Vertex, i: Instance, shadow: bool) -> Flor
         out.world += turn(i, leaf_flutter(v, i)) + stand_in_bend(v, i);
     } else if program == FLORA_LEAVES {
         out.world += turn(i, leaf_micro_movement(v, i, base.world));
-    } else if program == FLORA_TRUNK {
+    } else if program == FLORA_TRUNK && flora_wind_variant() {
+        // A plain `trunk` stands still (its own small deformation is not
+        // traced yet).
         out.world += stand_in_bend(v, i);
     } else if program == FLORA_GRASS && flora_wind_variant() {
         out.world += grass_sway(v, i, base.world);
@@ -407,7 +415,9 @@ fn colour_level(uv: vec2<f32>) -> f32 {
 // the leaf is seen edge on the alpha must stand above a threshold that
 // rises toward the edge (its base, the power of the facing, a cap; not
 // tested where base and power are 0), then a screen door keeps the
-// alpha times its scale (here the pixel's samples: `cover_share`).
+// alpha times its scale times the title's per-frame door scale (2: the
+// evaluator's feed 40; here the pixel's samples: `cover_share`).
+const LEAF_DOOR_SCALE: f32 = 2.0;
 fn leaves_cut(alpha: f32, in: Varyings) {
     let values = flora_row(0u);
     let a = clamp(alpha, 0.0, 1.0);
@@ -419,16 +429,54 @@ fn leaves_cut(alpha: f32, in: Varyings) {
             discard;
         }
     }
-    cover_share(a * values.w, in);
+    cover_share(a * values.w * LEAF_DOOR_SCALE, in);
 }
 
-// Grass's holes (`PS_DeferredTexturedStdNC`, traced): where the texture
-// is magnified a screen door keeps the alpha times its scale; elsewhere a
-// hard test at the title's global threshold (not read: one half).
+// The title's per-frame alpha threshold for grass past the magnified
+// texture (measured on its frames: 32/255). A low cut keeps a thin blade
+// about two mip levels longer than one half did, and is its only defence
+// against blades thinning out with distance (feed 43).
+const GRASS_CUT: f32 = 32.0 / 255.0;
+// Metres from the eye the grass's normal starts and finishes moving
+// further toward the ground's (the wind variant's push; the title scales
+// it by a wind-alignment factor not read, 1 here).
+const GRASS_PUSH = vec2<f32>(10.0, 15.0);
+
+// A grass instance's tint (the grass lists' instances, `grass.rs`; the
+// title's grass program, feed 43): with T the instance's colour squared
+// (by a weight per vertex not read, 1 here), the albedo goes toward
+// sat(16 × the material's recolour × its luminance) × T by the second
+// map's blue; a material without a recolour keeps its albedo. An instance
+// without a tint colour (alpha 0) is left as it is.
+fn grass_tint(albedo: vec3<f32>, t: Sampled, in: Varyings) -> vec3<f32> {
+    let recolour = flora_row(4u).x;
+    if recolour == 0.0 || in.tint.a == 0.0 || !has(4u) {
+        return albedo;
+    }
+    let tint = mix(vec3<f32>(1.0), in.tint.rgb * in.tint.rgb, in.tint.a);
+    let luminance = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return mix(albedo, clamp(16.0 * recolour * luminance, 0.0, 1.0) * tint, t.specular.b);
+}
+
+// Grass's shaded normal (feed 43): the blade's own normal-mapped one
+// leaned toward the ground's under the instance (its up axis, carried in
+// `room_codes`) by the material's share, more from 10 to 25 m in the wind
+// variant; so the blades light as the ground beneath them does.
+fn grass_normal(blade: vec3<f32>, in: Varyings) -> vec3<f32> {
+    let ground = normalize(in.room_codes.xyz);
+    let distance_to_eye = distance(in.world, frame.eye.xyz);
+    let push = select(0.0, clamp((distance_to_eye - GRASS_PUSH.x) / GRASS_PUSH.y, 0.0, 1.0), flora_wind_variant());
+    return normalize(mix(blade, ground, clamp(flora_row(0u).z + push, 0.0, 1.0)));
+}
+
+// Grass's holes (`PS_DeferredTexturedStdNC`, traced): the alpha times its
+// scale; where the texture is magnified a screen door keeps twice it,
+// elsewhere a hard test at [`GRASS_CUT`].
 fn grass_cut(alpha: f32, in: Varyings) {
+    let a = clamp(alpha * flora_row(0u).x, 0.0, 1.0);
     if colour_level(in.uv) <= 0.0 {
-        cover_share(alpha * flora_row(0u).x, in);
-    } else if alpha < 0.5 {
+        cover_share(min(1.0, 2.0 * a), in);
+    } else if a < GRASS_CUT {
         discard;
     }
 }
@@ -515,7 +563,7 @@ fn emissive_layer(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> ve
 // also add a term against the normal's aliasing, left out).
 fn grazing_roughness(green: f32, rise: f32, n: vec3<f32>, v: vec3<f32>) -> f32 {
     let nov = clamp(abs(dot(n, v)), 0.0, 1.0);
-    return clamp(green * (1.0 + rise * pow(1.0 - nov, 5.0)), 0.0, 1.0);
+    return clamp(green * (1.0 + rise * pow(1.0 - nov, 10.0)), 0.0, 1.0);
 }
 
 // Leaves (`PS_PropFoliageDeferredTo_GBuffer`, traced): the colour
@@ -541,8 +589,9 @@ fn leaves_surface(s: FloraSurface, t: Sampled, v: vec3<f32>, rise: f32) -> Flora
     out.metal = 0.0;
     out.occlusion = 1.0;
     if has(4u) {
+        // The specular map's red is the translucency (the lighting reads
+        // it), not an occlusion.
         out.roughness = grazing_roughness(t.specular.g, rise, s.normal, v);
-        out.occlusion = 1.0 - t.specular.r;
     }
     return out;
 }
@@ -590,6 +639,8 @@ fn flora_surface(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> Flo
         }
         case FLORA_GRASS: {
             out = leaves_surface(s, t, v, flora_row(0u).y);
+            out.albedo = grass_tint(out.albedo, t, in);
+            out.normal = grass_normal(out.normal, in);
         }
         case FLORA_TRUNK: {
             // The trunk's colour stream is the wind's (its red the
@@ -605,6 +656,9 @@ fn flora_surface(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> Flo
         case FLORA_IMPOSTER: {
             out = imposter_surface(s, t, in);
         }
+        case FLORA_TERRAIN: {
+            out = terrain_surface(s, t, in, v);
+        }
         case FLORA_GLASS, FLORA_LIQUID: {
             // The colour texture is what the forward pass lights (glass's
             // family stands a dark colour in for it).
@@ -614,6 +668,53 @@ fn flora_surface(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> Flo
             out.metal = 0.0;
         }
         default: {}
+    }
+    return out;
+}
+
+// ---- The far terrain ----
+
+// The title's per-frame values for its far terrain (measured in its
+// frames, the same in each): the push of the normal toward the eye by the
+// blades, whole to 50 m and gone at 2 km; the grass's remap bias; the
+// distance it fades in over (whole from 50 m); the grass amount at which
+// the normal is all grass; the blades' threshold and its width.
+const TERRAIN_PUSH_END: f32 = 2000.0;
+const TERRAIN_PUSH_SPAN: f32 = 1950.0;
+const TERRAIN_GRASS_BIAS: f32 = 0.05;
+const TERRAIN_FADE_PER_METRE: f32 = 0.02;
+const TERRAIN_ALL_GRASS: f32 = 0.25;
+const TERRAIN_BLADES: vec2<f32> = vec2<f32>(0.2, 0.1);
+
+// The far terrain's surface (`terrain_lod_grass_wetness`, traced): the
+// bump map is the normal in the world's axes (no tangent frame; the
+// mesh's normal where none is bound), pushed toward the eye by the mask's
+// green (the blades) near; where the mask's red says grass and its green
+// says blades, the normal turns toward the eye from 50 m out, so a far
+// meadow reads soft, not shaded like bare rock. The specular map's green
+// is the gloss and its blue the roughness toward grazing (a half no
+// change); never metal. The title jitters the turned normal by a noise
+// texture of its own, not read here (its threshold taken as 1); its
+// sheen on blades and its wetness channel are not drawn.
+fn terrain_surface(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> FloraSurface {
+    var out = s;
+    out.metal = 0.0;
+    let distance = length(frame.eye.xyz - in.world);
+    let mask = select(vec4<f32>(0.0), t.packed, has(6u));
+    var bump = s.normal;
+    if has(3u) {
+        bump = t.normal.rgb * 2.0 - 1.0;
+    }
+    let push = clamp((TERRAIN_PUSH_END - distance) / TERRAIN_PUSH_SPAN, 0.0, 1.0);
+    let base = normalize(bump + v * mask.g * push);
+    let grass = clamp((mask.r + TERRAIN_GRASS_BIAS) / (1.0 + TERRAIN_GRASS_BIAS), 0.0, 1.0);
+    let fade = clamp(TERRAIN_FADE_PER_METRE * distance, 0.0, 1.0);
+    let blades = clamp((mask.g - TERRAIN_BLADES.x) / TERRAIN_BLADES.y, 0.0, 1.0);
+    let toward_eye = normalize(mix(base, v, blades));
+    out.normal = normalize(mix(base, toward_eye, clamp(grass / TERRAIN_ALL_GRASS, 0.0, 1.0) * fade));
+    if has(4u) {
+        let grazing = pow(1.0 - clamp(dot(out.normal, v), 0.0, 1.0), 10.0);
+        out.roughness = clamp((1.0 - t.specular.g) * (1.0 + (2.0 * t.specular.b - 1.0) * grazing), 0.02, 1.0);
     }
     return out;
 }
@@ -657,19 +758,31 @@ fn flora_blend(lit: vec3<f32>, s: Surface, colour: vec4<f32>, in: Varyings, v: v
     let path = mix(base, min(path_values.z, grown), abs(path_values.y));
     let through = exp(-absorption * max(path, 0.0));
     let texture_alpha = select(1.0, colour.a, has(0u));
-    let opacity = clamp(texture_alpha * select(1.0, in.stream.a, least < 0.0) / max(path_values.w, 1e-4), 0.0, 1.0);
-    let kept = (1.0 - opacity) * through;
-    let kept_mean = (kept.r + kept.g + kept.b) / 3.0;
+    let alpha_in = texture_alpha * select(1.0, in.stream.a, least < 0.0);
+    let opacity = clamp(alpha_in / max(path_values.w, 1e-4), 0.0, 1.0);
     let sky = frame.sun_colour.a;
     let fresnel = f_schlick(s.f0, f90_of(s.f0), nov);
-    let reflection = sky_specular(reflect(-v, s.normal), s.roughness) * fresnel * sky;
+    var reflection = sky_specular(reflect(-v, s.normal), s.roughness) * fresnel * sky;
+    var kept = (1.0 - opacity) * through;
+    var shown = opacity;
+    // `standard_alpha` (an opaque threshold stated, row 2's y): the
+    // coverage dims what comes through by the reflectance and the
+    // absorption, and the colour shows only from the threshold up, opaque
+    // at 1; the reflection is weighed by the coverage.
+    let threshold = flora_row(2u).y;
+    if threshold >= 0.0 {
+        shown = clamp((alpha_in - threshold) / max(1.0 - threshold, 1e-4), 0.0, 1.0);
+        kept = mix(vec3<f32>(1.0), (1.0 - fresnel * opacity) * through, opacity) * (1.0 - shown);
+        reflection *= opacity;
+    }
+    let kept_mean = (kept.r + kept.g + kept.b) / 3.0;
     let behind = textureSampleLevel(irradiance, linear_clamp, -v, 0.0).rgb * sky;
     let tint = (kept - vec3<f32>(kept_mean)) * behind;
     let alpha = clamp(1.0 - kept_mean, 0.02, 1.0);
     // For the second blend source: the light sent and what comes through.
-    transmitted_light = max(lit * opacity + reflection, vec3<f32>(0.0));
+    transmitted_light = max(lit * shown + reflection, vec3<f32>(0.0));
     transmitted_kept = kept;
-    let radiance = lit * opacity + reflection + tint;
+    let radiance = lit * shown + reflection + tint;
     return vec4<f32>(max(radiance, vec3<f32>(0.0)) / alpha, alpha);
 }
 

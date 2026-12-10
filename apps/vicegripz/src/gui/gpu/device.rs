@@ -50,6 +50,8 @@ pub const SRGB_SLOTS: [bool; vg_content::look::TEXTURE_SLOTS] = [
 /// Bytes of a four-layer material's values (`UberValues` in the shader).
 /// The material group's binding of the detail atlas (a 2D array).
 pub const DETAIL_BINDING: u32 = MATERIAL_TEXTURES + 1;
+/// A material's tint palette (`t_palette`, slot 8).
+const PALETTE_BINDING: u32 = 8;
 /// The material group's two cube maps (`cubes.rs`): an interior's room
 /// colour (read as sRGB) and its light.
 pub const CUBE_BINDINGS: [u32; 2] = [DETAIL_BINDING + 1, DETAIL_BINDING + 2];
@@ -85,24 +87,7 @@ pub enum Pass {
     /// channel, by a second blend source (where the device blends by two;
     /// else as `Blended`).
     Transmit,
-    /// A WGSL stand-in while the title path draws the world: `Blended`
-    /// tested against the title's depth, nudged nearer by
-    /// [`OVER_TITLE_BIAS`] (a decal's depth is not that of the title
-    /// surface under it at every sample, and would fail the test).
-    OverTitle,
 }
-
-/// How much nearer the WGSL blended parts are drawn over the title
-/// path's depth (`Pass::OverTitle`; positive is nearer, depth reversed),
-/// a WGSL stand-in until the title draws its decals. The title's depth
-/// reaches the view's 4x multisampled depth one value per pixel (its
-/// pixel centre's, `title_light.wgsl` `fs_title_depth`), while a decal is
-/// tested per sample, up to half a pixel from the centre along x plus
-/// along y (the standard 4x positions): a slope factor of 1 covers that.
-/// Measured at the street test point: no constant up to 4,096 brings the
-/// road decals back; a slope factor of 0.5 or 1 does (the same pixels
-/// within run-to-run noise), and 4 only adds leaks at edges.
-const OVER_TITLE_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState { constant: 0, slope_scale: 1.0, clamp: 0.0 };
 
 /// The pipelines of one vertex layout (those a layout lacks are `None`).
 pub struct Pipelines {
@@ -114,7 +99,6 @@ pub struct Pipelines {
     shadow: Option<wgpu::RenderPipeline>,
     hair: Option<wgpu::RenderPipeline>,
     transmit: Option<wgpu::RenderPipeline>,
-    over_title: Option<wgpu::RenderPipeline>,
 }
 
 impl Pipelines {
@@ -126,7 +110,6 @@ impl Pipelines {
             Pass::Shadow => self.shadow.as_ref(),
             Pass::Hair => self.hair.as_ref(),
             Pass::Transmit => self.transmit.as_ref().or(self.blended.as_ref()),
-            Pass::OverTitle => self.over_title.as_ref().or(self.blended.as_ref()),
             Pass::Flat => None,
             Pass::Wire => Some(&self.wire),
         };
@@ -145,6 +128,9 @@ pub struct Sky {
 pub struct Shared {
     pub frame_layout: wgpu::BindGroupLayout,
     pub material_layout: wgpu::BindGroupLayout,
+    /// A material's cut group: its colour and layer values
+    /// (`materials.rs`).
+    pub cut_layout: wgpu::BindGroupLayout,
     pub composite_layout: wgpu::BindGroupLayout,
     mip_layout: wgpu::BindGroupLayout,
     pub repeat: wgpu::Sampler,
@@ -168,6 +154,10 @@ pub struct Shared {
     mips: wgpu::RenderPipeline,
     pub occlusion: wgpu::ComputePipeline,
     pub blur: wgpu::ComputePipeline,
+    /// The screen-space reflections' trace (`reflect.rs`), and the
+    /// target of none bound where a frame has none.
+    pub reflect: wgpu::ComputePipeline,
+    pub no_reflections: wgpu::TextureView,
     /// The lights' glows (`vs_glow`, `fs_glow`).
     pub glow: wgpu::RenderPipeline,
     /// The timecycle's sky, atmosphere, exposure and tone curve.
@@ -177,8 +167,22 @@ pub struct Shared {
     pub timer: Option<super::timer::Timer>,
     /// The hair lighting's tables (`hair_tables.rs`).
     pub hair: super::hair_tables::HairTables,
+    /// The ray-traced shadows' program, where the device traces rays
+    /// (`raytrace.rs`).
+    pub raytrace: Option<super::raytrace::Programs>,
     /// How the programs are made (`program_cache`), for those made later.
     pub programs: ProgramCache,
+}
+
+/// A material's layer values. The vertex stage reads them too: the
+/// plants' wind and a cable's radius (`families/flora.wgsl`).
+fn layer_values_entry() -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: MATERIAL_TEXTURES,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(UBER_BYTES) },
+        count: None,
+    }
 }
 
 fn texture_entry(binding: u32, dimension: wgpu::TextureViewDimension, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
@@ -242,6 +246,8 @@ struct SceneProgram<'a> {
     /// the device blends by two sources.
     transmit: Option<&'a wgpu::ShaderModule>,
     layout: &'a wgpu::PipelineLayout,
+    /// The depth and shadow programs' layout: a material's cut group.
+    cut_layout: &'a wgpu::PipelineLayout,
     lines: bool,
 }
 
@@ -249,12 +255,16 @@ impl SceneProgram<'_> {
     fn pipeline(&self, points: bool, pass: Pass) -> wgpu::RenderPipeline {
         let (stride, attributes, mut vertex_entry): (u64, &[wgpu::VertexAttribute], &str) =
             if points { (POINT_BYTES, &POINT_ATTRIBUTES, "vs_points") } else { (VERTEX_BYTES, &FULL_ATTRIBUTES, "vs_main") };
-        if pass == Pass::Shadow {
-            vertex_entry = "vs_shadow";
+        match pass {
+            Pass::Shadow => vertex_entry = "vs_shadow",
+            // The depth pass's material group has no palette (`vs_depth`).
+            Pass::Depth if !points => vertex_entry = "vs_depth",
+            _ => {}
         }
         let fragment_entry = match pass {
-            Pass::Depth | Pass::Shadow => "fs_depth",
-            Pass::Opaque | Pass::Blended | Pass::OverTitle | Pass::Hair => "fs_main",
+            Pass::Depth => "fs_depth",
+            Pass::Shadow => "fs_shadow",
+            Pass::Opaque | Pass::Blended | Pass::Hair => "fs_main",
             Pass::Transmit => "fs_transmit",
             Pass::Flat => "fs_flat",
             Pass::Wire => "fs_wire",
@@ -265,7 +275,7 @@ impl SceneProgram<'_> {
         ];
         let colour = !matches!(pass, Pass::Depth | Pass::Shadow);
         let blend = match pass {
-            Pass::Blended | Pass::OverTitle => Some(OVER),
+            Pass::Blended => Some(OVER),
             Pass::Transmit => Some(TRANSMIT),
             _ => None,
         };
@@ -274,7 +284,7 @@ impl SceneProgram<'_> {
         let shadow = pass == Pass::Shadow;
         self.programs.render(self.device, &wgpu::RenderPipelineDescriptor {
             label: Some("scene"),
-            layout: Some(self.layout),
+            layout: Some(if colour { self.layout } else { self.cut_layout }),
             vertex: wgpu::VertexState { module, entry_point: Some(vertex_entry), compilation_options: Default::default(), buffers: &buffers },
             primitive: wgpu::PrimitiveState {
                 polygon_mode: if pass == Pass::Wire && self.lines { wgpu::PolygonMode::Line } else { wgpu::PolygonMode::Fill },
@@ -290,7 +300,6 @@ impl SceneProgram<'_> {
                 // A shadow caster is pushed away from the sun by its slope.
                 bias: match pass {
                     Pass::Shadow => wgpu::DepthBiasState { constant: -2, slope_scale: -2.0, clamp: 0.0 },
-                    Pass::OverTitle => OVER_TITLE_BIAS,
                     _ => wgpu::DepthBiasState::default(),
                 },
             }),
@@ -314,7 +323,6 @@ impl SceneProgram<'_> {
             let full = |pass: Pass| (!points).then(|| spawn(pass));
             let (depth, opaque, blended, shadow, hair) = (full(Pass::Depth), full(Pass::Opaque), full(Pass::Blended), full(Pass::Shadow), full(Pass::Hair));
             let transmit = self.transmit.and_then(|_| full(Pass::Transmit));
-            let over_title = full(Pass::OverTitle);
             let (flat, wire) = (spawn(Pass::Flat), spawn(Pass::Wire));
             Pipelines {
                 depth: depth.map(joined),
@@ -325,7 +333,6 @@ impl SceneProgram<'_> {
                 shadow: shadow.map(joined),
                 hair: hair.map(joined),
                 transmit: transmit.map(joined),
-                over_title: over_title.map(joined),
             }
         })
     }
@@ -348,7 +355,7 @@ fn scene_and_atmosphere(program: &SceneProgram<'_>, target: wgpu::TextureFormat)
 
 /// The sources of the programs (`sources.rs`, which the build script
 /// packs as naga IR).
-pub use super::sources::{COMPOSITE_WGSL, IBL_WGSL, IMPOSTER_WGSL, MIPS_WGSL, SCENE_WGSL, SSAO_WGSL, TITLE_LIGHT_WGSL, TRANSMIT_WGSL};
+pub use super::sources::{COMPOSITE_WGSL, IBL_WGSL, IMPOSTER_WGSL, MIPS_WGSL, REFLECT_WGSL, SCENE_WGSL, SSAO_WGSL, TRANSMIT_WGSL};
 
 /// The device features the views ask for when the window opens: immediate
 /// data for each part's few values, lines for the wireframe, timestamps
@@ -537,6 +544,10 @@ fn frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             texture_entry(13, D::D3, float),
             texture_entry(14, D::D2, float),
             texture_entry(15, D::D3, float),
+            // The ray-traced shadows' mask (`raytrace.wgsl`).
+            texture_entry(16, D::D2, wgpu::TextureSampleType::Float { filterable: false }),
+            // The screen-space reflections (`reflect.wgsl`).
+            texture_entry(17, D::D2, float),
         ],
     })
 }
@@ -578,19 +589,18 @@ impl Shared {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target: wgpu::TextureFormat, hair: Option<&vg_content::hair_lighting::HairTables>, programs: ProgramCache) -> Shared {
         let frame_layout = frame_layout(device);
         let mut entries: Vec<_> = (0..MATERIAL_TEXTURES).map(plain_texture).collect();
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: MATERIAL_TEXTURES,
-            // The vertex stage reads them too: the plants' wind and a
-            // cable's radius (`families/flora.wgsl`).
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(UBER_BYTES) },
-            count: None,
-        });
+        // The tint palette is read at the vertices (`scene.wgsl`'s
+        // `Varyings::palette_first`).
+        entries[PALETTE_BINDING as usize].visibility = wgpu::ShaderStages::VERTEX_FRAGMENT;
+        entries.push(layer_values_entry());
         entries.push(texture_entry(DETAIL_BINDING, wgpu::TextureViewDimension::D2Array, wgpu::TextureSampleType::Float { filterable: true }));
         for binding in CUBE_BINDINGS {
             entries.push(texture_entry(binding, wgpu::TextureViewDimension::Cube, wgpu::TextureSampleType::Float { filterable: true }));
         }
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("material"), entries: &entries });
+        // What the depth and shadow programs read of a material
+        // (`materials.rs`).
+        let cut_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("cut"), entries: &[plain_texture(0), layer_values_entry()] });
         let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("composite"), entries: &[plain_texture(0)] });
         let mip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mips"),
@@ -635,8 +645,13 @@ impl Shared {
             bind_group_layouts: &[Some(&frame_layout), Some(&material_layout)],
             immediate_size: PART_BYTES,
         });
+        let cut_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("scene depth"),
+            bind_group_layouts: &[Some(&frame_layout), Some(&cut_layout)],
+            immediate_size: PART_BYTES,
+        });
         let transmit = device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING).then(|| programs.module(device, "transmit", TRANSMIT_WGSL));
-        let program = SceneProgram { device, programs: &programs, module: &scene, transmit: transmit.as_ref(), layout: &layout, lines: device.features().contains(wgpu::Features::POLYGON_MODE_LINE) };
+        let program = SceneProgram { device, programs: &programs, module: &scene, transmit: transmit.as_ref(), layout: &layout, cut_layout: &cut_pipeline_layout, lines: device.features().contains(wgpu::Features::POLYGON_MODE_LINE) };
         let composite_module = programs.module(device, "composite", COMPOSITE_WGSL);
         let composite = fullscreen(device, &programs, "composite", &composite_module, &composite_layout, wgpu::ColorTargetState {
             format: target,
@@ -646,19 +661,24 @@ impl Shared {
         let mips_module = programs.module(device, "mips", MIPS_WGSL);
         let mips = fullscreen(device, &programs, "mips", &mips_module, &mip_layout, wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba8Unorm, blend: None, write_mask: wgpu::ColorWrites::ALL });
         let ssao = programs.module(device, "ssao", SSAO_WGSL);
+        let reflect = programs.module(device, "reflect", REFLECT_WGSL);
         let (full, points, atmosphere) = scene_and_atmosphere(&program, target);
         Shared {
             full,
             points,
             occlusion: compute(device, &programs, &ssao, "cs_occlusion"),
             blur: compute(device, &programs, &ssao, "cs_blur"),
+            reflect: compute(device, &programs, &reflect, "cs_reflect"),
+            no_reflections: super::reflect::none(device),
             glow: glow_pipeline(device, &programs, &scene, &frame_layout),
             atmosphere,
             sky: bake_sky(device, queue, &programs),
             timer: super::timer::Timer::new(device, queue),
+            raytrace: super::raytrace::Programs::new(device, queue, &programs),
             hair: super::hair_tables::HairTables::new(device, queue, hair),
             frame_layout,
             material_layout,
+            cut_layout,
             composite_layout,
             mip_layout,
             repeat,
@@ -745,8 +765,15 @@ mod tests {
 
     #[test]
     fn the_programs_are_valid_wgsl() {
-        for source in [SCENE_WGSL, TRANSMIT_WGSL, TITLE_LIGHT_WGSL, COMPOSITE_WGSL, MIPS_WGSL, IBL_WGSL, SSAO_WGSL, IMPOSTER_WGSL] {
+        for source in [SCENE_WGSL, TRANSMIT_WGSL, COMPOSITE_WGSL, MIPS_WGSL, IBL_WGSL, SSAO_WGSL, IMPOSTER_WGSL] {
             validate(source);
         }
+    }
+
+    #[test]
+    fn the_ray_program_is_valid_wgsl() {
+        let source = super::super::sources::RAYTRACE_WGSL;
+        let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::RAY_QUERY).validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
     }
 }

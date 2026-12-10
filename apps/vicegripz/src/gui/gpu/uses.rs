@@ -4,7 +4,7 @@
 //! bind groups all made again after it, cost 3 to 6 ms of a frame each
 //! time a flight dropped models.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::Part;
 use vg_content::look::Look;
@@ -46,6 +46,21 @@ impl Uses {
         unused
     }
 
+    /// The textures that `models` alone use (each model given once): those
+    /// that removing them all would leave unused. Nothing is changed.
+    pub fn used_only_by<'a, L>(&self, models: impl Iterator<Item = L>) -> HashSet<u64>
+    where
+        L: Iterator<Item = &'a Look>,
+    {
+        let mut among: HashMap<u64, u32> = HashMap::new();
+        for looks in models {
+            for id in ids(looks) {
+                *among.entry(id).or_default() += 1;
+            }
+        }
+        among.into_iter().filter(|(id, n)| self.counts.get(id).is_some_and(|all| all <= n)).map(|(id, _)| id).collect()
+    }
+
     /// Every model gone.
     pub fn clear(&mut self) {
         self.counts.clear();
@@ -60,6 +75,20 @@ pub fn looks(parts: &[Part]) -> impl Iterator<Item = &Look> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_texture_another_model_uses_is_not_only_the_evicted_ones() {
+        let look = |id: u64| Look { colour: Some(id), ..Look::default() };
+        let (a, b, c) = ([look(1), look(2)], [look(2), look(3)], [look(3)]);
+        let mut uses = Uses::default();
+        for model in [&a[..], &b[..], &c[..]] {
+            uses.add(model.iter());
+        }
+        let only = uses.used_only_by([a.iter(), b.iter()].into_iter());
+        assert_eq!(only, HashSet::from([1, 2]));
+        // Nothing was removed: a, b and c still count.
+        assert_eq!(uses.remove(c.iter()), Vec::<u64>::new());
+    }
 
     #[test]
     fn a_texture_is_unused_once_its_last_model_goes() {

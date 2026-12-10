@@ -171,9 +171,12 @@ fn palette_strip(id: u64, library: &Library, mip: BcMip, entries: u32, rows: u32
 
 /// The title's microdetail atlas, read once (a later call gives the same):
 /// the 2D array its standard programs read the detail of (traced: a layer
-/// picked by a 6-bit number, its red, green and blue read), found as the
-/// one array of 64 layers whose format has a blue channel (the other is
-/// of two channels). None where there is none.
+/// picked by a number, its red, green and blue read), found as the
+/// largest whole array whose format has a blue channel: the title binds
+/// the one of 512 by 512 in 32 layers (measured in every standard-like
+/// draw of its frames: the evaluator's feed 41); before, the one of 64
+/// layers of 256 was taken, smoother and brighter. None where there is
+/// none.
 pub fn detail_atlas(library: &Library) -> Option<Arc<super::gpu::DetailAtlas>> {
     static ATLAS: std::sync::OnceLock<Option<Arc<super::gpu::DetailAtlas>>> = std::sync::OnceLock::new();
     ATLAS.get_or_init(|| read_atlas(library).map(Arc::new)).clone()
@@ -181,9 +184,12 @@ pub fn detail_atlas(library: &Library) -> Option<Arc<super::gpu::DetailAtlas>> {
 
 fn read_atlas(library: &Library) -> Option<super::gpu::DetailAtlas> {
     let two_channels = |format: u32| matches!(vg_content::pixels::format_name(format).get(..3), Some("BC4" | "BC5"));
-    let (file, entry) = library.files().iter().find_map(|file| {
-        file.entries().iter().find(|e| e.shape == Shape::Array && e.depth == 64 && !two_channels(e.format) && file.plan(e).is_ok_and(|p| p.complete)).map(|e| (file, e))
-    })?;
+    let (file, entry) = library
+        .files()
+        .iter()
+        .flat_map(|file| file.entries().iter().map(move |e| (file, e)))
+        .filter(|(file, e)| e.shape == Shape::Array && e.depth >= 16 && !two_channels(e.format) && file.plan(e).is_ok_and(|p| p.complete))
+        .max_by_key(|(_, e)| (e.width, e.depth))?;
     let mut levels = Vec::new();
     for mip in 0..entry.mips() {
         let mut texels = Vec::new();
@@ -203,6 +209,50 @@ fn read_atlas(library: &Library) -> Option<super::gpu::DetailAtlas> {
 pub fn stars(library: &Library) -> Option<Arc<super::gpu::SkyTexture>> {
     static STARS: std::sync::OnceLock<Option<Arc<super::gpu::SkyTexture>>> = std::sync::OnceLock::new();
     STARS.get_or_init(|| read_named(library, "stars").map(Arc::new)).clone()
+}
+
+/// The title's cloud textures (by the hash of their names, in a shared
+/// dictionary), read once (a later call gives the same): the noise volume
+/// (`cloud_volume`), the height profiles (`cloud_map_lut`) and every
+/// cloud map texture beside them (named `cloudmap_` in that dictionary:
+/// the weathers name theirs, `Weather::cloud_maps`). None where the dump
+/// lacks the noise or the profiles.
+pub fn clouds(library: &Library) -> Option<Arc<super::gpu::clouds::CloudTextures>> {
+    static CLOUDS: std::sync::OnceLock<Option<Arc<super::gpu::clouds::CloudTextures>>> = std::sync::OnceLock::new();
+    CLOUDS.get_or_init(|| read_clouds(library).map(Arc::new)).clone()
+}
+
+fn read_clouds(library: &Library) -> Option<super::gpu::clouds::CloudTextures> {
+    let key_of = |name: &str| library.key(&vg_content::model::TextureRef { parameter: 0, id: 0, name_hash: Some(vg_content::schema::hash_lower(name)) }, None);
+    let noise_key = key_of("cloud_volume")?;
+    let mut noise = Vec::new();
+    let mut noise_side = 0;
+    for mip in 0..3 {
+        let Ok(level) = library.decode_volume(noise_key, mip) else {
+            break;
+        };
+        if mip == 0 {
+            noise_side = level.width;
+        }
+        noise.push(level.rgba);
+    }
+    if noise.is_empty() {
+        return None;
+    }
+    let profile = read_named(library, "cloud_map_lut")?;
+    let profile_key = key_of("cloud_map_lut")?;
+    let mut maps = std::collections::HashMap::new();
+    for (name, key) in library.beside(profile_key).ok()? {
+        let name = name.to_lowercase();
+        if !name.starts_with("cloudmap_") {
+            continue;
+        }
+        if let Ok(image) = library.decode(key, u32::MAX) {
+            maps.insert(name, super::gpu::SkyTexture { width: image.width, height: image.height, levels: vec![image.rgba] });
+        }
+    }
+    eprintln!("clouds: noise {noise_side}³ ({} levels), profiles {}x{}, {} cloud maps", noise.len(), profile.width, profile.height, maps.len());
+    Some(super::gpu::clouds::CloudTextures { noise_side, noise, profile, maps })
 }
 
 fn read_named(library: &Library, name: &str) -> Option<super::gpu::SkyTexture> {

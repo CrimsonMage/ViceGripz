@@ -52,6 +52,62 @@ use crate::textures::Library;
 /// The bit that marks a key as a dictionary texture's.
 pub const DICTIONARY_KEY: u64 = 1 << 63;
 
+/// The keys of the title's defaults ([`TitleDefault`]): both marks set
+/// and a small number (no dictionary key has a slot that large).
+const TITLE_DEFAULT_KEY: u64 = DICTIONARY_KEY | HELD_KEY;
+
+/// A texture the title binds where a material's own is in none of its
+/// files (measured in a running frame: the same one-block textures in
+/// every such draw). A reference's id is a key of the texture's content,
+/// so one the dump's databases do not hold is a content the title does
+/// not have either, and it binds these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleDefault {
+    /// White (BC1 `ff ff ff ff 00 00 00 00`): a colour or emissive map.
+    White,
+    /// A specular map (BC1 `90 07 8f 07 ff ff ff ff`): no metal, rough.
+    Specular,
+}
+
+impl TitleDefault {
+    /// The key it is known by in place of a texture's.
+    pub fn key(self) -> u64 {
+        TITLE_DEFAULT_KEY | (self as u64 + 1)
+    }
+
+    /// The default `key` stands for, if it is one.
+    pub fn of(key: u64) -> Option<TitleDefault> {
+        match key {
+            k if k == TitleDefault::White.key() => Some(TitleDefault::White),
+            k if k == TitleDefault::Specular.key() => Some(TitleDefault::Specular),
+            _ => None,
+        }
+    }
+
+    /// Its one texel, as its block decodes: the white's every texel is
+    /// its first colour; the specular's are its fourth (a third of the
+    /// first and two of the second: red 0, green 60/63, blue 15⅓/31).
+    pub fn texel(self) -> [u8; 4] {
+        match self {
+            TitleDefault::White => [255; 4],
+            TitleDefault::Specular => [0, 243, 126, 255],
+        }
+    }
+
+    /// What it is as a texture: one texel, sRGB for the colour.
+    pub fn info(self) -> TextureInfo {
+        let format = match self {
+            TitleDefault::White => RGBA8_SRGB,
+            TitleDefault::Specular => RGBA8,
+        };
+        TextureInfo { width: 1, height: 1, format, mips: 1 }
+    }
+}
+
+/// The DXGI numbers of eight-bit RGBA, plain and sRGB.
+const RGBA8: u32 = 28;
+const RGBA8_SRGB: u32 = 29;
+
 /// What marks the id of a texture a model's image holds, scoped to that
 /// model ([`held_id`]).
 pub const HELD_KEY: u64 = 1 << 62;
@@ -147,6 +203,8 @@ pub(crate) struct Shelf {
     /// The shared archives that exist, in lookup order.
     shared: Vec<PathBuf>,
     opened: Mutex<Opened>,
+    /// The shared archives' texture aliases, read when first asked for.
+    aliases: OnceLock<crate::aliases::Aliases>,
 }
 
 impl Shelf {
@@ -155,7 +213,21 @@ impl Shelf {
     pub(crate) fn new(cache: Option<PathBuf>, dir: &Path) -> Shelf {
         let in_dump = |name: &&str| (!dir.as_os_str().is_empty()).then(|| dir.join(name));
         let shared = SHARED_ARCHIVES.iter().filter_map(in_dump).filter(|path| path.is_file()).collect();
-        Shelf { cache, shared, opened: Mutex::default() }
+        Shelf { cache, shared, opened: Mutex::default(), aliases: OnceLock::new() }
+    }
+
+    /// The id the texture id `id` aliases (`aliases.rs`), if it is one;
+    /// the tables are read at the first call.
+    pub(crate) fn alias(&self, id: u64) -> Option<u64> {
+        let aliases = self.aliases.get_or_init(|| {
+            let Some(cache) = self.cache.as_deref() else {
+                return crate::aliases::Aliases::default();
+            };
+            let aliases = crate::aliases::Aliases::read(cache, &self.shared);
+            eprintln!("textures: {} aliases", aliases.len());
+            aliases
+        });
+        aliases.resolve(id)
     }
 
     /// The archive at `path` and its place, opened if it is not yet. It
@@ -236,13 +308,35 @@ impl Library {
         Some(if own_slot == Some(slot) { Found::OwnDictionary } else { Found::SharedDictionary })
     }
 
+    /// Every archive searched for a model read from `own` (own first, in
+    /// lookup order) whose dictionaries hold a texture named `name_hash`,
+    /// with what that texture is: for telling which of several the lookup
+    /// took (`vicegripz materials`).
+    pub fn holders(&self, name_hash: u32, own: Option<&Path>) -> Vec<(PathBuf, TextureInfo)> {
+        let shelf = self.shelf();
+        let archives = own.into_iter().chain(shelf.shared.iter().map(PathBuf::as_path));
+        archives
+            .filter_map(|path| {
+                let (_, slot) = shelf.slot(path)?;
+                let placed = slot.get()?.dictionaries.get(name_hash)?;
+                Some((path.to_path_buf(), TextureInfo { width: placed.width, height: placed.height, format: placed.format, mips: placed.mips }))
+            })
+            .collect()
+    }
+
     /// The key the texture of `reference` is known by, for a model read
     /// from the archive at `own`: its id where a database holds it, else
     /// a dictionary key ([`DICTIONARY_KEY`]); `None` where it is found
     /// nowhere.
     pub fn key(&self, reference: &TextureRef, own: Option<&Path>) -> Option<u64> {
-        if self.find(reference.id).is_some() || self.held_in_image(reference.id).is_some() {
+        if self.held_in_image(reference.id).is_some() {
             return Some(reference.id);
+        }
+        // An alias is known by the id of the copy kept, so one upload
+        // serves every id that names it.
+        let id = self.shelf().alias(reference.id).unwrap_or(reference.id);
+        if self.find(id).is_some() {
+            return Some(id);
         }
         let name_hash = reference.name_hash?;
         let shelf = self.shelf();
@@ -255,6 +349,9 @@ impl Library {
 
     /// What the texture of `key` (an id or a dictionary key) is.
     pub fn info(&self, key: u64) -> Option<TextureInfo> {
+        if let Some(default) = TitleDefault::of(key) {
+            return Some(default.info());
+        }
         if let Some((_, entry)) = self.find(key) {
             let (width, height, format, mips) = (entry.width, entry.height, entry.format, entry.mips());
             return Some(TextureInfo { width, height, format, mips });
@@ -283,6 +380,9 @@ impl Library {
     /// where it is not found or is not a flat 2D texture of a block or
     /// RGBA8 format.
     pub fn bc_layout(&self, key: u64) -> Option<BcLayout> {
+        if TitleDefault::of(key).is_some() {
+            return None;
+        }
         if let Some((file, entry)) = self.find(key) {
             return file.bc_layout(entry).ok();
         }
@@ -312,9 +412,41 @@ impl Library {
         archive.dictionaries.decode_bc(file.bytes(), items, name_hash)
     }
 
+    /// The archive scanned for the dictionary texture of `key`, and its
+    /// name hash: what reading it by name needs.
+    fn dictionary_of(&self, key: u64) -> Result<(Slot, u32), Error> {
+        let missing = || Error::Unsupported(format!("no texture {key:016x}"));
+        let (slot, name_hash) = split_key(key).ok_or_else(missing)?;
+        let slot = self.shelf().at(slot).ok_or_else(missing)?;
+        Ok((slot, name_hash))
+    }
+
+    /// Mip `mip` of the dictionary volume of `key` (`Library::key`), its
+    /// slices one after another as pixels.
+    pub fn decode_volume(&self, key: u64, mip: u32) -> Result<crate::dictionary::Volume, Error> {
+        let (slot, name_hash) = self.dictionary_of(key)?;
+        let archive = slot.get().ok_or_else(|| Error::Unsupported(format!("no texture {key:016x}")))?;
+        let (file, items) = archive.opened.as_ref().ok_or_else(|| Error::Unsupported(format!("no texture {key:016x}")))?;
+        archive.dictionaries.decode_volume(file.bytes(), items, name_hash, mip)
+    }
+
+    /// The textures in the same dictionary as the dictionary texture of
+    /// `key`, each by its name and key.
+    pub fn beside(&self, key: u64) -> Result<Vec<(String, u64)>, Error> {
+        let (slot_at, _) = split_key(key).ok_or_else(|| Error::Unsupported(format!("no texture {key:016x}")))?;
+        let (slot, name_hash) = self.dictionary_of(key)?;
+        let archive = slot.get().ok_or_else(|| Error::Unsupported(format!("no texture {key:016x}")))?;
+        let (file, items) = archive.opened.as_ref().ok_or_else(|| Error::Unsupported(format!("no texture {key:016x}")))?;
+        let named = archive.dictionaries.beside(file.bytes(), items, name_hash)?;
+        Ok(named.into_iter().map(|(name, hash)| (name, dictionary_key(slot_at, hash))).collect())
+    }
+
     /// The dictionary texture of `key` as pixels, its largest mip of at
     /// most `side` texels a side.
     pub(crate) fn decode_dictionary(&self, key: u64, side: u32) -> Result<Image, Error> {
+        if let Some(default) = TitleDefault::of(key) {
+            return Ok(Image { width: 1, height: 1, rgba: default.texel().to_vec() });
+        }
         if let Some(held) = self.held_in_image(key) {
             return held.decode();
         }

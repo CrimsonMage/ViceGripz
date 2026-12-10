@@ -64,6 +64,13 @@ const WINDOW_NITS: f32 = 2.0;
 const ADDITIVE_DISTANCES: [f32; 4] = [80.0, 100.0, 200.0, 500.0];
 const ADDITIVE_SCALES: [f32; 4] = [0.0, 0.2, 0.5, 1.0];
 const ADDITIVE_MULTIPLIER: f32 = 5.0;
+/// Ours: a lit window's quad fades in from nothing at the first distance
+/// to whole at the second (as `scene.wgsl`'s `LOD_LIGHTS`). The title's
+/// quad carries a cell of its atlas of window looks (frames, blinds),
+/// not read here; ours is one flat colour, which near painted over the
+/// facade and its frames (a window drawn by its model's room lies under
+/// it). Near, the buildings' own windows (`families/interior.wgsl`) show.
+const WINDOW_NEAR_FADE: [f32; 2] = [100.0, 150.0];
 /// The room a light stands in, as the GPU takes it (`PointLight.colour.w`
 /// is its kind plus [`ROOM_STEP`] times this; `scene.wgsl`'s
 /// `light_reaches`): outside, a room of the view's (its number from 1),
@@ -104,8 +111,8 @@ fn glow_of(light: &Light) -> [f32; 4] {
     [r, g, b, CORONA + size]
 }
 
-/// A light as the GPU takes it (`PointLight`): place and reach, linear
-/// colour times candela, kind and the room it stands in (`room`:
+/// A light as the GPU takes it (`PointLight`): place and reach, colour
+/// (linear; a distant list's bytes over 255) times candela, kind and the room it stands in (`room`:
 /// [`OUTSIDE`], a room's number, [`UNNUMBERED`]), a spot's direction and
 /// the cosine of its cone's half angle (-1 all round), and its glow
 /// ([`glow_of`]).
@@ -114,7 +121,9 @@ pub fn gpu_light(light: &Light, room: u16) -> [f32; 16] {
     let [x, y, z] = light.position;
     let [dx, dy, dz] = light.direction;
     let cone = if dz.abs() < LEVEL_SPOT { -1.0 } else { light.cone };
-    let [cr, cg, cb] = light.colour.map(|c| linear(c) * gain);
+    // A distant list's light volume takes its bytes over 255 as they are
+    // (the evaluator's feed 38), a light effect's colour is decoded.
+    let [cr, cg, cb] = light.colour.map(|c| if light.distant { f32::from(c) / 255.0 } else { linear(c) } * gain);
     let [gr, gg, gb, glow] = glow_of(light);
     let kind_and_room = f32::from(light.kind.min(7)) + ROOM_STEP * f32::from(room);
     [x, y, z, reach_of(light), cr, cg, cb, kind_and_room, dx, dy, dz, cone, gr, gg, gb, glow]
@@ -166,6 +175,14 @@ fn hash01(p: [f32; 3], salt: u32) -> f32 {
     (h & 0x00ff_ffff) as f32 / 16_777_216.0
 }
 
+/// How much of a lit window's quad is drawn at `distance` metres
+/// ([`WINDOW_NEAR_FADE`]).
+fn window_near_share(distance: f32) -> f32 {
+    let [near, whole] = WINDOW_NEAR_FADE;
+    let t = ((distance - near) / (whole - near)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// The share of a window's light at `distance` metres: its quad's, and
 /// the added glow's by the title's distances ([`ADDITIVE_SCALES`]).
 fn window_distance_scale(distance: f32) -> f32 {
@@ -206,10 +223,11 @@ pub fn windows_near(windows: &[Window], (eye, brightness): ([f32; 3], f32), in_v
         .iter()
         .filter_map(|w| {
             let d: f32 = (0..3).map(|k| (w.middle[k] - eye[k]).powi(2)).sum();
-            if d >= far2 || !in_view(w.middle) {
+            let share = window_near_share(d.sqrt());
+            if d >= far2 || share <= 0.0 || !in_view(w.middle) {
                 return None;
             }
-            window_light(w, brightness * window_distance_scale(d.sqrt())).map(|l| (d, l))
+            window_light(w, brightness * share * window_distance_scale(d.sqrt())).map(|l| (d, l))
         })
         .collect();
     let keep = chosen.len().min(WINDOWS);
@@ -283,6 +301,13 @@ mod tests {
     }
 
     #[test]
+    fn a_near_window_leaves_its_building_its_own_windows() {
+        assert_eq!(window_near_share(50.0), 0.0);
+        assert!((window_near_share(125.0) - 0.5).abs() < 1e-5);
+        assert_eq!(window_near_share(400.0), 1.0);
+    }
+
+    #[test]
     fn a_far_window_glows_six_times_as_bright_as_a_near_one() {
         assert_eq!(window_distance_scale(10.0), 1.0);
         assert_eq!(window_distance_scale(80.0), 1.0);
@@ -293,7 +318,7 @@ mod tests {
 
     #[test]
     fn a_share_of_the_windows_is_lit_each_always_the_same() {
-        let windows: Vec<Window> = (0..1000).map(|i| Window { middle: [i as f32 * 1.5, 0.0, 10.0], across: [0.7, 0.0, 0.0], up: [0.0, 0.0, 0.6], group: 0, look: 0 }).collect();
+        let windows: Vec<Window> = (0..1000).map(|i| Window { middle: [200.0 + i as f32 * 1.5, 0.0, 10.0], across: [0.7, 0.0, 0.0], up: [0.0, 0.0, 0.6], group: 0, look: 0 }).collect();
         let lit = windows_near(&windows, ([0.0; 3], 1.0), |_| true);
         let share = lit.len() as f32 / 1000.0;
         assert!((share - WINDOWS_LIT).abs() < 0.08, "{share}");

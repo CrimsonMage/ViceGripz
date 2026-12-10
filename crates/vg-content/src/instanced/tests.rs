@@ -14,8 +14,11 @@ fn tint_word(p: &Prop) -> u32 {
     if p.colour[3] > 0 { u32::from_le_bytes([p.colour[0], p.colour[1], p.colour[2], 0xff]) } else { u32::from(p.tint) << 24 }
 }
 
+/// An instance's record: each 16-byte row a column of the turn, then the
+/// position on that row's axis.
 fn instance_bytes(p: &Prop) -> Vec<u8> {
-    let mut out: Vec<u8> = p.matrix.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+    let m = &p.matrix;
+    let mut out: Vec<u8> = (0..3).flat_map(|row| [m[0][row], m[1][row], m[2][row], m[row][3]]).flat_map(f32::to_le_bytes).collect();
     out.extend_from_slice(&1.0f32.to_le_bytes());
     out.extend_from_slice(&tint_word(p).to_le_bytes());
     out.resize(64, 0);
@@ -101,4 +104,18 @@ fn a_tint_word_is_a_palette_row_or_a_colour_and_its_share() {
     assert_eq!(tint_colour(0xc010_2030)[3], 129);
     assert_eq!(tint_colour(0x0010_2030)[3], 255);
     assert_eq!(tint_colour(0), [0; 4]);
+}
+
+#[test]
+fn a_record_holds_the_turn_by_columns() {
+    // A sheet five metres along x, flat across y (scaled 300 there, as a
+    // stand-in fence's record is), a metre up z, turned a quarter about up.
+    let columns = [[0.0, 1.0, 0.0], [-300.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+    let position = [10.0, 20.0, 3.0];
+    let bytes: Vec<u8> = (0..3).flat_map(|axis| [columns[axis][0], columns[axis][1], columns[axis][2], position[axis]]).flat_map(f32::to_le_bytes).collect();
+    let matrix = record_matrix(&bytes);
+    let place = |local: [f32; 3]| -> [f32; 3] { std::array::from_fn(|r| (0..3).map(|c| matrix[r][c] * local[c]).sum::<f32>() + matrix[r][3]) };
+    // Its far end lies five metres along the world's y, not 1,500 m off.
+    assert_eq!(place([5.0, 0.0, 1.0]), [10.0, 25.0, 4.0]);
+    assert_eq!(place([0.0, 0.0, 0.0]), position);
 }

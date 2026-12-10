@@ -64,15 +64,21 @@ pub struct Atmosphere {
 /// The fog near the ground (`local_atmosphere_fog_*`), in metres.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Fog {
-    /// Extinction per metre at and below `height`, falling off by e every
-    /// `falloff` metres above it; a second layer the same way.
+    /// Extinction per metre at and below `height`, fading to none at
+    /// `height + falloff` along a cubic (`(1 - (h - height)/falloff)³`,
+    /// traced in the title's fog march, the evaluator's feed 49; it had
+    /// been read as an exponential, and the fog reached far too high: at
+    /// the top of the falloff 0.37 of the density where the title has
+    /// none); a second layer the same way.
     pub density: f32,
     pub height: f32,
     pub falloff: f32,
     pub density2: f32,
     pub height2: f32,
     pub falloff2: f32,
-    /// The phase function's asymmetry for the sun's light (the haze).
+    /// The phase function's asymmetry for the sun's light in the fog: the
+    /// air's Mie eccentricity (about 0.8; the feed infers the haze's own
+    /// `local_atmosphere_haze_phase_anisotropy`, 0.65, is not the one used).
     pub anisotropy: f32,
     /// The sun's light scattered in the fog (a colour and strength over
     /// the light that reaches it), and how strongly.
@@ -113,10 +119,6 @@ pub struct SkyLook {
     /// `_base_intensity`, cd/m²); its textured part is not drawn (the
     /// texture is not found).
     pub air_glow_base: [f32; 3],
-    /// The sun disc's limb darkening: the title's program darkens toward
-    /// the limb by a strength its code fills; `sky_scattering_disk_radius`,
-    /// the one sun-disc variable left over, is taken for it (untraced).
-    pub sun_limb: f32,
 }
 
 /// The title's star layers (its stars texture's milky way, dense and
@@ -307,8 +309,46 @@ impl Tonemap {
     }
 }
 
+/// A weather's clouds, as the title's cloud map and density field take
+/// them (`scattering_transmittance_system`: `CS_CloudMap`,
+/// `CS_CloudDensityField`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Clouds {
+    /// How much of the sky the cloud map lets through (0 to 1), and the
+    /// width of its edge: the weather mask is cut at
+    /// `(m + 2s - (1 + 2s)(1 - cover)) / 2s`.
+    pub cover: f32,
+    pub softness: f32,
+    /// The cloud slab's bottom and top, metres above the ground.
+    pub base: f32,
+    pub top: f32,
+    /// The two textures the cloud map's five channels come from (the
+    /// weather's `CloudMapA` and `CloudMapB`), by name; empty for none.
+    pub maps: [String; 2],
+}
+
+/// The cloud map's edge (the title's code's: measured in its constants,
+/// held by no data file).
+const CLOUD_SOFTNESS: f32 = 0.2;
+
+/// The clouds of `cycle` at `at`. The cover is a stand-in: measured in
+/// one capture it is neither the cycle's `cloud_cover` (0 there) nor the
+/// weather's `CloudType` (0.01; the title held 0.0056), so the larger of
+/// the two is taken until a second capture pins the rule down.
+fn clouds(at: &At, cycle: &Cycle) -> Clouds {
+    let cover = cycle.high.get("cloud_cover").copied().unwrap_or(0.0).max(cycle.weather.cloud_type);
+    let base = at.get("local_atmosphere_cloud_height", 200.0);
+    Clouds {
+        cover: cover.clamp(0.0, 1.0),
+        softness: CLOUD_SOFTNESS,
+        base,
+        top: at.get("local_atmosphere_cloud_height_top", 1500.0).max(base + 1.0),
+        maps: cycle.weather.cloud_maps.clone(),
+    }
+}
+
 /// A weather at an hour, as the renderer takes it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Conditions {
     pub hour: f32,
     /// Unit directions toward the sun and the moon (x east, y north, z up).
@@ -342,6 +382,7 @@ pub struct Conditions {
     pub fog: Fog,
     pub exposure: Exposure,
     pub tonemap: Tonemap,
+    pub clouds: Clouds,
 }
 
 /// The variables of one region at one hour, with a modifier's values
@@ -406,8 +447,9 @@ impl Conditions {
             interior_tint: at.rgb("light_interior_tint", 1.0),
             emissive: at.get("global_emissive_scale", 1.0),
             windows: at.get("window_emissive_intensity_multiplier", 1.0),
-            wetness: (cycle.rain * WET_PER_RAIN).clamp(at.get("minimum_wetness", 0.0), at.get("maximum_wetness", 1.0)),
-            soak: (cycle.rain * SOAK_PER_RAIN).clamp(at.get("minimum_soak", 0.0), at.get("maximum_soak", 1.0)),
+            wetness: (cycle.weather.rain * WET_PER_RAIN).clamp(at.get("minimum_wetness", 0.0), at.get("maximum_wetness", 1.0)),
+            soak: (cycle.weather.rain * SOAK_PER_RAIN).clamp(at.get("minimum_soak", 0.0), at.get("maximum_soak", 1.0)),
+            clouds: clouds(&at, cycle),
             atmosphere: atmosphere(&at),
             sky: sky_look(&at, settings),
             fog: fog(&at),
@@ -475,7 +517,6 @@ fn sky_look(at: &At, settings: &VisualSettings) -> SkyLook {
         moon_disc_size: at.get("sky_moon_disc_size", 2.0),
         stars: stars(at, settings),
         air_glow_base: scaled(at.rgb("sky_air_glow_base_color", 0.0), at.get("sky_air_glow_base_intensity", 0.0)),
-        sun_limb: at.get("sky_scattering_disk_radius", 0.0),
     }
 }
 
@@ -507,13 +548,15 @@ fn stars(at: &At, settings: &VisualSettings) -> Stars {
 
 fn fog(at: &At) -> Fog {
     Fog {
-        density: at.get("local_atmosphere_fog_density", 0.0003) * at.get("local_atmosphere_fog_volume_global_density_mult", 1.0),
+        // `local_atmosphere_fog_volume_global_density_mult` scales the
+        // local fog volumes, not this (inferred in the feed).
+        density: at.get("local_atmosphere_fog_density", 0.0003),
         height: at.get("local_atmosphere_fog_height", 100.0),
         falloff: at.get("local_atmosphere_fog_falloff", 500.0).max(1.0),
         density2: at.get("local_atmosphere_fog_density_layer_1", 0.0),
         height2: at.get("local_atmosphere_fog_height_layer_1", 0.0),
         falloff2: at.get("local_atmosphere_fog_falloff_layer_1", 50.0).max(1.0),
-        anisotropy: at.get("local_atmosphere_haze_phase_anisotropy", 0.65),
+        anisotropy: at.get("sky_new_mie_phase_eccentricity", 0.8),
         direct: scaled(at.rgb("local_atmosphere_direct_light_color", 1.0), at.get("local_atmosphere_direct_light_intensity", 1.0)),
         scattering: at.get("local_atmosphere_dir_light_scattering_strength", 1.0) * at.get("local_atmosphere_haze_intensity", 1.0),
         fill: scaled(at.rgb("local_atmosphere_fill_ambient_light_color", 0.0), at.get("local_atmosphere_fill_ambient_light_intensity", 1.0)),
@@ -610,6 +653,8 @@ mod tests {
         let c = cycle(&[("local_atmosphere_fog_density", fog), ("light_dir_mult", [2.0; KEYFRAMES]), ("light_dir_col_b", [0.5; KEYFRAMES])]);
         let dawn = Conditions::new(&c, "GLOBAL", 6.0, 200.0, 26.0);
         assert!((dawn.fog.density - 0.0005).abs() < 1e-7);
+        // The fog's phase is the air's Mie eccentricity.
+        assert_eq!(dawn.fog.anisotropy, dawn.atmosphere.mie_g);
         assert_eq!(dawn.direct_tint, [2.0, 2.0, 1.0]);
         let noon = Conditions::new(&c, "GLOBAL", 13.0, 200.0, 26.0);
         assert!((noon.fog.density - 0.0003).abs() < 1e-7 && noon.sun[2] > 0.9);

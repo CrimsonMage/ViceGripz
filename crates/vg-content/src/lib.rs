@@ -8,6 +8,7 @@
 //! caller's concern, checked by [`ensure_outside_repo`] ([`policy`]).
 
 pub mod activity;
+pub mod aliases;
 pub mod anim;
 pub mod assembly;
 pub mod archive;
@@ -27,6 +28,7 @@ pub mod dress;
 pub mod face;
 pub mod fragment;
 pub mod gather;
+pub mod grass;
 pub mod groom;
 pub mod hair;
 pub mod hair_lighting;

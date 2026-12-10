@@ -52,8 +52,11 @@ const REFRACTIVE_INDEX: u32 = 0xb1c9_dc1e;
 const ABSORPTION: u32 = 0x1c25_0a16;
 const THICKNESS: u32 = 0x0f2e_7960;
 const LONGEST_PATH: u32 = 0x5775_351a;
-/// How much the grime on the glass (the colour's alpha) hides the room.
-const GRIME_HIDES: u32 = 0xee57_99de;
+/// The glass's scale on the room's light, and its switch (1: on). Their
+/// names are not known; the title's interior program reads them (0x188
+/// and 0x198 into its values: `families/interior.wgsl`'s `room_gates`).
+const GLASS_SCALE: u32 = 0x4c9a_8b79;
+const GLASS_SCALE_ON: u32 = 0xfcb8_b63c;
 /// The glow: its multiplier by night (below 0: the day's), its fall-off
 /// as the window turns from the eye (a power) and its exponent per
 /// channel.
@@ -79,8 +82,8 @@ pub struct Room {
     /// As f32 bits: the card's depth (a share of the room's), the glass's
     /// refractive index, the glow's multiplier by day and by night; the
     /// absorption (rgb) and the share passing untinted; the thickness,
-    /// the longest path, the glow's fall-off, how much the grime hides
-    /// the room; the glow's exponent (rgb).
+    /// the longest path, the glow's fall-off, the glass's scale on the
+    /// room's light (below 0: off); the glow's exponent (rgb).
     pub rows: [[u32; 4]; ROOM_ROWS],
 }
 
@@ -126,7 +129,7 @@ impl Room {
                 one(THICKNESS, 0.0),
                 one(LONGEST_PATH, 1.0),
                 one(FALLOFF, 0.0),
-                one(GRIME_HIDES, 0.92),
+                if one(GLASS_SCALE_ON, 0.0) == 1.0 { one(GLASS_SCALE, 1.0) } else { -1.0 },
             ],
             [exponent[0], exponent[1], exponent[2], 0.0],
         ];
@@ -188,6 +191,15 @@ mod tests {
         let room = Room::of("standard_interior", &material, found).unwrap();
         assert_eq!(room.cubes, [Some(7), None]);
         assert_eq!(room.atlas, None);
+    }
+
+    #[test]
+    fn the_glass_scale_counts_only_where_its_switch_is_on() {
+        let found = |p: u32| (p == ROOM_CUBE).then_some(7);
+        let scale = |values: Vec<Value>| f32::from_bits(Room::of("standard_2lyr_interior", &Material { values, ..Material::default() }, found).unwrap().rows[2][3]);
+        assert_eq!(scale(vec![one(GLASS_SCALE_ON, 1.0), one(GLASS_SCALE, 0.75)]), 0.75);
+        assert_eq!(scale(vec![one(GLASS_SCALE_ON, 0.0), one(GLASS_SCALE, 0.75)]), -1.0);
+        assert_eq!(scale(vec![one(GLASS_SCALE, 0.75)]), -1.0);
     }
 
     #[test]

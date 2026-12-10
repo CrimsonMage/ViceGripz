@@ -11,8 +11,10 @@
 //! ```text
 //! +0x18 a pointer to its pixels in the graphics segment
 //! +0x30 a pointer to a record with its name from +8
-//! +0x38 u16 width, u16 height, u16 depth (1 in every one seen), u8 1,
-//!       u8 DXGI format
+//! +0x38 u16 width, u16 height, u16 depth (layers, or a volume's
+//!       slices), u8 shape (1 flat or an array, 2 cubes, 3 a volume:
+//!       measured on a dump, the noise volumes are 3, the arrays of
+//!       slices read one at a time are 1), u8 DXGI format
 //! +0x42 u8 mips
 //! ```
 //!
@@ -59,8 +61,10 @@ pub struct DictionaryTexture {
     pub width: u32,
     /// Texels down mip 0.
     pub height: u32,
-    /// Layers (1 for a 2D texture).
+    /// Layers (1 for a 2D texture), or a volume's slices.
     pub depth: u32,
+    /// Whether it is a volume (its depth halves with each mip).
+    pub volume: bool,
     /// Mips, mip 0 included.
     pub mips: u32,
     /// DXGI format number.
@@ -73,7 +77,7 @@ impl DictionaryTexture {
     /// Where its mips lie in its pixels.
     pub fn layout(&self) -> Result<Layout, Error> {
         Layout::new(&TextureDesc {
-            dimension: Dimension::Tex2d,
+            dimension: if self.volume { Dimension::Tex3d } else { Dimension::Tex2d },
             width: self.width,
             height: self.height,
             depth_or_array: self.depth,
@@ -174,6 +178,7 @@ fn texture_at(system: &[u8], at: usize, name_hash: u32) -> Option<DictionaryText
         width: side(0x38)?,
         height: side(0x3a)?,
         depth: side(0x3c)?,
+        volume: *system.get(at + 0x3e)? == VOLUME_SHAPE,
         mips,
         format: u32::from(*system.get(at + 0x3f)?),
         data,
@@ -182,6 +187,9 @@ fn texture_at(system: &[u8], at: usize, name_hash: u32) -> Option<DictionaryText
     let laid_out = (1..=MAX_MIPS).contains(&mips) && texture.layout().is_ok();
     laid_out.then_some(texture)
 }
+
+/// The shape byte (+0x3e) of a volume.
+const VOLUME_SHAPE: u8 = 3;
 
 /// The name in the record at `record` (from its +8), if it is one.
 fn record_name(system: &[u8], record: usize) -> Option<String> {
@@ -258,6 +266,40 @@ pub fn decode(texture: &DictionaryTexture, graphics: &[u8], mip: u32) -> Result<
     let mut linear = vec![0u8; plane];
     layout.detile(tiled, mip, 0, &mut linear, row, plane).map_err(Error::Layout)?;
     pixels::to_rgba(texture.format, &linear, (texture.width >> mip).max(1), (texture.height >> mip).max(1))
+}
+
+/// Mip `mip` of the volume `texture` out of the graphics segment
+/// `graphics`: its slices one after another, each as pixels.
+pub fn decode_volume(texture: &DictionaryTexture, graphics: &[u8], mip: u32) -> Result<Volume, Error> {
+    if !texture.volume {
+        return Err(Error::Unsupported("not a volume".into()));
+    }
+    let layout = texture.layout()?;
+    let end = texture.data.checked_add(layout.size as usize);
+    let tiled = end
+        .and_then(|end| graphics.get(texture.data..end))
+        .ok_or(Error::Corrupt("a texture's pixels lie outside the image"))?;
+    let placed = layout.mips.get(mip as usize).ok_or_else(|| Error::Unsupported(format!("no mip {mip}")))?;
+    let row = placed.width as usize * layout.element_bytes as usize;
+    let plane = row * placed.height as usize;
+    let mut linear = vec![0u8; plane * placed.depth as usize];
+    layout.detile(tiled, mip, 0, &mut linear, row, plane).map_err(Error::Layout)?;
+    let (width, height) = ((texture.width >> mip).max(1), (texture.height >> mip).max(1));
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4 * placed.depth as usize);
+    for slice in linear.chunks_exact(plane) {
+        rgba.extend_from_slice(&pixels::to_rgba(texture.format, slice, width, height)?.rgba);
+    }
+    Ok(Volume { width, height, depth: placed.depth, rgba })
+}
+
+/// A volume's mip as pixels: `depth` slices of `width` by `height`, one
+/// after another, four bytes a texel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Volume {
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub rgba: Vec<u8>,
 }
 
 /// Every mip of `texture` out of the graphics segment `graphics`, as
@@ -393,6 +435,23 @@ impl Dictionaries {
     pub fn decode(&self, bytes: &[u8], items: &[Item], name_hash: u32, mip: u32) -> Result<Image, Error> {
         let (texture, image) = self.texture(bytes, items, name_hash)?;
         decode(&texture, &image.graphics, mip)
+    }
+
+    /// Mip `mip` of the volume of this name hash, out of the archive
+    /// scanned (its bytes and payloads).
+    pub fn decode_volume(&self, bytes: &[u8], items: &[Item], name_hash: u32, mip: u32) -> Result<Volume, Error> {
+        let (texture, image) = self.texture(bytes, items, name_hash)?;
+        decode_volume(&texture, &image.graphics, mip)
+    }
+
+    /// The names and name hashes of the textures in the same dictionary
+    /// as the texture of `name_hash` (its own among them), out of the
+    /// archive scanned: where a dictionary holds the textures of one
+    /// system, the others of it found by their names.
+    pub fn beside(&self, bytes: &[u8], items: &[Item], name_hash: u32) -> Result<Vec<(String, u32)>, Error> {
+        let (_, image) = self.texture(bytes, items, name_hash)?;
+        let textures = read(&image.system).ok_or(Error::Corrupt("a texture dictionary no longer reads"))?;
+        Ok(textures.into_iter().filter_map(|t| Some((t.name?, t.name_hash))).collect())
     }
 
     /// Every mip of the texture of this name hash as plain blocks, out of

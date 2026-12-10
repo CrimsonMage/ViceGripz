@@ -586,32 +586,22 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     setup.device_descriptor = Arc::new(|adapter| {
         let base = if adapter.get_info().backend == wgpu::Backend::Gl { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::default() };
         let features = gpu::device::wanted_features(adapter);
-        // The title path's features (mesh shaders, binding arrays,
-        // subgroups) and the adapter's own limits, where it has them all
-        // (`gpu/title/device.rs`).
-        if adapter.features().contains(gpu::title::device::NEEDED) {
-            return wgpu::DeviceDescriptor {
-                label: Some("vicegripz"),
-                required_features: features | gpu::title::device::wanted_features(adapter),
-                required_limits: adapter.limits(),
-                // SAFETY: (of the token, not of memory) mesh shaders are
-                // wgpu's experimental feature; only the title path, behind
-                // its switch, draws with them.
-                experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
-                ..Default::default()
-            };
-        }
+        // Ray queries for the ray-traced shadows, where the adapter has
+        // them (`gpu/raytrace.rs`).
+        let rays = gpu::raytrace::wanted_features(adapter);
+        let limits = wgpu::Limits {
+            max_texture_dimension_2d: gpu::LARGEST_SIDE,
+            max_immediate_size: if features.contains(wgpu::Features::IMMEDIATES) { 128 } else { 0 },
+            // A part binds the frame's textures and its material's (up to
+            // a four-layer material's thirteen more).
+            max_sampled_textures_per_shader_stage: gpu::device::STAGE_TEXTURES.min(adapter.limits().max_sampled_textures_per_shader_stage).max(base.max_sampled_textures_per_shader_stage),
+            ..base
+        };
         wgpu::DeviceDescriptor {
             label: Some("vicegripz"),
-            required_features: features,
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: gpu::LARGEST_SIDE,
-                max_immediate_size: if features.contains(wgpu::Features::IMMEDIATES) { 128 } else { 0 },
-                // A part binds the frame's textures and its material's
-                // (up to a four-layer material's thirteen more).
-                max_sampled_textures_per_shader_stage: gpu::device::STAGE_TEXTURES.min(adapter.limits().max_sampled_textures_per_shader_stage).max(base.max_sampled_textures_per_shader_stage),
-                ..base
-            },
+            required_features: features | rays,
+            required_limits: gpu::raytrace::with_limits(limits, adapter, rays),
+            experimental_features: gpu::raytrace::experimental(rays),
             ..Default::default()
         }
     });
@@ -643,8 +633,7 @@ pub fn run(options: Options) -> Result<()> {
         Box::new(move |cc| {
             if let Some(state) = &cc.wgpu_render_state {
                 gpu::device::install(state, &dir, &options.cache, started);
-                let title = state.device.features().contains(gpu::title::device::NEEDED);
-                gpu::TITLE_AVAILABLE.store(title && std::env::var_os("VG_TITLE_PACK").is_some(), std::sync::atomic::Ordering::Relaxed);
+                gpu::raytrace::note_device(&state.device);
                 world::set_texture_budget(&state.adapter.get_info());
                 view_textures::set_native(state.device.features().contains(eframe::egui_wgpu::wgpu::Features::TEXTURE_COMPRESSION_BC));
             }

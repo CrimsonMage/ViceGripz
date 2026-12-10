@@ -792,6 +792,7 @@ pub fn open(
     let mut indexes = Vec::new();
     let mut inners = Vec::new();
     let mut stores = Vec::new();
+    let mut grasses = Vec::new();
     for file in files {
         if crate::Kind::of_file(&file)? != crate::Kind::Archive {
             continue;
@@ -824,6 +825,14 @@ pub fn open(
             None => crate::instanced::build(cache, &file, mapped.bytes(), &scanned.items, |done| progress(&file, done, scanned.items.len()))?
                 .ok_or_else(|| Error::Unsupported("the pass over the lists of props was stopped".into()))?,
         };
+        let grass = match crate::grass::load(cache, &file, &scanned.items)? {
+            Some(grass) => grass,
+            None => crate::grass::build(cache, &file, mapped.bytes(), &scanned.items, |done| progress(&file, done, scanned.items.len()))?
+                .ok_or_else(|| Error::Unsupported("the pass over the lists of grass was stopped".into()))?,
+        };
+        if !grass.lists().is_empty() {
+            grasses.push(grass);
+        }
         // An archive without maps, models, interiors and props has
         // nothing to draw.
         if index.placements.is_empty() && index.models.is_empty() && inner.interiors.is_empty() && props.lists().is_empty() {
@@ -849,6 +858,7 @@ pub fn open(
     index.instance_sets = sets;
     out.world = World::new(index);
     out.world.props = stores;
+    out.world.grass = grasses;
     out.world.water = crate::water::find(cache, out.archives.iter().map(|a| (a.path.as_path(), a.file.bytes(), a.items.as_slice())));
     // The maps' links between levels of detail.
     let mut maps = Vec::new();
@@ -882,6 +892,8 @@ pub struct World {
     archetypes: std::collections::HashMap<u32, u32>,
     /// The props the archives' instance lists scatter (`instanced.rs`).
     pub props: Vec<crate::instanced::Store>,
+    /// The grass the archives' grass lists place (`grass.rs`).
+    pub grass: Vec<crate::grass::Store>,
     /// The level's water quads (`water.rs`).
     pub water: crate::water::Water,
     /// The optional sets chosen per interior instance (its `inside`
@@ -942,6 +954,7 @@ impl World {
             by_level,
             archetypes,
             props: Vec::new(),
+            grass: Vec::new(),
             water: crate::water::Water::default(),
             chosen_sets: Default::default(),
             stand_ins: Vec::new(),

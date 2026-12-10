@@ -290,8 +290,9 @@ impl Gpu {
         }
         // The most pixels across each model is drawn at.
         let mut model_pixels: HashMap<u64, f32> = HashMap::new();
-        for &(key, first, count) in &frame.draws {
-            let spheres = frame.spheres.get(first as usize..(first + count) as usize).unwrap_or(&[]);
+        for run in &frame.draws {
+            let key = run.key;
+            let spheres = frame.spheres.get(run.first as usize..(run.first + run.count) as usize).unwrap_or(&[]);
             let largest = spheres.iter().map(|s| on_screen(frame, s, size[1])).fold(0.0, f32::max);
             let kept = model_pixels.entry(key).or_insert(0.0);
             *kept = kept.max(largest);

@@ -47,12 +47,14 @@ pub mod flora;
 pub mod vehicle;
 pub mod room;
 pub mod lobe;
+pub mod lettering;
 
 use std::path::Path;
 
 use crate::mesh::Mesh;
 use crate::model::{Material, TextureRef};
 use crate::schema::hash;
+use crate::sources::TitleDefault;
 use crate::textures::{Library, is_srgb};
 
 /// What a texture parameter of a material is for.
@@ -81,13 +83,21 @@ impl Role {
 
 /// The names texture parameters answer to (`model.rs` keeps their
 /// hashes), for showing.
-const PARAMETERS: [&str; 27] = [
+const PARAMETERS: [&str; 29] = [
     "diffusetex", "diffusetex2", "bumptex", "speculartex", "speculartex2", "emissivetex", "dirtdiffusetex",
     "tintpalettetex", "lyr0diffusetex", "lyr1diffusetex", "lyr2diffusetex", "lyr3diffusetex", "lyr0normaltex",
     "lyr1normaltex", "lyr2normaltex", "lyr3normaltex", "lyr2controltex", "lyr3controltex", "dirtnoisetex",
     "lyr0materialatex", "lyr0materialbtex", "lyr1materialatex", "lyr1materialbtex", "materialbtexture", "heighttexture",
-    "tinttexture", "tintbumptexture",
+    "tinttexture", "tintbumptexture", "bumptexture", "speculartexture",
 ];
+
+/// Whether `material` names a texture by a parameter `wanted` takes and
+/// none of those is in any of the files (what the title binds its
+/// defaults for, `sources::TitleDefault`).
+fn found_nowhere(material: &Material, library: &Library, own: Option<&Path>, wanted: impl Fn(u32) -> bool) -> bool {
+    let mut named = material.textures.iter().filter(|t| wanted(t.parameter)).peekable();
+    named.peek().is_some() && named.all(|t| library.key(t, own).is_none())
+}
 
 /// The texture of `material` whose parameter's name is one of `names`,
 /// the first name first, if it is found (`sources.rs`; `own` is the
@@ -115,11 +125,17 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
     let standard_like = families.name(material.shader).is_some_and(|name| (name.starts_with("standard") || name.starts_with("prop_batch")) && !name.contains("vehicle"));
     let room = families.name(material.shader).and_then(|name| room::Room::of(name, material, |p| by_parameter(material, library, own, p)));
     let lobe = families.name(material.shader).and_then(|name| lobe::Lobe::of(name, material, |p| by_parameter(material, library, own, p)));
+    let lettering = families.name(material.shader).and_then(|name| lettering::Lettering::of(name, material, |p| by_parameter(material, library, own, p)));
     Look {
-        normal: by_name(material, library, own, &["bumptex", "lyr0normaltex"]),
+        // The far terrain's and structures' maps have names of their own
+        // (`bumptexture`, `speculartexture`; `terrain_lod*`,
+        // `structure_lod*`).
+        normal: by_name(material, library, own, &["bumptex", "lyr0normaltex", "bumptexture"]),
         // The two-layer shaders' metal and roughness map is their first
         // layer's `materiala` (red the metalness, green the roughness).
-        specular: by_name(material, library, own, &["speculartex", "lyr0materialatex"]),
+        // One named but in none of the files takes the title's default.
+        specular: by_name(material, library, own, &["speculartex", "lyr0materialatex", "speculartexture"])
+            .or_else(|| found_nowhere(material, library, own, |p| p == hash("speculartex")).then(|| TitleDefault::Specular.key())),
         uber: families.name(material.shader).and_then(|name| Uber::of(name, material, library, own)),
         // A cut-out shader, or a material drawn in the alpha-tested bucket
         // (a `standard` material can be, a grille).
@@ -129,7 +145,10 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
             Some([get("heightscale")?, get("heightbias").unwrap_or(0.0)].map(f32::to_bits))
         }),
         emissive: by_name(material, library, own, &["emissivetex"]),
-        packed: by_name(material, library, own, &["speculartex2"]),
+        // The far terrain's mask (grass, blades, wetness) where its
+        // program reads it (`flora::Program::Terrain`).
+        packed: by_name(material, library, own, &["speculartex2"])
+            .or_else(|| flora.filter(|f| f.program == flora::Program::Terrain).and_then(|_| by_name(material, library, own, &["materialbtexture"]))),
         detail: after(material, library, own, "speculartex2"),
         palette: by_name(material, library, own, &["tintpalettetex"]),
         values: Values::of(material),
@@ -147,6 +166,7 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
         cubes: room.map_or(look.cubes, |r| r.cubes),
         room,
         lobe,
+        lettering,
         ..look
     }
 }
@@ -489,6 +509,10 @@ pub struct Look {
     /// second colour stream's red is hardened, scaled and offset into the
     /// second layer's share (traced in `standard_2lyr`'s programs).
     pub layer_blend: Option<[u32; 3]>,
+    /// A two-layer material's second layer's material map
+    /// (`lyr1materialatex`: metalness red, roughness green, as the
+    /// specular map's); the first layer's is the specular map.
+    pub layer_material: Option<u64>,
     /// A two-layer material's tints (`layer_tints`), as f32 bits: how much
     /// each layer takes of its palette colour (`lyr0tint`, `lyr1tint`), and
     /// which colour each takes (1 the palette's row by the first colour
@@ -544,6 +568,9 @@ pub struct Look {
     /// A special look the title lights by a program of its own
     /// (`lobe.rs`; its texture in [`LOBE_TEXTURE_SLOT`]).
     pub lobe: Option<lobe::Lobe>,
+    /// Lettering cut from a distance field (`lettering.rs`; its atlas in
+    /// [`LETTERING_SLOT`]).
+    pub lettering: Option<lettering::Lettering>,
 }
 
 /// The GPU's texture slots of a look: the nine of every material, then a
@@ -562,9 +589,18 @@ pub const ROOM_ATLAS_SLOT: usize = 9;
 /// normal map, read as it is).
 pub const LOBE_TEXTURE_SLOT: usize = 9 + 4;
 
+/// The four-layer slot a lettering's font atlas takes (the second
+/// layer's normal map, read as it is: a decal has no layers, and the
+/// first layer's normal slot is a road marking's retroreflection mask's).
+pub const LETTERING_SLOT: usize = 9 + 5;
+
 /// The four-layer slots a two-layer material's masks take ([`LayerMasks`]:
 /// the first two surface maps' and the mask's).
 pub const LAYER_MASK_SLOTS: [usize; 3] = [9 + 8, 9 + 9, 9 + 12];
+
+/// The slot a two-layer material keeps its second layer's material map
+/// in (`Look::layer_material`), one of the four layers' surface maps'.
+pub const LAYER_MATERIAL_SLOT: usize = 9 + 10;
 
 /// A two-layer material's masks (traced in `standard_2lyr`'s programs):
 /// each layer's material map's alpha masks its tint (`lyr0materialbtex`,
@@ -617,6 +653,12 @@ impl Look {
         }
         if let (None, Some(lobe)) = (self.uber, self.lobe) {
             uber[LOBE_TEXTURE_SLOT - 9] = lobe.texture;
+        }
+        if let (None, Some(lettering)) = (self.uber, self.lettering) {
+            uber[LETTERING_SLOT - 9] = Some(lettering.atlas);
+        }
+        if let (None, Some(texture)) = (self.uber, self.layer_material) {
+            uber[LAYER_MATERIAL_SLOT - 9] = Some(texture);
         }
         let plain = [self.colour, self.layer, self.dirt, self.normal, self.specular, self.emissive, self.packed, self.detail, self.palette];
         std::array::from_fn(|k| if k < plain.len() { plain[k] } else { uber[k - plain.len()] })
@@ -784,7 +826,7 @@ const SHADER_WORDS: [ShaderWords; 19] = [
     (Family::Hair, &["hair"], &[], &["accessory"]),
     (Family::Eye, &["eye"], &[], &["eyewear"]),
     (Family::Rubber, &["tyre", "tire", "rubber"], &[], &[]),
-    (Family::Decal, &["decal", "licenseplate", "advert"], &[], &[]),
+    (Family::Decal, &["decal", "licenseplate", "advert", "distance_map"], &[], &[]),
     (Family::Lamp, &["emissive", "reflector", "lightbulb"], &[], &[]),
     (Family::Chrome, &["wheel", "brakedisc", "chrome"], &["vehicle"], &[]),
     (Family::Skin, &["skin", "head"], &["ped"], &[]),
@@ -1010,12 +1052,17 @@ pub fn srgb_key(reference: &TextureRef, library: &Library, own: Option<&Path>) -
 /// grime. Textures are known by their keys, found for a model read from
 /// the archive at `own` (`sources.rs`).
 pub fn look(material: &Material, mesh: &Mesh, library: &Library, own: Option<&Path>, colour: Option<u64>) -> Look {
-    let named = in_role(material, library, own, Role::Colour).or_else(|| in_role(material, library, own, Role::Layer(0)));
+    // A placeholder named as the colour is not one (`scene::is_placeholder`).
+    let colour_in = |role: Role| in_role(material, library, own, role).filter(|&(key, _)| !crate::scene::is_placeholder(key, library.info(key)));
+    // A colour named but in none of the files is the title's white (not a
+    // placeholder: that one is found, and drawn as before).
+    let unfound = || found_nowhere(material, library, own, |p| Role::of(p) == Role::Colour).then(|| (TitleDefault::White.key(), 1));
+    let named = colour_in(Role::Colour).or_else(|| colour_in(Role::Layer(0))).or_else(unfound);
     // A terrain's tile colour (chosen by the caller) stays.
     let (id, _) = match named {
         Some(found) if !crate::scene::covers_its_tile(mesh) => found,
         _ => {
-            return finish(Look { colour, colour_set: set_for(mesh), ..Look::default() }, material, library, own);
+            return with_uber_sets(finish(Look { colour, colour_set: set_for(mesh), ..Look::default() }, material, library, own), mesh);
         }
     };
     let layer = in_role(material, library, own, Role::Layer(1)).filter(|_| mesh.blend.len() == mesh.points.len());
@@ -1033,13 +1080,34 @@ pub fn look(material: &Material, mesh: &Mesh, library: &Library, own: Option<&Pa
         microdetail: detail_values(material),
         decal_targets: decal_targets(material),
         layer_masks: layer_masks(material, library, own).filter(|_| layer.is_some()),
+        layer_material: by_name(material, library, own, &["lyr1materialatex"]).filter(|_| layer.is_some()),
         surface: standard_surface(material).filter(|_| layer.is_none()),
         emissive_colour: material.value(hash("emissivecolormultiplier")).filter(|v| v.count >= 3).map(|v| [v.value[0], v.value[1], v.value[2]].map(f32::to_bits)),
         dirt: in_role(material, library, own, Role::Dirt).map(|(id, _)| id),
         ..Look::default()
     };
     let look = with_dirt(finish(plain, material, library, own), material, mesh, library, own);
+    let look = with_uber_sets(look, mesh);
     Look { height_blend: height_blend(material, library, own), ..look }
+}
+
+/// A four-layer material's second coordinate set is the mesh's second
+/// (`uber_layer_uv` reads a layer by the first set or the second, each by
+/// its own transform, as the title's programs do); it states no
+/// `lyr1uvset`, so the second set had stayed the first, and a layer meant
+/// to tile 16 times along a road's median by the second set was stretched
+/// over it by the first (the evaluator's check of `uber_4lyr_pxm_hbb`).
+/// Both of [`look`]'s ends take it: no four-layer ground names a
+/// `diffusetex` or `lyr0diffusetex`, so it leaves by the first, and there
+/// its layers on the second set had still been drawn by the first set
+/// through the second's transform, 8 to 30 times too coarse and, where
+/// the sets differ, turned or mirrored (the evaluator's feed 46: 70 of the
+/// 117 four-layer parts about the comparison street).
+fn with_uber_sets(look: Look, mesh: &Mesh) -> Look {
+    if look.uber.is_none() || mesh.uvs2.is_empty() {
+        return look;
+    }
+    Look { layer_set: 1, layer_scale: [1.0f32.to_bits(); 2], ..look }
 }
 
 /// A height-blended decal's height texture and values ([`HeightBlend`]),
@@ -1189,222 +1257,4 @@ fn with_layered_dirt(look: Look, material: &Material) -> Look {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn quad(size: f32, uv: f32) -> Mesh {
-        let mut mesh = Mesh::plain(
-            vec![[0.0, 0.0, 0.0], [size, 0.0, 0.0], [0.0, size, 0.0], [size, size, 0.0]],
-            vec![[0, 1, 2], [2, 1, 3]],
-        );
-        mesh.uvs = vec![[0.0, 0.0], [uv, 0.0], [0.0, uv], [uv, uv]];
-        mesh
-    }
-
-    #[test]
-    fn a_blending_decal_reads_its_colour_opacity_after_its_blend_mode() {
-        use crate::model::Value;
-        let value = |parameter: u32, offset: u16, v: f32| Value { parameter, offset, count: 1, value: [v, 0.0, 0.0, 0.0] };
-        let material = Material {
-            values: vec![value(hash("decalblendmode"), 0xb0, 2.0), value(7, 0xb8, 0.0), value(8, 0xbc, 1.0), value(9, 0xc8, 2.5)],
-            ..Material::default()
-        };
-        let values = Values::of(&material);
-        assert_eq!((values.decal_scale, values.decal_power), (0, 2500));
-        // A decal without the blend's values, and any other material.
-        assert_eq!(decal_opacity(&Material::default()), [1.0, 1.0]);
-        assert_eq!(Values::of(&Material::default()).more(), [1.0, 1.0, 1.0, 0.0]);
-        // The normal's and the roughness's opacities, where all four are stated.
-        assert_eq!(decal_targets(&material), None);
-        let mut full = material.clone();
-        full.values.extend([value(10, 0xc0, 0.5), value(11, 0xcc, 3.0), value(12, 0xd0, 4.0)]);
-        assert_eq!(decal_targets(&full).map(|t| t.map(f32::from_bits)), Some([1.0, 3.0, 0.5, 4.0]));
-    }
-
-    #[test]
-    fn a_two_layer_material_reads_its_tints_and_which_colour_each_takes() {
-        use crate::model::Value;
-        let value = |parameter: u32, offset: u16, v: f32| Value { parameter, offset, count: 1, value: [v, 0.0, 0.0, 0.0] };
-        let material = Material {
-            values: vec![value(hash("lyr0tint"), 0x10, 0.0), value(7, 0x34, 1.0), value(hash("lyr1tint"), 0x44, 1.0), value(8, 0x6c, 2.0)],
-            ..Material::default()
-        };
-        assert_eq!(layer_tints(&material).map(|t| t.map(f32::from_bits)), Some([0.0, 1.0, 1.0, 2.0]));
-        assert_eq!(layer_tints(&Material::default()), None);
-    }
-
-    #[test]
-    fn a_layered_grime_takes_the_dirt_rows_and_keeps_its_layer() {
-        use crate::model::Value;
-        let value = |name: &str, value: [f32; 4], count: u8| Value { parameter: hash(name), offset: 0, count, value };
-        let material = Material {
-            values: vec![value("dirtintensity", [0.5, 0.0, 0.0, 0.0], 1), value("dirtuvscale", [4.0, 6.0, 0.0, 0.0], 2), value("dirtdiffuseintensity", [0.8, 0.0, 0.0, 0.0], 1)],
-            ..Material::default()
-        };
-        let look = Look { layer: Some(7), dirt: Some(9), layer_scale: [2.0f32, 3.0].map(f32::to_bits), ..Look::default() };
-        let out = with_layered_dirt(look, &material);
-        let rows = out.dirt_values.expect("the dirt's rows").map(|r| r.map(f32::from_bits));
-        assert_eq!((out.layer, out.dirt, out.layer_scale), (Some(7), Some(9), look.layer_scale));
-        assert_eq!((rows[0], rows[LAYERED_DIRT_SCALE_ROW]), ([0.0, 0.0, 0.5, 0.8], [2.0, 2.0, 1.0, 0.0]));
-        // No grime map, no dirt.
-        assert_eq!(with_layered_dirt(Look { dirt: None, ..look }, &material).dirt_values, None);
-    }
-
-    #[test]
-    fn the_microdetail_is_read_after_the_bumpiness_and_24_both_ways_is_none() {
-        use crate::model::Value;
-        let one = |parameter: u32, offset: u16, v: f32| Value { parameter, offset, count: 1, value: [v, 0.0, 0.0, 0.0] };
-        let four = |offset: u16, value: [f32; 4]| Value { parameter: 1, offset, count: 4, value };
-        let with = |scale: f32| Material {
-            values: vec![
-                one(hash("bumpiness"), 0x6c, 1.0),
-                four(0xb0, [0.0, 0.7, scale, 8.0]),
-                one(2, 0xc0, -1.0),
-                one(3, 0xc4, 5.0),
-                one(4, 0xcc, 90.0),
-                four(0xf0, [f32::from_bits(0b1101), f32::from_bits(0), f32::from_bits(2), 0.0]),
-            ],
-            ..Material::default()
-        };
-        let rows = detail_values(&with(4.0)).map(|r| r.map(|v| v.map(f32::from_bits)));
-        let rows = rows.expect("the detail's values");
-        assert_eq!((rows[0], rows[1][..2].to_vec()), ([0.7, 4.0, 8.0, -1.0], vec![5.0, 90.0]));
-        assert_eq!(rows[2][1].to_bits(), 0b1101);
-        // The scale both ways 24 is no detail; nor is a material without it.
-        let mut none = with(24.0);
-        none.values[1].value[3] = 24.0;
-        assert_eq!((detail_values(&none), detail_values(&Material::default())), (None, None));
-    }
-
-    #[test]
-    fn a_standard_surface_is_found_by_its_places_in_either_layout() {
-        use crate::model::Value;
-        let one = |offset: u16, v: f32| Value { parameter: u32::from(offset), offset, count: 1, value: [v, 0.0, 0.0, 0.0] };
-        let three = |offset: u16| Value { parameter: 3, offset, count: 3, value: [0.2, 0.4, 0.6, 0.0] };
-        let alpha = |offset: u16| Value { parameter: hash("hardalphablend"), offset, count: 1, value: [0.0; 4] };
-        // standard: the mask and the hardening just before the colour.
-        let standard = Material { values: vec![alpha(0x74), one(0x84, 0.3), one(0x98, 0.5), one(0x9c, 0.25), three(0xa0)], ..Material::default() };
-        // standard_emissive_layer: a gap before the colour (its alignment).
-        let emissive = Material { values: vec![alpha(0xb4), one(0xc0, 0.3), one(0xd4, 0.5), one(0xd8, 0.25), three(0xe0)], ..Material::default() };
-        for material in [standard, emissive] {
-            let rows = standard_surface(&material).map(|r| r.map(|v| v.map(f32::from_bits)));
-            assert_eq!(rows, Some([[0.2, 0.4, 0.6, 0.5], [0.25, 0.3, 0.0, 0.0]]));
-        }
-        assert_eq!(standard_surface(&Material::default()), None);
-    }
-
-    #[test]
-    fn a_four_layer_material_reads_its_layers_values_by_its_layout() {
-        let mut second = vec![0u8; 0x1b0];
-        let put = |block: &mut Vec<u8>, at: usize, v: [f32; 4]| {
-            for (k, f) in v.iter().enumerate() {
-                block[at + 4 * k..at + 4 * k + 4].copy_from_slice(&f.to_le_bytes());
-            }
-        };
-        put(&mut second, 0x00, [2.0, 3.0, 0.5, 0.0]);
-        put(&mut second, 0x20, [1.0, 2.0, 1.0, 1.0]);
-        put(&mut second, 0xf0, [1.0, 1.0, 1.0, 1.0]);
-        put(&mut second, 0x110, [0.6, 0.6, 0.7, 0.8]);
-        put(&mut second, 0xd0, [9.0; 4]);
-        // The tints and the overlay: from 0x130 in the displacing shaders.
-        put(&mut second, 0x140, [0.5, 0.5, 0.5, 0.5]);
-        put(&mut second, 0x190, [1.0, 0.0, 0.0, 0.0]);
-        let uber = Uber { textures: [None; UBER_TEXTURES], values: Uber::values_of("standard_uber_4lyr_dpm_dm_hbb", &second) };
-        let [a, _, set, _, contrast, _, softness, ..] = uber.floats();
-        assert_eq!((a, set, contrast, softness), ([2.0, 3.0, 0.5, 0.0], [1.0, 2.0, 1.0, 1.0], [1.0; 4], [0.6, 0.6, 0.7, 0.8]));
-        let floats = uber.floats();
-        assert_eq!((floats[8], floats[13][0]), ([0.5; 4], 1.0));
-        // The parallax's depth and bias in the parallax shaders alone.
-        assert_eq!(floats[14], [0.0; 4]);
-        let parallax = Uber::values_of("standard_uber_4lyr_pxm_hbb", &second).map(|v| v.map(f32::from_bits));
-        assert_eq!(parallax[15], [9.0; 4]);
-        // The deforming shaders without displacement keep them 0x20 lower.
-        let deforming = Uber { textures: [None; UBER_TEXTURES], values: Uber::values_of("standard_uber_4lyr_dfm_dm_hbb", &second) };
-        assert_eq!(deforming.floats()[4], [9.0; 4]);
-    }
-
-    #[test]
-    fn a_shader_named_by_no_program_is_found_with_words_added() {
-        let families = ShaderFamilies::of_names(vec!["standard".to_owned(), "standard_vehicle".to_owned()]);
-        assert_eq!(families.get(hash("standard_decal_blend_ground")), Some(Family::Decal));
-        assert_eq!(families.get(hash("standard_vehicle_glass")), Some(Family::Glass));
-        assert_eq!(families.get(hash("standard")), Some(Family::Plain));
-        assert_eq!(families.get(hash("no_such_shader")), None);
-        // Asked again, the search is not run again.
-        assert_eq!(families.get(hash("standard_decal_blend_ground")), Some(Family::Decal));
-    }
-
-    #[test]
-    fn the_lowest_prop_keeps_its_palette_and_values_without_coordinates() {
-        let prop = Look { family: Family::Prop, palette: Some(5), prop: Some([0; 4]), surface: Some([[0; 4]; 2]), colour: Some(6), ..Look::default() };
-        let bare = prop.untextured();
-        assert_eq!((bare.palette, bare.prop.is_some(), bare.surface.is_some(), bare.colour), (Some(5), true, true, None));
-        // Any other family loses every texture.
-        let plain = Look { family: Family::Plain, ..prop };
-        assert_eq!((plain.untextured().palette, plain.untextured().prop), (None, None));
-    }
-
-    #[test]
-    fn shader_names_choose_a_family() {
-        assert_eq!(Family::of_shader("standard_vehicle_2lyr_tyre_inst"), Some(Family::Rubber));
-        assert_eq!(Family::of_shader("prop_batch_slod_regiontint"), Some(Family::Prop));
-        assert_eq!(Family::of_shader("prop_batch_lod"), Some(Family::Plain));
-        assert_eq!(Family::of_shader("standard_vehicle_emissive_layer"), Some(Family::Lamp));
-        assert_eq!(Family::of_shader("standard_vehicle_2lyr_decal"), Some(Family::Decal));
-        assert_eq!(Family::of_shader("standard_vehicle_2lyr_wheel_inst"), Some(Family::Chrome));
-        assert_eq!(Family::of_shader("ped_standard_skin"), Some(Family::Skin));
-        assert_eq!(Family::of_shader("ped_standard_head"), Some(Family::Skin));
-        assert_eq!(Family::of_shader("ped_standard_eye"), Some(Family::Eye));
-        assert_eq!(Family::of_shader("ped_standard_muv"), Some(Family::Cloth));
-        assert_eq!(Family::of_shader("ped_standard"), Some(Family::Cloth));
-        assert_eq!(Family::of_shader("weapon"), Some(Family::Gun));
-        assert_eq!(Family::of_shader("standard_hair_accessory"), Some(Family::Plain));
-        assert_eq!(Family::of_shader("standard_2lyr"), Some(Family::Plain));
-        assert_eq!(Family::of_shader("trees_standard_wind"), Some(Family::Foliage));
-        assert_eq!(Family::of_shader("trunk_wind"), Some(Family::Plain));
-        assert_eq!(Family::of_shader("terrain_lod_grass_wetness"), None);
-        assert_eq!(Family::of_shader("grass_batch_wind"), Some(Family::Foliage));
-        assert_eq!(Family::of_shader("standard_dirt_alpha"), Some(Family::Decal));
-        assert_eq!(Family::of_shader("signs_emissive"), Some(Family::Lamp));
-        assert_eq!(Family::of_shader("water_micro_geom"), Some(Family::Water));
-        assert_eq!(Family::of_shader("water_fountain"), Some(Family::Water));
-        assert_eq!(Family::of_shader("vehicle_water_stencil"), None);
-        assert_eq!(Family::of_shader("standard_fabric_secmo"), Some(Family::Cloth));
-        assert_eq!(Family::of_shader("standard_clearcoat"), Some(Family::Coat));
-        let names = ["standard".to_owned()];
-        assert!(variants(names.iter()).any(|n| n == "standard_decal"));
-        let vehicle = ["standard_vehicle".to_owned()];
-        assert!(variants(vehicle.iter()).any(|n| n == "standard_vehicle_glass"));
-        assert!(Family::Glass.blended() && !Family::Paint.blended());
-    }
-
-    #[test]
-    fn parameters_are_known_by_the_hash_of_their_names() {
-        assert_eq!(Role::of(hash("diffusetex")), Role::Colour);
-        assert_eq!(Role::of(hash("lyr1diffusetex")), Role::Layer(1));
-        assert_eq!(Role::of(hash("dirtdiffusetex")), Role::Dirt);
-        assert_eq!(Role::of(hash("bumptex")), Role::Other);
-    }
-
-    #[test]
-    fn density_is_texels_a_metre_and_the_first_set_is_read() {
-        // Ten metres read once by a texture 1024 wide: about 102 texels
-        // a metre; read 100 times, 10240.
-        let once = quad(10.0, 1.0);
-        assert!((density(&once, &once.uvs, 1024).unwrap() - 102.4).abs() < 0.5);
-        let mut tiled = quad(10.0, 100.0);
-        assert!((density(&tiled, &tiled.uvs, 1024).unwrap() - 10240.0).abs() < 50.0);
-        tiled.uvs2 = once.uvs.clone();
-        assert_eq!(set_for(&tiled), 0);
-        tiled.uvs.clear();
-        assert_eq!(set_for(&tiled), 1);
-        assert_eq!(density(&Mesh::default(), &[], 64), None);
-        // A layer's scale: u times the first, v about its far edge.
-        assert_eq!(uv_transform([0.5, 0.75], [2.0f32, 4.0].map(f32::to_bits)), [1.0, 0.0]);
-        assert_eq!(uv_transform([0.5, 0.75], [0, 0]), [0.5, 0.75]);
-        // Palettes: their width says their rows and row length.
-        assert_eq!(palette_shape(37), (4, 8));
-        assert_eq!(palette_shape(2051), (64, 32));
-        assert_eq!(palette_shape(256), (1, 256));
-    }
-}
+mod tests;

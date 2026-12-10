@@ -738,7 +738,7 @@ mod tests {
             ..Index::default()
         };
         let world = World::new(index);
-        Arc::new(Data { archives: Vec::new(), world, library: None, counts: HashMap::new(), wardrobes: std::sync::Mutex::default(), title: None })
+        Arc::new(Data { archives: Vec::new(), world, library: None, counts: HashMap::new(), wardrobes: std::sync::Mutex::default() })
     }
 
     fn source(data: &Arc<Data>) -> Source {

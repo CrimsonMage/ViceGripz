@@ -638,9 +638,10 @@ impl Library {
         &self.files
     }
 
-    /// The database file and entry of texture `id`.
+    /// The database file and entry of texture `id`, or of the texture it
+    /// aliases (`aliases.rs`).
     pub fn find(&self, id: u64) -> Option<(&TextureFile, &Entry)> {
-        let &(file, entry) = self.by_id.get(&id)?;
+        let &(file, entry) = self.by_id.get(&id).or_else(|| self.by_id.get(&self.shelf.alias(id)?))?;
         let file = &self.files[file as usize];
         Some((file, &file.entries()[entry as usize]))
     }

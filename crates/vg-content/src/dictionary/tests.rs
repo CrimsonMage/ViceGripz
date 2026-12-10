@@ -30,6 +30,7 @@ impl MadeUp {
             width: self.side,
             height: self.side,
             depth: 1,
+            volume: false,
             mips: self.mips,
             format: RGBA8,
             data: self.data,
@@ -137,6 +138,33 @@ fn a_dictionary_texture_decodes_every_mip() {
     assert!(decode(&textures[1], &image.graphics, 5).is_err());
     // Pixels that would reach past the graphics segment are refused.
     assert!(matches!(decode(&textures[1], &image.graphics[..0x20800], 0), Err(Error::Corrupt(_))));
+}
+
+#[test]
+fn a_volume_decodes_slice_by_slice_and_a_flat_texture_is_no_volume() {
+    let volume = DictionaryTexture { name_hash: 0, name: None, width: 8, height: 8, depth: 4, volume: true, mips: 2, format: RGBA8, data: 0 };
+    let layout = volume.layout().unwrap();
+    let mut graphics = vec![0u8; layout.size as usize];
+    for (mip, placed) in layout.mips.iter().enumerate() {
+        let texel = |x: u32, y: u32, z: u32| [x as u8, y as u8, z as u8, mip as u8];
+        let linear: Vec<u8> = (0..placed.depth).flat_map(|z| (0..placed.height).flat_map(move |y| (0..placed.width).flat_map(move |x| texel(x, y, z)))).collect();
+        let row = placed.width as usize * 4;
+        layout.tile(&mut graphics, mip as u32, 0, &linear, row, row * placed.height as usize).unwrap();
+    }
+    for mip in 0..2u32 {
+        let got = decode_volume(&volume, &graphics, mip).unwrap();
+        let (side, depth) = (8 >> mip, 4 >> mip);
+        assert_eq!((got.width, got.height, got.depth), (side, side, depth));
+        let at = |x: u32, y: u32, z: u32| (((z * side + y) * side + x) * 4) as usize;
+        for (x, y, z) in [(0, 0, 0), (side - 1, 1, depth - 1), (2, side - 1, 1)] {
+            assert_eq!(got.rgba[at(x, y, z)..at(x, y, z) + 4], [x as u8, y as u8, z as u8, mip as u8], "mip {mip} at {x},{y},{z}");
+        }
+    }
+    // The made-up dictionary's textures are of the flat shape.
+    let image = dictionary_image(&two_textures());
+    let flat = &read(&image.system).unwrap()[0];
+    assert!(!flat.volume);
+    assert!(decode_volume(flat, &image.graphics, 0).is_err());
 }
 
 #[test]
@@ -249,7 +277,7 @@ fn a_row_held_in_a_models_image_is_copied_out_and_found_by_its_id() {
     let row: Vec<u8> = (0..8u8).flat_map(|k| [k * 30, 255 - k * 30, k, 255]).collect();
     let mut graphics = vec![0u8; 0x10];
     graphics.extend(&row);
-    let texture = DictionaryTexture { name_hash: 0, name: None, width: 8, height: 1, depth: 1, mips: 1, format: RGBA8, data: 0x10 };
+    let texture = DictionaryTexture { name_hash: 0, name: None, width: 8, height: 1, depth: 1, volume: false, mips: 1, format: RGBA8, data: 0x10 };
     let held = in_image(&texture, &graphics, 0xabcd).unwrap();
     assert_eq!((&held.pixels[..], held.texture.data), (&row[..], 0));
     assert_eq!(held.decode().unwrap().rgba, row);
@@ -290,5 +318,5 @@ fn a_row_held_in_a_models_image_is_copied_out_and_found_by_its_id() {
 
 /// A held row of eight RGBA texels (for the tests above).
 fn held_texture() -> DictionaryTexture {
-    DictionaryTexture { name_hash: 0, name: None, width: 8, height: 1, depth: 1, mips: 1, format: 28, data: 0 }
+    DictionaryTexture { name_hash: 0, name: None, width: 8, height: 1, depth: 1, volume: false, mips: 1, format: 28, data: 0 }
 }

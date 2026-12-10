@@ -294,6 +294,12 @@ enum Command {
         /// Which material's textures to draw.
         #[arg(long, default_value_t = 0)]
         material: usize,
+        /// Where in the image's system segment the drawable starts (the
+        /// low 32 bits of a model key, as the window's `pickat` prints
+        /// it; `0x` for hexadecimal): for an image of several drawables.
+        /// The first drawable by default.
+        #[arg(long, value_parser = number_or_hex)]
+        at: Option<usize>,
         /// The folder of the texture databases.
         #[arg(long)]
         textures: PathBuf,
@@ -716,9 +722,10 @@ fn main() -> Result<()> {
             file,
             entry,
             material,
+            at,
             textures,
             out,
-        } => world::materials(&file, &cache()?, entry, material, &textures, out.as_deref()),
+        } => world::materials(&file, &cache()?, (entry, at), material, &textures, out.as_deref()),
         Command::Models {
             file,
             every,
@@ -791,5 +798,13 @@ fn main() -> Result<()> {
             theme: theme.map(|t| t.replace('-', "")),
             size: size.map(|s| window_size(&s)).transpose()?,
         }),
+    }
+}
+
+/// A number written in decimal, or in hexadecimal after `0x`.
+fn number_or_hex(text: &str) -> Result<usize, std::num::ParseIntError> {
+    match text.strip_prefix("0x") {
+        Some(hex) => usize::from_str_radix(hex, 16),
+        None => text.parse(),
     }
 }

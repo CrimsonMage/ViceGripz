@@ -19,30 +19,38 @@ fn uber_layer_uv(k: u32, uv: vec2<f32>, uv2: vec2<f32>) -> vec2<f32> {
 }
 
 // A layer's colour tinted by the first colour stream and with the overlay
-// laid over it (traced in the four-layer programs): the tint is the
-// stream's colour by a scale, multiplied in or by the colour's luminance,
-// by an amount (masked by the surface map's alpha where asked); the
-// overlay by its intensity, multiplied in or by luminance, by its amount
-// (so masked where asked); the stream's alpha takes the overlay away.
+// laid over it (traced in the four-layer programs, the evaluator's feed
+// 37): the tint is the stream's colour by a scale, multiplied in
+// (clamped) or by the colour's luminance, by an amount, masked where
+// asked by the surface map's alpha (by what it lacks of one on a layer
+// whose overlay is laid by luminance); the overlay by its intensity,
+// multiplied in (clamped) or by luminance (not), by its amount (so masked
+// where asked); the stream's alpha takes the overlay away, back to the
+// tinted colour.
 fn uber_layer_colour(k: u32, albedo: vec3<f32>, surface_alpha: f32, first: vec4<f32>, overlay: vec3<f32>) -> vec3<f32> {
     let tint = uber.tint_scale[k] * to_linear(first.rgb);
-    let tinted = select(tint * luminance(albedo), clamp(albedo * tint, vec3<f32>(0.0), vec3<f32>(1.0)), uber.tint_mode[k] == 1.0);
-    let amount = select(uber.tint_amount[k], clamp(surface_alpha * uber.tint_amount[k], 0.0, 1.0), uber.switches.z != 0.0);
-    let base = select(albedo, mix(albedo, tinted, amount), uber.switches.x != 0.0);
+    let target_tint = select(tint * luminance(albedo), clamp(albedo * tint, vec3<f32>(0.0), vec3<f32>(1.0)), uber.tint_mode[k] == 1.0);
+    let by_luminance = uber.overlay_mode[k] != 1.0 && uber.overlay_amount[k] > 0.0;
+    let tint_mask = select(surface_alpha, 1.0 - surface_alpha, by_luminance);
+    let amount = select(uber.tint_amount[k], clamp(tint_mask * uber.tint_amount[k], 0.0, 1.0), uber.switches.z != 0.0);
+    let tinted = mix(albedo, target_tint, amount);
+    let base = select(albedo, tinted, uber.switches.x != 0.0);
     let d = uber.overlay_intensity[k] * overlay;
-    let laid = select(luminance(base) * d, base * d, uber.overlay_mode[k] == 1.0);
+    let laid = select(luminance(base) * d, clamp(base * d, vec3<f32>(0.0), vec3<f32>(1.0)), uber.overlay_mode[k] == 1.0);
     let cover = select(uber.overlay_amount[k], clamp(surface_alpha * uber.overlay_amount[k], 0.0, 1.0), uber.switches.y != 0.0);
-    return mix(mix(base, laid, cover), base, first.a);
+    return mix(mix(base, laid, cover), tinted, first.a);
 }
 
 fn uber_sample(t: Sampled, base: vec2<f32>, base2: vec2<f32>, second: vec4<f32>, first: vec4<f32>, world: vec3<f32>, geometric: vec3<f32>, tangent: vec4<f32>) -> Sampled {
+    // The parallax's shift is in the layers' own coordinates; the mask
+    // and the overlay are read where they are.
     let shift = uber_parallax(base, base2, dpdx(base), dpdy(base), dpdx(base2), dpdy(base2), second, world, geometric, tangent);
-    let uv = base + shift;
-    let uv2 = base2 + shift;
-    let uv0 = uber_layer_uv(0u, uv, uv2);
-    let uv1 = uber_layer_uv(1u, uv, uv2);
-    let uv2_ = uber_layer_uv(2u, uv, uv2);
-    let uv3 = uber_layer_uv(3u, uv, uv2);
+    let uv = base;
+    let uv2 = base2;
+    let uv0 = uber_layer_uv(0u, uv, uv2) + shift;
+    let uv1 = uber_layer_uv(1u, uv, uv2) + shift;
+    let uv2_ = uber_layer_uv(2u, uv, uv2) + shift;
+    let uv3 = uber_layer_uv(3u, uv, uv2) + shift;
     let surface = array<vec4<f32>, 4>(
         textureSample(t_surface0, linear_repeat, uv0),
         textureSample(t_surface1, linear_repeat, uv1),
@@ -75,6 +83,7 @@ fn uber_sample(t: Sampled, base: vec2<f32>, base2: vec2<f32>, second: vec4<f32>,
         roughness += surface[k].g * weights[k];
     }
     out.colour = vec4<f32>(albedo, 1.0);
+
     out.normal = vec4<f32>(clamp(slope * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0, 1.0);
     out.specular = vec4<f32>(0.0, roughness, 0.0, 1.0);
     return out;
@@ -125,6 +134,13 @@ fn parallax_uv(uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>, tangent: vec4
 // (1 / softness², toward a step), scaled by the intensity (at most 3) and
 // offset (bit 14; the material's values third: uv_set = softness,
 // intensity, offset). Without bit 14 the red as it is.
+// Whether a two-layer material's second layer's material map is bound
+// (in the third surface map's slot, `look::LAYER_MATERIAL_SLOT`): the
+// blend's row's fourth value is 1 (bits are all taken).
+fn layer_has_material() -> bool {
+    return !has(11u) && !has(31u) && uber.uv_set.w == 1.0;
+}
+
 fn layer_share(red: f32) -> f32 {
     if !has(14u) {
         return red;
@@ -254,20 +270,58 @@ fn decal_alpha(colour_alpha: f32, vertex_alpha: f32, uv: vec2<f32>, uv2: vec2<f3
     return colour_alpha * w.x / max(w.x + w.y, 1e-6);
 }
 
+// A lettering decal's coverage (`look::lettering`), its font atlas's
+// red a distance field (in the second layer's normal slot; `masks.x`
+// says it is there: a decal has no layers). The near level (traced in
+// `standard_decal_blend_text`'s pixel program, the evaluator's feed 48)
+// covers wholly where the field reaches its threshold (`masks.z`), a hard
+// test, the threshold lowered by up to `masks.w` as the eye goes from 15
+// to 25 m off and beyond, so a far glyph is about a texel and a half
+// bolder. The far level (`distance_map`, standard-variants note 4)
+// smooths the edge at 0.5 over twenty times the coordinates' largest
+// step across a pixel. Any other part is covered whole.
+fn lettering_coverage(f: u32, uv: vec2<f32>, duv_dx: vec2<f32>, duv_dy: vec2<f32>, world: vec3<f32>) -> f32 {
+    if f != DECAL || uber.masks.x <= 0.0 {
+        return 1.0;
+    }
+    let distance = textureSampleLevel(t_normal1, linear_clamp, uv, 0.0).r;
+    if uber.masks.y > 0.0 {
+        let step = max(max(abs(duv_dx.x), abs(duv_dx.y)), max(abs(duv_dy.x), abs(duv_dy.y)));
+        let width = max(10.0 * step, 1e-4);
+        return smoothstep(0.5 - width, 0.5 + width, distance);
+    }
+    let far = length(frame.eye.xyz - world);
+    let bolder = min(1.0, smoothstep(15.0, 25.0, far) * 0.01 * far * saturate(0.01 * far));
+    let threshold = max(0.02, uber.masks.z - min(uber.masks.w, bolder));
+    return select(0.0, 1.0, distance >= threshold);
+}
+
+// Whether a decal is lettering (`look::lettering`): its coverage is its
+// field's alone, neither its colour's alpha nor its vertices'.
+fn is_lettering(f: u32) -> bool {
+    return f == DECAL && uber.masks.x > 0.0;
+}
+
+// Whether a lettering decal takes its colour from the tint palette alone
+// (`distance_map`, the far level: `masks.y`).
+fn lettering_from_palette(f: u32) -> bool {
+    return f == DECAL && uber.masks.x > 0.0 && uber.masks.y > 0.0;
+}
+
 // A two-layer material's layers mixed by the second layer's share, each
 // tinted first where the material tints them (bit 17, `look::layer_tints`,
 // traced in `standard_2lyr`'s programs): times one and its palette colour
 // mixed by its tint (`softness.xy`), the colour the palette's row gives
-// by the first colour stream's blue, or (`softness.zw` 2) the next row's
-// by the second stream's alpha. With masks (bit 21) each tint is masked by
-// its layer's material map's alpha (`layer_tint_amounts`).
-fn layer_mix(first: vec3<f32>, second: vec3<f32>, share: f32, stream: vec4<f32>, second_stream: vec4<f32>, row: f32, uv: vec2<f32>, uv2: vec2<f32>) -> vec3<f32> {
+// by the first colour stream's blue (`by_first`), or (`softness.zw` 2)
+// the next row's by the second stream's alpha (`by_second`; both looked
+// up at the vertices, `Varyings::palette_first`). With masks (bit 21)
+// each tint is masked by its layer's material map's alpha
+// (`layer_tint_amounts`).
+fn layer_mix(first: vec3<f32>, second: vec3<f32>, share: f32, by_first: vec3<f32>, by_second: vec3<f32>, uv: vec2<f32>, uv2: vec2<f32>) -> vec3<f32> {
     if !has(17u) {
         return mix(first, second, share);
     }
     let tints = vec4<f32>(layer_tint_amounts(uber.softness.xy, uv, uv2), uber.softness.zw);
-    let by_first = palette_tint(stream.b, row);
-    let by_second = palette_tint(second_stream.a, row + 1.0);
     let t0 = select(by_first, by_second, tints.z >= 1.1);
     let t1 = select(by_first, by_second, tints.w >= 1.1);
     return mix(first * mix(vec3<f32>(1.0), t0, tints.x), second * mix(vec3<f32>(1.0), t1, tints.y), share);
@@ -410,16 +464,25 @@ fn surface_roughness(roughness: f32, n: vec3<f32>, v: vec3<f32>) -> f32 {
 }
 
 // The four layers' parallax (bit 23, the `pxm` and `spx` shaders; traced
-// in their deferred program): the weights at the coordinates as they are
-// pick the dominant layer, and the coordinates are marched over its height
-// (its surface map's blue) along the view in the tangent frame, from the
-// coordinates moved by its height bias (`mask_switches`) down in up to
-// fifteen steps until the height is reached; the shift is its depth
-// (`masks`) times the view's slope. Faded out from 3 to 18 metres as the
-// plain parallax is (the title's own fade is not followed). The shift in
-// the first coordinates, given to both sets.
+// in their deferred programs, the evaluator's feed 37): the weights at the
+// coordinates as they are pick the dominant layer d, and its coordinates
+// (after its transform) are marched over its height (its surface map's
+// blue) along the view in the tangent frame, from a start moved by its
+// height bias (`mask_switches`), until the height is reached. The reach is
+// small: its depth (`masks`) times 0.02 times its weight and the cube of
+// the largest weight, faded out from 3 to 18 metres; the steps fall from
+// eight to one with the distance and the slant. The shift is in the
+// layers' own coordinates, the same for all four. Not read: the world map
+// and the third colour stream that cut it further.
+const UBER_PARALLAX_SCALE: f32 = 0.02;
+const UBER_PARALLAX_STEPS: vec2<f32> = vec2<f32>(8.0, 7.0);
 fn uber_parallax(uv: vec2<f32>, uv2: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, dx2: vec2<f32>, dy2: vec2<f32>, second: vec4<f32>, world: vec3<f32>, normal: vec3<f32>, tangent: vec4<f32>) -> vec2<f32> {
     if !has(23u) || tangent.w == 0.0 {
+        return vec2<f32>(0.0);
+    }
+    let to_eye = frame.eye.xyz - world;
+    let far = clamp((length(to_eye) - 3.0) / 15.0, 0.0, 1.0);
+    if far >= 1.0 {
         return vec2<f32>(0.0);
     }
     var heights = vec4<f32>(0.0);
@@ -436,29 +499,29 @@ fn uber_parallax(uv: vec2<f32>, uv2: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, dx
     let n = normalize(normal);
     let t = normalize(tangent.xyz - n * dot(n, tangent.xyz));
     let b = cross(n, t) * tangent.w;
-    let to_eye = frame.eye.xyz - world;
-    let fade = 1.0 - clamp((length(to_eye) - 3.0) / 15.0, 0.0, 1.0);
     let v = normalize(to_eye);
     let along = vec3<f32>(dot(v, t), dot(v, b), dot(v, n));
-    let steps = floor(15.0 - 14.0 * clamp(abs(along.z), 0.0, 1.0));
-    let shift = vec2<f32>(along.x, -along.y) / max(along.z, 0.5) * uber.masks[d] * fade;
+    let slant = clamp(0.2 * (1.0 - abs(along.z)) + 0.8 * far, 0.0, 1.0);
+    let steps = max(1.0, floor(UBER_PARALLAX_STEPS.x - UBER_PARALLAX_STEPS.y * slant));
+    let reach = uber.masks[d] * UBER_PARALLAX_SCALE * w[d] * clamp(w[d] * w[d] * w[d], 0.0, 1.0) * (1.0 - far);
+    let shift = vec2<f32>(along.x, -along.y) / max(along.z, 0.5) * reach;
     // The layer's gradients through its (affine) transform.
     let here = uber_layer_uv(d, uv, uv2);
     let gx = uber_layer_uv(d, uv + dx, uv2 + dx2) - here;
     let gy = uber_layer_uv(d, uv + dy, uv2 + dy2) - here;
     var height = 1.0;
     var at = shift * uber.mask_switches[d];
-    for (var k = 0; k < 15; k++) {
-        if f32(k) >= steps || fade <= 0.0 {
+    for (var k = 0; k < 8; k++) {
+        if f32(k) >= steps {
             break;
         }
-        if uber_height(d, uber_layer_uv(d, uv + at, uv2 + at), gx, gy, true) >= height {
+        if uber_height(d, here + at, gx, gy, true) >= height {
             break;
         }
         height -= 1.0 / steps;
         at -= shift / steps;
     }
-    return select(at, vec2<f32>(0.0), fade <= 0.0);
+    return at;
 }
 
 // Layer `k`'s height (its surface map's blue) at `uv`, by the gradients

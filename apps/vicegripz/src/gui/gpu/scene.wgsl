@@ -41,7 +41,9 @@ struct FrameUniforms {
     // The wind trees, grass and cables sway in (`families/flora.wgsl`):
     // xy its direction by its strength, z the seconds, w 1 when on.
     wind: vec4<f32>,
-    // x 1 at night, 0 by day (the emissive layers' night multiplier).
+    // x 1 at night, 0 by day (the emissive layers' night multiplier); y
+    // 1 where the sun's shadows were traced by rays (`ray_shadow`); z 1
+    // where the screen's reflections were traced (`screen_reflections`).
     hour: vec4<f32>,
     // x the rooms the rooms' buffer holds (`rooms`), z how wet the world
     // is and w how soaked (0 to 1: the timecycle's rain).
@@ -102,6 +104,14 @@ struct PartUniforms {
 // openings start and how many; the sun's light bounced about it, lux),
 // then per opening its four corners (the first's w its weight).
 @group(0) @binding(10) var<storage, read> rooms: array<vec4<f32>>;
+// The sun's shadows traced by rays this frame (`raytrace.wgsl`), where
+// `frame.hour.y` is 1: per pixel the distance from the eye of the surface
+// traced, negative where it is in shadow.
+@group(0) @binding(16) var ray_shadow: texture_2d<f32>;
+// The screen's reflections at half resolution (`reflect.wgsl`): the
+// colour as the previous frame's picture holds it (times its exposure),
+// how sure the hit is.
+@group(0) @binding(17) var screen_reflections: texture_2d<f32>;
 @group(1) @binding(0) var t_colour: texture_2d<f32>;
 @group(1) @binding(1) var t_layer: texture_2d<f32>;
 @group(1) @binding(2) var t_dirt: texture_2d<f32>;
@@ -222,6 +232,9 @@ struct Instance {
     @location(5) row0: vec4<f32>,
     @location(6) row1: vec4<f32>,
     @location(7) row2: vec4<f32>,
+    // Its colour (red, green, blue packed in one whole number,
+    // `view3d::packed_colour`), how much of it covers and whether as the
+    // complement (`view3d::list_fade`), its palette row.
     @location(8) colour: vec4<f32>,
     // The colour a scattered prop's leaves are tinted toward and how much
     // (zero for none; `families/flora.wgsl`).
@@ -243,15 +256,54 @@ struct Varyings {
     @location(6) tangent: vec4<f32>,
     @location(7) stream: vec4<f32>,
     @location(8) second: vec4<f32>,
-    // The object's scale (the length of its transform's first row).
-    @location(9) scale: f32,
     // An interior window's room (`families/interior.wgsl`): its place on
-    // the room cell's front, the room's size, its codes.
-    @location(10) room_place: vec2<f32>,
-    @location(11) room_size: vec2<f32>,
+    // the room cell's front (xy) and the room's size (zw), its codes.
+    @location(10) room_cell: vec4<f32>,
     @location(12) room_codes: vec4<f32>,
+    // The tint palette's colours at the vertex (`palette_tint`): by the
+    // first colour stream's blue in the instance's row, and by the second
+    // stream's alpha in the next row. Looked up at the vertices and the
+    // colours interpolated, as the title's mesh program does: the column
+    // interpolated across a triangle swept through every entry between
+    // the corners', and the entries are not in an order of colour (a
+    // kerb drew in bands of red, blue and yellow where its corners' all
+    // pick greys).
+    @location(9) palette_first: vec3<f32>,
+    @location(11) palette_second: vec3<f32>,
     // The instance's tint colour and how much (`Instance::tint`).
     @location(13) @interpolate(flat) tint: vec4<f32>,
+    // How much of the instance covers, and 1 where it covers the
+    // complement of that share (`dither_fade`); third, the object's scale
+    // (the length of its transform's first row), constant over the
+    // instance as these are.
+    @location(14) @interpolate(flat) fade: vec3<f32>,
+}
+
+// The instance's colour unpacked, its palette row fourth.
+fn instance_colour(i: Instance) -> vec4<f32> {
+    let packed = u32(i.colour.x);
+    let rgb = vec3<f32>(vec3<u32>(packed >> 16u, packed >> 8u, packed) & vec3<u32>(255u)) / 255.0;
+    return vec4<f32>(rgb, i.colour.w);
+}
+
+// Lets a fragment of an instance fading in or out (a prop of an instance
+// list near an end of its range) cover only its share of the pixel: by a
+// threshold per pixel (interleaved gradient noise), as the title's culler
+// fades its batches (a screen door, never blending). The title moves the
+// pattern each frame for its temporal resolve to average; with none here
+// a moving pattern would shimmer, so it stands still.
+// The complement covers exactly the pixels the plain share leaves, so a
+// list dithering out and the coarser one dithering in over the same band
+// never both draw or both miss a pixel.
+fn dither_fade(in: Varyings) {
+    if in.fade.x >= 1.0 && in.fade.y < 0.5 {
+        return;
+    }
+    let threshold = fract(52.982918 * fract(dot(floor(in.position.xy), vec2<f32>(0.06711056, 0.00583715))));
+    let covers = select((threshold < in.fade.x), (threshold >= in.fade.x), (in.fade.y >= 0.5));
+    // Through the sample mask the scene's entry points return
+    // (`flora_coverage`), not a discard.
+    flora_coverage &= select(0u, 0xffffffffu, covers);
 }
 
 fn place(i: Instance, p: vec3<f32>) -> vec3<f32> {
@@ -281,16 +333,36 @@ fn facing_strand(world: vec3<f32>, along: vec3<f32>, half_width: f32, toward: ve
 
 @vertex
 fn vs_main(v: Vertex, i: Instance) -> Varyings {
+    var out = transformed(v, i);
+    let row = instance_colour(i).w % INDOORS;
+    out.palette_first = palette_tint(v.colour.b, row);
+    out.palette_second = palette_tint(v.second.a, row + 1.0);
+    return out;
+}
+
+// The depth pass's: as `vs_main` without the tint palette, which the
+// depth pass's material group does not bind (`gpu/materials.rs`).
+@vertex
+fn vs_depth(v: Vertex, i: Instance) -> Varyings {
+    return transformed(v, i);
+}
+
+// A vertex placed, turned, moved by the wind and its attributes passed
+// on (all but the palette's colours).
+fn transformed(v: Vertex, i: Instance) -> Varyings {
     var out: Varyings;
     var world = place(i, v.position);
     out.normal = turn(i, v.normal);
     out.tangent = vec4<f32>(turn(i, v.tangent.xyz), v.tangent.w);
     out.stream = v.colour;
     out.second = v.second;
-    out.scale = length(i.row0.xyz);
-    out.room_place = v.room_place;
-    out.room_size = v.room_size;
+    out.room_cell = vec4<f32>(v.room_place, v.room_size);
     out.room_codes = v.room_codes;
+    // Grass has no room: its instance's up axis rides here instead, the
+    // ground's normal it is shaded toward (`grass_normal`).
+    if flora_program() == FLORA_GRASS {
+        out.room_codes = vec4<f32>(normalize(vec3<f32>(i.row0.z, i.row1.z, i.row2.z)), 1.0);
+    }
     // The plants' wind, a cable's thickness (`families/flora.wgsl`).
     let moved = flora_vertex(FloraVertex(world, out.normal, out.tangent, v.uv, v.uv2, v.colour, v.second), v, i, false);
     world = moved.world;
@@ -310,7 +382,8 @@ fn vs_main(v: Vertex, i: Instance) -> Varyings {
     out.uv2 = moved.uv2;
     out.shade = vec2<f32>(max(v.shade.x, 0.0), v.shade.y);
     out.world = world;
-    out.colour = i.colour;
+    out.colour = instance_colour(i);
+    out.fade = vec3<f32>(i.colour.yz, length(i.row0.xyz));
     out.tint = i.tint;
     out.position = frame.clip * vec4<f32>(world, 1.0);
     // An outer garment is drawn as if 6 mm nearer per layer (the depth
@@ -344,7 +417,8 @@ fn vs_shadow(v: Vertex, i: Instance) -> Varyings {
     out.uv2 = moved.uv2;
     out.shade = vec2<f32>(max(v.shade.x, 0.0), v.shade.y);
     out.world = world;
-    out.colour = i.colour;
+    out.colour = instance_colour(i);
+    out.fade = vec3<f32>(i.colour.yz, length(i.row0.xyz));
     out.tint = i.tint;
     out.position = frame.shadow[min(part.pass_, 2u)] * vec4<f32>(world, 1.0);
     return out;
@@ -363,7 +437,8 @@ fn vs_points(@location(0) position: vec3<f32>, i: Instance) -> Varyings {
     out.uv2 = vec2<f32>(0.0);
     out.shade = vec2<f32>(1.0);
     out.world = world;
-    out.colour = i.colour;
+    out.colour = instance_colour(i);
+    out.fade = vec3<f32>(i.colour.yz, length(i.row0.xyz));
     out.tint = i.tint;
     out.position = frame.clip * vec4<f32>(world, 1.0);
     return out;
@@ -509,17 +584,27 @@ fn grid_cell(pixel: vec2<f32>, depth: f32) -> u32 {
     return (slice * GRID_TILES.y + tile.y) * GRID_TILES.x + tile.x;
 }
 
-// A distant list's light that stands in for a light effect drawn here
-// (a LOD light; its glow's w 4 to 6: `lamps.rs`) lights nothing nearer
-// than LOD_LIGHTS.x to the eye and all from LOD_LIGHTS.y on: near, the
-// light effect lights (a reading: the maps' entities are drawn some 100 m
-// out and more). One for which no light effect is read lights as it is.
+// A distant list's light lights surfaces only in the title's band of
+// light volumes (the evaluator's feed 38, measured in its frames): none
+// nearer than LOD_LIGHTS.x to the eye, whole from LOD_LIGHTS.y (the
+// handover lies between 74 and 109 m; near, a light effect lights, and a
+// list light without one lights nothing), out to its category's end
+// (small, medium, large), eased out over the last tenth; beyond, its
+// point alone is drawn (`vs_glow`). Glow w 0 to 2 a list light, 4 to 6
+// one that stands in for a light effect drawn here: both alike.
 const LOD_LIGHTS = vec2<f32>(100.0, 150.0);
+const LOD_LIGHTS_END = vec3<f32>(500.0, 1500.0, 3500.0);
 const GLOW_STOOD_IN = 4.0;
 
 fn lod_share(light: PointLight) -> f32 {
-    let stood_in = light.glow.w >= GLOW_STOOD_IN && light.glow.w < GLOW_STOOD_IN + 3.0;
-    return select(1.0, smoothstep(LOD_LIGHTS.x, LOD_LIGHTS.y, distance(light.place.xyz, frame.eye.xyz)), stood_in);
+    let w = light.glow.w;
+    let distant = (w >= 0.0 && w < 3.0) || (w >= GLOW_STOOD_IN && w < GLOW_STOOD_IN + 3.0);
+    if !distant {
+        return 1.0;
+    }
+    let distance_to_eye = distance(light.place.xyz, frame.eye.xyz);
+    let end = LOD_LIGHTS_END[u32(clamp(w % GLOW_STOOD_IN, 0.0, 2.0))];
+    return smoothstep(LOD_LIGHTS.x, LOD_LIGHTS.y, distance_to_eye) * (1.0 - smoothstep(0.9 * end, end, distance_to_eye));
 }
 
 // The lights that reach a surface (those its grid cell lists, of its
@@ -645,6 +730,26 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>) -> f32 {
         }
     }
     return lit / 9.0;
+}
+
+// How far a fragment may be from the surface traced at its pixel and
+// still take its ray: a share of its distance and a few centimetres (the
+// trace reads the pixel's first sample, the fragment its centre).
+const RAY_MATCH_SHARE: f32 = 0.01;
+const RAY_MATCH_BASE: f32 = 0.05;
+
+// The sun's visibility at a fragment: the ray traced at its pixel where
+// it was traced at this surface, else the cascades (hair strands and
+// glass, which the depth pass does not hold; a pixel's edges).
+fn sun_visibility(pixel: vec2<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
+    if frame.hour.y > 0.5 {
+        let traced = textureLoad(ray_shadow, vec2<i32>(pixel), 0).r;
+        let distance = length(world - frame.eye.xyz);
+        if abs(abs(traced) - distance) <= RAY_MATCH_SHARE * distance + RAY_MATCH_BASE {
+            return select(0.0, 1.0, traced > 0.0);
+        }
+    }
+    return sun_shadow(world, n);
 }
 
 // ---- The surfaces of the families ----
@@ -837,6 +942,41 @@ fn fs_depth(in: Varyings) -> @builtin(sample_mask) u32 {
         discard;
     }
     flora_cut(c.a, in);
+    dither_fade(in);
+    return flora_coverage;
+}
+
+// Depth only for the sun's shadows: as the depth pass, but a leaf casts
+// solid wherever twice its alpha reaches 90/255, with no facing test and no
+// screen door (the title's shadow program, the evaluator's feed 40; its
+// per-instance fade and per-draw factor taken as 1): a canopy holds its
+// shade inside, where the colour pass's cut let the sun through.
+const LEAF_SHADOW_CUT: f32 = 90.0 / 255.0;
+// A translucent leaf's front diffuse falls by this share at full
+// translucency (traced: times 1 - 0.6 sat(2t)); a leaf without a specular
+// map lets this much of the sun through (ours).
+const LEAF_FRONT_CUT: f32 = 0.6;
+const LEAF_THROUGH: f32 = 0.35;
+
+@fragment
+fn fs_shadow(in: Varyings) -> @builtin(sample_mask) u32 {
+    let c = textureSample(t_colour, linear_repeat, in.uv);
+    let f = part.family;
+    if flora_program() == FLORA_LEAVES {
+        if 2.0 * select(1.0, c.a, has(0u)) < LEAF_SHADOW_CUT {
+            discard;
+        }
+        dither_fade(in);
+        return 0xffffffffu;
+    }
+    if has(0u) && f != DECAL && f != GLASS && cut_away(f, c.a, in.uv, in.position.xy) {
+        discard;
+    }
+    if has(8u) && strand_cover(in.uv).x < 0.3 {
+        discard;
+    }
+    flora_cut(c.a, in);
+    dither_fade(in);
     return flora_coverage;
 }
 
@@ -876,8 +1016,16 @@ struct Covered {
 
 @fragment
 fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> Covered {
+    dither_fade(in);
     let colour = shade(in, front);
     return Covered(colour, flora_coverage);
+}
+
+// How much of the pixel a decal covers: by its colour's and vertices'
+// alpha (`decal_alpha`), or a lettering's by its distance field alone.
+fn decal_coverage(f: u32, colour_alpha: f32, textured: bool, in: Varyings, duv_dx: vec2<f32>, duv_dy: vec2<f32>) -> f32 {
+    let by_alpha = decal_alpha(select(0.0, colour_alpha, textured), in.stream.a, in.uv, in.uv2);
+    return select(by_alpha, 1.0, is_lettering(f)) * lettering_coverage(f, in.uv, duv_dx, duv_dy, in.world);
 }
 
 fn shade(in: Varyings, front: bool) -> vec4<f32> {
@@ -892,7 +1040,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         t = uber_sample(t, in.uv, in.uv2, in.second, in.stream, in.world, in.normal, in.tangent);
     }
     if has(19u) {
-        t = with_detail(t, uv, in.scale);
+        t = with_detail(t, uv, in.fade.z);
     }
     t = flora_sample(t, in);
     let dp1 = dpdx(in.world);
@@ -904,8 +1052,8 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     let dn1 = dpdx(in.normal);
     let dn2 = dpdy(in.normal);
     // An interior window's room place (`families/interior.wgsl`).
-    let place_dx = dpdx(in.room_place);
-    let place_dy = dpdy(in.room_place);
+    let place_dx = dpdx(in.room_cell.xy);
+    let place_dy = dpdy(in.room_cell.xy);
     let ao_texel = textureLoad(ambient_occlusion, vec2<i32>(in.position.xy), 0).r;
 
     let tinted = part.tint.a > 0.5;
@@ -935,7 +1083,12 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         }
         if has(1u) {
             let share = layer_share(layer_input(in.shade.x, in.uv, in.uv2));
-            colour = vec4<f32>(layer_mix(colour.rgb, t.layer.rgb, share, in.stream, in.second, in.colour.w % INDOORS, uv, in.uv2), colour.a);
+            // A two-layer decal covers by its layers' alphas mixed as its
+            // colours are: a highway's edge lines are painted by the
+            // second layer alone, and by the first's alpha they had not
+            // shown at all.
+            let alpha = select(colour.a, mix(colour.a, t.layer.a, share), f == DECAL);
+            colour = vec4<f32>(layer_mix(colour.rgb, t.layer.rgb, share, in.palette_first, in.palette_second, uv, in.uv2), alpha);
         }
         // A grime map is laid on only as a traced program lays it (bit 12,
         // `families/world.wgsl`'s `dirt_cover`; the four layers their own
@@ -956,9 +1109,17 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     if has(10u) {
         albedo = garment_palette(to_srgb(t.colour.rgb));
     } else if has(9u) && !has(17u) {
-        albedo *= surface_tint(palette_tint(in.stream.b, in.colour.w % INDOORS), t.packed.a);
+        albedo *= surface_tint(in.palette_first, t.packed.a);
     } else if has(22u) {
         albedo *= surface_tint(vec3<f32>(1.0), t.packed.a);
+    }
+    // Lettering is the tint palette's colour (each glyph its own column),
+    // times the decal's colour at the near level, alone at the far one
+    // (`look::lettering`).
+    if lettering_from_palette(f) {
+        albedo = in.palette_first;
+    } else if is_lettering(f) {
+        albedo = select(to_linear(colour.rgb), colour.rgb, textured) * in.palette_first;
     }
     let dirt = dirt_cover(in.uv2, in.stream.a);
     albedo = dirt_colour(albedo, dirt);
@@ -975,7 +1136,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         n = mapped_normal(n, frame_tangent, t.normal, dp1, dp2, duv1, duv2);
     }
     if has(20u) {
-        n = decal_target_normal(n, geometric, decal_alpha(select(0.0, colour.a, textured), in.stream.a, in.uv, in.uv2));
+        n = decal_target_normal(n, geometric, decal_coverage(f, colour.a, textured, in, duv1, duv2));
     }
 
     var s: Surface;
@@ -1088,7 +1249,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
             coat_roughness = 0.04;
         }
         case 17u: { // the batched props' lowest level (`families/props.wgsl`)
-            let lowest = prop_lowest(textured, palette_tint(in.stream.b, in.colour.w % INDOORS));
+            let lowest = prop_lowest(textured, in.palette_first);
             albedo = select(albedo, lowest.albedo, lowest.drawn);
             metal = select(metal, lowest.metal, lowest.drawn);
             roughness = select(roughness, lowest.roughness, lowest.drawn);
@@ -1142,6 +1303,17 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         s.emissive = shaded.emissive;
         s.occlusion = shaded.occlusion;
     }
+    // A two-layer material's second layer has its own material map (the
+    // title's `standard_2lyr_interior`, traced): the metalness goes from
+    // the first layer's to its by the share times the second colour's
+    // alpha; the roughness is the second layer's alone wherever that
+    // alpha is not 0 (a window's glass, its blinds), not blended.
+    if has(1u) && has(4u) && layer_has_material() {
+        let second = textureSample(t_surface2, linear_repeat, in.uv2);
+        let share = layer_share(layer_input(in.shade.x, in.uv, in.uv2)) * t.layer.a;
+        metal = mix(metal, second.r, share);
+        roughness = select(roughness, clamp(second.g, 0.02, 1.0), t.layer.a > 0.0);
+    }
     // Bit 31: a vehicle's or weapon's material (`families/vehicle.wgsl`).
     var vehicle: VehicleSurface;
     vehicle.alpha = -1.0;
@@ -1162,8 +1334,8 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     // An interior's window: its colour covers the glass by its alpha, the
     // room behind shows through the rest (`families/interior.wgsl`).
     if has_room() {
-        let window = interior_window(in, select(1.0, colour.a, textured), t.emissive, geometric, v, dp1, dp2, place_dx, place_dy);
-        s.albedo *= window.cover;
+        let window = interior_window(in, select(1.0, colour.a, textured), select(1.0, t.layer.a, has(1u)), s.albedo, t.emissive, geometric, v, dp1, dp2, place_dx, place_dy);
+        s.albedo = window.albedo;
         s.emissive += window.emissive;
         s.occlusion = 1.0;
     }
@@ -1174,18 +1346,34 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
 
     let l = normalize(frame.sun.xyz);
     let sun = frame.sun_colour.rgb * frame.sun.w;
-    let shadow = sun_shadow(in.world, geometric);
+    let shadow = sun_visibility(in.position.xy, in.world, geometric);
     let nov = clamp(abs(dot(s.normal, v)), 1e-4, 1.0);
     let lobes = sun_light(s, l, v, wrap);
-    var direct = (s.albedo * lobes.diffuse + lobes.specular) * sun * shadow;
+    // A leaf's translucency is what its specular map's red lacks of one
+    // (the title lights such pixels as translucent: the evaluator's feed
+    // 40); its front takes less of the sun the more it lets through.
+    // Grass is lit as the leaves are, its second map's red the same
+    // translucency (feed 43).
+    let blades = flora_program() == FLORA_LEAVES || flora_program() == FLORA_GRASS;
+    let leaf_translucency = select(0.0, 1.0 - t.specular.r, blades && has(4u));
+    let leaf_front = 1.0 - LEAF_FRONT_CUT * clamp(2.0 * leaf_translucency, 0.0, 1.0);
+    var direct = (s.albedo * lobes.diffuse * leaf_front + lobes.specular) * sun * shadow;
     direct += point_lights(s, in.world, v, wrap, in.position.xy, surface_room(in.colour.w));
-    // Leaves let the sun through from behind, and so does any material
+    // Leaves let the sun through from behind (by their translucency, or a
+    // stand-in share without a specular map), and so does any material
     // that states a translucency (`part.more.w`; a garment's `more.w` is a
-    // palette row, so cloth is left out): thin fabric, lampshades.
+    // palette row, so cloth is left out): thin fabric, lampshades. The
+    // title's forward lobe and its table by n.l are not read.
     let translucency = select(clamp(part.more.w, 0.0, 1.0), 0.0, f == CLOTH);
-    let lets_through = select(translucency, max(translucency, 0.35), f == FOLIAGE);
+    let leaf_share = select(LEAF_THROUGH, leaf_translucency, leaf_translucency > 0.0);
+    let lets_through = select(translucency, max(translucency, leaf_share), f == FOLIAGE);
     if lets_through > 0.0 {
-        let through = clamp(-dot(geometric, l), 0.0, 1.0);
+        // Grass takes it by its shaded normal, mostly the ground's (the
+        // title's lookup by -L.N, feed 44): front-lit, none comes through;
+        // by the blade's own face, half the blades let the high sun
+        // through and the lawn went light and lime.
+        let through_normal = select(geometric, s.normal, flora_program() == FLORA_GRASS);
+        let through = clamp(-dot(through_normal, l), 0.0, 1.0);
         direct += s.albedo * through * lets_through * sun * shadow;
     }
     // The sun through thin skin is shadowed where it enters, on the far
@@ -1216,7 +1404,15 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         // light bounced about it, not the share of the open sky.
         diffuse_sky = room_light(room, in.world, s.normal) * s.albedo * env.z / max(sky, 1e-6);
     }
-    var specular_sky = sky_specular(r, s.roughness) * (s.f0 * env.x + vec3<f32>(f90 * env.y));
+    // The screen's reflection where it found what this pixel mirrors,
+    // the sky's elsewhere (both before the sky's strength `sky`).
+    // (Not for what is drawn over the depth pass's surfaces: their trace
+    // is the surface's behind them.)
+    let over_solid = f == GLASS || f == LENS || f == WATER || flora_transmits();
+    let mirrored = select(screen_reflection(in.position.xy, s.roughness), vec4<f32>(0.0), over_solid);
+    let missed = sky_specular(r, s.roughness) * sky_miss_share(distance(in.world, frame.eye.xyz), over_solid);
+    let environment = mix(missed, mirrored.rgb / max(sky, 1e-6), mirrored.a);
+    var specular_sky = environment * (s.f0 * env.x + vec3<f32>(f90 * env.y));
     if f == SKIN {
         specular_sky = skin_sky_specular(r, nov, s.f0);
     }
@@ -1265,8 +1461,12 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         // The title's decal programs: the colour's alpha times the
         // vertices' alpha, raised to a power and scaled (`more.yz`: a
         // blending decal's colour opacity; a scale of 0 is a decal of the
-        // normal alone, not drawn here).
-        let a = decal_alpha(select(0.0, colour.a, textured), in.stream.a, in.uv, in.uv2);
+        // normal alone, not drawn here). The plain `standard_decal` (and
+        // `_ground`) is the blending decal's program with one opacity for
+        // every target (traced: same mesh program, pixel program without
+        // the per-target tail), so scale 1, power 1 and no bit 20 draw it.
+        // Lettering is cut out of its font atlas's distance field alone.
+        let a = decal_coverage(f, colour.a, textured, in, duv1, duv2);
         alpha = part.more.y * pow(max(a, 1e-4), part.more.z);
     } else if f == HAIR && strands {
         alpha = select(cover.x, clamp((cover.x - 0.3) / 0.25 + 0.25, 0.0, 1.0), part.pass_ == 0u);
@@ -1277,6 +1477,42 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         discard;
     }
     return vec4<f32>(lit * frame.eye.w, alpha);
+}
+
+// The roughness the screen's reflections are whole up to, and gone by:
+// they are traced as mirrors (`reflect.wgsl`), so a rough surface keeps
+// the sky's prefiltered reflection. (The title traces a GGX lobe at every
+// roughness and denoises; not done here.)
+const SCREEN_REFLECTION_ROUGHNESS = vec2<f32>(0.15, 0.45);
+
+// The share of the sky a reflection that found nothing takes, by how far
+// the reflecting surface is from the eye (the title's miss program for
+// opaque surfaces, read and measured: the evaluator's feed 39): a fifth
+// near, all of it only 10 km away. Near, a reflection that meets nothing
+// is most often one whose geometry is missing, not open sky. The title's
+// own misses are those its ray tracing confirmed; ours are those the
+// screen's trace did not find. What is drawn over the depth pass (glass,
+// water, liquids) keeps all of it.
+const SKY_MISS_NEAR: f32 = 0.2;
+const SKY_MISS_WHOLE_AT: f32 = 10000.0;
+
+fn sky_miss_share(distance_to_eye: f32, over_solid: bool) -> f32 {
+    if over_solid || frame.hour.z < 0.5 {
+        return 1.0;
+    }
+    return mix(SKY_MISS_NEAR, 1.0, clamp(distance_to_eye / SKY_MISS_WHOLE_AT, 0.0, 1.0));
+}
+
+// The screen's reflection at the pixel `pixel`, as absolute light, and
+// how much of it to take (0 where it found nothing, or the frame traced
+// none, or the surface is rough).
+fn screen_reflection(pixel: vec2<f32>, roughness: f32) -> vec4<f32> {
+    if frame.hour.z < 0.5 {
+        return vec4<f32>(0.0);
+    }
+    let found = textureSampleLevel(screen_reflections, linear_clamp, pixel * frame.screen.zw, 0.0);
+    let smooth_share = 1.0 - smoothstep(SCREEN_REFLECTION_ROUGHNESS.x, SCREEN_REFLECTION_ROUGHNESS.y, roughness);
+    return vec4<f32>(found.rgb / max(frame.eye.w, 1e-12), clamp(found.a, 0.0, 1.0) * smooth_share);
 }
 
 // ---- The lights' glows ----

@@ -88,13 +88,13 @@ impl Daylight {
             && *hour == key
             && *modifiers == applied
         {
-            return Some(*conditions);
+            return Some(conditions.clone());
         }
         let mut values = self.modifiers.values(self.modifier);
         values.extend(self.modifiers.values(self.script));
         let mut conditions = Conditions::modified(self.cycle()?, "GLOBAL", (self.hour, SUMMER_DAY, LATITUDE), &values, &self.settings);
         conditions.exposure.curve = self.modifiers.exposure_curve(self.script).or_else(|| self.modifiers.exposure_curve(self.modifier));
-        self.made = Some((self.weather.clone(), key, applied, conditions));
+        self.made = Some((self.weather.clone(), key, applied, conditions.clone()));
         Some(conditions)
     }
 

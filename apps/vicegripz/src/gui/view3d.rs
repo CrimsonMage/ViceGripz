@@ -9,7 +9,7 @@ use vg_content::raster::Camera;
 
 use super::theme::Backdrop;
 
-use super::gpu::{Frame, Gpu, INSTANCE};
+use super::gpu::{Frame, Gpu, INSTANCE, Run};
 
 /// A model placed: its matrix (a point of the model to the world) and
 /// the box of the model in its own space; the category it is coloured
@@ -34,6 +34,10 @@ pub struct Instance {
     pub indoors: bool,
     /// Its room among the view's `rooms`, from 1 (0: none known).
     pub room: u16,
+    /// From and to how far from the eye its list draws it, for a prop of
+    /// an instance list (`scene::ListedProp::range`): it dithers in and
+    /// out at the ends ([`list_fade`]). 0 to infinity for any other.
+    pub range: [f32; 2],
 }
 
 /// Added to an instance's palette row for the GPU when it stands indoors
@@ -81,6 +85,7 @@ impl Instance {
             tint_colour: [0; 4],
             indoors: false,
             room: 0,
+            range: [0.0, f32::INFINITY],
         }
     }
 }
@@ -127,6 +132,8 @@ pub struct View3d {
     pub hour: Option<u32>,
     /// Of the scenario points, only those of this type are shown.
     pub only_kind: Option<u32>,
+    /// Models not shown, by key (the self-test's `hidename`).
+    pub hidden_models: std::collections::HashSet<u64>,
     /// Instances in view at the last frame by category.
     pub seen_by: Vec<usize>,
     /// Metres a second a flight moves; 0 follows the orbit's distance.
@@ -319,10 +326,44 @@ const LEAST_SCATTERED: f32 = 1.0 / 400.0;
 /// Whether `instance` is drawn smaller than [`LEAST_SCATTERED`] of the
 /// view's half height from `eye` (`tan_half` the tangent of half the
 /// view's angle; 0 for a view without perspective, where nothing is).
+/// Compared as squares: it runs for every scattered prop each frame (a
+/// hundred thousand in a city region), and the square roots of
+/// [`sphere`] and of the distance were most of its time.
 fn too_small(instance: &Instance, eye: [f32; 3], tan_half: f32) -> bool {
-    let [x, y, z, radius] = sphere(instance);
-    let far = ((x - eye[0]).powi(2) + (y - eye[1]).powi(2) + (z - eye[2]).powi(2)).sqrt();
-    tan_half > 0.0 && radius < far * tan_half * LEAST_SCATTERED
+    if tan_half <= 0.0 {
+        return false;
+    }
+    let [x, y, z, radius_squared] = sphere_squared(instance);
+    let far_squared = (x - eye[0]).powi(2) + (y - eye[1]).powi(2) + (z - eye[2]).powi(2);
+    radius_squared < far_squared * (tan_half * LEAST_SCATTERED).powi(2)
+}
+
+/// Adds the placements `in_view` of one model to `frame`, one run of
+/// draws for each level of detail their distances take (the model's
+/// `distances`, the finest first; one run at level 0 where it has none).
+/// Gives how many it added.
+fn push_by_level(palette: &[[f32; 4]], seen_by: &mut [usize], frame: &mut Frame, in_view: &[&Instance], distances: &[f32]) -> usize {
+    let Some(model) = in_view.first().map(|instance| instance.model) else {
+        return 0;
+    };
+    let eye = frame.eye;
+    let level_of = |instance: &Instance| {
+        let [x, y, z, _] = sphere(instance);
+        let far = ((x - eye[0]).powi(2) + (y - eye[1]).powi(2) + (z - eye[2]).powi(2)).sqrt();
+        vg_content::scene::level_at(distances.iter().map(|d| d * vg_content::scene::DISTANCE_SCALE), far)
+    };
+    let chosen: Vec<u8> = in_view.iter().map(|instance| level_of(instance)).collect();
+    for level in 0..distances.len().max(1) as u8 {
+        let first = (frame.instances.len() / INSTANCE) as u32;
+        for (instance, _) in in_view.iter().zip(&chosen).filter(|(_, chosen)| **chosen == level) {
+            push_instance(palette, seen_by, frame, instance);
+        }
+        let count = (frame.instances.len() / INSTANCE) as u32 - first;
+        if count > 0 {
+            frame.draws.push(Run { key: model, first, count, level });
+        }
+    }
+    in_view.len()
 }
 
 /// Adds an instance in view to `frame`: its matrix, its sphere, its
@@ -334,30 +375,65 @@ fn push_instance(palette: &[[f32; 4]], seen_by: &mut [usize], frame: &mut Frame,
     frame.spheres.push(sphere(instance));
     let category = usize::from(instance.category);
     let colour = palette.get(category).unwrap_or(&GREY);
-    frame.instances.extend([colour[0], colour[1], colour[2], palette_row(instance)]);
+    let m = &instance.matrix;
+    let distance = (0..3).map(|r| (m[r][3] - frame.eye[r]).powi(2)).sum::<f32>().sqrt();
+    let (fade, inverted) = list_fade(instance.range, distance);
+    frame.instances.extend([packed_colour(*colour), fade, f32::from(u8::from(inverted)), palette_row(instance)]);
     frame.instances.extend(instance.tint_colour.map(|c| f32::from(c) / 255.0));
     if let Some(n) = seen_by.get_mut(category) {
         *n += 1;
     }
 }
 
+/// A colour's red, green and blue as bytes in one float, as the whole
+/// number red × 65536 + green × 256 + blue (a float holds every one
+/// exactly; its bits would not do, a NaN for some colours). The shader
+/// unpacks it (`instance_colour` in `gpu/scene.wgsl`); alpha is left out.
+pub fn packed_colour(colour: [f32; 4]) -> f32 {
+    let [red, green, blue] = [colour[0], colour[1], colour[2]].map(|c| u32::from((c.clamp(0.0, 1.0) * 255.0).round() as u8));
+    (red << 16 | green << 8 | blue) as f32
+}
+
+/// How much of a prop of an instance list `distance` metres from the eye
+/// covers, its list drawing it from and to `range` (`Instance::range`):
+/// (the share, whether it is the complement of that share). Past the far
+/// end's band it covers less and less, to nothing at the end; in the band
+/// before the near end it covers what its finer list leaves (the finer
+/// one's far end, with the same band, is there), so the two cross over
+/// the same metres and never both fill or both miss a pixel. The title's
+/// culler fades its batches so (a screen door, never blending).
+pub fn list_fade([near, far]: [f32; 2], distance: f32) -> (f32, bool) {
+    if near > 0.0 && distance < near {
+        let band = vg_content::scene::fade_band(near).max(1e-3);
+        return (((near - distance) / band).clamp(0.0, 1.0), true);
+    }
+    if !far.is_finite() {
+        return (1.0, false);
+    }
+    let band = vg_content::scene::fade_band(far).max(1e-3);
+    (((far - distance) / band).clamp(0.0, 1.0), false)
+}
+
 fn sphere(instance: &Instance) -> [f32; 4] {
+    let [x, y, z, radius_squared] = sphere_squared(instance);
+    [x, y, z, radius_squared.sqrt()]
+}
+
+/// As [`sphere`], the radius squared.
+fn sphere_squared(instance: &Instance) -> [f32; 4] {
     let m = &instance.matrix;
     let middle: [f32; 3] = std::array::from_fn(|i| (instance.low[i] + instance.high[i]) * 0.5);
     let centre: [f32; 3] = std::array::from_fn(|r| m[r][0] * middle[0] + m[r][1] * middle[1] + m[r][2] * middle[2] + m[r][3]);
-    let radius = (0..3)
-        .map(|axis| {
-            let scale = (m[0][axis] * m[0][axis] + m[1][axis] * m[1][axis] + m[2][axis] * m[2][axis]).sqrt();
-            (scale * (instance.high[axis] - instance.low[axis]) * 0.5).powi(2)
-        })
-        .sum::<f32>()
-        .sqrt();
-    [centre[0], centre[1], centre[2], radius]
+    // Each axis's length in the world squared, times its half extent's.
+    let radius_squared = (0..3)
+        .map(|axis| (m[0][axis] * m[0][axis] + m[1][axis] * m[1][axis] + m[2][axis] * m[2][axis]) * ((instance.high[axis] - instance.low[axis]) * 0.5).powi(2))
+        .sum::<f32>();
+    [centre[0], centre[1], centre[2], radius_squared]
 }
 
 /// Where the ray from `origin` along `direction` passes through the box
 /// of `instance`: how far along the ray it enters, if it does.
-fn enters(instance: &Instance, origin: [f32; 3], direction: [f32; 3]) -> Option<f32> {
+pub fn enters(instance: &Instance, origin: [f32; 3], direction: [f32; 3]) -> Option<f32> {
     let m = &instance.matrix;
     let middle: [f32; 3] = std::array::from_fn(|i| (instance.low[i] + instance.high[i]) * 0.5);
     let centre: [f32; 3] = std::array::from_fn(|r| {
@@ -397,27 +473,31 @@ pub fn pick(
     direction: [f32; 3],
     shown: impl Fn(&Instance) -> bool,
 ) -> Option<usize> {
-    let size = |i: &Instance| -> f32 {
-        (0..3)
-            .map(|axis| {
-                let a = [i.matrix[0][axis], i.matrix[1][axis], i.matrix[2][axis]];
-                let length = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-                (length * (i.high[axis] - i.low[axis])).powi(2)
-            })
-            .sum()
-    };
     (0..instances.len())
         .filter(|&n| shown(&instances[n]) && enters(&instances[n], origin, direction).is_some())
-        .min_by(|&a, &b| size(&instances[a]).total_cmp(&size(&instances[b])))
+        .min_by(|&a, &b| box_size(&instances[a]).total_cmp(&box_size(&instances[b])))
+}
+
+/// How large an instance's box is in the world (the square of its
+/// diagonal), by which picking prefers the smaller.
+pub fn box_size(i: &Instance) -> f32 {
+    (0..3)
+        .map(|axis| {
+            let a = [i.matrix[0][axis], i.matrix[1][axis], i.matrix[2][axis]];
+            let length = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+            (length * (i.high[axis] - i.low[axis])).powi(2)
+        })
+        .sum()
 }
 
 impl View3d {
-    /// Whether an instance is shown: its category not hidden, and there
-    /// at the hour chosen.
+    /// Whether an instance is shown: its category and model not hidden,
+    /// and there at the hour chosen.
     pub fn shows(&self, instance: &Instance) -> bool {
         let category = self.hidden >> u64::from(instance.category.min(63)) & 1 == 0;
         let kind = instance.kind == 0 || self.only_kind.is_none_or(|k| k == instance.kind);
-        category && kind && self.hour.is_none_or(|h| instance.hours >> h & 1 != 0)
+        let model = self.hidden_models.is_empty() || !self.hidden_models.contains(&instance.model);
+        category && kind && model && self.hour.is_none_or(|h| instance.hours >> h & 1 != 0)
     }
 
     /// The ray from the eye through the point `at` of the view drawn in
@@ -503,6 +583,7 @@ impl View3d {
             palette: Vec::new(),
             hidden: 0,
             only_kind: None,
+            hidden_models: std::collections::HashSet::new(),
             hour: None,
             seen_by: Vec::new(),
             speed: 0.0,
@@ -686,8 +767,8 @@ impl View3d {
     /// Whether `instance` is drawn: its category shown, in view, and not
     /// a scattered prop too small to see ([`too_small`]).
     fn draws(&self, instance: &Instance, planes: &[[f32; 4]; 6], eye: [f32; 3], tan_half: f32) -> bool {
-        let tiny = instance.category == SCATTERED && too_small(instance, eye, tan_half);
-        !tiny && self.shows(instance) && in_view(planes, &instance.matrix, instance.low, instance.high)
+        // The cheap tests first: what is shown, then its size, then the box.
+        self.shows(instance) && !(instance.category == SCATTERED && too_small(instance, eye, tan_half)) && in_view(planes, &instance.matrix, instance.low, instance.high)
     }
 
     /// The timecycle's conditions at the view's hour, if it is there (the
@@ -719,6 +800,7 @@ impl View3d {
 
     fn frame(&mut self, layers: &[&[Instance]], aspect: f32) -> Frame {
         let daylight = self.daylight();
+        let wetness = daylight.as_ref().map_or([0.0; 2], |c| [c.wetness, c.soak]);
         self.count_steady();
         let camera = self.camera();
         let clip = camera.clip_matrix(aspect);
@@ -746,7 +828,7 @@ impl View3d {
             water: self.water_near(camera.eye),
             wind: self.wind.uniform(),
             rooms: Arc::clone(&self.rooms),
-            wetness: daylight.map_or([0.0; 2], |c| [c.wetness, c.soak]),
+            wetness,
             sun: self.sun.map(|turn| sun_toward(turn, camera.axes()[2])),
             ..Frame::default()
         };
@@ -761,18 +843,11 @@ impl View3d {
             if !gpu.has_model(run[0].model) {
                 continue;
             }
-            let first = (frame.instances.len() / INSTANCE) as u32;
             let (eye, tan_half) = (frame.eye, frame.tan_half);
-            for instance in run {
-                if self.draws(instance, &planes, eye, tan_half) {
-                    push_instance(&self.palette, &mut self.seen_by, &mut frame, instance);
-                }
-            }
-            let count = (frame.instances.len() / INSTANCE) as u32 - first;
-            if count > 0 {
-                frame.draws.push((run[0].model, first, count));
-                seen += count as usize;
-            }
+            let in_view: Vec<&Instance> = run.iter().filter(|instance| self.draws(instance, &planes, eye, tan_half)).collect();
+            // An orbit looks at its model up close: the finest level.
+            let distances = if orbit { &[][..] } else { gpu.level_distances(run[0].model) };
+            seen += push_by_level(&self.palette, &mut self.seen_by, &mut frame, &in_view, distances);
         }
         self.seen = (seen, layers.iter().map(|layer| layer.len()).sum());
         drop(gpu);
@@ -913,7 +988,7 @@ impl View3d {
         }
         kit::divider(ui);
         super::gpu::shading_switch(ui);
-        super::gpu::title_switch(ui);
+        super::gpu::raytrace::switch(ui);
         let mut night = self.night;
         if kit::toggle(ui, &mut night, kit::glyph::MOON, "Night", "Night: a moon for the sun, the lamps and signs lit") {
             self.set_night(night);
@@ -993,6 +1068,25 @@ pub fn sun_toward([azimuth, elevation]: [f32; 2], forward: [f32; 3]) -> [f32; 3]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_and_the_one_after_it_cross_over_the_same_band() {
+        // A finer list drawn to 100 m, the coarser one from 100 m: 10 m
+        // before, the finer covers its share and the coarser what is left.
+        let (finer, finer_inverted) = list_fade([0.0, 100.0], 95.0);
+        let (coarser, coarser_inverted) = list_fade([100.0, 400.0], 95.0);
+        assert!((finer - 0.5).abs() < 1e-5 && !finer_inverted);
+        assert!((coarser - 0.5).abs() < 1e-5 && coarser_inverted);
+        assert_eq!(list_fade([0.0, 100.0], 120.0).0, 0.0);
+        assert_eq!(list_fade([100.0, 400.0], 200.0), (1.0, false));
+        assert_eq!(list_fade([0.0, f32::INFINITY], 1e6), (1.0, false));
+    }
+
+    #[test]
+    fn a_packed_colour_keeps_its_bytes() {
+        let packed = packed_colour([1.0, 0.5, 0.0, 1.0]) as u32;
+        assert_eq!([packed >> 16, (packed >> 8) & 255, packed & 255], [255, 128, 0]);
+    }
 
     #[test]
     fn a_sun_at_azimuth_180_faces_the_eye() {

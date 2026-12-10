@@ -391,8 +391,8 @@ pub(super) fn facing_ribbons(strands: &[groom::Strand], width: f32, look: Look) 
         let (low, high) = bounds(strands);
         std::array::from_fn(|a| (low[a] + high[a]) * 0.5)
     };
-    let part = GpuPart { first: 0, count: indices.len() as u32, look, centre };
-    CpuModel { vertices, indices, parts: vec![part], stride: STRIDE }
+    let part = GpuPart { first: 0, count: indices.len() as u32, look, centre, level: 0 };
+    CpuModel { vertices, indices, parts: vec![part], stride: STRIDE, level_distances: Vec::new() }
 }
 
 impl Assembled {

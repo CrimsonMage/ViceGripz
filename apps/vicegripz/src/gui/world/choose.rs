@@ -93,6 +93,7 @@ impl Snapshot {
         let (region, circle) = if self.by_distance {
             let mut region = scene::region(world, self.eye, self.radius * 4.0, Rule::Kept(&self.before, FOLLOW_SLACK));
             scene::add_underlay(world, &mut region, self.eye, self.radius * UNDERLAY_REACH, UNDERLAY_MOST);
+            scene::add_grass(world, &mut region, self.eye);
             if let Some((ahead, far_ahead)) = self.ahead {
                 region.prefetch = scene::ahead(world, &region, ahead, self.radius * 4.0);
                 // The ground farther ahead than the rest.
@@ -102,11 +103,13 @@ impl Snapshot {
             }
             (region, ([self.eye[0], self.eye[1]], self.radius * 4.0))
         } else if self.shown {
-            let region = scene::region(world, [self.target[0], self.target[1], 0.0], self.radius, Rule::Levels(&FINEST));
+            let mut region = scene::region(world, [self.target[0], self.target[1], 0.0], self.radius, Rule::Levels(&FINEST));
+            scene::add_grass(world, &mut region, [self.target[0], self.target[1], 0.0]);
             (region, ([self.target[0], self.target[1]], self.radius))
         } else {
             let height = ground(world, self.centre, self.radius.min(500.0));
-            let region = scene::region(world, [self.centre[0], self.centre[1], height], self.radius, Rule::Levels(&FINEST));
+            let mut region = scene::region(world, [self.centre[0], self.centre[1], height], self.radius, Rule::Levels(&FINEST));
+            scene::add_grass(world, &mut region, [self.centre[0], self.centre[1], height]);
             (region, (self.centre, self.radius))
         };
         let uses = self.gathered.as_ref().map(|g| &g.uses);
@@ -326,6 +329,8 @@ impl WorldView {
             present,
             running: AtomicUsize::new(threads),
             flat: self.flat,
+            started: std::time::Instant::now(),
+            threads,
         });
         // A short queue: the threads wait while the GPU takes what came.
         let (send, incoming) = sync_channel(16);

@@ -9,6 +9,78 @@ use vg_content::patch::Edit;
 use super::{Mode, Tab, WorldView, pick, yawed};
 
 impl WorldView {
+    /// Prints the models of the region whose names hold `text`, with how
+    /// many placements each has there (the self-test's `hidename`).
+    fn print_placed_named(&self, text: &str) {
+        let Some(shown) = &self.shown else {
+            return;
+        };
+        let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for instance in shown.drawn().iter().chain(&shown.props) {
+            if let Some(name) = self.names.get(&instance.model).filter(|name| name.to_lowercase().contains(text)) {
+                *counts.entry(name.as_str()).or_default() += 1;
+            }
+        }
+        for (name, count) in counts {
+            println!("  {count:>5} {name}");
+        }
+    }
+
+    /// Prints, for the self-test (`pickat`), the instances drawn whose box
+    /// the ray from `origin` along `direction` passes through, the
+    /// smallest first (at most [`UNDER`]): each model's name, place and
+    /// box, and its parts as the GPU draws them.
+    /// Prints, for the self-test (`lightsnear`), the lights the view holds
+    /// within the step's distance of the eye: where, colour, intensity,
+    /// reach, kind, cone, corona, hours, whether a distant list's.
+    fn print_lights_near(&self, step: &str) {
+        let within = step["lightsnear:".len()..].parse::<f32>().unwrap_or(30.0);
+        let eye = self.view.eye;
+        let distance = |l: &vg_content::lights::Light| (0..3).map(|a| (l.position[a] - eye[a]).powi(2)).sum::<f32>().sqrt();
+        let mut near: Vec<_> = self.view.lights.iter().filter(|l| distance(l) <= within).collect();
+        near.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+        println!("{step}: {} of {} lights", near.len(), self.view.lights.len());
+        for l in near {
+            println!(
+                "- at {:.1?} ({:.1} m): colour {:?}, intensity {}, reach {}, kind {}, cone {:.3}, corona {:?}, hours {:08x}, distant {}, category {}",
+                l.position,
+                distance(l),
+                l.colour,
+                l.intensity,
+                l.reach,
+                l.kind,
+                l.cone,
+                l.corona,
+                l.hours,
+                l.distant,
+                l.category
+            );
+        }
+    }
+
+    fn print_under(&self, step: &str, origin: [f32; 3], direction: [f32; 3]) {
+        const UNDER: usize = 6;
+        let Some(shown) = &self.shown else {
+            return;
+        };
+        let drawn = shown.drawn();
+        let mut hit: Vec<&crate::gui::view3d::Instance> = drawn.iter().chain(&shown.props).filter(|i| crate::gui::view3d::enters(i, origin, direction).is_some()).collect();
+        hit.sort_by(|a, b| crate::gui::view3d::box_size(a).total_cmp(&crate::gui::view3d::box_size(b)));
+        println!("{step}: {} instances under the point", hit.len());
+        let Ok(gpu) = self.view.gpu.lock() else {
+            return;
+        };
+        for instance in hit.into_iter().take(UNDER) {
+            let name = self.names.get(&instance.model).map_or("not named", String::as_str);
+            let place = [instance.matrix[0][3], instance.matrix[1][3], instance.matrix[2][3]];
+            // The length of each of the matrix's axes: its scale along them.
+            let scale: [f32; 3] = std::array::from_fn(|column| (0..3).map(|row| instance.matrix[row][column].powi(2)).sum::<f32>().sqrt());
+            println!("- {name} (model {:016x}) at {place:.1?}, box {:.1?} to {:.1?}, scale {scale:.2?}, category {}, tint row {}", instance.model, instance.low, instance.high, instance.category, instance.tint);
+            println!("  rows {:.3?}", instance.matrix);
+            println!("{}", gpu.describe(instance.model).unwrap_or_else(|| "  not on the GPU".into()));
+        }
+    }
+
     /// The steady flight of `cruise:<m/s>:<seconds>`: level, ahead, by
     /// the frame's time (at most a tenth of a second a frame, so a stalled
     /// frame loses distance), what is drawn following the eye as in a
@@ -40,14 +112,34 @@ impl WorldView {
         ctx.request_repaint();
     }
 
+    /// Whether a `wait:<seconds>` step holds the self-test: from when it
+    /// is first the next step until its seconds have passed (frames keep
+    /// drawing meanwhile, for timings).
+    pub(super) fn timed_wait(&mut self) -> bool {
+        let Some(seconds) = self.smoke.first().and_then(|s| s.strip_prefix("wait:")).and_then(|v| v.parse::<f32>().ok()) else {
+            self.smoke_until = None;
+            return false;
+        };
+        let until = *self.smoke_until.get_or_insert_with(|| std::time::Instant::now() + std::time::Duration::from_secs_f32(seconds.max(0.0)));
+        let holding = std::time::Instant::now() < until;
+        if !holding {
+            self.smoke_until = None;
+        }
+        holding
+    }
+
     /// The next step waits: during a steady flight, at `waitnames`
-    /// while the names are not there, and at a picture while the lights
-    /// or the timecycle are being read or the exposure adapts.
-    fn waiting(&self, ctx: &egui::Context) -> bool {
+    /// while the names are not there, at `waitrays` while the ray-traced
+    /// shadows' structures are being built, at `wait:<seconds>` for that
+    /// long, and at a picture while the lights or the timecycle are being
+    /// read or the exposure adapts.
+    fn waiting(&mut self, ctx: &egui::Context) -> bool {
         let names = self.naming.is_some() || (self.gathered.is_none() && !self.naming_failed);
         let lit = self.lights.settled(self.view.night || self.view.indoors) && self.timecycle.settled() && (self.tab != Tab::Region || self.view.steady());
         let picture = self.smoke.first().is_some_and(|s| crate::gui::snap::name(s).is_some());
-        let waiting = self.cruise.is_some() || (self.smoke.first().is_some_and(|s| s == "waitnames") && names) || (picture && !lit) || self.physics_waiting();
+        let rays = self.smoke.first().is_some_and(|s| s == "waitrays") && self.view.gpu.lock().is_ok_and(|gpu| gpu.rays_building());
+        let timed = self.timed_wait();
+        let waiting = self.cruise.is_some() || (self.smoke.first().is_some_and(|s| s == "waitnames") && names) || rays || timed || (picture && !lit) || self.physics_waiting();
         if waiting {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
@@ -123,9 +215,8 @@ impl WorldView {
             }
             "wire" => self.view.wire = true,
             "night" => self.view.set_night(true),
-            // The title path on or off (`gpu/title/live.rs`).
-            "title" | "wgsl" => crate::gui::gpu::TITLE.store(step == "title", Ordering::Relaxed),
             "day" => self.view.set_night(false),
+            s if self.diagnostic_step(rect, s) => {}
             s if self.view.wind.step(s) => {}
             "lists" => self.lists_open = true,
             "lod" | "finest" => {
@@ -204,6 +295,58 @@ impl WorldView {
             other => self.smoke_fly_step(ctx, other),
         }
         ctx.request_repaint();
+    }
+
+    /// The self-test's steps for finding what draws something; whether
+    /// `step` was one: `rays`/`norays` (the ray-traced shadows on or off,
+    /// `gpu/raytrace.rs`), `waitrays` (held in `waiting` until their
+    /// structures are built, then what they hold), `wait:<seconds>` (held
+    /// in `waiting`, `timed_wait`), `hidename:<text>`/`showname:<text>`
+    /// (the placements of models whose names hold the text hidden, or
+    /// shown again), `pickat:fx:fy` (the placements under that share
+    /// of the view's width and height, their models' parts as drawn) and
+    /// `lightsnear:<metres>` (the lights the view holds within that
+    /// distance of the eye, nearest first).
+    fn diagnostic_step(&mut self, rect: egui::Rect, step: &str) -> bool {
+        match step {
+            "rays" | "norays" => crate::gui::gpu::raytrace::RAYTRACE.store(step == "rays", Ordering::Relaxed),
+            "waitrays" => {
+                if let Ok(gpu) = self.view.gpu.lock() {
+                    println!("waitrays: {}", gpu.rays_report());
+                }
+            }
+            s if s.starts_with("wait:") => {}
+            s if s.starts_with("hidename:") || s.starts_with("showname:") => self.hide_named(s),
+            s if s.starts_with("lightsnear:") => self.print_lights_near(s),
+            s if s.starts_with("pickat:") => {
+                let mut fractions = s["pickat:".len()..].split(':').filter_map(|v| v.parse::<f32>().ok());
+                if let (Some(fx), Some(fy)) = (fractions.next(), fractions.next()) {
+                    let (origin, direction) = self.view.ray(rect, rect.min + egui::vec2(rect.width() * fx, rect.height() * fy));
+                    self.print_under(s, origin, direction);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// `hidename:<text>` or `showname:<text>`: hides the placements of the
+    /// models whose names hold the text (and lists them), or shows them
+    /// again.
+    fn hide_named(&mut self, step: &str) {
+        let (hide, text) = step.split_once(':').map(|(what, text)| (what == "hidename", text.to_lowercase())).unwrap_or_default();
+        let keys = self.names.iter().filter(|(_, name)| name.to_lowercase().contains(&text)).map(|(&key, _)| key);
+        if hide {
+            self.view.hidden_models.extend(keys);
+        } else {
+            for key in keys {
+                self.view.hidden_models.remove(&key);
+            }
+        }
+        println!("{step}: {} models hidden", self.view.hidden_models.len());
+        if hide {
+            self.print_placed_named(&text);
+        }
     }
 
     /// The self-test's steps of the minimap and the compass:

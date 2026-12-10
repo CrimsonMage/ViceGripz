@@ -15,13 +15,18 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use vg_content::look::lobe::Kind;
-use vg_content::look::{Family, HEIGHT_SLOT, LAYER_MASK_SLOTS, LOBE_TEXTURE_SLOT, ROOM_ATLAS_SLOT, tint};
+use vg_content::look::{Family, HEIGHT_SLOT, LAYER_MASK_SLOTS, LAYER_MATERIAL_SLOT, LETTERING_SLOT, LOBE_TEXTURE_SLOT, ROOM_ATLAS_SLOT, tint};
 use vg_content::pixels::Image;
 use wgpu::util::DeviceExt as _;
 
-use super::device::{self, CASCADES, Pass, SHADOW_SIZE, Shared, Sky};
+use super::device::{self, CASCADES, Pass, Shared};
+use super::raytrace::{self, Span};
 use super::shadow::{self, Cascade};
-use super::{CpuModel, FLAT_VERTEX, Frame, Gpu, GpuModel, GpuTexture, INSTANCE, Part, STUDIO, UPLOAD_PER_FRAME, UPLOAD_TIME, bytes_of, coverage_mips, cuts_holes};
+use super::{CpuModel, FLAT_VERTEX, Frame, Gpu, GpuModel, GpuTexture, INSTANCE, Part, Run, STUDIO, UPLOAD_PER_FRAME, UPLOAD_TIME, bytes_of, coverage_mips, cuts_holes};
+
+mod targets;
+pub use targets::ViewTargets;
+use targets::{instance_buffer, send_lights};
 
 /// The light of a time of day: the sun's (or the moon's) strength and
 /// colour, the sky light's strength, the exposure.
@@ -67,6 +72,20 @@ impl MaterialKey {
     pub fn binds(&self, id: u64) -> bool {
         self.ids.contains(&id) || self.cubes.contains(&id)
     }
+
+    /// What the depth and shadow passes read of it (`materials.rs`): the
+    /// colour, for its alpha, and the layer values; the rest left out.
+    pub fn cut(&self) -> MaterialKey {
+        let mut ids = [0; vg_content::look::TEXTURE_SLOTS];
+        ids[0] = self.ids[0];
+        MaterialKey { ids, uber: self.uber, cubes: [0; 2] }
+    }
+
+    /// A key of the textures `ids` alone (for tests).
+    #[cfg(test)]
+    pub fn with_ids(ids: [u64; vg_content::look::TEXTURE_SLOTS]) -> MaterialKey {
+        MaterialKey { ids, ..MaterialKey::default() }
+    }
 }
 
 /// One part of a model drawn for a run of instances: the model, the
@@ -83,205 +102,6 @@ struct Draw {
     /// Of the world about an interior the eye is in: cut to the part of
     /// the screen it is seen through (`Frame::outside_clip`).
     clipped: bool,
-}
-
-/// The targets and buffers of one view.
-pub struct ViewTargets {
-    size: [u32; 2],
-    colour: wgpu::TextureView,
-    resolved: wgpu::TextureView,
-    depth: wgpu::TextureView,
-    composite: wgpu::BindGroup,
-    frame: wgpu::Buffer,
-    /// The frame's bind group, and one without the shadow map and the
-    /// occlusion (for the passes that write them).
-    frame_bind: wgpu::BindGroup,
-    frame_bare: wgpu::BindGroup,
-    shadow_layers: Vec<wgpu::TextureView>,
-    /// The cascades as one array (what the atmosphere's shafts read).
-    shadow_all: wgpu::TextureView,
-    /// Whether the frame binds the timecycle's own light on surfaces.
-    timecycle_sky: bool,
-    occlusion: wgpu::Buffer,
-    occlusion_bind: wgpu::BindGroup,
-    blur_bind: wgpu::BindGroup,
-    instances: wgpu::Buffer,
-    /// The lights near the eye (`Frame::lights`), and which reach which
-    /// part of the view (`light_grid.rs`).
-    lights: wgpu::Buffer,
-    light_grid: wgpu::Buffer,
-    /// The frame's lights last sent (the address of their `Arc`).
-    lights_sent: usize,
-    /// The rooms' light (`Frame::rooms`, `rooms_bytes`).
-    rooms: wgpu::Buffer,
-    frames: u32,
-}
-
-fn target(device: &wgpu::Device, label: &str, size: [u32; 2], layers: u32, format: wgpu::TextureFormat, samples: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: layers },
-        mip_level_count: 1,
-        sample_count: samples,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage,
-        view_formats: &[],
-    })
-}
-
-fn instance_buffer(device: &wgpu::Device, bytes: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("instances"),
-        size: bytes.max(device::INSTANCE_BYTES * 64),
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
-
-/// Sends the frame's lights to the GPU (unless they are the last frame's,
-/// the same `Arc`: the view keeps them while it does not move) and their
-/// grid (`light_grid.rs`, made each frame for the camera).
-fn send_lights(queue: &wgpu::Queue, view: &mut ViewTargets, frame: &Frame) {
-    let lights = &frame.lights[..frame.lights.len().min(device::MAX_LIGHTS as usize)];
-    let sent = std::sync::Arc::as_ptr(&frame.lights) as usize;
-    if !lights.is_empty() && view.lights_sent != sent {
-        queue.write_buffer(&view.lights, 0, bytes_of(lights.as_flattened()));
-    }
-    view.lights_sent = sent;
-    let seen_by = super::light_grid::View { eye: frame.eye, axes: frame.axes, tan_half: frame.tan_half, aspect: frame.aspect, near: frame.near };
-    queue.write_buffer(&view.light_grid, 0, bytes_of(&super::light_grid::grid(lights, &seen_by)));
-}
-
-/// The buffers a frame's bind group binds besides its textures.
-struct FrameBuffers<'a> {
-    frame: &'a wgpu::Buffer,
-    lights: &'a wgpu::Buffer,
-    grid: &'a wgpu::Buffer,
-    rooms: &'a wgpu::Buffer,
-}
-
-fn uniform(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
-}
-
-fn frame_bind(device: &wgpu::Device, shared: &Shared, sky: &Sky, buffers: &FrameBuffers, shadow: &wgpu::TextureView, occlusion: &wgpu::TextureView) -> wgpu::BindGroup {
-    let FrameBuffers { frame, lights, grid, rooms } = buffers;
-    use wgpu::BindingResource as R;
-    let entries = [
-        wgpu::BindGroupEntry { binding: 0, resource: frame.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 1, resource: R::Sampler(&shared.repeat) },
-        wgpu::BindGroupEntry { binding: 2, resource: R::Sampler(&shared.clamp) },
-        wgpu::BindGroupEntry { binding: 3, resource: R::Sampler(&shared.compare) },
-        wgpu::BindGroupEntry { binding: 4, resource: R::TextureView(shadow) },
-        wgpu::BindGroupEntry { binding: 5, resource: R::TextureView(&sky.irradiance) },
-        wgpu::BindGroupEntry { binding: 6, resource: R::TextureView(&sky.prefiltered) },
-        wgpu::BindGroupEntry { binding: 7, resource: R::TextureView(&sky.table) },
-        wgpu::BindGroupEntry { binding: 8, resource: R::TextureView(occlusion) },
-        wgpu::BindGroupEntry { binding: 9, resource: lights.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 10, resource: rooms.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 11, resource: grid.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 12, resource: R::TextureView(&shared.hair.longitudinal) },
-        wgpu::BindGroupEntry { binding: 13, resource: R::TextureView(&shared.hair.azimuthal) },
-        wgpu::BindGroupEntry { binding: 14, resource: R::TextureView(&shared.hair.surface) },
-        wgpu::BindGroupEntry { binding: 15, resource: R::TextureView(&shared.hair.scattering) },
-    ];
-    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("frame"), layout: &shared.frame_layout, entries: &entries })
-}
-
-impl ViewTargets {
-    /// `timecycle_sky`: the light on surfaces of the timecycle's sky
-    /// (else the shared procedural one).
-    fn new(device: &wgpu::Device, shared: &Shared, size: [u32; 2], timecycle_sky: Option<&Sky>) -> ViewTargets {
-        let sky = timecycle_sky.unwrap_or(&shared.sky);
-        use wgpu::TextureUsages as U;
-        let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
-        let colour = view(&target(device, "view colour", size, 1, device::HDR, device::SAMPLES, U::RENDER_ATTACHMENT));
-        let resolved = view(&target(device, "view resolved", size, 1, device::HDR, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING));
-        let depth = view(&target(device, "view depth", size, 1, device::DEPTH, device::SAMPLES, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING));
-        let occlusion_format = wgpu::TextureFormat::R32Float;
-        let raw = view(&target(device, "occlusion raw", size, 1, occlusion_format, 1, U::STORAGE_BINDING | U::TEXTURE_BINDING));
-        let ao = view(&target(device, "occlusion", size, 1, occlusion_format, 1, U::STORAGE_BINDING | U::TEXTURE_BINDING));
-        let shadow_map = target(device, "shadow cascades", [SHADOW_SIZE; 2], CASCADES, device::DEPTH, 1, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
-        let shadow_all = shadow_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-        let shadow_layers = (0..CASCADES)
-            .map(|layer| {
-                shadow_map.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    base_array_layer: layer,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                })
-            })
-            .collect();
-        let composite = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("composite"),
-            layout: &shared.composite_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&resolved) }],
-        });
-        let frame = uniform(device, "frame", device::FRAME_BYTES);
-        let occlusion = uniform(device, "occlusion", device::SSAO_BYTES);
-        let tv = wgpu::BindingResource::TextureView;
-        let occlusion_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("occlusion"),
-            layout: &shared.occlusion.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: occlusion.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: tv(&depth) },
-                wgpu::BindGroupEntry { binding: 2, resource: tv(&raw) },
-            ],
-        });
-        let blur_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("blur"),
-            layout: &shared.blur.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry { binding: 1, resource: tv(&depth) },
-                wgpu::BindGroupEntry { binding: 3, resource: tv(&raw) },
-                wgpu::BindGroupEntry { binding: 4, resource: tv(&ao) },
-            ],
-        });
-        let lights = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("lights"),
-            size: device::LIGHT_BYTES * device::MAX_LIGHTS,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let rooms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rooms"),
-            size: 16 * device::ROOM_VECTORS,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let light_grid = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("light grid"),
-            size: 4 * super::light_grid::WORDS as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let buffers = FrameBuffers { frame: &frame, lights: &lights, grid: &light_grid, rooms: &rooms };
-        ViewTargets {
-            frame_bind: frame_bind(device, shared, sky, &buffers, &shadow_all, &ao),
-            frame_bare: frame_bind(device, shared, sky, &buffers, &shared.no_shadow, &shared.no_occlusion),
-            shadow_all,
-            timecycle_sky: timecycle_sky.is_some(),
-            lights,
-            light_grid,
-            lights_sent: 0,
-            rooms,
-            size,
-            colour,
-            resolved,
-            depth,
-            composite,
-            frame,
-            shadow_layers,
-            occlusion,
-            occlusion_bind,
-            blur_bind,
-            instances: instance_buffer(device, 0),
-            frames: 0,
-        }
-    }
 }
 
 /// A part's values for the program (`PartUniforms`).
@@ -311,7 +131,7 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 // | 11 | the four layers (slots 9 on) | 0-15 (the layers' values) | renderer |
 // | 12 | a dirt shader's dirt | 0-1 | renderer |
 // | 13 | holes cut by the colour's alpha | - | renderer |
-// | 14 | a two-layer material's blend | 2 | renderer |
+// | 14 | a two-layer material's blend (row 2's w, set without the bit: its second layer's material map bound in slot 19) | 2 | renderer |
 // | 15 | parallax over the packed map's blue | 3 | renderer |
 // | 16 | a decal's height blend | 4-5 | renderer |
 // | 17 | a two-layer material's tints | 6 | renderer |
@@ -338,17 +158,25 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 
 /// What a part without four layers keeps in the four-layer slots: a
 /// height-blended decal its height texture, a two-layer material its
-/// masks, an interior its card atlas, a special look its mask.
+/// masks and its second layer's material map, an interior its card
+/// atlas, a special look its mask, a lettering its font atlas.
 struct KeptSlots {
     height: bool,
     masks: bool,
+    layer_material: bool,
     room: bool,
     lobe: bool,
+    lettering: bool,
 }
 
 impl KeptSlots {
     fn keeps(&self, slot: usize) -> bool {
-        (self.height && slot == HEIGHT_SLOT) || (self.masks && LAYER_MASK_SLOTS.contains(&slot)) || (self.room && slot == ROOM_ATLAS_SLOT) || (self.lobe && slot == LOBE_TEXTURE_SLOT)
+        (self.height && slot == HEIGHT_SLOT)
+            || (self.masks && LAYER_MASK_SLOTS.contains(&slot))
+            || (self.layer_material && slot == LAYER_MATERIAL_SLOT)
+            || (self.room && slot == ROOM_ATLAS_SLOT)
+            || (self.lobe && slot == LOBE_TEXTURE_SLOT)
+            || (self.lettering && slot == LETTERING_SLOT)
     }
 }
 
@@ -363,7 +191,7 @@ const XLATE_IRIDESCENCE: f32 = 4.0;
 /// (cut-out shaders, leaves and hair; others are drawn whole, as the
 /// title draws them). Leaves, grass and cables make their own
 /// (`look::flora`).
-fn cut_by_alpha(look: &vg_content::look::Look) -> bool {
+pub(super) fn cut_by_alpha(look: &vg_content::look::Look) -> bool {
     (look.cutout || matches!(look.family, Family::Foliage | Family::Hair)) && !look.flora.is_some_and(|f| f.cuts())
 }
 
@@ -450,6 +278,11 @@ fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::T
         let [weights, [invert, set, tints, _]] = masks.values;
         let mask = if ids[LAYER_MASK_SLOTS[2]].is_some() { 1.0f32.to_bits() } else { 0 };
         put(21, &[(14, weights), (15, [invert, set, tints, mask])]);
+    }
+    // A decal's lettering (`look::lettering`), in the layer masks' row (a
+    // decal has no layers), with no bit: the row is 0 for any other decal.
+    if let Some(lettering) = look.lettering.filter(|_| look.family == Family::Decal && ids[LETTERING_SLOT].is_some()) {
+        values[14] = lettering.row();
     }
     flags
 }
@@ -545,7 +378,8 @@ fn daylight_of(frame: &Frame) -> Daylight {
 
 /// The frame's values for the program (`FrameUniforms`); `rooms` the
 /// rooms the rooms' buffer holds.
-fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], (size, rooms): ([u32; 2], u32), occlusion: f32) -> Vec<u8> {
+/// `traced`: the colour pass reads the ray-traced shadows' mask.
+fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], (size, rooms): ([u32; 2], u32), (occlusion, traced, reflected): (f32, bool, bool)) -> Vec<u8> {
     let sun = light_direction(frame);
     let mut floats: Vec<f32> = columns(&reversed(&frame.clip)).collect();
     for k in 0..CASCADES as usize {
@@ -566,7 +400,7 @@ fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], (size, r
     let indoor_sky = if frame.daylight.is_some() { INDOOR_SKY } else { 1.0 };
     floats.extend([frame.lit_by.min(lights as u32) as f32, lights as f32, light_scale(frame), indoor_sky]);
     floats.extend(frame.wind);
-    floats.extend([f32::from(u8::from(frame.night)), 0.0, 0.0, 0.0]);
+    floats.extend([f32::from(u8::from(frame.night)), f32::from(u8::from(traced)), f32::from(u8::from(reflected)), 0.0]);
     floats.extend([rooms as f32, 0.0, frame.wetness[0], frame.wetness[1]]);
     bytes_of(&floats).to_vec()
 }
@@ -612,6 +446,14 @@ fn write_rooms(queue: &wgpu::Queue, buffer: &wgpu::Buffer, frame: &Frame) -> u32
     rooms
 }
 
+/// The sun for `frame`'s ray-traced shadows, out to the cascades' range.
+fn ray_sun(frame: &Frame) -> raytrace::Sun {
+    let unclip: Vec<f32> = columns(&inverse(&reversed(&frame.clip))).collect();
+    let toward = light_direction(frame);
+    let length = (toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]).sqrt().max(1e-6);
+    raytrace::Sun { unclip: unclip.try_into().unwrap_or([0.0; 16]), eye: frame.eye, toward: toward.map(|v| v / length), reach: frame.shadow_range.max(1.0) }
+}
+
 /// The ambient occlusion's values (`Params` of `ssao.wgsl`).
 fn occlusion_bytes(frame: &Frame, size: [u32; 2], number: u32) -> Vec<u8> {
     let clip = reversed(&frame.clip);
@@ -630,30 +472,53 @@ fn pass_for(kind: Pass, part: &Part, points: bool, frame: &Frame) -> Option<Pass
     match kind {
         Pass::Depth | Pass::Shadow if points => None,
         Pass::Shadow if see_through => None,
+        // Grass casts no cascade shadows (none drawn in the title's
+        // captured frames: the evaluator's feed 43).
+        Pass::Shadow if part.look.flora.is_some_and(|f| f.program == vg_content::look::flora::Program::Grass) => None,
         Pass::Depth if part.look.strands => None,
         Pass::Depth | Pass::Shadow => Some(kind),
         _ if frame.wire => Some(Pass::Wire),
         _ if frame.flat || points => Some(Pass::Flat),
         Pass::Opaque if part.look.strands => Some(Pass::Hair),
-        Pass::Blended | Pass::OverTitle if part.look.flora.is_some_and(|f| f.transmits()) => Some(Pass::Transmit),
+        Pass::Blended if part.look.flora.is_some_and(|f| f.transmits()) => Some(Pass::Transmit),
         _ => Some(kind),
     }
 }
 
+/// The uniform buffer of a material's layer values.
+fn uber_buffer(device: &wgpu::Device, key: &MaterialKey) -> wgpu::Buffer {
+    let values: Vec<u8> = key.uber.as_flattened().iter().flat_map(|v| v.to_le_bytes()).collect();
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("layers"), contents: &values, usage: wgpu::BufferUsages::UNIFORM })
+}
+
+/// The sun's shadow cascades over what `frame` sees.
+fn frame_cascades(frame: &Frame) -> Vec<Cascade> {
+    let view = shadow::View {
+        eye: frame.eye,
+        axes: frame.axes,
+        tan_half: frame.tan_half,
+        aspect: frame.aspect,
+        near: frame.near,
+        first: frame.shadow_first,
+        range: frame.shadow_range,
+    };
+    shadow::cascades(&view, light_direction(frame))
+}
+
 /// The frame's draws in each cascade: (key, first, count) into the
 /// instances appended to the frame's after them, and those instances.
-fn cascade_draws(frame: &Frame, cascades: &[Cascade], models: &std::collections::HashMap<u64, GpuModel>) -> (Vec<Vec<(u64, u32, u32)>>, Vec<f32>) {
+fn cascade_draws(frame: &Frame, cascades: &[Cascade], models: &super::IdMap<GpuModel>) -> (Vec<Vec<Run>>, Vec<f32>) {
     let base = frame.instances.len() / INSTANCE;
     let mut extra = Vec::new();
     let mut all = Vec::new();
     for cascade in cascades {
         let mut draws = Vec::new();
-        for &(key, first, count) in &frame.draws {
-            if models.get(&key).is_none_or(|m| m.stride == FLAT_VERTEX) {
+        for run in &frame.draws {
+            if models.get(&run.key).is_none_or(|m| m.stride == FLAT_VERTEX) {
                 continue;
             }
             let start = (base + extra.len() / INSTANCE) as u32;
-            for i in first..first + count {
+            for i in run.placements() {
                 let s = frame.spheres.get(i as usize).copied().unwrap_or([0.0, 0.0, 0.0, f32::MAX]);
                 // A caster smaller than a few of the cascade's texels
                 // leaves no shadow worth drawing it again for.
@@ -664,7 +529,7 @@ fn cascade_draws(frame: &Frame, cascades: &[Cascade], models: &std::collections:
             }
             let n = (base + extra.len() / INSTANCE) as u32 - start;
             if n > 0 {
-                draws.push((key, start, n));
+                draws.push(Run { first: start, count: n, ..*run });
             }
         }
         all.push(draws);
@@ -691,10 +556,11 @@ struct SeaDraw {
 }
 
 /// The sea's instance: its square under the eye at `level`, a grey
-/// colour, palette row 0, no tint.
+/// colour, whole, palette row 0, no tint.
 fn sea_instance(frame: &Frame, level: f32) -> [f32; INSTANCE] {
     let r = SEA_REACH;
-    [r, 0.0, 0.0, frame.eye[0], 0.0, r, 0.0, frame.eye[1], 0.0, 0.0, 1.0, level, 0.7, 0.7, 0.7, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let grey = crate::gui::view3d::packed_colour([0.7, 0.7, 0.7, 1.0]);
+    [r, 0.0, 0.0, frame.eye[0], 0.0, r, 0.0, frame.eye[1], 0.0, 0.0, 1.0, level, grey, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 }
 
 impl Gpu {
@@ -759,10 +625,11 @@ impl Gpu {
         };
         GpuModel {
             stride: model.stride,
-            vertices: buffer("vertices", bytes_of(&model.vertices), wgpu::BufferUsages::VERTEX),
-            indices: buffer("indices", bytes_of(&model.indices), wgpu::BufferUsages::INDEX),
+            vertices: buffer("vertices", bytes_of(&model.vertices), wgpu::BufferUsages::VERTEX | super::raytrace::model_usages(device)),
+            indices: buffer("indices", bytes_of(&model.indices), wgpu::BufferUsages::INDEX | super::raytrace::model_usages(device)),
             parts: model.parts.clone(),
             bytes: model.bytes(),
+            level_distances: model.level_distances.clone(),
         }
     }
 
@@ -799,6 +666,8 @@ impl Gpu {
             crate::gui::frames::uploaded(model.bytes());
             let model = Self::upload_model(device, &model);
             self.model_bytes += model.bytes;
+            self.ray.forget(key);
+            self.ray.add(key, model.level_distances.len());
             if let Some(old) = self.models.insert(key, model) {
                 self.model_bytes -= old.bytes;
                 let unused = self.uses.remove(super::uses::looks(&old.parts));
@@ -828,7 +697,14 @@ impl Gpu {
         // mask's slots.
         let masks = part.look.layer_masks.filter(|_| uber.is_none() && ids[1].is_some());
         if uber.is_none() {
-            let kept = KeptSlots { height: height.is_some(), masks: masks.is_some(), room: part.look.room.is_some(), lobe: part.look.lobe.is_some() };
+            let kept = KeptSlots {
+                height: height.is_some(),
+                masks: masks.is_some(),
+                layer_material: ids[1].is_some(),
+                room: part.look.room.is_some(),
+                lobe: part.look.lobe.is_some(),
+                lettering: part.look.lettering.is_some(),
+            };
             for (slot, id) in ids.iter_mut().enumerate().skip(9) {
                 if !kept.keeps(slot) {
                     *id = None;
@@ -855,6 +731,12 @@ impl Gpu {
         let flags = flags | u32::from(cut_by_alpha(&part.look)) << 13;
         let mut values = uber.map(|u| u.values).or(dirt).unwrap_or_default();
         let flags = flags | if uber.is_none() { program_or_extras(&part.look, &ids, self.detail.is_some(), dirt.is_some(), &mut values) } else { 0 };
+        // A two-layer material's second material map, marked bound in the
+        // blend's row's fourth value (`families/world.wgsl`'s
+        // `layer_has_material`).
+        if uber.is_none() && ids[LAYER_MATERIAL_SLOT].is_some() {
+            values[2][3] = 1.0f32.to_bits();
+        }
         // A tree imposter's card: its tree's sphere, once its atlas is made.
         self.imposters.values(&part.look, &mut values);
         // Bit 31: a vehicle's or weapon's material (`families/vehicle.wgsl`),
@@ -876,7 +758,7 @@ impl Gpu {
     /// drops the atlases past their budget with their imposter models
     /// (`imposter.rs`).
     fn note_imposters(&mut self, frame: &Frame) {
-        for &(key, first, count) in &frame.draws {
+        for &Run { key, first, count, .. } in &frame.draws {
             let Some(model) = self.models.get(&key) else {
                 continue;
             };
@@ -904,19 +786,23 @@ impl Gpu {
         self.textures.get(&id).is_some_and(|t| !t.cube) || self.imposters.has(id)
     }
 
-    /// Makes the bind group of the textures `ids` if it is not made yet.
+    /// Makes the bind groups of the material in slot `slot`, the whole one
+    /// and its cut group (`materials.rs`), where they are not made yet.
     fn material(&mut self, device: &wgpu::Device, shared: &Shared, slot: u32) {
+        if let Some((cut, key)) = self.materials.unmade_cut(slot) {
+            let uber = uber_buffer(device, &key);
+            let entries = [
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(self.texture_view(shared, key.ids[0], device::SRGB_SLOTS[0])) },
+                wgpu::BindGroupEntry { binding: device::MATERIAL_TEXTURES, resource: uber.as_entire_binding() },
+            ];
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("cut"), layout: &shared.cut_layout, entries: &entries });
+            self.materials.set_cut(cut, bind);
+        }
         let Some(key) = self.materials.unmade(slot) else {
             return;
         };
-        let views: Vec<&wgpu::TextureView> = key
-            .ids
-            .iter()
-            .zip(device::SRGB_SLOTS)
-            .map(|(id, srgb)| self.textures.get(id).map(|t| if srgb { &t.srgb } else { &t.view }).or_else(|| self.imposters.view(*id)).unwrap_or(&shared.blank))
-            .collect();
-        let values: Vec<u8> = key.uber.as_flattened().iter().flat_map(|v| v.to_le_bytes()).collect();
-        let uber = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("layers"), contents: &values, usage: wgpu::BufferUsages::UNIFORM });
+        let views: Vec<&wgpu::TextureView> = key.ids.iter().zip(device::SRGB_SLOTS).map(|(&id, srgb)| self.texture_view(shared, id, srgb)).collect();
+        let uber = uber_buffer(device, &key);
         let mut entries: Vec<wgpu::BindGroupEntry> =
             views.iter().enumerate().map(|(k, view)| wgpu::BindGroupEntry { binding: k as u32, resource: wgpu::BindingResource::TextureView(view) }).collect();
         entries.push(wgpu::BindGroupEntry { binding: device::MATERIAL_TEXTURES, resource: uber.as_entire_binding() });
@@ -929,6 +815,29 @@ impl Gpu {
         }
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("material"), layout: &shared.material_layout, entries: &entries });
         self.materials.set(slot, bind);
+    }
+
+    /// What the parts' materials are worked out under (`materials.rs`).
+    fn materials_under(&self, frame: &Frame, studio: bool) -> super::materials::Under {
+        super::materials::Under {
+            changes: [self.models.changes(), self.textures.changes(), self.imposters.changes()],
+            switches: [frame.textured, frame.wire, studio, self.detail.is_some()],
+        }
+    }
+
+    /// `draws` in the order of their cut groups (`materials.rs`), for a
+    /// pass whose result does not hang on the order (depth, shadows):
+    /// each group is then set once.
+    fn by_cut(&self, draws: &[Draw]) -> Vec<Draw> {
+        let mut sorted = draws.to_vec();
+        sorted.sort_by_key(|d| (self.materials.cut(d.material), d.key));
+        sorted
+    }
+
+    /// The view a material binds for the texture `id` (read as sRGB or as
+    /// it is): one on the GPU, a tree imposter's atlas, or the white texel.
+    fn texture_view<'a>(&'a self, shared: &'a Shared, id: u64, srgb: bool) -> &'a wgpu::TextureView {
+        self.textures.get(&id).map(|t| if srgb { &t.srgb } else { &t.view }).or_else(|| self.imposters.view(id)).unwrap_or(&shared.blank)
     }
 
     /// The tint a part is drawn with: (rgb, whether it applies).
@@ -944,7 +853,8 @@ impl Gpu {
     }
 
     /// What `frame` draws, part by part: the solid parts (and hair's solid
-    /// pass), and the blended ones farthest first.
+    /// pass), and the blended ones: the decals first in their models'
+    /// order, then the rest farthest first.
     fn plan(&mut self, frame: &Frame, studio: bool) -> (Vec<Draw>, Vec<Draw>) {
         self.materials.begin_frame();
         let mut materials = std::mem::take(&mut self.materials);
@@ -956,17 +866,24 @@ impl Gpu {
     fn plan_with(&self, frame: &Frame, studio: bool, materials: &mut super::materials::Materials) -> (Vec<Draw>, Vec<Draw>) {
         let mut solid = Vec::new();
         let mut blended: Vec<(f32, Draw)> = Vec::new();
+        // Decals keep their models' order, the title's (it lays them in its
+        // G-buffer pass as submitted, before anything see-through): sorted
+        // by their centres' distance, a shield laid after the numbers
+        // painted on it covered them wherever its centre came nearer.
+        let mut decals = Vec::new();
         let clipped_from = frame.outside_clip.map_or(usize::MAX, |(_, from)| from);
-        for (d, &(key, first, count)) in frame.draws.iter().enumerate() {
+        let under = self.materials_under(frame, studio);
+        for (d, &Run { key, first, count, level }) in frame.draws.iter().enumerate() {
             let Some(model) = self.models.get(&key) else {
                 continue;
             };
-            for (n, part) in model.parts.iter().enumerate() {
-                if self.title_covers(key, n) {
+            for (n, part) in model.parts.iter().enumerate().filter(|(_, part)| part.level == level) {
+                let (material, flags) = materials.part(under, (key, n), || self.bound(part, frame, studio));
+                let draw = Draw { key, part: n, first, count, material, flags, clipped: d >= clipped_from };
+                if studio && part.look.family == Family::Decal {
+                    decals.push(draw);
                     continue;
                 }
-                let (ids, flags) = self.bound(part, frame, studio);
-                let draw = Draw { key, part: n, first, count, material: materials.slot(ids), flags, clipped: d >= clipped_from };
                 if studio && part.look.family.blended() {
                     let row = |r: usize| &frame.instances[first as usize * INSTANCE + r * 4..][..4];
                     let at: [f32; 3] = std::array::from_fn(|r| {
@@ -986,29 +903,32 @@ impl Gpu {
         if blended.len() <= 4096 {
             blended.sort_by(|a, b| b.0.total_cmp(&a.0));
         }
-        (solid, blended.into_iter().map(|(_, d)| d).collect())
+        decals.extend(blended.into_iter().map(|(_, d)| d));
+        (solid, decals)
     }
 
     /// The parts of the models a cascade holds, as draws.
-    fn shadow_draws(&mut self, lists: &[Vec<(u64, u32, u32)>], frame: &Frame, studio: bool) -> Vec<Vec<Draw>> {
+    fn shadow_draws(&mut self, lists: &[Vec<Run>], frame: &Frame, studio: bool) -> Vec<Vec<Draw>> {
         let mut materials = std::mem::take(&mut self.materials);
         let draws = self.shadow_draws_with(lists, frame, studio, &mut materials);
         self.materials = materials;
-        draws
+        // In the order of their cut groups: each is then set once.
+        draws.iter().map(|list| self.by_cut(list)).collect()
     }
 
-    fn shadow_draws_with(&self, lists: &[Vec<(u64, u32, u32)>], frame: &Frame, studio: bool, materials: &mut super::materials::Materials) -> Vec<Vec<Draw>> {
+    fn shadow_draws_with(&self, lists: &[Vec<Run>], frame: &Frame, studio: bool, materials: &mut super::materials::Materials) -> Vec<Vec<Draw>> {
+        let under = self.materials_under(frame, studio);
         lists
             .iter()
             .map(|list| {
                 let mut out = Vec::new();
-                for &(key, first, count) in list {
+                for &Run { key, first, count, level } in list {
                     let Some(model) = self.models.get(&key) else {
                         continue;
                     };
-                    for (n, part) in model.parts.iter().enumerate() {
-                        let (ids, flags) = self.bound(part, frame, studio);
-                        out.push(Draw { key, part: n, first, count, material: materials.slot(ids), flags, clipped: false });
+                    for (n, part) in model.parts.iter().enumerate().filter(|(_, part)| part.level == level) {
+                        let (material, flags) = materials.part(under, (key, n), || self.bound(part, frame, studio));
+                        out.push(Draw { key, part: n, first, count, material, flags, clipped: false });
                     }
                 }
                 out
@@ -1047,14 +967,9 @@ impl Gpu {
                 pass.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint32);
                 bound_model = Some(d.key);
             }
-            if bound_material != Some(d.material)
-                && let Some(bind) = self.materials.bind(d.material)
-            {
-                pass.set_bind_group(1, bind, &[]);
-                bound_material = Some(d.material);
-            }
+            self.bind_material(pass, d.material, kind, &mut bound_material);
             let number = match kind {
-                Pass::Blended | Pass::Transmit | Pass::OverTitle => 1,
+                Pass::Blended | Pass::Transmit => 1,
                 Pass::Shadow => cascade,
                 _ => 0,
             };
@@ -1075,6 +990,22 @@ impl Gpu {
             self.cut_to(pass, frame, false);
         }
         triangles
+    }
+
+    /// Sets the material of slot `slot` for a draw of `kind` in `pass`,
+    /// unless it is `bound` already: the depth and shadow passes bind its
+    /// cut group (`materials.rs`), the others the whole one.
+    fn bind_material(&self, pass: &mut wgpu::RenderPass, slot: u32, kind: Pass, bound: &mut Option<u32>) {
+        let cut = matches!(kind, Pass::Depth | Pass::Shadow);
+        let wanted = if cut { self.materials.cut(slot) } else { slot };
+        if *bound == Some(wanted) {
+            return;
+        }
+        let bind = if cut { self.materials.cut_bind(slot) } else { self.materials.bind(slot) };
+        if let Some(bind) = bind {
+            pass.set_bind_group(1, bind, &[]);
+            *bound = Some(wanted);
+        }
     }
 
     /// Cuts what `pass` draws next to the part of the screen the world
@@ -1110,6 +1041,26 @@ impl Gpu {
         }
     }
 
+    /// Traces the screen's reflections of `frame` in `view` (`reflect.rs`),
+    /// after its depth pass.
+    fn trace_reflections(queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, shared: &Shared, frame: &Frame, view: &ViewTargets) {
+        let clip = reversed(&frame.clip);
+        view.reflections.trace(queue, encoder, &shared.reflect, (&clip, &inverse(&clip)), frame.eye, view.frames);
+    }
+
+    /// Keeps the frame's picture for the next frame's reflections where
+    /// this one `reflected`, else forgets the one kept.
+    fn keep_for_reflections(&mut self, encoder: &mut wgpu::CommandEncoder, frame: &Frame, reflected: bool) {
+        let Some(view) = self.view.as_mut() else {
+            return;
+        };
+        if reflected {
+            view.reflections.keep(encoder, &view.resolved_texture, reversed(&frame.clip));
+        } else {
+            view.reflections.forget();
+        }
+    }
+
     /// The depth of what is solid, then the ambient occlusion from it.
     fn depth_and_occlusion(&self, encoder: &mut wgpu::CommandEncoder, shared: &Shared, frame: &Frame, view: &ViewTargets, solid: &[Draw], occlusion: bool) {
         {
@@ -1122,10 +1073,9 @@ impl Gpu {
                 }),
                 ..Default::default()
             });
-            self.title_into(&mut pass, &view.frame_bare, true);
             pass.set_bind_group(0, &view.frame_bare, &[]);
             pass.set_vertex_buffer(1, view.instances.slice(..));
-            self.record(&mut pass, shared, frame, solid, Pass::Depth, 0);
+            self.record(&mut pass, shared, frame, &self.by_cut(solid), Pass::Depth, 0);
         }
         if occlusion {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("occlusion"), timestamp_writes: None });
@@ -1163,13 +1113,9 @@ impl Gpu {
             }),
             ..Default::default()
         });
-        self.title_into(&mut pass, &view.frame_bind, false);
         pass.set_bind_group(0, &view.frame_bind, &[]);
         pass.set_vertex_buffer(1, view.instances.slice(..));
-        // Over the title path's depth the blended parts take the stand-in
-        // pass (`Pass::OverTitle`).
-        let blended_pass = if self.title_active { Pass::OverTitle } else { Pass::Blended };
-        let triangles = self.record(&mut pass, shared, frame, solid, Pass::Opaque, 0) + self.record(&mut pass, shared, frame, blended, blended_pass, 0);
+        let triangles = self.record(&mut pass, shared, frame, solid, Pass::Opaque, 0) + self.record(&mut pass, shared, frame, blended, Pass::Blended, 0);
         // The lights' glows over what is drawn (`vs_glow`).
         let glows = frame.lights.len().min(device::MAX_LIGHTS as usize) as u32;
         if glows > 0 && !frame.flat && !frame.wire {
@@ -1180,29 +1126,45 @@ impl Gpu {
         triangles
     }
 
+    /// Writes what the view's passes read of `frame`: its uniforms (with
+    /// the cascades and the switches: studio shading, occlusion, the
+    /// ray-traced mask, the screen's reflections), the occlusion's, the rooms', the instances (the
+    /// frame's, the cascades' `extra` and the sea's), the lights. False
+    /// before the view has its targets.
+    fn write_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, cascades: &[Cascade], (extra, sea): (&[f32], Option<&SeaDraw>), [studio, occlusion, traced, reflected]: [bool; 4]) -> bool {
+        let lamps = self.shading.lights || frame.night;
+        let switches = [f32::from(u8::from(studio)), emissive_scale(frame, lamps), self.shading.dirt, f32::from(u8::from(frame.flat))];
+        let Some(view) = &mut self.view else {
+            return false;
+        };
+        view.frames = view.frames.wrapping_add(1);
+        let rooms = write_rooms(queue, &view.rooms, frame);
+        queue.write_buffer(&view.frame, 0, &frame_bytes(frame, cascades, switches, (view.size, rooms), (if occlusion { 1.0 } else { 0.0 }, traced, reflected)));
+        queue.write_buffer(&view.occlusion, 0, &occlusion_bytes(frame, view.size, view.frames));
+        let mut bytes = bytes_of(&frame.instances).to_vec();
+        bytes.extend_from_slice(bytes_of(extra));
+        if let Some(sea) = sea {
+            bytes.extend_from_slice(bytes_of(&sea_instance(frame, sea.level)));
+        }
+        if bytes.len() as u64 > view.instances.size() {
+            view.instances = instance_buffer(device, (bytes.len() as u64).next_power_of_two());
+        }
+        if !bytes.is_empty() {
+            queue.write_buffer(&view.instances, 0, &bytes);
+        }
+        send_lights(queue, view, frame);
+        true
+    }
+
     /// Draws `frame` into the view's targets. The triangles and instances
     /// drawn.
     fn encode(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, shared: &Shared, frame: &Frame) -> (u64, u64) {
         let studio = STUDIO.load(Ordering::Relaxed) && !frame.flat && !frame.wire;
         let lit = studio && frame.tan_half > 0.0;
-        self.title_begin(device, queue, shared, lit && !frame.flat && !frame.wire);
         let mut laps = super::phases::Laps::start();
         let (solid, blended) = self.plan(frame, studio);
         laps.lap(super::phases::Phase::Plan);
-        let cascades = if lit {
-            let view = shadow::View {
-                eye: frame.eye,
-                axes: frame.axes,
-                tan_half: frame.tan_half,
-                aspect: frame.aspect,
-                near: frame.near,
-                first: frame.shadow_first,
-                range: frame.shadow_range,
-            };
-            shadow::cascades(&view, light_direction(frame))
-        } else {
-            Vec::new()
-        };
+        let cascades = if lit { frame_cascades(frame) } else { Vec::new() };
         let (lists, extra) = cascade_draws(frame, &cascades, &self.models);
         let shadow_draws = self.shadow_draws(&lists, frame, studio);
         laps.lap(super::phases::Phase::Shadows);
@@ -1222,30 +1184,21 @@ impl Gpu {
             self.material(device, shared, d.material);
         }
         laps.lap(super::phases::Phase::Materials);
-        let Some(view) = &mut self.view else {
-            return (0, 0);
-        };
-        view.frames = view.frames.wrapping_add(1);
+        // The ray-traced shadows: the structures built before the passes,
+        // the trace after the depth pass (`raytrace.rs`).
+        let rays = shared.raytrace.as_ref().filter(|_| lit && !frame.flat && !frame.wire && super::raytrace::RAYTRACE.load(Ordering::Relaxed));
+        let watch = rays.and_then(|programs| programs.stopwatch.as_ref());
+        if let Some(watch) = watch {
+            watch.begin();
+        }
+        raytrace::stamp(watch, encoder, Span::Structures, false);
+        let traced = rays.is_some() && self.ray.prepare(device, encoder, &self.models, frame);
+        raytrace::stamp(watch, encoder, Span::Structures, true);
         let occlusion = studio && frame.occlusion_radius > 0.0;
-        let lamps = self.shading.lights || frame.night;
-        let switches = [f32::from(u8::from(studio)), emissive_scale(frame, lamps), self.shading.dirt, f32::from(u8::from(frame.flat))];
-        let rooms = write_rooms(queue, &view.rooms, frame);
-        queue.write_buffer(&view.frame, 0, &frame_bytes(frame, &cascades, switches, (view.size, rooms), if occlusion { 1.0 } else { 0.0 }));
-        queue.write_buffer(&view.occlusion, 0, &occlusion_bytes(frame, view.size, view.frames));
-        let mut bytes = bytes_of(&frame.instances).to_vec();
-        bytes.extend_from_slice(bytes_of(&extra));
-        if let Some(sea) = &sea {
-            bytes.extend_from_slice(bytes_of(&sea_instance(frame, sea.level)));
+        let reflected = studio && lit && !frame.flat && !frame.wire && super::reflect::REFLECTIONS.load(Ordering::Relaxed);
+        if !self.write_frame(device, queue, frame, &cascades, (&extra, sea.as_ref()), [studio, occlusion, traced, reflected]) {
+            return (0, 0);
         }
-        if bytes.len() as u64 > view.instances.size() {
-            view.instances = instance_buffer(device, (bytes.len() as u64).next_power_of_two());
-        }
-        if !bytes.is_empty() {
-            queue.write_buffer(&view.instances, 0, &bytes);
-        }
-        send_lights(queue, view, frame);
-        let size = view.size;
-        self.title_gbuffer(device, queue, encoder, shared, frame, size);
         laps.lap(super::phases::Phase::Writes);
         let Some(view) = &self.view else {
             return (0, 0);
@@ -1260,12 +1213,26 @@ impl Gpu {
             atmosphere.prepare(device, queue, encoder, &shared.atmosphere, floats, &view.frame);
         }
         laps.lap(super::phases::Phase::Atmosphere);
+        raytrace::stamp(watch, encoder, Span::Cascades, false);
         if lit {
             self.shadow_passes(encoder, shared, frame, view, &shadow_draws);
         }
+        raytrace::stamp(watch, encoder, Span::Cascades, true);
         laps.lap(super::phases::Phase::ShadowPasses);
         if depth_pass {
             self.depth_and_occlusion(encoder, shared, frame, view, &solid, occlusion);
+        }
+        raytrace::stamp(watch, encoder, Span::Trace, false);
+        if let (true, Some(programs), Some(mask)) = (traced, rays, &view.ray_mask) {
+            self.ray.trace(device, queue, encoder, programs, (&view.depth, mask, view.size), &ray_sun(frame));
+        }
+        raytrace::stamp(watch, encoder, Span::Trace, true);
+        if let Some(watch) = watch {
+            watch.note(self.ray.tally(frame));
+            watch.end(encoder);
+        }
+        if reflected {
+            Self::trace_reflections(queue, encoder, shared, frame, view);
         }
         laps.lap(super::phases::Phase::Depth);
         let triangles = self.colour_pass(encoder, shared, frame, view, (&solid, &blended), (depth_pass, air.is_some()));
@@ -1273,14 +1240,15 @@ impl Gpu {
         self.graded = false;
         if let (Some(_), Some(atmosphere)) = (&air, self.atmosphere.as_mut()) {
             let targets = super::atmosphere::Targets { size: view.size, resolved: &view.resolved, depth: &view.depth, shadow: &view.shadow_all, compare: &shared.compare };
-            atmosphere.after(device, queue, encoder, &shared.atmosphere, &targets, &frame.water);
+            atmosphere.after(device, queue, encoder, &shared.atmosphere, &targets, (&frame.water, frame.daylight.as_ref().map(|c| &c.clouds)));
             self.graded = true;
         }
+        self.keep_for_reflections(encoder, frame, reflected);
         laps.lap(super::phases::Phase::After);
         if let Some(timer) = &shared.timer {
             timer.end(encoder, timed);
         }
-        let instances = frame.draws.iter().filter(|(key, ..)| self.models.contains_key(key)).map(|&(_, _, count)| u64::from(count)).sum();
+        let instances = frame.draws.iter().filter(|run| self.models.contains_key(&run.key)).map(|run| u64::from(run.count)).sum();
         (triangles, instances)
     }
 
@@ -1293,12 +1261,18 @@ impl Gpu {
             if std::env::var("VG_SHADING").is_ok_and(|v| v == "simple") {
                 STUDIO.store(false, Ordering::Relaxed);
             }
+            if std::env::var("VG_REFLECTIONS").is_ok_and(|v| v == "off") {
+                super::reflect::REFLECTIONS.store(false, Ordering::Relaxed);
+            }
         });
         if self.clear {
             self.drop_all();
         }
         if let Some(timer) = &shared.timer {
             timer.collect(device);
+        }
+        if let Some(watch) = shared.raytrace.as_ref().and_then(|programs| programs.stopwatch.as_ref()) {
+            watch.collect();
         }
         let started = std::time::Instant::now();
         self.drop_evicted();
@@ -1318,6 +1292,11 @@ impl Gpu {
             && let Some(stars) = self.waiting_stars.take()
         {
             atmosphere.set_stars(device, queue, &stars);
+        }
+        if let Some(atmosphere) = self.atmosphere.as_mut()
+            && let Some(clouds) = self.waiting_clouds.take()
+        {
+            atmosphere.set_clouds(device, queue, clouds);
         }
         let timecycle_sky = self.atmosphere.as_ref().filter(|_| frame.daylight.is_some()).map(|a| &a.sky);
         if self.view.as_ref().is_none_or(|v| v.size != size || v.timecycle_sky != timecycle_sky.is_some()) {

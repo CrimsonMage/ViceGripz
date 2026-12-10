@@ -17,11 +17,16 @@ pub const AIR_BYTES: u64 = (SKY_LOOK_AT + SKY_LOOK_FLOATS + METERING_FLOATS) as 
 const SKY_LOOK_AT: usize = (17 * 16 + 2 * 64 + 2 * 16 + 3 * 64 + 7 * 16 + 4 * 16) / 4;
 const SKY_LOOK_FLOATS: usize = 11 * 4;
 const METERING_FLOATS: usize = 8 * 4;
-/// The sun's and the moon's angular radii (radians), which the
-/// timecycle's disc sizes scale (the real ones: the title's discs are
-/// billboards sized by their mesh, not traced).
-const SUN_RADIUS: f32 = 0.00465;
-const MOON_RADIUS: f32 = 0.0045;
+/// The sun's and the moon's angular radii (radians) at a timecycle disc
+/// size of 1. The title draws them as fans 375 m and 500 m in radius at
+/// 20 km (read in its programs: 1.074 and 1.432 degrees, about four
+/// times the real sun); the cycles' default size is 2, taken as what
+/// gave those (that the size scales the fans is not traced).
+const SUN_RADIUS: f32 = 0.018_748 / 2.0;
+const MOON_RADIUS: f32 = 0.024_995 / 2.0;
+/// How much the sun's disc darkens toward its limb (the title's sun
+/// program's own constant: limb = 1 - 0.8 (1 - mu)).
+const SUN_LIMB_DARKENING: f32 = 0.8;
 
 /// The exposure's scale before the tone curve. With the compensation
 /// (`exposure.wgsl`) a sunlit scene's mean comes to the curve at about
@@ -139,7 +144,7 @@ fn multiscattering_shift(sun_height: f32, angle: f32) -> f32 {
 /// The sky composite's vectors (`sky_look` to `north_axis` of `Air`).
 fn air_sky(out: &mut Vec<f32>, c: &Conditions) {
     let s = &c.sky;
-    out.extend([s.multiscattering_boost, multiscattering_shift(c.sun[2], s.multiscattering_angle), s.sun_disc_intensity, s.sun_limb]);
+    out.extend([s.multiscattering_boost, multiscattering_shift(c.sun[2], s.multiscattering_angle), s.sun_disc_intensity, SUN_LIMB_DARKENING]);
     push(out, s.tint, SUN_RADIUS * s.sun_disc_size);
     push(out, s.moon, MOON_RADIUS * s.moon_disc_size);
     push(out, s.air_glow_base, c.hour);

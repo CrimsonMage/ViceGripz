@@ -73,6 +73,7 @@ pub struct Programs {
     table_sampler: wgpu::Sampler,
     /// Trilinear, wrapping (the title's stars texture).
     stars_sampler: wgpu::Sampler,
+    clouds: super::clouds::Programs,
 }
 
 impl Programs {
@@ -130,6 +131,7 @@ impl Programs {
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 ..Default::default()
             }),
+            clouds: super::clouds::Programs::new(device, programs),
         }
     }
 }
@@ -254,6 +256,11 @@ struct Sized {
     /// The air on the half-sized grid (`cs_air`), and its size.
     air: wgpu::BindGroup,
     half: [u32; 2],
+    air_light: wgpu::TextureView,
+    /// The clouds on the quarter-sized grid (`clouds.wgsl`), and its size.
+    cloud_light: wgpu::TextureView,
+    cloud_through: wgpu::TextureView,
+    quarter: [u32; 2],
     atmosphere: wgpu::BindGroup,
     histogram: wgpu::BindGroup,
     grade: wgpu::BindGroup,
@@ -274,6 +281,9 @@ pub struct Atmosphere {
     sky_sun: wgpu::TextureView,
     sky_moon: wgpu::TextureView,
     surroundings: wgpu::TextureView,
+    /// The surroundings with the clouds over their sky: what the cubes
+    /// are made from.
+    clouded: wgpu::TextureView,
     irradiance: wgpu::Texture,
     prefiltered: wgpu::Texture,
     /// The cubes as the scene binds them.
@@ -284,9 +294,12 @@ pub struct Atmosphere {
     quads: wgpu::Buffer,
     tables_made: Option<Vec<u32>>,
     surroundings_made: Option<Vec<u32>>,
+    /// What the clouded surroundings were made from (the clouds' key).
+    clouded_made: Option<(Vec<u32>, bool)>,
     sized: Option<Sized>,
     /// The title's stars texture, black until it is read.
     stars: wgpu::TextureView,
+    clouds: super::clouds::Clouds,
 }
 
 /// What the passes after the colour pass read from the view.
@@ -318,6 +331,7 @@ impl Atmosphere {
             sky_sun: view_of(&table(device, "sky about the eye (sun)", SKY, device::HDR)),
             sky_moon: view_of(&table(device, "sky about the eye (moon)", SKY, device::HDR)),
             surroundings: view_of(&table(device, "surroundings", SURROUNDINGS, device::HDR)),
+            clouded: view_of(&table(device, "clouded surroundings", SURROUNDINGS, device::HDR)),
             irradiance,
             prefiltered,
             sky,
@@ -326,8 +340,10 @@ impl Atmosphere {
             quads: quad_buffer(device, 256),
             tables_made: None,
             surroundings_made: None,
+            clouded_made: None,
             sized: None,
             stars: upload_levels(device, queue, "no stars", 1, 1, &[vec![0; 4]]),
+            clouds: super::clouds::Clouds::new(device, queue),
         }
     }
 
@@ -335,6 +351,11 @@ impl Atmosphere {
     pub fn set_stars(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, stars: &super::SkyTexture) {
         self.stars = upload_levels(device, queue, "stars", stars.width, stars.height, &stars.levels);
         self.sized = None;
+    }
+
+    /// Takes the title's cloud textures.
+    pub fn set_clouds(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, textures: std::sync::Arc<super::clouds::CloudTextures>) {
+        self.clouds.set_textures(device, queue, textures);
     }
 
     /// A bind group of `pipeline`'s first group from `(binding, resource)`:
@@ -379,14 +400,29 @@ impl Atmosphere {
         let bind = Self::bind(device, &programs.sky, &entries);
         Self::run(encoder, &programs.sky, &bind, Self::groups(SKY));
         let surroundings_key = air::surroundings_key(floats);
-        if self.surroundings_made.as_ref() != Some(&surroundings_key) {
+        let surroundings_new = self.surroundings_made.as_ref() != Some(&surroundings_key);
+        if surroundings_new {
             // No light scattered more than once is read here.
             let mut entries: Vec<_> = read_tables.iter().filter(|(binding, _)| *binding != 2).cloned().collect();
             entries.extend([(20, R::TextureView(&self.sky_sun)), (21, R::TextureView(&self.sky_moon)), (8, R::TextureView(&self.surroundings))]);
             let bind = Self::bind(device, &programs.surroundings, &entries);
             Self::run(encoder, &programs.surroundings, &bind, Self::groups(SURROUNDINGS));
-            self.bake_cubes(device, encoder, programs);
             self.surroundings_made = Some(surroundings_key);
+        }
+        let clouds_key = self.clouds.around_key();
+        if surroundings_new || self.clouded_made.as_ref() != Some(&clouds_key) {
+            let around = super::clouds::AroundTargets {
+                air: &self.air,
+                transmittance: &self.transmittance,
+                table_sampler: &programs.table_sampler,
+                irradiance: &self.sky.irradiance,
+                input: &self.surroundings,
+                output: &self.clouded,
+                size: SURROUNDINGS,
+            };
+            self.clouds.around(device, encoder, &programs.clouds, &around);
+            self.bake_cubes(device, encoder, programs);
+            self.clouded_made = Some(clouds_key);
         }
         encoder.copy_buffer_to_buffer(&self.exposure, 0, frame, FRAME_EXPOSURE_OFFSET, 4);
     }
@@ -404,7 +440,7 @@ impl Atmosphere {
                 bytes.extend_from_slice(&v.to_le_bytes());
             }
             let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("timecycle sky"), contents: &bytes, usage: wgpu::BufferUsages::UNIFORM });
-            let entries = [(0, R::Buffer(params.as_entire_buffer_binding())), (1, R::TextureView(target)), (3, R::TextureView(&self.surroundings)), (4, R::Sampler(&programs.sampler))];
+            let entries = [(0, R::Buffer(params.as_entire_buffer_binding())), (1, R::TextureView(target)), (3, R::TextureView(&self.clouded)), (4, R::Sampler(&programs.sampler))];
             let bind = Self::bind(device, pipeline, &entries);
             Self::run(encoder, pipeline, &bind, [size.div_ceil(8), size.div_ceil(8), 6]);
         };
@@ -450,6 +486,9 @@ impl Atmosphere {
         let half = targets.size.map(|v| v.div_ceil(2));
         let half_texture = |label: &str| view_of(&table(device, label, half, device::HDR));
         let (air_light, air_through) = (half_texture("air light"), half_texture("air through"));
+        let quarter = half.map(|v| v.div_ceil(2));
+        let cloud_light = super::clouds::grid_target(device, "cloud light", quarter);
+        let cloud_through = super::clouds::grid_target(device, "cloud through", quarter);
         let air = || R::Buffer(self.air.as_entire_buffer_binding());
         // Each pass binds exactly what its entry point reads.
         let air_entries = [
@@ -481,6 +520,8 @@ impl Atmosphere {
             (17, R::TextureView(&air_light)),
             (18, R::TextureView(&air_through)),
             (20, R::TextureView(&self.sky_sun)),
+            (27, R::TextureView(&cloud_light)),
+            (28, R::TextureView(&cloud_through)),
             (21, R::TextureView(&self.sky_moon)),
             (25, R::TextureView(&self.stars)),
             (26, R::Sampler(&programs.stars_sampler)),
@@ -516,7 +557,7 @@ impl Atmosphere {
             layout: &programs.water.get_bind_group_layout(0),
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: air() }, wgpu::BindGroupEntry { binding: 5, resource: R::TextureView(targets.depth) }],
         });
-        self.sized = Some(Sized { size: targets.size, water_surface, water_depth, water, air: air_bind, half, atmosphere, histogram, grade, grid, grid_fill, grid_cells, cells });
+        self.sized = Some(Sized { size: targets.size, water_surface, water_depth, water, air: air_bind, half, air_light, cloud_light, cloud_through, quarter, atmosphere, histogram, grade, grid, grid_fill, grid_cells, cells });
     }
 
     /// The water quads' surfaces where nothing solid is nearer.
@@ -557,13 +598,25 @@ impl Atmosphere {
     /// After the colour pass: the water's surfaces, the atmosphere into
     /// the frame's light, then its histogram, the local exposure's grid
     /// and the next frame's exposure.
-    pub fn after(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, programs: &Programs, targets: &Targets, water: &[[f32; WATER_QUAD]]) {
+    pub fn after(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, programs: &Programs, targets: &Targets, (water, clouds): (&[[f32; WATER_QUAD]], Option<&vg_content::timecycle::Clouds>)) {
         self.sized(device, programs, targets);
         self.water_pass(device, queue, encoder, programs, water);
+        self.clouds.prepare(device, queue, encoder, &programs.clouds, clouds);
         let Some(sized) = &self.sized else {
             return;
         };
         Self::run(encoder, &programs.air, &sized.air, Self::groups(sized.half));
+        let march = super::clouds::MarchTargets {
+            air: &self.air,
+            transmittance: &self.transmittance,
+            table_sampler: &programs.table_sampler,
+            irradiance: &self.sky.irradiance,
+            air_light: &sized.air_light,
+            light: &sized.cloud_light,
+            through: &sized.cloud_through,
+            size: sized.quarter,
+        };
+        self.clouds.march(device, encoder, &programs.clouds, &march);
         Self::run(encoder, &programs.atmosphere, &sized.atmosphere, Self::groups(targets.size));
         encoder.clear_buffer(&self.histogram, HISTOGRAM_RANGE_OFFSET, None);
         encoder.clear_buffer(&sized.grid, 0, None);
@@ -599,7 +652,7 @@ mod tests {
 
     #[test]
     fn the_atmosphere_programs_are_valid_wgsl() {
-        for source in [SKY_WGSL, ATMOSPHERE_WGSL, EXPOSURE_WGSL, GRADE_WGSL, WATER_WGSL] {
+        for source in [SKY_WGSL, ATMOSPHERE_WGSL, EXPOSURE_WGSL, GRADE_WGSL, WATER_WGSL, super::super::sources::CLOUDS_WGSL] {
             let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
                 .validate(&module)

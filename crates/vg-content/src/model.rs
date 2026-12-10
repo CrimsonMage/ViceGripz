@@ -57,6 +57,13 @@ const DRAWABLE: usize = 0xb0;
 pub const MAIN_VIEW: u8 = 1;
 /// Levels of detail a drawable has room for.
 pub const LEVELS: usize = 4;
+/// Where a drawable states how far each level is drawn: four floats, the
+/// finest level's first (measured on the dump: a model of four levels
+/// switches at 29.5, 41.2 and 57.8 m, its last 9998; a model of one level
+/// states 9998 for all four).
+pub const LEVEL_DISTANCES: usize = 0x70;
+/// The distance a drawable states for a level drawn however far.
+pub const ALWAYS: f32 = 9998.0;
 
 /// A buffer of 32-bit words in the graphics segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +159,10 @@ pub struct Drawable {
     /// The render mask of each part of each level, by part number
     /// ([`MAIN_VIEW`]).
     pub part_masks: [Vec<u8>; LEVELS],
+    /// How far from the eye each level is drawn, in metres
+    /// ([`LEVEL_DISTANCES`]): a level out to its distance, the next one
+    /// beyond. [`ALWAYS`] (9998) where a level has no limit.
+    pub level_distances: [f32; LEVELS],
     pub materials: Vec<Material>,
     /// Where its materials' group lies: there at +0x30 the list of the
     /// textures the image holds itself, such as tint palettes
@@ -378,6 +389,7 @@ pub fn drawable(bytes: &[u8], at: usize) -> Option<Drawable> {
                 .unwrap_or_default()
         })
         .collect();
+    let level_distances = std::array::from_fn(|level| float(LEVEL_DISTANCES + 4 * level).filter(|d| *d > 0.0).unwrap_or(ALWAYS));
     Some(Drawable {
         at,
         sphere,
@@ -385,6 +397,7 @@ pub fn drawable(bytes: &[u8], at: usize) -> Option<Drawable> {
         high,
         levels,
         part_masks,
+        level_distances,
         materials,
         own_textures: Some(group),
     })

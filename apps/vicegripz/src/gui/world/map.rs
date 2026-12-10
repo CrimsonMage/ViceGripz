@@ -327,10 +327,14 @@ impl WorldView {
         let p = theme::palette();
         painter.rect_filled(rect, 0.0, p.map_bg());
         draw_tiles(&painter, &mut self.tiles, &grid, &plane, rect, ui.ctx().pixels_per_point());
-        // The region to load: its circle, its middle.
+        // The region to load: its circle (never under 10 points, so it
+        // can be found on the whole world's map), its middle.
         let middle = plane.to_screen(origin, self.centre);
-        let radius = (self.radius / plane.per_point).max(3.0);
+        let radius = (self.radius / plane.per_point).max(10.0);
         painter.circle_filled(middle, radius, theme::faded(p.accent, 0.08));
+        // A dark ring under the accent's, so it shows on the tiles' own
+        // warm colours.
+        painter.circle_stroke(middle, radius, Stroke::new(4.0, egui::Color32::from_black_alpha(200)));
         painter.circle_stroke(middle, radius, Stroke::new(1.5, p.accent));
         painter.line_segment([middle - egui::vec2(6.0, 0.0), middle + egui::vec2(6.0, 0.0)], Stroke::new(1.5, p.accent_3));
         painter.line_segment([middle - egui::vec2(0.0, 6.0), middle + egui::vec2(0.0, 6.0)], Stroke::new(1.5, p.accent_3));
@@ -579,12 +583,20 @@ impl WorldView {
     /// `mapzoom:<metres a point>` about the middle, `mapat:x:y` (the map
     /// looks there), `mappan:dx:dy` (a drag by points), `mapwheel:<n>`
     /// (the wheel at the middle), `mapfit`, `mapclick:fx:fy` (a click at
-    /// that share of the map: picks the middle).
+    /// that share of the map: picks the middle), `snap:<name>` (a
+    /// picture of the Map) and `wait:<seconds>` (for its tiles to come).
     fn map_smoke(&mut self, rect: Rect) {
-        let Some(step) = self.smoke.first().filter(|s| s.starts_with("map") || s.starts_with("tab:")).cloned() else {
+        if self.snap.is_some() || self.timed_wait() {
+            return;
+        }
+        let Some(step) = self.smoke.first().filter(|s| ["map", "tab:", "snap:", "wait:"].iter().any(|p| s.starts_with(p))).cloned() else {
             return;
         };
         self.smoke.remove(0);
+        if let Some(name) = crate::gui::snap::name(&step) {
+            self.snap = Some(name.to_owned());
+            return;
+        }
         let (what, value) = step.split_once(':').unwrap_or((&step, ""));
         let v: Vec<f32> = value.split(':').filter_map(|n| n.parse().ok()).collect();
         let origin = rect.center();

@@ -16,7 +16,9 @@ use crate::textures::Library;
 use crate::lod::StandIn;
 use crate::world::{Archive, ModelEntry, World};
 
+mod grass;
 mod raw;
+pub use grass::add_grass;
 pub use raw::{RawModel, RawPart, drawable_raw, load_raw, load_with_raw};
 
 /// One mesh of a model with the material it is drawn with.
@@ -42,9 +44,41 @@ pub struct Loaded {
     /// The textures its image holds itself (tint palettes): the library
     /// finds them by id once it has been given them (`part_looks`).
     pub in_image: Vec<crate::dictionary::InImage>,
+    /// Its levels of detail when it holds more than one, the finest
+    /// first: each level's parts follow the previous level's
+    /// ([`drawable_in_view`]). Empty: every part is of one level, drawn
+    /// at any distance.
+    pub levels: Vec<Level>,
+}
+
+/// One level of detail of a [`Loaded`] model: how far from the eye it is
+/// drawn (`model::Drawable::level_distances`) and where its parts start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Level {
+    pub distance: f32,
+    pub first_part: usize,
+}
+
+/// Of levels drawn out to `distances` (the finest first), the one drawn
+/// at `distance`: the first that reaches that far, else the coarsest.
+pub fn level_at(distances: impl Iterator<Item = f32>, distance: f32) -> u8 {
+    let mut last = 0;
+    for (n, reach) in distances.enumerate() {
+        if distance <= reach {
+            return n as u8;
+        }
+        last = n;
+    }
+    last as u8
 }
 
 impl Loaded {
+    /// The number of the level (in [`Loaded::levels`]) part `part` is of;
+    /// 0 for a model of one level.
+    pub fn level_of(&self, part: usize) -> u8 {
+        self.levels.iter().rposition(|level| level.first_part <= part).unwrap_or(0) as u8
+    }
+
     /// The archive it was read from, as the texture lookup takes it.
     pub fn own(&self) -> Option<&Path> {
         self.archive.as_deref()
@@ -111,6 +145,30 @@ pub fn drawable_in_view(image: &image::Image, at: usize) -> Option<Loaded> {
     Some(loaded_parts(image, &drawable, level, |g| drawable.in_main_view(level, g.part)))
 }
 
+/// What [`drawable_in_view`] gives, with the coarser levels after the
+/// finest ([`Loaded::levels`]), for a view that draws each placement at
+/// the level its distance takes.
+pub fn drawable_levels_in_view(image: &image::Image, at: usize) -> Option<Loaded> {
+    let drawable = model::drawable(&image.system, at)?;
+    let present: Vec<usize> = (0..model::LEVELS).filter(|&level| !drawable.levels[level].is_empty()).collect();
+    let finest = present.first().copied().unwrap_or(0);
+    let mut out = loaded_parts(image, &drawable, finest, |g| drawable.in_main_view(finest, g.part));
+    if present.len() < 2 {
+        return Some(out);
+    }
+    // The coarser levels, each after the one before: the view draws a
+    // placement's parts of the level its distance takes, as the title
+    // switches them.
+    out.levels.push(Level { distance: drawable.level_distances[finest], first_part: 0 });
+    for &level in &present[1..] {
+        let coarser = loaded_parts(image, &drawable, level, |g| drawable.in_main_view(level, g.part));
+        out.levels.push(Level { distance: drawable.level_distances[level], first_part: out.parts.len() });
+        out.unread += coarser.unread;
+        out.parts.extend(coarser.parts);
+    }
+    Some(out)
+}
+
 /// The meshes of level `level` of `drawable` whose geometries `keep`
 /// takes; empty for a level it lacks.
 fn loaded_parts(image: &image::Image, drawable: &model::Drawable, level: usize, keep: impl Fn(&model::Geometry) -> bool) -> Loaded {
@@ -168,6 +226,18 @@ pub fn load(archives: &[Archive], entry: &ModelEntry) -> Result<Loaded, Error> {
         .ok_or_else(|| Error::Unsupported("a model of an archive that is not open".into()))?;
     let image = image::load(archive.file.bytes(), &archive.items, entry.item as usize)?;
     let loaded = drawable_in_view(&image, entry.at as usize)
+        .ok_or_else(|| Error::Unsupported("no drawable where the index says".into()))?;
+    Ok(Loaded { archive: Some(archive.path.clone()), ..loaded })
+}
+
+/// What [`load`] gives, with the drawable's coarser levels after its
+/// finest ([`drawable_levels_in_view`]): for the window's world view.
+pub fn load_levels(archives: &[Archive], entry: &ModelEntry) -> Result<Loaded, Error> {
+    let archive = archives
+        .get(usize::from(entry.archive))
+        .ok_or_else(|| Error::Unsupported("a model of an archive that is not open".into()))?;
+    let image = image::load(archive.file.bytes(), &archive.items, entry.item as usize)?;
+    let loaded = drawable_levels_in_view(&image, entry.at as usize)
         .ok_or_else(|| Error::Unsupported("no drawable where the index says".into()))?;
     Ok(Loaded { archive: Some(archive.path.clone()), ..loaded })
 }
@@ -269,11 +339,14 @@ pub fn obj(model: &Loaded, library: Option<&Library>) -> String {
 /// `look.rs`) where it is found (`sources.rs`, for a model of the
 /// archive at `own`) in an sRGB format; for a material that names
 /// neither, the first of its textures, in parameter order, found in an
-/// sRGB format (normals and masks are stored plain). Its key.
+/// sRGB format (normals and masks are stored plain). Its key. A named
+/// colour that is only a dictionary's placeholder ([`is_placeholder`])
+/// is not taken.
 pub fn colour_texture(material: &Material, library: &Library, own: Option<&Path>) -> Option<u64> {
     let srgb = |t: &crate::model::TextureRef| srgb_key(t, library, own).map(|(key, _)| key);
     let named = |role: crate::look::Role| {
-        material.textures.iter().filter(|t| crate::look::Role::of(t.parameter) == role).find_map(srgb)
+        let found = material.textures.iter().filter(|t| crate::look::Role::of(t.parameter) == role).find_map(srgb);
+        found.filter(|&key| !is_placeholder(key, library.info(key)))
     };
     // A material that names its colour has no other: where that texture
     // is in no database (a vehicle's paint, a placeholder of 4 by 4) the
@@ -284,6 +357,19 @@ pub fn colour_texture(material: &Material, library: &Library, own: Option<&Path>
         return named(crate::look::Role::Colour).or_else(|| named(crate::look::Role::Layer(0)));
     }
     material.textures.iter().find_map(srgb)
+}
+
+/// Whether the texture of `key` (what it is: `info`) is a placeholder a
+/// material names for its colour: found only in a dictionary
+/// (`sources::DICTIONARY_KEY`) and 4 by 4 texels. The batched props'
+/// coarser levels (`prop_batch_lod`, measured on the dump) name such a
+/// colour, one flat value (0, 0, 128) in a shared dictionary, that their
+/// pixel program multiplies by the tint palette's colour (read in its
+/// translation); the title does not draw it as their colour. Before the
+/// dictionaries were searched (0f5444c) the lookup found it nowhere and
+/// the part drew in its tint, which is what this keeps.
+pub fn is_placeholder(key: u64, info: Option<crate::sources::TextureInfo>) -> bool {
+    key & crate::sources::DICTIONARY_KEY != 0 && info.is_some_and(|i| i.width <= 4 && i.height <= 4)
 }
 
 /// Whether a mesh is a terrain's by its texture coordinates: the first
@@ -394,10 +480,8 @@ pub struct Region {
     /// Models not drawn yet but wanted soon (where the eye is going,
     /// [`ahead`]), nearest that place first: loaded after `models`.
     pub prefetch: Vec<ModelEntry>,
-    /// Props of the instance lists (`instanced.rs`): (model's number in
-    /// `models`, matrix, tint palette row, tint colour), nearest list
-    /// first.
-    pub props: Vec<(u32, [[f32; 4]; 3], u8, [u8; 4])>,
+    /// Props of the instance lists (`instanced.rs`), nearest list first.
+    pub props: Vec<ListedProp>,
     /// Placements drawn as the ground's underlay ([`add_underlay`]).
     pub underlay: Vec<u32>,
 }
@@ -497,7 +581,7 @@ pub fn add_underlay(world: &World, region: &mut Region, centre: [f32; 3], radius
     for (slot, _) in &mut region.instances {
         *slot += shift;
     }
-    for (slot, ..) in &mut region.props {
+    for ListedProp { slot, .. } in &mut region.props {
         *slot += shift;
     }
     models.append(&mut region.models);
@@ -646,7 +730,10 @@ fn add_props(world: &World, region: &mut Region, slots: &mut HashMap<(u8, u32, u
         let Some(entry) = world.model(list.archetype) else {
             continue;
         };
-        let (from, to) = instance_range(rule, list, radius);
+        let (start, to) = instance_range(rule, list, radius);
+        // Taken from the band before its near end too, where it dithers
+        // in as its finer list dithers out.
+        let from = (start - fade_band(start)).max(0.0);
         let near = |m: &[[f32; 4]; 3]| {
             let d2 = (m[0][3] - centre[0]).powi(2) + (m[1][3] - centre[1]).powi(2);
             d2 >= from * from && d2 <= to * to
@@ -659,13 +746,45 @@ fn add_props(world: &World, region: &mut Region, slots: &mut HashMap<(u8, u32, u
             region.models.push(*entry);
             region.models.len() as u32 - 1
         });
-        region.props.extend(kept.map(|p| (slot, p.matrix, p.tint, p.colour)));
+        region.props.extend(kept.map(|p| ListedProp { slot, matrix: p.matrix, tint: p.tint, colour: p.colour, range: [start, to] }));
         if region.props.len() >= PROPS_MOST {
             region.props.truncate(PROPS_MOST);
             break;
         }
     }
 }
+
+/// A prop of an instance list in a region.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ListedProp {
+    /// Its model's number in [`Region::models`].
+    pub slot: u32,
+    pub matrix: [[f32; 4]; 3],
+    /// Its tint palette row and tint colour (`instanced::Prop`).
+    pub tint: u8,
+    pub colour: [u8; 4],
+    /// From and to how far from the eye its list is drawn
+    /// ([`DISTANCE_SCALE`] applied): it dithers in over the [`fade_band`]
+    /// before the first (where the finer list it stands in for dithers
+    /// out) and out over the band before the second.
+    pub range: [f32; 2],
+}
+
+/// The width of the band a list's props dither in or out over at a range
+/// end `distance` metres from the eye: a tenth of it, at most 20 m. A
+/// stand-in until the title's own is read (its culler takes per list a
+/// fade start 3 to 30 m before the end; where it is stated is not known).
+pub fn fade_band(distance: f32) -> f32 {
+    (0.1 * distance).min(20.0)
+}
+
+/// What the title multiplies the distances it states by on the Series X
+/// profile at its default settings: a drawable's level distances and a
+/// list's `lodDist` (measured in its culler's records on a running frame:
+/// 9998 kept as 6398.72, levels of 10/20/45 m as 6.4/12.8/28.8, a list of
+/// `lodDist` 150 faded out by 96 m). Placements of their own are not
+/// measured yet.
+pub const DISTANCE_SCALE: f32 = 0.64;
 
 /// The distances from the middle (seen from above) at which `rule` draws
 /// an instance of `list`: within the radius for the levels asked for, or
@@ -674,7 +793,7 @@ fn add_props(world: &World, region: &mut Region, slots: &mut HashMap<(u8, u32, u
 fn instance_range(rule: Rule, list: &crate::instanced::List, radius: f32) -> (f32, f32) {
     match rule {
         Rule::Levels(_) => (0.0, radius),
-        Rule::Distance | Rule::Kept(..) => (list.near, list.distance.min(radius)),
+        Rule::Distance | Rule::Kept(..) => (list.near * DISTANCE_SCALE, (list.distance * DISTANCE_SCALE).min(radius)),
     }
 }
 
@@ -781,11 +900,12 @@ mod tests {
     fn a_flight_draws_a_listed_instance_only_in_its_lists_range() {
         let list = crate::instanced::List { archetype: 1, distance: 60.0, near: 20.0, level: 1, low: [0.0; 3], high: [4000.0; 3], first: 0, count: 0, item: 0, record: 0 };
         // By the eye: from where the finer lists end to the draw distance.
-        assert_eq!(super::instance_range(super::Rule::Distance, &list, 3000.0), (20.0, 60.0));
+        let scale = super::DISTANCE_SCALE;
+        assert_eq!(super::instance_range(super::Rule::Distance, &list, 3000.0), (20.0 * scale, 60.0 * scale));
         // About a middle: anywhere within the radius.
         assert_eq!(super::instance_range(super::Rule::Levels(&[1]), &list, 200.0), (0.0, 200.0));
         let wide = crate::instanced::List { distance: 9000.0, ..list };
-        assert_eq!(super::instance_range(super::Rule::Distance, &wide, 3000.0), (20.0, 3000.0));
+        assert_eq!(super::instance_range(super::Rule::Distance, &wide, 3000.0), (20.0 * scale, 3000.0));
     }
 
     use super::*;
@@ -841,6 +961,33 @@ mod tests {
         // Ahead: the model there that is not drawn now, not the one that is.
         let soon = ahead(&world, &now, [1000.0, 0.0, 0.0], 300.0);
         assert_eq!(soon.iter().map(|m| m.item).collect::<Vec<_>>(), vec![20]);
+    }
+
+    #[test]
+    fn a_placement_draws_the_first_level_reaching_its_distance() {
+        // A model of three levels switching at 29.5 and 41.2 m, its last
+        // drawn however far.
+        let distances = [29.5, 41.2, crate::model::ALWAYS];
+        let at = |distance| super::level_at(distances.iter().copied(), distance);
+        assert_eq!((at(0.0), at(29.5), at(30.0), at(41.3), at(20_000.0)), (0, 0, 1, 2, 2));
+        // No levels stated: the one level there is.
+        assert_eq!(super::level_at(std::iter::empty(), 500.0), 0);
+        let loaded = super::Loaded { levels: vec![super::Level { distance: 30.0, first_part: 0 }, super::Level { distance: crate::model::ALWAYS, first_part: 2 }], ..super::Loaded::default() };
+        assert_eq!((loaded.level_of(0), loaded.level_of(1), loaded.level_of(2), loaded.level_of(5)), (0, 0, 1, 1));
+        assert_eq!(super::Loaded::default().level_of(3), 0);
+    }
+
+    #[test]
+    fn a_dictionary_colour_of_four_by_four_is_a_placeholder() {
+        use crate::sources::{DICTIONARY_KEY, TextureInfo};
+        let info = |side: u32| Some(TextureInfo { width: side, height: side, format: 72, mips: 1 });
+        let in_dictionary = DICTIONARY_KEY | 3 << 32 | 0xb230_7b84;
+        assert!(is_placeholder(in_dictionary, info(4)));
+        // A real dictionary texture, and a database's small one (by id),
+        // stay colours.
+        assert!(!is_placeholder(in_dictionary, info(256)));
+        assert!(!is_placeholder(0x1234, info(4)));
+        assert!(!is_placeholder(in_dictionary, None));
     }
 
     #[test]

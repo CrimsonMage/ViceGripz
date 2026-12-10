@@ -455,6 +455,18 @@ const PAIR_TIMEOUT: Duration = Duration::from_secs(4);
 /// as slow.
 const SLOW_DRAW_US: f64 = 2000.0;
 
+/// The two words of a loop report (after its pair's draws finished).
+fn read_report(device: &wgpu::Device, queue: &wgpu::Queue, report: &wgpu::Buffer) -> Option<[u32; 2]> {
+    let staging = device.create_buffer(&wgpu::BufferDescriptor { label: Some("title loop report read"), size: draw::LOOP_REPORT_BYTES, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(report, 0, &staging, 0, draw::LOOP_REPORT_BYTES);
+    queue.submit([encoder.finish()]);
+    staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(PAIR_TIMEOUT) }).ok()?;
+    let bytes = staging.slice(..).get_mapped_range().ok()?;
+    Some([u32::from_le_bytes(bytes[0..4].try_into().ok()?), u32::from_le_bytes(bytes[4..8].try_into().ok()?)])
+}
+
 /// Draws each pair's draws in a submission of its own, waiting for each
 /// with a time limit so that a program that never ends is named, not
 /// waited for (each pair's time
@@ -486,7 +498,7 @@ fn draw_pairs(device: &wgpu::Device, queue: &wgpu::Queue, pairs: &HashMap<PairKe
         if let Some(error) = super::device::block_on(scope.pop()) {
             return Err((pair, format!("drawing {} + {}: {error}", name(pair.mesh), name(pair.pixel))));
         }
-        if let Some(words) = groups.get(&pair).and_then(|g| g.report.as_ref()).and_then(|r| super::live::read_report(device, queue, r)) {
+        if let Some(words) = groups.get(&pair).and_then(|g| g.report.as_ref()).and_then(|r| read_report(device, queue, r)) {
             println!("loop report {} + {}: header offset + 1 = {}, capped hits = {}", name(pair.mesh), name(pair.pixel), words[0], words[1]);
         }
         let draws = scene.draws.iter().filter(|d| scene.parts[d.part].pair == pair).count() as u64;

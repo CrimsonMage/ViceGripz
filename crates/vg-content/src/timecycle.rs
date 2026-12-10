@@ -29,7 +29,7 @@ pub mod modifiers;
 pub mod settings;
 mod sun;
 
-pub use conditions::{Atmosphere, Conditions, Exposure, ExposureCurve, Fog, LocalExposure, SkyLook, Stars, Tonemap};
+pub use conditions::{Atmosphere, Clouds, Conditions, Exposure, ExposureCurve, Fog, LocalExposure, SkyLook, Stars, Tonemap};
 pub use modifiers::Modifiers;
 pub use settings::VisualSettings;
 pub use sun::{LATITUDE, SUMMER_DAY, moon_direction, sun_direction};
@@ -54,13 +54,29 @@ pub struct Region {
     pub values: HashMap<String, [f32; KEYFRAMES]>,
 }
 
-/// A weather's cycle: its name and regions, and how hard it rains in it
-/// (the weathers' file, `CContentsOfWeatherXmlFile`: `Rain`, 0 to 1).
+/// A weather's cycle: its name and regions, its single values before the
+/// keyframes (`High_Level_Vars`: `cloud_cover`, `cloud_type`, `gradient`,
+/// ...), and what the weathers' file (`CContentsOfWeatherXmlFile`) says
+/// of it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Cycle {
     pub name: String,
     pub regions: Vec<Region>,
+    pub high: HashMap<String, f32>,
+    pub weather: Weather,
+}
+
+/// A weather's record in the weathers' file: its cycle's name
+/// (`TimeCycleName`), how hard it rains (`Rain`, 0 to 1), its clouds'
+/// kind (`CloudType`, 0 to 1) and the two textures its cloud map's five
+/// channels are drawn from (`CloudMapA`: three, `CloudMapB`: two; names
+/// of a shared texture dictionary).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Weather {
+    pub cycle: String,
     pub rain: f32,
+    pub cloud_type: f32,
+    pub cloud_maps: [String; 2],
 }
 
 /// Where `hour` falls among the keyframes: the keyframe before it, the
@@ -150,12 +166,36 @@ pub fn parse(bytes: &[u8]) -> Option<Cycle> {
         regions.push(Region { name: region_name, values: variables(body) });
         at = after;
     }
-    Some(Cycle { name, regions, rain: 0.0 })
+    let high = between(text, 0, "<High_Level_Vars>", "</High_Level_Vars>").map_or_else(HashMap::new, |(start, end)| single_values(&text[start..end]));
+    Some(Cycle { name, regions, high, weather: Weather::default() })
+}
+
+/// Each `<name> v </name>` of one number.
+fn single_values(body: &str) -> HashMap<String, f32> {
+    let mut out = HashMap::new();
+    let mut at = 0;
+    while let Some((start, end)) = between(body, at, "<", ">") {
+        let name = &body[start..end - 1];
+        at = end;
+        if name.starts_with('/') || name.contains(' ') || name.is_empty() {
+            continue;
+        }
+        let end_tag = format!("</{name}>");
+        let Some(close) = body[at..].find(&end_tag).map(|i| i + at) else {
+            continue;
+        };
+        if let Ok(value) = body[at..close].trim().parse::<f32>() {
+            out.insert(name.to_string(), value);
+        }
+        at = close + end_tag.len();
+    }
+    out
 }
 
 /// The weathers' file (`CContentsOfWeatherXmlFile`): each weather's
-/// timecycle name (`TimeCycleName`) and its `Rain`.
-pub fn rains(bytes: &[u8]) -> Vec<(String, f32)> {
+/// record ([`Weather`]); those without a cycle's name or a `Rain` are
+/// left out.
+pub fn weathers(bytes: &[u8]) -> Vec<Weather> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Vec::new();
     };
@@ -166,10 +206,14 @@ pub fn rains(bytes: &[u8]) -> Vec<(String, f32)> {
     let mut at = 0;
     while let Some((start, end)) = between(text, at, "<Item>", "</Item>") {
         let item = &text[start..end];
-        let rain = between(item, 0, "<Rain value=\"", "\"").and_then(|(s, e)| item[s..e - 1].parse::<f32>().ok());
-        let name = between(item, 0, "<TimeCycleName>", "</TimeCycleName>").map(|(s, e)| item[s..e - "</TimeCycleName>".len()].trim().to_string());
-        if let (Some(name), Some(rain)) = (name, rain) {
-            out.push((name, rain));
+        let value = |tag: &str| between(item, 0, &format!("<{tag} value=\""), "\"").and_then(|(s, e)| item[s..e - 1].parse::<f32>().ok());
+        let text = |tag: &str| {
+            let close = format!("</{tag}>");
+            between(item, 0, &format!("<{tag}>"), &close).map(|(s, e)| item[s..e - close.len()].trim().to_string())
+        };
+        if let (Some(cycle), Some(rain)) = (text("TimeCycleName"), value("Rain")) {
+            let cloud_maps = [text("CloudMapA").unwrap_or_default(), text("CloudMapB").unwrap_or_default()];
+            out.push(Weather { cycle, rain, cloud_type: value("CloudType").unwrap_or(0.0), cloud_maps });
         }
         at = end;
     }
@@ -192,7 +236,7 @@ pub struct Read {
 
 /// What one XML or text payload holds of the timecycle: a weather's
 /// cycle, the weathers' rain, modifiers, or the visual settings.
-fn take_payload(bytes: &[u8], item: &scan::Item, (read, weathers): (&mut Read, &mut Vec<(String, f32)>)) -> Result<(), Error> {
+fn take_payload(bytes: &[u8], item: &scan::Item, (read, weathers): (&mut Read, &mut Vec<Weather>)) -> Result<(), Error> {
     let head = scan::start(bytes, item, HEAD)?;
     let has = |tag: &[u8]| head.windows(tag.len()).any(|w| w == tag);
     if item.kind == Kind::Text {
@@ -203,7 +247,7 @@ fn take_payload(bytes: &[u8], item: &scan::Item, (read, weathers): (&mut Read, &
     }
     let (cycles, modifiers) = (&mut read.cycles, &mut read.modifiers);
     if has(b"<CContentsOfWeatherXmlFile") {
-        weathers.extend(rains(&scan::read(bytes, item, LIMIT)?));
+        weathers.extend(self::weathers(&scan::read(bytes, item, LIMIT)?));
     }
     if has(b"<timecycle_modifier_data") {
         for (name, modifier) in modifiers::parse(&scan::read(bytes, item, LIMIT)?) {
@@ -243,7 +287,7 @@ pub fn load_all(cache: &Path, dump: &Path) -> Result<Read, Error> {
         }
     }
     for cycle in &mut read.cycles {
-        cycle.rain = weathers.iter().find(|(n, _)| n.eq_ignore_ascii_case(&cycle.name)).map_or(0.0, |w| w.1);
+        cycle.weather = weathers.iter().find(|w| w.cycle.eq_ignore_ascii_case(&cycle.name)).cloned().unwrap_or_default();
     }
     read.cycles.sort_by_key(|c| c.name.to_lowercase());
     read.cycles.dedup_by(|a, b| a.name == b.name);
@@ -310,10 +354,22 @@ mod tests {
     }
 
     #[test]
-    fn the_weathers_file_gives_each_cycle_its_rain() {
-        let xml = "<CContentsOfWeatherXmlFile><WeatherTypeDatas><Item><Name>Rain</Name><Rain value=\"0.600000\" /><TimeCycleName>RAIN</TimeCycleName></Item><Item><Name>SUNNY</Name><Rain value=\"0.0\" /><TimeCycleName>SUNNY</TimeCycleName></Item></WeatherTypeDatas></CContentsOfWeatherXmlFile>";
-        assert_eq!(rains(xml.as_bytes()), vec![("RAIN".to_string(), 0.6), ("SUNNY".to_string(), 0.0)]);
-        assert!(rains(b"<other/>").is_empty());
+    fn the_weathers_file_gives_each_cycle_its_rain_and_clouds() {
+        let xml = "<CContentsOfWeatherXmlFile><WeatherTypeDatas><Item><Name>Rain</Name><Rain value=\"0.600000\" /><CloudType value=\"0.3\" /><TimeCycleName>RAIN</TimeCycleName><CloudMapA>map_A</CloudMapA><CloudMapB>map_B</CloudMapB></Item><Item><Name>SUNNY</Name><Rain value=\"0.0\" /><TimeCycleName>SUNNY</TimeCycleName></Item></WeatherTypeDatas></CContentsOfWeatherXmlFile>";
+        let rain = Weather { cycle: "RAIN".into(), rain: 0.6, cloud_type: 0.3, cloud_maps: ["map_A".into(), "map_B".into()] };
+        let sunny = Weather { cycle: "SUNNY".into(), ..Weather::default() };
+        assert_eq!(weathers(xml.as_bytes()), vec![rain, sunny]);
+        assert!(weathers(b"<other/>").is_empty());
+    }
+
+    #[test]
+    fn a_cycles_single_values_are_read_before_its_keyframes() {
+        let row = "1 1 1 1 1 1 1 1 1 1 1 1 1";
+        let xml = format!("<timecycle_keyframe_data><High_Level_Vars>\n <cloud_cover> 0.45 </cloud_cover>\n <Fog> x </Fog>\n</High_Level_Vars><cycle name=\"CLOUDS\" regions=\"1\"><region name=\"GLOBAL\"><light_dir_mult> {row} </light_dir_mult></region></cycle></timecycle_keyframe_data>");
+        let cycle = parse(xml.as_bytes()).unwrap();
+        assert_eq!(cycle.high.get("cloud_cover"), Some(&0.45));
+        assert!(!cycle.high.contains_key("Fog"));
+        assert!(cycle.region("GLOBAL").unwrap().values.contains_key("light_dir_mult"));
     }
 
     #[test]

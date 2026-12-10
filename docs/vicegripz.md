@@ -521,12 +521,75 @@ paired by sizes any more.
   in the databases), `data.rpf` 10,603 of 13,413 (10,378); the region
   about a test point, radius 150, 56,166 of 65,726 (54,553), and 9,861 of
   its 10,076 parts have a colour texture (9,732 from the databases
-  alone).
+  alone). A named colour found only in a dictionary at 4 by 4 texels is
+  a placeholder and is not taken (`scene::is_placeholder`): the batched
+  props' `prop_batch_lod` level names one, a flat (0, 0, 128) in
+  `textures.rpf` and the only texture of that name, which its pixel
+  program (read in its translation) multiplies by the tint palette's
+  colour as `diffusetex`. Taken as the colour it drew distant roof
+  units navy; without a colour they draw in their tint, as they did
+  before the dictionaries were searched.
+
+  Most ids in no database are aliases (`vg_content::aliases`): textures
+  that were the same were stored once when the title was built, and a
+  table in `textures.rpf` (a payload starting `EDUP`: a count, then
+  pairs of u64 ids, the alias and the id kept) maps each other id to the
+  copy kept, very often a small constant texture (a slot's default). The
+  title resolves through the same table at run time (its memory holds it
+  pair for pair). Measured: 17,431 pairs, resolving 92 % of the slots
+  whose id is in no database (7,293 of 7,926 such ids). The library
+  resolves an id through it before its lookup, and knows an alias by
+  the id kept (one upload for every id that names a copy).
+
+  A reference that is not an alias either is not a lost file. A reference's 64-bit id
+  is a key of the texture's content, not of the texture: found ids are
+  shared by many names (one 4 by 4 by 93,506), and the unfound ones
+  (7,926 contents, seven of them a million slots) are in no dictionary
+  of any archive by any of their names either, nested archives included
+  (12 of the commonest searched; a known name found as a control). The
+  title binds its own one-block defaults there (measured in a running
+  frame: in every `standard` draw with no colour texture, all four at
+  once), so a colour named but found nowhere draws the white default
+  (white times the palette and tint, not the untextured grey) and a
+  specular map the default `90 07 8f 07 ff ff ff ff` (no metal, roughness
+  60/63), as `sources::TitleDefault` one-texel textures under keys of
+  their own. A missing normal map already draws as the title's flat one;
+  the title's navy second texture has no slot of ours (our slot 1 is a
+  second colour layer, not its mask); an emissive map found nowhere (the
+  interiors' `emissivetex`, 99.8% of them) is not given the white yet:
+  times the emissive values it could light interiors the title leaves
+  dark, which is not checked. `vicegripz materials` lists a
+  material's values and, for each texture found by name, every archive
+  that holds that name and at what size.
 
 Checked on every model read (`vicegripz models`): nearly every geometry of the finest level reads, the
 stored normals agree with the faces, and most materials have a colour
 texture. The axis order was settled by the box a drawable states for
 itself and by the normals; texture coordinates by drawing.
+
+**Levels of detail within a drawable.** A drawable states how far each
+of its four levels is drawn at +0x70: four floats, the finest level's
+first. A model of four levels read on the dump switches at 29.5, 41.2
+and 57.8 m, its last 9998; one of two levels at 60 m; a model of one
+level states 9998 for all four (drawn however far). The window's world
+view loads every level, each one's parts after the previous level's,
+and draws each placement with the parts of the first level whose
+distance, times 0.64 (the title's Series X scale, `scene::DISTANCE_SCALE`:
+it keeps 10/20/45 m as 6.4/12.8/28.8), reaches it from the eye (an orbit
+draws the finest). The
+ray-traced shadows build a structure per level and trace each
+placement at the level it is drawn at, so a far placement costs its
+coarse level there too; the coarsest is built first and stands in
+until the finer ones are.
+
+**Loading a region.** Six threads read a region's models (the machine's
+threads less two, at most six); what they read waits for the window,
+which hands it to the GPU while less than two frames' uploads (24 MiB
+each) wait there. Handing it over only once nothing waited took one
+model or picture a frame: a region of about 3,170 models took 52.6 s to
+read on six threads and 64.3 s on twelve; with the two frames' room it
+takes 10 to 15 s on six (live, warm cache). Each region logs
+`region: <n> models read in <s> s on <t> threads`.
 
 `export <rpf> <item> --out x.obj` writes a model with normals and texture
 coordinates, `--out x.png` a picture (textured with `--textures`).
@@ -660,6 +723,17 @@ that texel of the one-row image, nothing past the strip's end: an index
 there tints nothing), and passes the colour to the pixel
 stage in its first interpolant's second half; an earlier reading had
 looked only at the mesh programs whose names end in D, which do not.
+Ours looks it up at the vertices as well (`scene.wgsl`'s `vs_main`,
+`Varyings::palette_first` and `palette_second`, the latter by the second
+stream's alpha in the next row): it had looked up the column from the
+blue interpolated over the triangle, which sweeps through every entry
+between the corners' columns, and a palette's entries are in no order
+of colour: a street kerb whose corners all pick greys drew in bands of
+red, blue and yellow, and the plazas beside it in speckles of them (the
+owner's report). The depth pass's vertex program (`vs_depth`) has no
+palette (its material group does not bind it); to fit the two colours
+in the 16 interpolants a device must offer, the room's place and size
+share one and the object's scale rides with the flat fade.
 The instance's row is the placement's `tintValue` (a member of the
 entity's record, kept in byte 72 of the world index's record: indexes
 written before it was read hold 0 there, the first row, until the
@@ -691,7 +765,7 @@ with what would trace it:
 - the alpha test's noise: an interleaved gradient noise that stays put,
   where the title's moves each frame (the `AlphaClip` programs' noise and
   its frame input);
-- an interior room's daylight share (0.5), share of lit rooms (0.7) and
+- an interior room's share of lit rooms (0.7) and
   glow scale (0.003), ours (`standard_interior`'s probe and ambient
   inputs, the lit rooms' choice, the emissive exposure);
 - the dirt's per-instance colour ramp and level (`t147`/`t148`, `t4`
@@ -764,8 +838,13 @@ missing.
   holds a `PropInstanceList` of `rage__fwPropInstanceListDef` records, each
   an entity's members (`archetypeName`, `lodDist`, ...) and an
   `InstanceList` of `rage__fwPropInstanceListDef__InstanceData`: 64 bytes,
-  a 3x4 matrix in the world's space (rows of the turn and scale, the
-  position last; shears occur), then `Tint` at +52 (a palette row in its
+  a 3x4 matrix in the world's space (each 16-byte row a column of the
+  turn and scale, the model's x, y or z axis in the world, then the
+  position on that row's axis; read as rows of the turn, chain-link
+  stand-ins scaled some 270 times across their zero thickness lay as
+  strips 90 m long over the ground, the black bars and streaks of the
+  test view, and every scattered prop was turned the mirror way), then
+  `Tint` at +52 (a palette row in its
   top byte, or what reads as a colour). The instances lie in a block of
   the graphics segment, which the array's reference names
   (`schema::reference_in`). 692,336 lists in 96,707 maps of the world
@@ -784,7 +863,11 @@ missing.
   imposters at the eye: a flown forest showed white cards and no trees).
   A coarser list is known by the same box and number of instances as its
   finer one, and is drawn from where that ends (its `lodDist`) out to its
-  own (`instanced::ranges`, set as the kept lists are opened). A region
+  own (`instanced::ranges`, set as the kept lists are opened), both
+  times 0.64: what the title scales list distances and drawables' level
+  distances by on the Series X profile (`scene::DISTANCE_SCALE`, measured
+  in its culler's records on a running frame: a list of `lodDist` 150 is
+  gone by 96 m). A region
   about a middle takes the finest levels within their `lodDist`, their
   instances within the radius; one by distance takes each instance in its
   list's range from the eye (as the title draws one: a list at a time, a
@@ -812,11 +895,40 @@ missing.
   pools up to 185 m, types 0 to 4. `World::water` holds them
   (`near`, `height_at`); finding the payload reads the archive's 6,982
   `PSIN` payloads once, and which one it was is kept in the cache folder.
-- **Grass lists** (`rage__fwGrassInstanceListDef`, 202,144 in 55,809 maps)
-  are not drawn: each states an archetype (359 of them, placed nowhere
-  else), a box (most over a hundred metres across) and a draw distance,
-  but no instances (196,530 have none; the rest hold names and 64-bit
-  keys). The grass is scattered by the title itself.
+- **Grass lists** (`rage__fwGrassInstanceListDef`, `grass.rs`,
+  `scene/grass.rs`; the evaluator's feed 42): each states an archetype
+  (a `veg_*` model of a `grass_batch*` material, placed nowhere else), a
+  box, a range of scales (`+160`), a fade start and end (`+184`,
+  `+188`) and its instances: an array member no name we know names
+  (`+376`, its reference a block of the image counted from 1, its count
+  at `+384`), 16 bytes each in the graphics segment: the position as
+  three 16-bit steps across the box, the ground's normal as two bytes
+  (the model's up tilted onto it), a tint colour (the grass program's
+  recolour, below), a scale byte between the list's two (the height's only: the title
+  keeps a word per model, 0 or all ones, that says whether x and y are
+  scaled too; measured, the short-cut grass and the weed mix scale the
+  height alone, the clover all three; which field of the files sets it
+  is not found, so every list scales the height alone here, and the
+  clover stands wider than the title's where its scale is under 1. The
+  short-cut tuft is 12 by 22 cm and 19 cm tall, the median's scales 0.15
+  to 0.28: a lawn about 5 cm tall at its whole footprint; scaled across
+  too, it stood in tufts over bare ground), a turn number (one of
+  72; 5° steps stand in for the title's table, not read). The title
+  scatters nothing: 208,144 lists hold 222.6 million instances, and its
+  grass cull runs one thread per stored instance. (We read before that
+  the lists held none: the two named arrays, of keys and typed records,
+  are empty in all but the few lists kilometres across.) The pass over
+  the archive reads the lists from the directories' system segments and
+  keeps them beside the index; a region reads the instances of the lists
+  about the eye with their maps' images, and draws each as a scattered
+  prop of its list's model out to its own distance: the list's two
+  distances times 0.64 (`DISTANCE_SCALE`), and between them by a hash of
+  where it stands and its number, so grass thins out by instance; it
+  dithers out over 10 m past that (the band ours, the title's a straight
+  10 m). About the median of the plaza at -747, 170, 70,000 instances.
+  Not drawn: the wind's volumes, the trail map that flattens grass
+  under feet and wheels, the ground's tint per 512 m cell (absent on the
+  captured frame), the per-vertex weight of the tint (1 here).
 - Left out: the directories
   whose root lists entities under a name (groups, within a few metres
   of their own origin): nothing found in the maps places them (their
@@ -1194,10 +1306,18 @@ flight that starts at once): `flymap`, `forward:<m>`, `up:<m>`,
 behind the eye, 180 facing it),
 `next:<category>`, `pickpoint`, `flat`, `textured`, `waitnames` (until
 the names are there), `nextgroup:<group>`, `hidegroup:<group>`,
-`onlygroup:<group>`, `onlytype` (the picked point's type); the
+`onlygroup:<group>`, `onlytype` (the picked point's type),
+`rays` and `norays` (the ray-traced sun shadows on or off),
+`hidename:<text>` and `showname:<text>` (the placements of models
+whose names hold the text hidden or shown again),
+`waitrays` (until every model's structure is built and placed; then
+prints what they hold), `wait:<seconds>` (frames go on drawing, for
+timings), `pickat:<x>:<y>` (the placements whose boxes the ray through
+that share of the view passes, the smallest first, each with its parts
+as the GPU draws them); the
 categories by the short names point, door, ladder, machine, storage,
 washing, seat, opening, ride, usable, timed, activity, set, interior,
-standin, terrain, dynamic, light, structure, prop; the groups by idle,
+standin, terrain, dynamic, light, structure, prop, scattered; the groups by idle,
 sit, lean, sleep, consume, phone, work, shop, music, exercise, guard,
 vehicle, animal, other, unnamed. For example
 `vicegripz gui <dir> --open <dir>/levels.rpf --world <x>,<y>,0
@@ -1231,6 +1351,36 @@ p50 16.7 / p99 17.3 / max 26.6 ms, 6 frames of 2,396 over 20 ms (their
 measured work on the window's thread is under 4 ms; the time goes to
 the GPU, around new textures). Not done: keeping a coarse stand-in until
 its finer models are loaded, and loading ahead of the movement.
+
+The window thread's work for a still view of a full city region (the
+median at -747,190; 1600x900, `cruise:0:15`, 13:00 clear; about 7,500
+draws a frame) was 21 ms of CPU a frame against 5.5 ms of the GPU's,
+and most of it was work done again every frame though nothing had
+changed (`perf` on the window thread, and the phase times of
+`VG_FRAMES`). Two parts, fixed:
+- wgpu tracks every resource of a bind group each time one is set, and
+  a material's group holds 27, set on 95 % of draws. The depth and
+  shadow passes read only the colour (for its alpha) and the layer
+  values, so they take a cut group of those two, shared by every
+  material with the same pair (613 colours for the depth pass's 2,062
+  draws, 1,591 materials), their draws sorted by it (their result does
+  not hang on the order; the opaque pass's does, coplanar parts drawn
+  last winning, so it keeps its order) (`gpu/materials.rs`). eframe's
+  own part of the frame (where wgpu turns the passes into Vulkan's)
+  went from 11.5 to 7.6 ms.
+- each part's material (its 23 textures looked up, a key of some 450
+  bytes hashed) was worked out in every pass every frame; it is kept
+  now until the models, textures or imposter atlases on the GPU change
+  (`gpu/counted.rs` counts their changes) or the view's switches do.
+  Planning the draws and the cascades' draws went from 3.3 to 0.7 ms.
+The scattered props' size test compares squares (no square roots for
+the 100,000 of them each frame). After: 14.0 ms of CPU a frame (p50;
+three runs 13.8 to 16.0 with the machine's other load), frames p50
+20.8 against 28.0 ms. What is left: the opaque and blended passes'
+whole material groups (about 2,700 switches, the bulk of eframe's 7.6
+ms; textures as one array indexed per draw would end them), and the
+culling of every placement of the region each frame (3 ms: a grid of
+cells, or keeping what is in view while the eye stands still).
 
 Measured flying over the city: the window's resident memory stays at
 about 1 to 1.4 GB (the index of 3.7 million placements, 1.3 million
@@ -2187,7 +2337,16 @@ surface), and the colour pass into a target of half floats with four
 samples a pixel, resolved, tone-mapped (an ACES curve) and laid over the
 backdrop. The sky's light is made once by compute programs
 (`ibl.wgsl`): a procedural clear sky, its irradiance, its reflections
-prefiltered for six roughnesses, and the environment table.
+prefiltered for six roughnesses, and the environment table. In the
+world the cubes are made from the timecycle's surroundings with the
+clouds laid over their sky (`clouds.wgsl`'s `cs_clouds_around`: each
+texel above the horizon marched from the eye as a screen ray is, the air
+in front laid over it): the title's reflections read a sky cube made
+each frame that holds its clouds (the evaluator's trace), and a pane
+that mirrored a clear sky read dark against the title's. Made again only
+when the surroundings or the clouds change (the clouds do not move with
+time yet): measured at 0.55 ms of the GPU on such a frame (p50 5.29 ms
+against 4.75 ms with the cubes kept, two runs each, spread 0.01 ms).
 
 The reflectance model is the title's, as read from its programs (the
 deferred lighting of its studio shots and its `PS_IntegrateEnvBRDF`):
@@ -2223,12 +2382,27 @@ roughness and its blue the height; the mask's red, green and blue weigh
 layers 0 to 2 and what is left layer 3, each weight sharpened by its
 layer's height (a threshold, a contrast and a softness per layer, in the
 material's second block of constants, which lists no names), then all
-normalised; each layer takes one of two coordinate transforms. Drawn so:
+normalised; each layer takes one of two coordinate transforms, of the
+mesh's first coordinate set or its second (the material states no
+`lyr1uvset`: the second set had been taken as the first, which stretched
+a layer meant to tile 16 times along a road's median over the whole of
+it; and no four-layer ground names a `diffusetex` or `lyr0diffusetex`,
+so its look left by the tile's path, before the second set was given,
+and its second-set layers were still drawn by the first set through the
+second's transform: 8 to 30 times too coarse, and turned or mirrored
+where the two sets differ, on 70 of the 117 four-layer parts about the
+comparison street, the evaluator's feed 46: the owner's "flipped in odd
+directions"; both paths take it now). Drawn so:
 the colour, the normal (each layer's slope by its bumpiness) and the
 roughness blended by these weights, in thirteen more texture slots of a
 part (a device's limit of sampled textures a stage is asked up to 40).
 Not drawn: the second vertex colour set the weights are mixed with, the
-layers' tints, the overlay, the parallax and the detail array. Over the
+layers' tints, the overlay, the parallax and the detail array; and the
+second-set layers' own tangent frame (stream slot 11, a 10:10:10:2
+second tangent): every layer is lit in the first set's frame, so a
+second-set layer's relief is turned or mirrored where the sets differ
+(the lighting only; the parallax is likewise made once, in the first
+set's frame). Over the
 2.32 million materials counted, the families' status after this round:
 `standard` verified (13%); the four-layer, decal, dirt, cutout,
 two-layer and parallax shaders traced in part (75%: what each reads and
@@ -2253,6 +2427,39 @@ in the part's material uniform):
   normal's share of that (its scale 0xc after `decalblendmode`, its power
   0x1c); its roughness's (0x10, 0x20) would blend against the surface's,
   which the pass does not know.
+  Decals are drawn in their models' order, ahead of the other blended
+  parts (which go farthest first), as the title lays them in its G-buffer
+  pass as submitted: sorted by their parts' centres they swapped places
+  as the eye moved, and a route shield painted on a highway (one part)
+  covered the numbers painted on it (other parts) wherever its centre
+  came nearer: a "404" drew as "0", other shields blank (the owner's
+  report). A shield's numbers are cut by their colour map's alpha from
+  an atlas of digits, each digit a quad of its own.
+  A two-layer decal (`standard_2lyr_*decal*`) covers by its layers'
+  alphas mixed by the second layer's share, as its colours are (not
+  traced: inferred): a highway's edge lines are painted by the second
+  layer alone, the first's alpha there empty, and they had not shown.
+- **Lettering** (`look/lettering.rs`): the words, arrows and route
+  shields on upright sign faces (2,337 text geometries decoded, all
+  upright; direction words, NORTH, SOUTH, EAST and WEST, common among
+  them; road paint is other decals: whole-word and digit textures cut by
+  their alpha). `standard_decal_blend_text` (the near
+  level; traced in its G-buffer pixel program, the evaluator's feed 48)
+  covers where a glyph atlas's distance field (`fontdiffusemap`, red,
+  512 by 512) reaches its threshold (`601e5d15`, 0.5), a hard test, the
+  threshold lowered by up to `73aac108` (0.05; `f21fcdee` 0 turns it off)
+  from 15 to 25 m off and beyond so a far glyph is bolder; the colour's
+  and the vertices' alpha are not read; the colour is the tint palette's
+  (each glyph its own column) times the diffuse (a bead pattern). Its far
+  level, `distance_map`, reads the same atlas (`distancemap`) at 0.5
+  smoothed over twenty times the coordinates' step across a pixel,
+  coloured by the palette alone. The atlas rides in the second layer's
+  normal slot, its values in the layer masks' row (a decal has neither).
+  Without the field each glyph's quad had been drawn whole: a gantry's
+  words came out as rows of white blocks. Not drawn yet: the planar
+  coordinates the near level reads its diffuse, normal and packed maps
+  by (ten times the object's x and minus z), the raised edges of the
+  font's normal map (`fontnormalmap` by `fontnormalscale`), the dirt.
 - **Dirt** (`standard_dirt*`): the dirt map (`diffusetex2`) on the second
   set (`dirtuvscale`, `dirtuvbias`); how much shows is its alpha times the
   vertices' alpha times `dirtfactor` (past a threshold with
@@ -2278,18 +2485,40 @@ in the part's material uniform):
   `lyr1normaltex`) raises the share: the red times one and the mask's
   channels weighed, inverted where asked (the values stand by
   `blendsoftness`: the weights 0x10 before it, the invert 0x18 before, the
-  mask's set 0x1c before, the tints' masking 0x70 after).
+  mask's set 0x1c before, the tints' masking 0x70 after). The second layer has
+  its own material map (`lyr1materialatex`, kept in the third surface
+  map's slot; marked bound in the blend row's fourth value, the flag bits
+  being all taken). The metalness blends from the first layer's map
+  (`lyr0materialatex`) to it by the share times the second colour's
+  alpha; the roughness is not blended: wherever that alpha is not 0 it is
+  the second layer's alone (the evaluator's trace of
+  `standard_2lyr_interior`). Without it an interior window's glass took
+  its room atlas's map (roughness 0.8 to 1.0, measured with a probe; 0.02
+  with its own): its sky blurred to grey.
 - **Four layers**: the mask's weights move toward the second colour
   stream's by its alpha (the vertex carries the whole second stream now);
   each layer is tinted by the first colour stream (a scale and an amount
-  per layer, multiplied in or by luminance, masked by the surface map's
-  alpha where asked) and the overlay (the sixteenth texture) is laid over
-  it by an intensity and an amount per layer, the first stream's alpha
-  taking it away. The parallax shaders (`pxm`, `spx`) march the
-  coordinates over the dominant layer's height (its surface map's blue)
-  by its depth (0xe0 in the second block) from its height bias (0xd0),
-  then read every layer there. Not drawn yet: the detail (an engine table
-  not found yet).
+  per layer, multiplied in (clamped) or by luminance, masked where asked
+  by the surface map's alpha, or by what it lacks of one on a layer whose
+  overlay is laid by luminance) and the overlay (the sixteenth texture) is
+  laid over it by an intensity and an amount per layer (multiplied in
+  clamped, by luminance not), the first stream's alpha taking it back to
+  the tinted colour. The parallax shaders (`pxm`, `spx`) march the
+  dominant layer's own coordinates (after its transform) over its height
+  (its surface map's blue) from its height bias (0xd0 in the second
+  block), with a reach of its depth (0xe0) times 0.02 times its weight and
+  the cube of the largest weight, in eight steps falling to one with the
+  distance and the slant, and every layer is read shifted so (the
+  evaluator's trace). Before, the depth itself was the reach, added to the
+  raw coordinates: on a median whose layers repeat 27 times a set, a
+  layer jumped whole repeats from pixel to pixel and read as speckle. Not
+  drawn yet: the detail array, the wide normal map, the world map that
+  cuts the parallax, the third colour stream (it scales the parallax and
+  the wide normal), the mask's and overlay's own coordinate sets (0x70,
+  0x78; the third set is not carried). A grass median's white was no
+  shader fault: its overlay was dropped with the region it was first read
+  for, while the next region took it as on the GPU (`Gpu::texture_ids`
+  now leaves out what only models about to be evicted use).
 - **Standard's surface** (`standard` and the shaders laid out like it):
   the colour is the colour map times one moved toward the tint palette's
   colour and then toward a tint colour, by amounts the packed map's alpha
@@ -2305,9 +2534,11 @@ in the part's material uniform):
   by its hash). `translucency` is handed to the lighting per part
   (`more.w`, every part but a garment).
 - **Microdetail** (`standard` and the shaders laid out like it): a layer
-  of the title's detail atlas (a global 2D array of 64 layers, not one of
-  the material's textures; found as the one such array with a blue
-  channel) read by the coordinates turned and scaled, times the object's
+  of the title's detail atlas (a global 2D array, not one of the
+  material's textures; found as the largest whole array with a blue
+  channel, the 512 by 512 one of 32 layers in BC7 that the title binds in
+  every standard-like draw: the evaluator's feed 41; the 64 layers of 256
+  taken before were smoother and brighter) read by the coordinates turned and scaled, times the object's
   scale; its red and green bend the normal map's xy, its blue around one
   half brightens or darkens the colour and moves the roughness, all by a
   mask (a value, or the packed map's red). The layer is a value or picked
@@ -2348,8 +2579,14 @@ in the part's material uniform):
   height, blue the card, 255 none, alpha a twentieth of the rooms across)
   and two more coordinate sets (slots 14 and 15: the place on the room
   cell's front; the depth over the height and one less the height in
-  metres), unless the material's switch gives the size. The room is lit by
-  the window's daylight and by night by its lamps (its light cube, the
+  metres), unless the material's switch gives the size. By day the room is
+  the pane's base colour, lit by the sun and the sky as the facade is (the
+  evaluator's feeds 34 and 39): mix(facade, X² mix(facade, room, open),
+  1 - the second layer's alpha), X the glass's tint, open the clear share
+  where the second layer is not whole; the pane is opaque, nothing behind
+  it shows (a tower's offices have no geometry: their rooms are this
+  picture). Before, the room was lit by a stand-in share of the window's
+  daylight added as a glow. By night its lamps light it (its light cube, the
   glow's multiplier; seven rooms in ten lit, picked by a hash of the
   window's codes: our stand-in, the title's own rule, likely a
   per-instance seed against a timecycle or settings value, not found
@@ -2394,14 +2631,48 @@ program and reads its values; `gpu/families/flora.wgsl` draws it; bits
 the programs' native code; what the title makes at run time is stood in
 for and said so:
 
+- **Screen-space reflections** (`gpu/reflect.rs`, `gpu/reflect.wgsl`;
+  the evaluator's feed 39): the title traces its reflections on the
+  screen first (half resolution, one ray per 2x2 pixels, a hit's colour
+  from the previous frame's lit picture moved by that frame's camera),
+  then by ray tracing for what the screen cannot confirm, and denoises
+  both. Ours is the first half: after the depth pass a half-resolution
+  pass takes one pixel of each quad (moved each frame), its surface and
+  normal from the depth, and marches the mirror ray through the world in
+  48 growing steps (5 cm to about a kilometre) against the depth buffer,
+  a hit within one and a half steps behind a surface, refined by
+  halving, faded at the screen's edge; its colour is the previous frame's
+  picture there (kept by a copy after each frame). The title's trace
+  reaches a fifth of the screen and hands the rest to its rays; ours
+  marches to the screen's edge. The colour pass takes the hit over the
+  sky's prefiltered reflection by how sure it is, whole up to roughness
+  0.15 and gone by 0.45 (traced as mirrors; the title traces a GGX lobe at
+  every roughness and denoises), never on what is drawn over the depth
+  pass (glass, water, liquids: their trace is the surface behind). A
+  reflection that finds nothing takes the sky times mix(0.2, 1, d / 10 km),
+  d the reflecting surface's distance from the eye (the title's miss
+  program for opaque surfaces, read and measured): near, a miss is most
+  often missing geometry. That rule is what darkens the tower's curtain
+  wall to the teal of the title's frames; the hits themselves show on
+  surfaces facing other on-screen geometry. `VG_REFLECTIONS=off` starts
+  without them. Not done: the ray-traced second half (the views' rays
+  serve the sun's shadows only), the GGX lobe and the denoisers, the
+  depth check against the previous frame (12.5 %), local probes.
 - **Leaves** (`trees*`; `PS_PropFoliageDeferredTo_GBuffer`): the alpha
   must stand above a threshold that rises where the leaf is seen edge on
   (a base, a power of the facing, a cap), then a screen door keeps the
-  alpha times `alphascale` (its noise offset by the coordinates); the
-  normal map as the scene reads it; the roughness is the specular map's
-  green rising toward grazing angles by a material factor; no metal; the
-  specular map's red is written inverted beside the normal (read here as
-  the leaves' cavity). The colour stream is the wind's (red a branch,
+  alpha times `alphascale` times the title's per-frame door scale, 2
+  (its noise offset by the coordinates); the normal map as the scene
+  reads it; the roughness is the specular map's green rising toward
+  grazing angles by a material factor; no metal. The specular map's red,
+  inverted, is the leaf's translucency (read before as a cavity, which
+  darkened the sky's light on it): the front takes the sun times
+  1 - 0.6 sat(2t) and as much as t comes through from behind (the
+  title's forward lobe and its table by n.l not read). The shadow caster
+  is the title's own (`fs_shadow`): solid wherever twice the alpha
+  reaches 90/255, with no facing test and no screen door; before, the
+  cascades used the colour pass's cut and the canopies let the sun into
+  their insides, so they read thin and pale (the evaluator's feed 40). The colour stream is the wind's (red a branch,
   green a seed, blue the flutter), not an occlusion. The colour goes
   toward the instance's tint colour (`Tint`'s three low bytes; bits 24 to
   30 over 127 how much where bit 31 is set: `instanced::tint_colour`,
@@ -2462,13 +2733,50 @@ for and said so:
   branches' bending, which the title does per branch from a per-model
   buffer the viewer does not read: here the whole tree, leaves and trunk
   (`trunk*_wind`) alike, leans with the wind by the square of the height.
-- **Grass** (`grass_batch*`; `PS_DeferredTexturedStdNC`): where the
-  texture is magnified a screen door by the alpha times a scale, else a
-  hard test at one half (the title's global threshold, not read); the
-  roughness as the leaves'; not drawn: the ground's tint per scattered
-  instance and the blend toward the terrain's normal. `terrain_lod_grass*`
-  (66,000 materials) is a ground program, not leaves: drawn plain now
-  (before: cut out and two-sided).
+  A plain `trunk` (6.2 M instanced props, about 14% of what is placed)
+  takes the trunk's program standing still: the title's mesh program
+  moves it a little by six material values, by height, distance and
+  angle about the stem, a clock and a short list of pushers (not traced
+  yet). The `_vehicle_clip` tree shaders (`trees_standard_vehicle_clip_wind`,
+  `trunk_vehicle_clip_wind`) are drawn as their plain twins: the title
+  gives them the same mesh programs, and their pixel programs differ
+  only by a voxel walk, gated by a per-frame flag, that thins leaves
+  inside the cabin of the vehicle the camera is in.
+- **Grass** (`grass_batch*`; `PS_DeferredTexturedStdNC`; the
+  evaluator's feed 43): the alpha times a scale; where the texture is
+  magnified a screen door keeps twice it, else a hard test at the title's
+  per-frame threshold, 32/255 (measured; at one half, ours before, blades
+  past a few metres thinned to dark broken lines). The shaded normal is
+  the blade's leaned toward the ground's under the instance (its up axis)
+  by the material's share (+176, 0.7 on the short grass), more from 10
+  to 25 m in the wind variant: blades light as the ground beneath them
+  does. The second map's red is the translucency, lit as the leaves', but
+  the light through from behind by the shaded normal (mostly the
+  ground's: front-lit, none; by the blade's face, half the blades let a
+  high sun through and the lawn read light and lime; feed 44); the
+  roughness as the leaves'. A grass-list instance's colour recolours the
+  albedo toward sat(16 × the material's +188 × its luminance) × the
+  colour squared, by the second map's blue (nothing where +188 is 0).
+  Grass casts no cascade shadows (none in the title's frames). Not drawn:
+  the normal map's slope scale (+44), the term against the normal's
+  aliasing, the wind-alignment factor of the push. `terrain_lod_grass*`
+  (66,000 materials) is a ground program, not leaves.
+- **Far terrain** (`terrain_lod_grass_wetness`, 2% of the world's
+  materials; traced by the evaluator): it reads no material value, only
+  its maps, which have names of their own (`bumptexture`,
+  `speculartexture`, `materialbtexture`: the plain path knew none of
+  them, so it drew colour over the mesh's normal). The bump map is the
+  normal in the world's axes (no tangent frame), pushed toward the eye by
+  the mask's green, whole to 50 m and gone at 2 km; where the mask's red
+  says grass and its green blades, the normal turns toward the eye from
+  50 m out (a far meadow soft, not shaded like rock); the specular map's
+  green is the gloss and its blue the roughness toward grazing (a half no
+  change), never metal. Not drawn: the title's noise that jitters the
+  turned normal, its sheen on blades, its wetness channel. The two-layer
+  `terrain_lod_2lyr_grass_wetness` mixes two sets of these maps and is not
+  done yet; `structure_lod_wetness` takes the plain path, which now knows
+  `bumptexture` and `speculartexture` (its maps mean what the plain path
+  reads: a tangent-space normal, metalness and roughness).
 - **Cables** (`cable`; `MSNC_VS_Cable`, `PS_Cable_Deferred`): the mesh is
   a strip along the cable, each point twice; its normal stream is the
   cable's direction, its first set's x -1 or 1 across it, its second set
@@ -2521,6 +2829,16 @@ for and said so:
   liquids' transmission program), and a global the title sets multiplies
   the opacity after it (not read: 1). `standard_glass` and
   `standard_glass_fp` take the same model with the values they state;
+  so does `standard_alpha` (1.3% of the world's materials, drawn as a
+  decal before), as the evaluator traced its forward program, with an
+  opaque threshold (6be51f18): of alpha a (times the vertex alpha where
+  the least thickness is below 0) the coverage c = sat(a / divisor), the
+  opaque share o = sat((a − threshold) / (1 − threshold)); what comes
+  through mix(1, (1 − F c) T, c) (1 − o) (F the reflectance), the light
+  sent the lit surface times o and the reflection times c (its scatter
+  term, 2054b735, not drawn). Most of its materials state no absorption
+  (divisor and threshold 0.1: blending by a remapped alpha); its water,
+  waterfall, fur and other variants are not traced and stay as they were;
   plain `glass` (no materials on a dump) runs generic programs that shade
   nothing of their own (a 960-byte transmission program without a
   texture read). Measured: a
@@ -2741,15 +3059,18 @@ Smoke steps: `parked:on|off`, `traffic:on|off`, `traffic:<cars>`,
 `lookparked[:<distance>]`, `drive[:<name>]` (after `waitcollision`),
 `hold:<throttle>:<steering>:<seconds>`, `stopdriving`.
 
-## The title's own programs (experimental)
+## The title's own programs (a reference tool)
 
 `title-render` draws a region offscreen with **the title's own GPU
 programs** instead of the WGSL families: 6StarWarrant's shader lab
 decompiles the console's programs into naga IR and packs them (a
 snapshot folder named by `--pack` or `VG_TITLE_PACK`, read at run time,
-never part of the repository). Offscreen it has a device of its own
-with wgpu's experimental mesh shaders; in the World view it runs on the
-window's device beside the WGSL families (below).
+never part of the repository). It has a device of its own with wgpu's
+experimental mesh shaders. It is a reference to compare the WGSL
+families against, not a renderer: the window draws everything with the
+hand-written WGSL families and never runs the title's programs (the
+World view's title path was removed on 2026-12-09, by the owner's
+decision that hand-written WGSL stays the renderer).
 
 - **The pair.** A material shader's description lists all its programs,
   then its techniques, each a list of passes naming a vertex (or mesh)
@@ -2802,9 +3123,7 @@ window's device beside the WGSL families (below).
   its IR to show the first heap sample's coordinates (`coordinates`),
   its texture at heap element 0 (`texture`), or an input as it arrives
   (`input:<location>`; `MS_VS_TransformD` writes the tint palette's texel
-  at location 0). In the World view `VG_TITLE_SHOW=albedo` or `normal`
-  shows the title G-buffer's colour target or decoded normal unlit
-  instead of its lighting, to tell the G-buffer from the light.
+  at location 0).
 - **Linking a pair** (`pipeline::link`, one place). Packs from the lab's
   6405009 on name every output and input with the signature registers it
   carries (contract 10b): such a pair is **linked by semantic**
@@ -2908,29 +3227,7 @@ window's device beside the WGSL families (below).
   a street test point (the same eye, 937 by 628): the points lie on the title's
   surfaces, and the near geometry of both pictures lines up to the pixel.
 
-**In the World view** (the toolbar's *Title* switch, shown where the
-device has mesh shaders, binding arrays and subgroups and
-`VG_TITLE_PACK` names a snapshot; the self-test steps `title` and
-`wgsl`). The device is asked for those features at startup where the
-adapter has them. Each model the region loads is read once both ways
-(`scene::load_with_raw`: its WGSL parts and its raw ones, one for one);
-a part whose material has a translated, unrefused pair is drawn by the
-title's programs into the G-buffer at the view's own placements and
-camera (the view's clip matrix made relative to the eye, so both
-renderers write the same depth), every other part by its WGSL family in
-the same frame. The G-buffer's depth goes into the view's depth in its
-depth pass (the ambient occlusion and the families' parts meet it); as
-a WGSL stand-in until the title draws its decals, the families' blended
-parts (the fallback decals) are drawn over it with a depth bias of
-slope factor 1 (`Pass::OverTitle`), as the G-buffer's depth arrives one
-value per pixel while the 4x multisampled decals are tested per sample
-(half a pixel off the centre along x plus y); measured at a street test
-point, no constant bias brought the decals back and this did. Its
-pixels are lit by the scene's own lighting in the colour pass
-(`title_light.wgsl`: the sun through the shadow cascades, the lights of
-the pixel's cell, the sky's irradiance and reflections, the ambient
-occlusion, then the atmosphere and the grading as for the rest). The
-G-buffer as `PS_DeferredTextured` writes it (read from its
+The G-buffer as `PS_DeferredTextured` writes it (read from its
 translation): target 0 (sRGB) the albedo times one minus the
 metalness; target 1 red one minus the roughness, green to alpha the
 normal in two 12-bit octahedral coordinates; target 2 the reflectance
@@ -2941,24 +3238,22 @@ where the texture is stored as sRGB); a tint palette is uploaded again
 as a row of texels, as the mesh program reads it.
 
 **The fallback log** (for 6StarWarrant's shader lab). Every part not
-drawn by the title's programs, offscreen or in the World view, is
-counted in `<cache>/title-fallbacks/<snapshot>-<YYYYMMDD-HHMMSS>.jsonl`
+drawn by the title's programs is counted in `<cache>/title-fallbacks/<snapshot>-<YYYYMMDD-HHMMSS>.jsonl`
 (UTC), one JSON object a line, written whole again when new parts come
-(never per frame; at most every 5 s in the window), its summary on
-standard error and in the World view's status line. One record per
+its summary on standard error. One record per
 material shader, programs and reason:
 
 | field | what |
 | --- | --- |
 | `snapshot` | the snapshot folder's name |
 | `shader` | the material shader's name |
-| `reason` | `no-shader`, `no-pair`, `untranslated`, `flagged`, `loop-risk`, `pairing-failed`, `binding-unresolved`, `pipeline-error`, `blend-untraced` (a decal-bucket material whose shader declares no blend state in its description, the title's code setting it, or one laid out otherwise: its WGSL family draws it; a decal whose shader declares one, `vg_game::shader_states`, is drawn by the title's programs with that state, per target, in a pass after the opaque parts, and never in a compute form), `gpu-time-limit`, `slow` (drawn, but over 2 ms a draw), `mismatch` (compare mode), `skipped`; and notes that are not fallbacks: `loop-capped` (below), `stale-flag`: drawn, its pixel program carrying a `FLAGGED` label 6StarWarrant calls stale (from snapshot r5g-137c12c pixel programs' cross-lane uses are proven width-safe; a `FLAGGED` key on any other stage is refused), `descriptor-words`: drawn, its programs keeping descriptor-word bits written as 0 for want of a source (`approximations` lists each read: program side, table, element or heap word, the bits and the fields) |
+| `reason` | `no-shader`, `no-pair`, `untranslated`, `flagged`, `loop-risk`, `pairing-failed`, `binding-unresolved`, `pipeline-error`, `blend-untraced` (a decal-bucket material whose shader declares no blend state in its description, the title's code setting it, or one laid out otherwise: its WGSL family draws it; a decal whose shader declares one, `vg_game::shader_states`, is drawn by the title's programs with that state, per target, in a pass after the opaque parts, and never in a compute form), `gpu-time-limit`, `slow` (drawn, but over 2 ms a draw), `mismatch` (compare mode), `skipped`; and notes that are not fallbacks: `stale-flag`: drawn, its pixel program carrying a `FLAGGED` label 6StarWarrant calls stale (from snapshot r5g-137c12c pixel programs' cross-lane uses are proven width-safe; a `FLAGGED` key on any other stage is refused), `descriptor-words`: drawn, its programs keeping descriptor-word bits written as 0 for want of a source (`approximations` lists each read: program side, table, element or heap word, the bits and the fields) |
 | `programs` | each program's `name`, `key` (16 hex digits: the FNV-1a 64 of its container, as the pack and `meta.jsonl` name it), `program`, `stage`, and for one not translated the lab's `reason`, verbatim |
 | `error` | wgpu's or naga's message, whole |
 | `approximations` | the `meta.jsonl` keys that triggered a `flagged` or `loop-risk` record |
 | `binding` | for `binding-unresolved`: the binding's `class`, `register`, `space`, `kind`, `stride`, `key` from `meta.jsonl`, and what it `had` |
 | `timing` | `median_us` a draw and `draws` (`slow`) |
-| `loop_report` | with a loop-cap diagnostic snapshot (`LAB_LOOP_CAP`: a storage buffer at group 1 binding 1 of a program): the two words read after the pair's first draws, the capped loop's header offset + 1 and its hits; logged as the note `loop-capped` |
+| `loop_report` | with a loop-cap diagnostic snapshot (`LAB_LOOP_CAP`: a storage buffer at group 1 binding 1 of a program): the two words read after the pair's first draws, the capped loop's header offset + 1 and its hits; printed on standard output |
 | `mismatch` | reserved for the compare mode |
 | `parts`, `draws`, `triangles` | counts summed over the session (triangles times placements) |
 | `samples` | up to 5: `archetype`, `placement` (its number in the world's placements, offscreen only), `position` |
@@ -2987,8 +3282,13 @@ and Mie colours and scale heights 8 and 1.2 km, Mie asymmetry 0.78, an
 ozone layer), the sun's illuminance (`sky_scattering_sun_illuminance`
 99,968 lux) and colour through the day, the fog near the ground
 (`local_atmosphere_fog_*`: 0.0002 to 0.0007 per metre, holding to 100 m
-and falling off by e every 400 to 900 m), the haze's phase asymmetry
-(0.65), the automatic exposure (`postfx_exposure_*`: key 0.18, the
+and fading to none 400 to 900 m above that along a cubic, `(1 - (h -
+height)/falloff)³` over the curved ground, as the title's fog march
+reads it (the evaluator's feed 49); read before as an exponential it
+reached far too high, a third of its density at the top of the falloff
+and a white wash up the clear sky; its sun's phase asymmetry is the
+air's Mie eccentricity, about 0.8, and the global density multiplier
+is the local fog volumes', not this fog's), the automatic exposure (`postfx_exposure_*`: key 0.18, the
 shares left out at either end, limits, a compensation curve) and a
 filmic tone curve (`postfx_tonemap_filmic_*`: Hable's a 0.10, b 0.40,
 c 0.10, d 0.20, e 0.01, f 0.30, white 4). The files do not say which
@@ -3089,34 +3389,61 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
   the galaxy's and the pole's axes) times the timecycle's `sky_stars_*`;
   the air glow's base (`sky_air_glow_base_*`); the sun's disc (its light
   through the air times `sky_scattering_sun_disk_intensity_multiplier`,
-  `sky_sun_disc_size` times the real size, darker toward the limb) and the
-  moon's (a half sphere lit by the sun, `sky_moon_col` times
-  `sky_moon_iten`). Untraced, flagged: the moon's texture and the air
+  darker toward the limb by the program's own 0.8, limb = 1 - 0.8 (1 -
+  mu)) and the moon's (a half sphere lit by the sun, `sky_moon_col` times
+  `sky_moon_iten`). The title draws both discs after the composite, as
+  fans 375 m and 500 m in radius at 20 km (1.074 and 1.432 degrees)
+  added where the depth is still the far plane, and its composite holds
+  the sky under a ceiling of the sun's illuminance first: so here the sky
+  is held under that ceiling and the discs are added after it. The
+  cycles' disc sizes (default 2) are taken to scale the fans, the default
+  giving the read sizes (not traced). Untraced, flagged: the moon's texture and the air
   glow's texture are not found (the moon counts as 1, the glow's textured
   part is left out); the composite's fill toward the sun (its colour is
-  filled by the title's code) is left out; the limb's strength is taken
-  from `sky_scattering_disk_radius`; the discs' sizes are the real sun's
-  and moon's times the timecycle's sizes; the order in which the stars'
+  filled by the title's code; its strength was 0 in both frames read)
+  is left out; the order in which the stars'
   axes are turned, the twinkle's phase and the sky's turn with the clock
   (`stars.frequency`, `stars.rotationRate`) are the title's code's; the
   second multiple-scattering sample's shift is half the change in the
   sine of the sun's height.
-- *The clouds* are not drawn. Traced (`scattering_transmittance_system`:
-  `CS_CloudMap`, `CS_CloudDensityField`, the multiple-scattering cache,
-  `CS_Gather`): a cloud map blended from weather textures by the cover,
-  a field of height profiles from a table, density from that field and a
-  noise volume by per-layer constants, a light march of four steps over
-  500 m, Jendersie and d'Eon's droplet phase. Found in the dump, in one
-  dictionary of `textures.rpf` that names its textures: the weather
-  textures (`cloudmap_<n>_*_a` and `_b`), a profile table
-  (`cloud_map_lut`, 128 by 128), noise volumes (`cloud_volume` 128³ of two
-  channels, `cloudnoisevolume`, `cloud_volume_max_mip3`), `cloudnoise`,
-  `clouds_high` and `weather_gradient`; the slab's heights and the cover
-  (`local_atmosphere_cloud_height`, `_height_top`, `cloud_cover`). The
-  layers' shape variables (`local_atmosphere_cloud_large_noise_*`,
-  `_horizontal_shape_*`, `_map_erosion_*`, `_type_smooth_*`, ...) are set
-  only by two cycles (`sleet`, `underwater_deep`); the other weathers take
-  the title's code's defaults. Not drawn yet: the port is the next step.
+- *The clouds* (`gpu/clouds.rs`, `clouds.wgsl`), as the title's
+  volumetric system makes them (`scattering_transmittance_system`). Each
+  weather's record in the weathers' file names two textures of a shared
+  dictionary of `textures.rpf` (`CloudMapA`, three coverages; `CloudMapB`,
+  two); in a weather that is not changing the title's three map pairs
+  are all that pair (measured), so the cover only matters during a
+  change (`Clouds::cover`: a stand-in, the larger of the cycle's
+  `cloud_cover` and the weather's `CloudType`; one capture's 0.0056
+  fits neither). A density field of 256 by 256 by 16 over a 32 km square
+  that repeats is made from the pair and the height profiles
+  (`cloud_map_lut`) whenever the pair changes; density at a point is
+  that field, the noise volume (`cloud_volume`, 128³, read through the
+  dictionary's volume shape) at 4 km, 1 km and 200 m and four layers'
+  constants (the title's code's, measured); the layers' density scales
+  act in the light's march only, the view's takes each layer as it is
+  (read in the title's programs), and the profiles are read clamped to
+  their edges as the title reads them (wrapped, a coverage just above 0
+  took in the full column's profile, a dense rim round every clear
+  patch). The weather mask (`weather_gradient`) is a gradient across the
+  tile, a wipe for changing weathers: it chooses between two map sets
+  that are the same in a steady weather, so it is not read. The slab is the cycle's
+  (`local_atmosphere_cloud_height`, `_height_top`) over a planet of
+  346.7 km. A quarter-sized grid's rays are marched through it (steps of
+  30 to 250 m, twice as long where the field is empty), each sample lit
+  as the title lights it: a march of four to eight taps over 500 m
+  toward the sun or the moon, the title's ramps by density between its
+  droplet phase (Jendersie and d'Eon, 5 µm) and an isotropic lobe, and
+  the light from all round. Stood in for: the title's density shadow map
+  by three taps past 500 m through its remap (floored at a third), its
+  multiple-scattering cache by the sky's light from above, its
+  empty-space volumes by the longer step. Toward the sky the air in
+  front of a cloud is laid over it (its share by the transmittance table
+  to the cloud's mean distance). The atmosphere pass joins the grid
+  under a 4 by 4 tent weighted by alike distance. Measured at a 1,040 by
+  610 view: 0.19 ms median a frame (0.45 against 0.26 without clouds).
+  Not yet: the wind's scroll (the clouds stand still), the ground fog of
+  the same system, rain and lightning; the density's scale is unchecked
+  against a capture in a cloudy weather.
 - *The exposure*: a histogram of the frame's log luminance (every second
   pixel each way) over the part of the screen the timecycle's spot meter
   names (`postfx_exposure_spot_meter_*`, its middle and size taken in the
@@ -3215,10 +3542,19 @@ takes the lights of its cell): inverse square of the distance, eased to
 nothing at the reach (a light's own, else 3 to 40 m by the fourth root
 of its intensity), spots in their cone, capsules as points. Hair takes
 the first 64. A distant list's light stands in for a light effect while
-that is not drawn: one that has a light effect read within a metre of it
-lights nothing nearer than 100 m to the eye and all from 150 m on, the
-light effect lighting what is near (a reading); one without lights
-what is near as it is. A distant list's light that stands in a room of a
+that is not drawn. Every distant list's light lights surfaces only in the
+title's band of light volumes (the evaluator's feed 38, measured in the
+title's frames: deferred volumes of the effect `lod_lights` from about
+110 m out, none nearer, where each light on is its own light effect):
+nothing nearer than 100 m to the eye, all from 150 m, out to 500, 1,500
+or 3,500 m by category (small, medium, large), eased out over the last
+tenth; beyond, only its point is drawn. Its colour is its bytes over 255,
+not decoded (the volume's law). Before, one without a light effect found
+lit what was near as it was, at every distance: a red tower beacon of
+15,000 cd flooded the roof under it. Not read yet: each light's clip
+plane (42% have one: the map's plane list after `LODLightsSOA`, a [first,
+end) pair per LOD light; it keeps a lamp from lighting what it is
+mounted on) and a per-light gate by hour or state. A distant list's light that stands in a room of a
 placed interior (its point in a room's box, `rooms::Layout::room_at`) is
 left out: the lists stand in for the outside, and a room is lit by its
 own fittings (a prison cell's LOD ceiling light of 2,574 cd, 0.9 m over
@@ -3320,7 +3656,23 @@ an added glow fading in from 0 at 80 m through 0.2 at 100 m and 0.5 at
 200 m to 1 at 500 m (`additiveQuadScales`, `additiveQuadDistances`)
 times `additiveQuadIntensityMultiplier` 5: a far window six times as
 bright as a near one (12 cd/m² on the skyline, where 12 looked right;
-the near towers' windows at 12 read as white tiles).
+the near towers' windows at 12 read as white tiles). Ours, not the
+title's: the quad fades in from nothing at 100 m to whole at 150 m (as
+the LOD lights do). The title's quad carries a cell of its atlas of
+window looks (frames, blinds), which is not read; ours is one flat
+colour, which near painted the room's colour over the facade and its
+frames. Near, the buildings' own room windows show.
+
+An interior window's room is masked by the window's colour alpha a (0
+clear glass, 1 frame) as the title's `standard_2lyr_interior` masks it
+(the evaluator's trace): the room's light times sat(1 − a), times, where
+the glass scale is switched on (material values fcb8b63c = 1, scale
+4c9a8b79, names not known), the scale and a cut q(a) = 1 − 0.9 sat(6.375
+a) below 40/255 and 0.1 (1 − sat(1.186 (a − 40/255))) above; and the
+room's colour gives way to the facade's albedo by sat(1.244 (a − 0.196))
+(plus 0.4 between 25 and 45 of 255). Ours had dimmed the room by 1 −
+0.92 a (a value, ee5799de, the title's program does not read): at a =
+0.5 it let 54% of the room through where the title lets some 3%.
 
 **The interiors' lights.** The entities of an interior's definition
 (`CEntityDef` of a `CMloArchetypeDef`) carry light effects too: they are

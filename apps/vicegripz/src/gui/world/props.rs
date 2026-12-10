@@ -13,9 +13,10 @@ pub(super) fn instances(region: &Region) -> Vec<Instance> {
     let mut out: Vec<Instance> = region
         .props
         .iter()
-        .filter_map(|&(slot, matrix, tint, tint_colour)| {
-            let entry = region.models.get(slot as usize)?;
-            Some(Instance { category: Category::Scattered as u8, tint, tint_colour, ..Instance::plain(key(entry), matrix, entry.low, entry.high) })
+        .filter_map(|prop| {
+            let entry = region.models.get(prop.slot as usize)?;
+            let plain = Instance::plain(key(entry), prop.matrix, entry.low, entry.high);
+            Some(Instance { category: Category::Scattered as u8, tint: prop.tint, tint_colour: prop.colour, range: prop.range, ..plain })
         })
         .collect();
     out.sort_by_key(|i| i.model);
@@ -41,8 +42,10 @@ mod tests {
     #[test]
     fn props_become_instances_of_their_models_grouped_by_model() {
         let entry = |item: u32| ModelEntry { name: item, item, root: Root::Drawable, at: 0, sphere: [0.0, 0.0, 0.0, 1.0], low: [-1.0; 3], high: [1.0; 3], archive: 0 };
-        let m = |x: f32| [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
-        let region = Region { models: vec![entry(2), entry(1)], props: vec![(0, m(1.0), 3, [0; 4]), (1, m(2.0), 0, [1, 2, 3, 255]), (0, m(3.0), 0, [0; 4])], ..Region::default() };
+        let prop = |slot: u32, x: f32, tint: u8, colour: [u8; 4]| {
+            vg_content::scene::ListedProp { slot, matrix: [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], tint, colour, range: [0.0, 100.0] }
+        };
+        let region = Region { models: vec![entry(2), entry(1)], props: vec![prop(0, 1.0, 3, [0; 4]), prop(1, 2.0, 0, [1, 2, 3, 255]), prop(0, 3.0, 0, [0; 4])], ..Region::default() };
         let out = instances(&region);
         assert_eq!(out.len(), 3);
         assert!(out.windows(2).all(|w| w[0].model <= w[1].model));

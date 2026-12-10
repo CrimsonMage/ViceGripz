@@ -27,6 +27,10 @@
 // The title's stars texture (`stars` of the shared textures: x the milky
 // way's panorama, y the sparse stars, w the dense ones), wrapping.
 @group(0) @binding(25) var stars_texture: texture_2d<f32>;
+// The clouds on a quarter-sized grid (`clouds.wgsl`): the light they send
+// (alpha the ray's distance) and the share that comes through.
+@group(0) @binding(27) var cloud_light: texture_2d<f32>;
+@group(0) @binding(28) var cloud_through: texture_2d<f32>;
 @group(0) @binding(26) var stars_sampler: sampler;
 
 // The exposure carried from frame to frame (`exposure.wgsl`).
@@ -103,10 +107,16 @@ fn lit_by_direct(world: vec3<f32>) -> f32 {
     return textureSampleCompareLevel(shadow_map, shadow_compare, uv, i32(c), p.z + 0.0005);
 }
 
-// The fog's extinction per metre at height `z` metres.
-fn fog_at(z: f32) -> f32 {
-    let first = air.fog.x * exp(-max(z - air.fog.y, 0.0) / air.fog.z);
-    let second = air.fog2.x * exp(-max(z - air.fog2.y, 0.0) / air.fog2.z);
+// The fog's extinction per metre at `world` (traced in the title's fog
+// march, the evaluator's feed 49): each layer full below its height and
+// fading to none at its height plus its falloff along a cubic, the height
+// taken over the curved ground (the planet's radius `air.planet.x` km;
+// to first order the height plus the squared distance over twice it).
+fn fog_at(world: vec3<f32>) -> f32 {
+    let across = world.xy - air.eye.xy;
+    let height = world.z + dot(across, across) / (2000.0 * air.planet.x);
+    let first = air.fog.x * pow(saturate(1.0 - (height - air.fog.y) / air.fog.z), 3.0);
+    let second = air.fog2.x * pow(saturate(1.0 - (height - air.fog2.y) / air.fog2.z), 3.0);
     return first + second;
 }
 
@@ -169,7 +179,7 @@ fn through_the_air(view: vec3<f32>, distance: f32, start: f32, with_air: bool) -
         let p = air_point(world);
         let lit = select(1.0, lit_by_direct(world), shade);
         let direct = direct_light_at(p);
-        let fog = fog_at(world.z);
+        let fog = fog_at(world);
         var sigma = vec3<f32>(fog);
         var source = fog * (direct * air.fog_direct.rgb * phase * lit * air.fog2.w + around);
         if with_air {
@@ -281,11 +291,16 @@ fn moon_disc(view: vec3<f32>, r: f32) -> vec3<f32> {
 }
 
 // The title's sky toward `view` from the eye, not exposed (cd/m²): the
-// sky tables lit by the sun and the moon, the night layer, the air glow's
-// base and the two discs. `screen` is the pixel's place on the screen.
+// sky tables lit by the sun and the moon, the night layer and the air
+// glow's base, held under a ceiling of the sun's illuminance as the
+// title's composite holds them; then the two discs, which the title adds
+// after it in draws of their own (added where the depth is still the far
+// plane), so not held. `screen` is the pixel's place on the screen.
 fn sky_toward(view: vec3<f32>, screen: vec2<f32>) -> vec3<f32> {
     let r = eye_radius();
-    return sky_radiance(view) + night_sky(view, screen) + air.air_glow_base.rgb + sun_disc(view, r) + moon_disc(view, r);
+    let ceiling = dot(air.sun_light.rgb, vec3<f32>(0.2125, 0.7154, 0.0721));
+    let sky = min(sky_radiance(view) + night_sky(view, screen) + air.air_glow_base.rgb, vec3<f32>(max(ceiling, 1.0)));
+    return sky + sun_disc(view, r) + moon_disc(view, r);
 }
 
 // The water's surface normal: a few waves, each faded out where it is
@@ -441,6 +456,36 @@ fn upsampled(p: vec2<i32>, distance: f32) -> Gathered {
     return out;
 }
 
+// The quarter-sized grid's clouds at full-sized pixel `p` whose view goes
+// `distance`: the 4 by 4 samples about it under a tent two samples wide
+// (each ray's own jitter would show as blocks under four), each weighted
+// too by how alike its distance is, so a cloud seen past an edge does not
+// spill onto what stands in front of it.
+fn clouds_upsampled(p: vec2<i32>, distance: f32) -> Gathered {
+    let size = vec2<i32>(textureDimensions(cloud_light));
+    let at = (vec2<f32>(p) + 0.5) * 0.25 - 0.5;
+    let base = vec2<i32>(floor(at)) - 1;
+    var light = vec3<f32>(0.0);
+    var through = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var k = 0; k < 16; k++) {
+        let q = base + vec2<i32>(k & 3, k >> 2);
+        let offset = abs(vec2<f32>(q) - at);
+        let tent = max(0.0, 2.0 - offset.x) * max(0.0, 2.0 - offset.y);
+        let clamped = clamp(q, vec2<i32>(0), size - 1);
+        let sample_light = textureLoad(cloud_light, clamped, 0);
+        let alike = 1.0 / (1e-3 + abs(sample_light.a - distance) / max(distance, 1.0));
+        let weight = (tent + 1e-4) * alike;
+        light += sample_light.rgb * weight;
+        through += textureLoad(cloud_through, clamped, 0).rgb * weight;
+        total += weight;
+    }
+    var out: Gathered;
+    out.light = light / max(total, 1e-6);
+    out.through = through / max(total, 1e-6);
+    return out;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_atmosphere(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = vec2<u32>(air.screen.xy);
@@ -469,9 +514,14 @@ fn cs_atmosphere(@builtin(global_invocation_id) id: vec3<u32>) {
         coverage = 1.0;
     }
     let gathered = upsampled(p, seen.distance);
+    // The clouds lie behind the air in front of them (for the sky the
+    // cloud pass has laid that air over them already).
+    let clouds = clouds_upsampled(p, seen.distance);
+    solid = solid * clouds.through + clouds.light * exposure * coverage;
     var light = solid * gathered.through + gathered.light * exposure * coverage;
     if coverage < 1.0 {
-        let sky = sky_toward(view, centre * air.screen.zw) * gathered.through + gathered.light;
+        let behind = sky_toward(view, centre * air.screen.zw) * clouds.through + clouds.light;
+        let sky = behind * gathered.through + gathered.light;
         light += min(sky * exposure, vec3<f32>(60000.0)) * (1.0 - coverage);
     }
     textureStore(lit_out, p, vec4<f32>(light, 1.0));

@@ -63,8 +63,6 @@ pub(super) struct Data {
     /// What each archive's payloads say of garments, read when a garment
     /// of that archive is first dressed (`vg_content::wardrobe`).
     pub(super) wardrobes: std::sync::Mutex<HashMap<u8, Arc<vg_content::wardrobe::Wardrobe>>>,
-    /// The title path's snapshot, where it runs (`gpu/title/load.rs`).
-    pub(super) title: Option<Arc<crate::gui::gpu::title::load::Source>>,
 }
 
 impl Data {
@@ -167,6 +165,8 @@ pub struct WorldView {
     pub smoke: Vec<String>,
     /// The picture a self-test step waits for (`snap.rs`).
     pub snap: Option<String>,
+    /// When the self-test's `wait:<seconds>` step lets the next one run.
+    smoke_until: Option<std::time::Instant>,
     /// Models drawn flat: one colour per placement by its category.
     flat: bool,
     /// Models known to cover a terrain tile, by key.
@@ -282,6 +282,7 @@ impl WorldView {
             lists_open: false,
             smoke: Vec::new(),
             snap: None,
+            smoke_until: None,
             flat: false,
             terrain: HashSet::new(),
             teleport: String::new(),
@@ -544,12 +545,9 @@ impl WorldView {
             return world;
         };
         let loading = &shown.loading;
-        let Ok(mut gpu) = self.view.gpu.lock() else {
+        let Ok(gpu) = self.view.gpu.lock() else {
             return world;
         };
-        // The title path's parts against the families', its log written
-        // now and then (`gpu/title/live.rs`).
-        let title = gpu.title_log(&self.cache).map_or_else(String::new, |summary| format!(" Title path: {summary}."));
         let state = if loading.running.load(Ordering::Acquire) > 0 {
             "loading"
         } else if loading.over_budget() {
@@ -574,6 +572,6 @@ impl WorldView {
             self.view.seen.0,
             self.view.seen.1,
             gpu.drawn.0 as f64 / 1e6
-        ) + &title
+        )
     }
 }

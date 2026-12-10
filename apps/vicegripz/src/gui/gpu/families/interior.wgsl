@@ -13,7 +13,7 @@
 // by what the glass absorbs on the way (Beer and Lambert over the
 // thickness, longer at a slant). The window's colour is its frame and the
 // grime on the glass: its alpha is how much of the glass is covered,
-// which hides the room by the material's share.
+// which hides the room as the title's program does (`room_gates`).
 //
 // What a window's vertices carry (`gpu::CpuModel`,
 // `look::room::WindowPoint`, the varyings `room_*`): the place on the
@@ -24,9 +24,6 @@
 // across the cell. The material's values (`look::room::Room::rows`) in
 // the rows of `UberValues` named here.
 
-// The share of the light falling on the window outside that lights the
-// room's walls by day (ours: the title's probes are not read).
-const ROOM_DAYLIGHT: f32 = 0.5;
 // The share of rooms whose lamps are on by night (ours: the title picks
 // by run-time state not read).
 const ROOM_LIT_SHARE: f32 = 0.7;
@@ -38,8 +35,9 @@ const ROOM_GLOW_PER_MULTIPLIER: f32 = 0.003;
 // The values: the card's depth (a share of the room's), the glass's
 // refractive index, the glow's multipliers by day and by night (below 0:
 // the day's); the absorption per metre (rgb) and the share that passes
-// untinted; the thickness, the longest path, the glow's fall-off, how
-// much the grime on the glass hides the room; the glow's exponent (rgb).
+// untinted; the thickness, the longest path, the glow's fall-off, the
+// glass's scale on the room's light (below 0: off); the glow's exponent
+// (rgb).
 fn room_terms() -> vec4<f32> {
     return uber.contrast;
 }
@@ -73,7 +71,8 @@ fn has_room() -> bool {
 // What the window gives the lighting: how much of its colour stays (the
 // glass's cover) and the light coming out of the room.
 struct Window {
-    cover: f32,
+    // The pane's base colour, lit by the sun and the sky as any surface's.
+    albedo: vec3<f32>,
     emissive: vec3<f32>,
 }
 
@@ -173,18 +172,21 @@ fn room_card(b: RoomBox, ray: vec3<f32>, exit: f32, card: f32, footprint: vec2<f
     return vec4<f32>(texel.rgb, clamp(texel.a * 2.0, 0.0, 1.0));
 }
 
-// What the glass lets through toward the eye: what its reflectance
-// leaves (Schlick's, from the material's `fresnel`) tinted by its
-// absorption over its thickness, the path longer at a slant (the
-// refracted ray's), up to the longest path.
-fn glass_through(nov: f32, refracted_cos: f32) -> vec3<f32> {
-    let f0 = clamp(0.04 * (1.0 + part.values.z), 0.0, 1.0);
-    let reflected = f0 + (1.0 - f0) * pow(1.0 - nov, 5.0);
+// The glass's tint: its absorption over its thickness, the path longer at
+// a slant (the refracted ray's), up to the longest path.
+fn glass_tint(refracted_cos: f32) -> vec3<f32> {
     let glass = room_glass();
     let path = min(glass.x / max(refracted_cos, 0.1), glass.y);
     let absorption = room_absorption();
-    let tint = mix(exp(-absorption.rgb * path), vec3<f32>(1.0), clamp(absorption.w, 0.0, 1.0));
-    return (1.0 - reflected) * tint;
+    return mix(exp(-absorption.rgb * path), vec3<f32>(1.0), clamp(absorption.w, 0.0, 1.0));
+}
+
+// What the glass lets through toward the eye: what its reflectance
+// leaves (Schlick's, from the material's `fresnel`), tinted.
+fn glass_through(nov: f32, refracted_cos: f32) -> vec3<f32> {
+    let f0 = clamp(0.04 * (1.0 + part.values.z), 0.0, 1.0);
+    let reflected = f0 + (1.0 - f0) * pow(1.0 - nov, 5.0);
+    return (1.0 - reflected) * glass_tint(refracted_cos);
 }
 
 // The glow's multiplier: the day's, or by night the night's where it is
@@ -192,6 +194,29 @@ fn glass_through(nov: f32, refracted_cos: f32) -> vec3<f32> {
 fn room_glow_multiplier() -> f32 {
     let terms = room_terms();
     return select(terms.z, terms.w, terms.w >= 0.0 && frame.hour.x > 0.5);
+}
+
+// How much of the room's light passes the window's colour of cover
+// `alpha` (0 clear glass, 1 solid frame), the title's: what the cover
+// leaves open, times the glass's scale where it is on, cut to a tenth
+// and less past 40/255 of cover (the grime's colour shows from there).
+fn room_gates(alpha: f32) -> f32 {
+    let open = clamp(1.0 - alpha, 0.0, 1.0);
+    let scale = room_glass().w;
+    if scale < 0.0 || alpha <= 0.05 {
+        return open;
+    }
+    let clear = 0.15686275;
+    let glass = select(0.1 * (1.0 - clamp(1.1860465 * (alpha - clear), 0.0, 1.0)), 1.0 - 0.9 * clamp(6.375 * alpha, 0.0, 1.0), alpha < clear);
+    return open * scale * glass;
+}
+
+// How far the room's colour gives way to the frame's own (the facade's
+// albedo) at a cover of `alpha`, the title's: from a fifth of cover up,
+// and a little in a band about a tenth.
+fn frame_share(alpha: f32) -> f32 {
+    let band = select(0.0, 0.4, alpha > 0.09803922 && alpha < 0.1764706);
+    return clamp(clamp(1.2438895 * (alpha - 0.19607), 0.0, 1.0) + band, 0.0, 1.0);
 }
 
 // The emissive map's glow (where it is bound): the map times the glow's
@@ -218,12 +243,14 @@ fn room_lit(codes: vec4<f32>, index: f32) -> bool {
 
 // The window at a pixel: `place_dx`, `place_dy` the room place's slopes
 // across the screen, `dp1`, `dp2` the world's; `alpha` the colour's (the
-// glass's cover), `n` the window's normal toward the eye.
-fn interior_window(in: Varyings, alpha: f32, emissive: vec4<f32>, n: vec3<f32>, v: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, place_dx: vec2<f32>, place_dy: vec2<f32>) -> Window {
+// glass's cover), `layer_alpha` the second layer's (1 where there is
+// none), `facade` the frame's albedo, `n` the window's normal toward the
+// eye.
+fn interior_window(in: Varyings, alpha: f32, layer_alpha: f32, facade: vec3<f32>, emissive: vec4<f32>, n: vec3<f32>, v: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, place_dx: vec2<f32>, place_dy: vec2<f32>) -> Window {
     var out: Window;
-    // The grime's colour shows from a sixth of cover up (traced: alpha
-    // under 40 of 255 is clear glass).
-    out.cover = clamp((alpha - 0.15686) * 1.18605, 0.0, 1.0);
+    // Without a room the grime's colour shows from a sixth of cover up
+    // (traced: alpha under 40 of 255 is clear glass), the glass dark.
+    out.albedo = facade * clamp((alpha - 0.15686) * 1.18605, 0.0, 1.0);
     let nov = clamp(dot(n, v), 1e-4, 1.0);
     out.emissive = window_glow(emissive, nov);
     if textureDimensions(t_room).x <= 1u {
@@ -236,7 +263,7 @@ fn interior_window(in: Varyings, alpha: f32, emissive: vec4<f32>, n: vec3<f32>, 
     let bent = refract(-v, n, 1.0 / index);
     let ray_world = select(bent, -v, dot(bent, bent) < 1e-6);
     let ray = vec3<f32>(dot(ray_world, axes[0]), dot(ray_world, axes[1]), max(-dot(ray_world, n), 1e-4));
-    let b = room_box(in.room_place, in.room_size, in.room_codes);
+    let b = room_box(in.room_cell.xy, in.room_cell.zw, in.room_codes);
     let exit = box_exit(b, ray);
     let hit = b.start + ray * exit;
     let direction = room_direction(b, hit, u32(round(in.room_codes.r * 255.0)) & 3u);
@@ -249,16 +276,24 @@ fn interior_window(in: Varyings, alpha: f32, emissive: vec4<f32>, n: vec3<f32>, 
     let level = log2(max(max(footprint.x, footprint.y) * side * behind, 1.0));
     var colour = textureSampleLevel(t_room, linear_clamp, direction, level).rgb;
     let card = room_card(b, ray, exit, in.room_codes.b, footprint * (1.0 + room_terms().x * b.depth / max(length(frame.eye.xyz - in.world), 0.1)));
-    colour = mix(colour, card.rgb, card.a);
-    // Lit by day through the window; by night by its lamps where they
-    // are on (its light cube, white where it has none).
-    let daylight = textureSampleLevel(irradiance, linear_clamp, n, 0.0).rgb * frame.sun_colour.a * ROOM_DAYLIGHT;
+    colour = mix(mix(colour, card.rgb, card.a), facade, frame_share(alpha));
+    let refracted_cos = ray.z / max(length(ray), 1e-4);
+    let tint = glass_tint(refracted_cos);
+    // The room's colour is the pane's base colour (the evaluator's feeds
+    // 34 and 39, traced): seen through the glass twice tinted, where it is
+    // open (its second layer not quite whole), weighed against the
+    // facade's by what the second layer lacks of one; so by day the
+    // room's white ceiling panels are lit by the sun and the sky as the
+    // facade is, and a room on a shaded face is dim. The title's pane is
+    // opaque: nothing behind it shows.
+    let open = select(0.0, clamp(1.0 - alpha, 0.0, 1.0), 1.0 - layer_alpha >= 0.02);
+    out.albedo = mix(facade, tint * tint * mix(facade, colour, open), 1.0 - layer_alpha);
+    // By night its lamps light it where they are on (its light cube,
+    // white where it has none).
     let has_light = textureDimensions(t_room_light).x > 1u;
     let lamp = select(vec3<f32>(1.0), textureSampleLevel(t_room_light, linear_clamp, direction, level).rgb, has_light);
     let lit = select(0.0, 1.0, room_lit(in.room_codes, b.index) || frame.hour.x <= 0.5);
     let lamps = lamp * room_glow_multiplier() * ROOM_GLOW_PER_MULTIPLIER * frame.switches.y * lit;
-    let refracted_cos = ray.z / max(length(ray), 1e-4);
-    let seen = clamp(1.0 - room_glass().w * alpha, 0.0, 1.0);
-    out.emissive += colour * (daylight + lamps) * seen * glass_through(nov, refracted_cos);
+    out.emissive += colour * lamps * room_gates(alpha) * glass_through(nov, refracted_cos);
     return out;
 }

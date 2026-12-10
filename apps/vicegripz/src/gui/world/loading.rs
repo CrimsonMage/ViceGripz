@@ -131,18 +131,8 @@ pub(super) enum Loaded {
     Detail(std::sync::Arc<crate::gui::gpu::DetailAtlas>),
     /// The title's stars texture (`view_textures::stars`).
     Stars(std::sync::Arc<crate::gui::gpu::SkyTexture>),
-    /// A model made ready for the title path (`gpu/title/load.rs`).
-    Title(u64, Box<crate::gui::gpu::title::load::TitleModel>),
+    Clouds(std::sync::Arc<crate::gui::gpu::clouds::CloudTextures>),
     Failed,
-}
-
-/// A model as the families draw it, and as the title path does where it
-/// runs (the same read of its image; not in the flat mode).
-fn load_model(data: &Data, entry: &ModelEntry, flat: bool) -> Result<(scene::Loaded, Option<scene::RawModel>), vg_content::Error> {
-    if data.title.is_none() || flat {
-        return scene::load(&data.archives, entry).map(|m| (m, None));
-    }
-    scene::load_with_raw(&data.archives, entry).map(|(m, raw)| (m, Some(raw)))
 }
 
 /// A region being loaded: what the threads share.
@@ -166,6 +156,10 @@ pub(super) struct Loading {
     pub(super) running: AtomicUsize,
     /// Models are loaded for the flat mode: points only, no textures.
     pub(super) flat: bool,
+    /// When the threads started, and how many (the last to finish logs
+    /// how long the region took).
+    pub(super) started: std::time::Instant,
+    pub(super) threads: usize,
 }
 
 impl Loading {
@@ -190,19 +184,16 @@ impl Loading {
         if self.present.contains(&key(entry)) {
             return true;
         }
-        let Ok((mut model, raw)) = load_model(data, entry, self.flat) else {
+        // Every level of detail, for each placement to draw the one its
+        // distance takes; the flat mode, which merges the parts, the
+        // finest alone.
+        let read = if self.flat { scene::load } else { scene::load_levels };
+        let Ok(mut model) = read(&data.archives, entry) else {
             return out.send(Loaded::Failed).is_ok();
         };
         // A lighting proxy is kept on the GPU empty: placed, never drawn.
         if scene::lights_only(&model) {
             model.parts.clear();
-        }
-        if let (Some(source), Some(mut raw)) = (&data.title, raw) {
-            raw.parts.truncate(model.parts.len());
-            let ready = source.prepare(raw, data.library.as_ref());
-            if out.send(Loaded::Title(key(entry), Box::new(ready))).is_err() {
-                return false;
-            }
         }
         let terrain = model.parts.iter().any(|p| scene::covers_its_tile(&p.mesh));
         if self.flat {
@@ -263,6 +254,13 @@ impl Loading {
         {
             return false;
         }
+        // And the clouds' textures (2 is no texture's id either).
+        if first(&2)
+            && let Some(clouds) = view_textures::clouds(library)
+            && out.send(Loaded::Clouds(clouds)).is_err()
+        {
+            return false;
+        }
         // Past the budget and a half no texture is read; one left out is
         // not marked asked, so a later region may read it.
         let (taken, budget) = (self.texture_bytes.load(Ordering::Relaxed), texture_budget());
@@ -305,7 +303,10 @@ impl Loading {
             }
             wake.request_repaint();
         }
-        self.running.fetch_sub(1, Ordering::Release);
+        if self.running.fetch_sub(1, Ordering::Release) == 1 {
+            let read = self.next.load(Ordering::Relaxed).min(self.region.models.len() + self.region.prefetch.len());
+            eprintln!("region: {read} models read in {:.2} s on {} threads", self.started.elapsed().as_secs_f32(), self.threads);
+        }
         wake.request_repaint();
     }
 }
@@ -321,30 +322,12 @@ pub(super) fn open_data(
         *counts.entry(p.model).or_insert(0) += 1;
     }
     Ok(Data {
-        title: title_source(root),
         counts,
         wardrobes: std::sync::Mutex::default(),
         archives: opened.archives,
         world: opened.world,
         library: Library::open(root).ok().map(|(library, _)| keep_decoded(library.with_cache(cache), cache)),
     })
-}
-
-/// The title path's snapshot and shader file, where the device can run
-/// it and a snapshot is named (`VG_TITLE_PACK`).
-fn title_source(root: &Path) -> Option<Arc<crate::gui::gpu::title::load::Source>> {
-    if !crate::gui::gpu::TITLE_AVAILABLE.load(Ordering::Relaxed) {
-        return None;
-    }
-    let pack = std::env::var_os("VG_TITLE_PACK")?;
-    match crate::gui::gpu::title::load::Source::open(root, Path::new(&pack)) {
-        Ok(source) => Some(Arc::new(source)),
-        Err(e) => {
-            eprintln!("title: the snapshot does not open: {e}");
-            crate::gui::gpu::TITLE_AVAILABLE.store(false, Ordering::Relaxed);
-            None
-        }
-    }
 }
 
 impl WorldView {
@@ -389,7 +372,7 @@ impl WorldView {
         let region = self.tab == Tab::Region;
         let loading = region && self.shown.as_ref().is_some_and(|s| s.loading.running.load(Ordering::Acquire) > 0);
         let uploaded = !region || self.view.gpu.lock().is_ok_and(|gpu| gpu.settled());
-        let map_step = self.smoke.first().is_some_and(|s| s.starts_with("map") || (self.tab == Tab::Map && s.starts_with("tab:")));
+        let map_step = self.smoke.first().is_some_and(|s| s.starts_with("map") || (self.tab == Tab::Map && ["tab:", "snap:", "wait:"].iter().any(|p| s.starts_with(p))));
         let stepping = (!self.smoke.is_empty() && self.shown.is_some()) || self.cruise.is_some() || map_step;
         let naming = self.naming.is_some();
         // The tiles shown are drawn (the Map's, or the minimap's).
@@ -407,9 +390,6 @@ impl WorldView {
             Ok(data) => {
                 let (low, high) = data.world.extent();
                 self.set_centre([(low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5]);
-                if let (Some(source), Ok(mut gpu)) = (&data.title, self.view.gpu.lock()) {
-                    gpu.set_title_source(Arc::clone(source), &self.cache);
-                }
                 self.data = Some(Arc::new(data));
                 if std::mem::take(&mut self.patches_then) {
                     self.load_patches();
@@ -506,7 +486,7 @@ impl WorldView {
                 Ok(Loaded::Texture(id, decoded)) => decoded.give(&mut gpu, id),
                 Ok(Loaded::Detail(atlas)) => gpu.set_detail(atlas),
                 Ok(Loaded::Stars(stars)) => gpu.set_stars(stars),
-                Ok(Loaded::Title(key, model)) => gpu.add_title_model(key, *model),
+                Ok(Loaded::Clouds(clouds)) => gpu.set_clouds(clouds),
                 Ok(Loaded::Failed) => shown.failed += 1,
                 Err(_) => break,
             }

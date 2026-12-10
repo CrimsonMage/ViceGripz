@@ -31,20 +31,27 @@ use vg_content::scene::Loaded;
 
 mod air;
 mod atmosphere;
+pub mod clouds;
 mod cubes;
 mod rooms;
 pub mod device;
 mod draw;
 mod hair_tables;
+mod counted;
 mod imposter;
 pub mod phases;
 mod program_cache;
+mod reflect;
+/// The sun's shadows traced by rays, where the device can (`Rays`).
+pub mod raytrace;
 mod sources;
 mod light_grid;
 mod materials;
 mod shadow;
 mod stream;
 mod timer;
+/// The title-shader reference path (`vicegripz title-render`), offline
+/// only: the window never draws through it.
 pub mod title;
 pub mod upload;
 mod uses;
@@ -66,8 +73,10 @@ pub const ROOM_AT: usize = 18;
 // The room's three words close the vertex.
 const _: () = assert!(ROOM_AT + 3 == VERTEX);
 pub const FLAT_VERTEX: usize = 3;
-/// Floats an instance takes: three rows of four, its colour (the flat
-/// mode's, its palette row fourth), then its tint colour (rgb, how much).
+/// Floats an instance takes: three rows of four; then its colour (the flat
+/// mode's, its rgb bytes in one float, `view3d::packed_colour`), how much of it covers
+/// and whether as the complement (`view3d::list_fade`), its palette row;
+/// then its tint colour (rgb, how much).
 pub const INSTANCE: usize = 20;
 
 /// The shading by families, in every view (on by default); off draws
@@ -80,26 +89,6 @@ pub fn shading_switch(ui: &mut eframe::egui::Ui) {
     let mut studio = STUDIO.load(Ordering::Relaxed);
     if super::kit::toggle(ui, &mut studio, super::kit::glyph::LIGHT, "Studio", "Studio shading by the materials' families (paint, glass, skin, ...); off: the plain path") {
         STUDIO.store(studio, Ordering::Relaxed);
-    }
-}
-
-/// The World view draws what it can by the title's own programs (the
-/// title path, `title/live.rs`) and the rest by the families; off by
-/// default until it matches the WGSL view.
-pub static TITLE: AtomicBool = AtomicBool::new(false);
-/// Whether the title path can run: the device has its features and a
-/// shader lab snapshot is named (`VG_TITLE_PACK`).
-pub static TITLE_AVAILABLE: AtomicBool = AtomicBool::new(false);
-
-/// The switch between the title's programs and the WGSL families, in the
-/// World view's row, where the title path can run.
-pub fn title_switch(ui: &mut eframe::egui::Ui) {
-    if !TITLE_AVAILABLE.load(Ordering::Relaxed) {
-        return;
-    }
-    let mut title = TITLE.load(Ordering::Relaxed);
-    if super::kit::toggle(ui, &mut title, super::kit::glyph::LIGHT, "Title", "Draw by the title's own programs where they are translated (the rest by the WGSL families); off: WGSL only") {
-        TITLE.store(title, Ordering::Relaxed);
     }
 }
 
@@ -135,6 +124,9 @@ pub struct Part {
     pub count: u32,
     pub look: Look,
     pub centre: [f32; 3],
+    /// The level of detail it is of (`scene::Loaded::levels`; 0 for a
+    /// model of one level): a placement draws the parts of its level.
+    pub level: u8,
 }
 
 impl Part {
@@ -144,6 +136,7 @@ impl Part {
             count,
             look: Look::default(),
             centre: [0.0; 3],
+            level: 0,
         }
     }
 }
@@ -213,6 +206,9 @@ pub struct CpuModel {
     pub parts: Vec<Part>,
     /// Floats per vertex: [`VERTEX`], or [`FLAT_VERTEX`] for the flat mode.
     pub stride: usize,
+    /// How far from the eye each of its levels of detail is drawn, the
+    /// finest first (`scene::Loaded::levels`); empty for one level.
+    pub level_distances: Vec<f32>,
 }
 
 /// With `VG_ONLY_SHADERS=<names>` (comma-separated material shader
@@ -231,6 +227,7 @@ impl CpuModel {
             indices: Vec::new(),
             parts: Vec::new(),
             stride: VERTEX,
+            level_distances: model.levels.iter().map(|level| level.distance).collect(),
         };
         for (n, part) in model.parts.iter().enumerate() {
             // A part left out keeps its place (other lists number the
@@ -273,6 +270,7 @@ impl CpuModel {
                 count: if left_out { 0 } else { mesh.triangles.len() as u32 * 3 },
                 look,
                 centre: centre(&mesh.points),
+                level: model.level_of(n),
             });
         }
         out
@@ -286,6 +284,7 @@ impl CpuModel {
             indices: Vec::new(),
             parts: Vec::new(),
             stride: FLAT_VERTEX,
+            level_distances: Vec::new(),
         };
         for part in &model.parts {
             let base = (out.vertices.len() / FLAT_VERTEX) as u32;
@@ -313,6 +312,7 @@ impl CpuModel {
             vertices,
             indices,
             stride: FLAT_VERTEX,
+            level_distances: Vec::new(),
         }
     }
 
@@ -332,6 +332,26 @@ struct GpuModel {
     indices: wgpu::Buffer,
     parts: Vec<Part>,
     bytes: usize,
+    /// How far each level of detail is drawn (`CpuModel::level_distances`).
+    level_distances: Vec<f32>,
+}
+
+/// One run of a frame's draws: placements `first..first + count` of
+/// model `key` (in `Frame::instances`), drawn with the parts of level of
+/// detail `level` (`Part::level`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Run {
+    pub key: u64,
+    pub first: u32,
+    pub count: u32,
+    pub level: u8,
+}
+
+impl Run {
+    /// The placements it draws, as numbers into `Frame::instances`.
+    pub fn placements(&self) -> std::ops::Range<u32> {
+        self.first..self.first + self.count
+    }
 }
 
 /// A texture on the GPU, read plain and through sRGB, and the bytes it
@@ -352,7 +372,7 @@ pub struct Frame {
     /// near plane and 1 at the far (the GPU reverses it).
     pub clip: [[f32; 4]; 4],
     /// (model, first instance, instances).
-    pub draws: Vec<(u64, u32, u32)>,
+    pub draws: Vec<Run>,
     /// The instances' matrices and colours, [`INSTANCE`] floats each.
     pub instances: Vec<f32>,
     /// Each instance's sphere in the world (middle, radius): what the
@@ -438,12 +458,17 @@ pub struct RoomLight {
 const UPLOAD_PER_FRAME: usize = 24 << 20;
 const UPLOAD_TIME: std::time::Duration = std::time::Duration::from_millis(3);
 
+/// A map by id: a model's key or a texture's, already hashes, so the
+/// cheap word hasher does (`materials.rs`; both are looked up thousands
+/// of times a frame).
+pub type IdMap<V> = HashMap<u64, V, std::hash::BuildHasherDefault<materials::WordHasher>>;
+
 /// The models and textures of one view on the GPU, those waiting to get
 /// there, and the targets the view is drawn into.
 #[derive(Default)]
 pub struct Gpu {
-    models: HashMap<u64, GpuModel>,
-    textures: HashMap<u64, GpuTexture>,
+    models: counted::Counted<GpuModel>,
+    textures: counted::Counted<GpuTexture>,
     waiting_models: Vec<(u64, CpuModel)>,
     waiting_textures: Vec<(u64, Image)>,
     /// Cube maps waiting to be uploaded (`cubes.rs`).
@@ -480,16 +505,13 @@ pub struct Gpu {
     waiting_detail: Option<std::sync::Arc<DetailAtlas>>,
     /// The title's stars texture, waiting to get to the atmosphere.
     waiting_stars: Option<std::sync::Arc<SkyTexture>>,
+    /// The title's cloud textures, waiting to get to the atmosphere.
+    waiting_clouds: Option<std::sync::Arc<clouds::CloudTextures>>,
     /// The tree imposters' atlases (`imposter.rs`), kept for the session.
     imposters: imposter::Imposters,
-    /// The title path (`title/live.rs`): its snapshot, the models made
-    /// ready before its first frame, its state; whether this frame draws
-    /// through it.
-    title_source: Option<std::sync::Arc<title::load::Source>>,
-    title_cache: std::path::PathBuf,
-    title_waiting: Vec<(u64, title::load::TitleModel)>,
-    title: Option<title::live::TitleView>,
-    title_active: bool,
+    /// The models' acceleration structures for the ray-traced shadows
+    /// (`raytrace.rs`).
+    ray: raytrace::Scene,
 }
 
 /// The title's microdetail atlas (`view_textures::detail_atlas`): layers
@@ -572,27 +594,13 @@ impl Gpu {
         self.waiting_stars = Some(stars);
     }
 
+    /// Has the weather's clouds drawn from the next frame on.
+    pub fn set_clouds(&mut self, clouds: std::sync::Arc<clouds::CloudTextures>) {
+        self.waiting_clouds = Some(clouds);
+    }
+
     /// Drops every model and texture (at the next frame).
-    /// Gives the title path its snapshot (once the world is open) and the
-    /// cache folder its log is written in.
-    pub fn set_title_source(&mut self, source: std::sync::Arc<title::load::Source>, cache: &std::path::Path) {
-        self.title_source = Some(source);
-        self.title_cache = cache.to_path_buf();
-    }
-
-    /// A model made ready for the title path.
-    pub fn add_title_model(&mut self, key: u64, model: title::load::TitleModel) {
-        match &mut self.title {
-            Some(view) => view.add(key, model),
-            None => self.title_waiting.push((key, model)),
-        }
-    }
-
     pub fn clear(&mut self) {
-        self.title_waiting.clear();
-        if let Some(view) = &mut self.title {
-            view.clear();
-        }
         self.uses.clear();
         self.waiting_models.clear();
         self.waiting_textures.clear();
@@ -601,22 +609,82 @@ impl Gpu {
         self.clear = true;
     }
 
+    /// A model's parts as drawn, a line each (the self-test's `pickat`):
+    /// triangles, family, the textures it names and its switches.
+    pub fn describe(&self, key: u64) -> Option<String> {
+        let model = self.models.get(&key)?;
+        let id = |id: Option<u64>| id.map_or_else(|| "-".to_owned(), |id| format!("{id:016x}"));
+        let lines: Vec<String> = model
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(n, p)| {
+                let l = &p.look;
+                format!(
+                    "  part {n}: {} triangles, {:?}, colour {} (set {}), layer {}, normal {}, specular {}, packed {}, palette {} (tint {}), cutout {}, strands {}, flora {:?}, uber {}",
+                    p.count / 3,
+                    l.family,
+                    id(l.colour),
+                    l.colour_set,
+                    id(l.layer),
+                    id(l.normal),
+                    id(l.specular),
+                    id(l.packed),
+                    id(l.palette),
+                    l.tint,
+                    l.cutout,
+                    l.strands,
+                    l.flora,
+                    l.uber.is_some()
+                )
+            })
+            .collect();
+        Some(lines.join("\n"))
+    }
+
     /// Whether everything given is on the GPU, and no larger mips are
     /// wanted or on the way.
     pub fn settled(&self) -> bool {
-        self.has_room() && self.streaming.idle()
+        self.nothing_waiting() && self.streaming.idle()
     }
 
-    /// Whether no model or picture waits to be uploaded (more can be
-    /// given without piling up).
-    pub fn has_room(&self) -> bool {
+    /// Whether no model or picture waits to be uploaded.
+    fn nothing_waiting(&self) -> bool {
         self.waiting_models.is_empty() && self.waiting_textures.is_empty() && self.waiting_cubes.is_empty()
+    }
+
+    /// Whether more can be given without piling up: less than two frames'
+    /// uploads ([`UPLOAD_PER_FRAME`]) wait, and no cube map. (Waiting for
+    /// an empty queue took one model or picture a frame: a region of
+    /// 3,000 models loaded in 52 s whatever the loading threads.)
+    pub fn has_room(&self) -> bool {
+        let models: usize = self.waiting_models.iter().map(|(_, model)| model.bytes()).sum();
+        let textures: usize = self.waiting_textures.iter().map(|(_, image)| image.rgba.len()).sum();
+        self.waiting_cubes.is_empty() && models + textures < 2 * UPLOAD_PER_FRAME
+    }
+
+    /// Whether the ray-traced shadows are on and their structures not yet
+    /// all built and placed (the self-test's `waitrays`).
+    pub fn rays_building(&self) -> bool {
+        raytrace::RAYTRACE.load(std::sync::atomic::Ordering::Relaxed) && raytrace::AVAILABLE.load(std::sync::atomic::Ordering::Relaxed) && self.ray.building()
+    }
+
+    /// What the ray-traced shadows' structures hold, in a line.
+    pub fn rays_report(&self) -> String {
+        self.ray.report()
     }
 
     /// Whether the model `key` is on the GPU (and not about to be
     /// dropped with everything).
     pub fn has_model(&self, key: u64) -> bool {
         !self.clear && self.models.contains_key(&key)
+    }
+
+    /// How far each level of detail of model `key` is drawn, the finest
+    /// first (`CpuModel::level_distances`); empty for a model of one level
+    /// or one not on the GPU.
+    pub fn level_distances(&self, key: u64) -> &[f32] {
+        self.models.get(&key).map_or(&[], |model| model.level_distances.as_slice())
     }
 
     /// Whether the model `key` is on the GPU or on the way there.
@@ -629,11 +697,19 @@ impl Gpu {
         self.models.iter().filter(|_| !self.clear).map(|(k, m)| (*k, m.bytes))
     }
 
-    /// The textures on the GPU or on the way there.
+    /// The textures on the GPU or on the way there, but for those only the
+    /// models waiting to be evicted use: they go at the next frame, and a
+    /// region begun meanwhile that took them as there never read them
+    /// again (a grass overlay read for one region, dropped as it went,
+    /// left the next region's median on the blank white).
     pub fn texture_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        let mut evicted = self.evicted.clone();
+        evicted.sort_unstable();
+        evicted.dedup();
+        let going = self.uses.used_only_by(evicted.iter().filter_map(|key| self.models.get(key)).map(|model| uses::looks(&model.parts)));
         let kept = self.textures.keys().filter(|_| !self.clear);
         let waiting = self.waiting_textures.iter().map(|(id, _)| id).chain(self.waiting_cubes.iter().map(|(id, _)| id));
-        kept.chain(waiting).copied().chain(self.streaming.waiting_ids())
+        kept.chain(waiting).copied().chain(self.streaming.waiting_ids()).filter(move |id| !going.contains(id))
     }
 
     /// Drops the models `keys` at the next frame, and with them the
@@ -651,6 +727,7 @@ impl Gpu {
         self.textures.clear();
         self.materials.clear();
         self.imposters.forget_waiting();
+        self.ray.clear();
         (self.model_bytes, self.texture_bytes) = (0, 0);
         self.clear = false;
     }
@@ -662,11 +739,9 @@ impl Gpu {
         if self.evicted.is_empty() {
             return;
         }
-        if let Some(view) = &mut self.title {
-            view.evict(&self.evicted);
-        }
         let mut unused = Vec::new();
         for key in std::mem::take(&mut self.evicted) {
+            self.ray.forget(key);
             if let Some(model) = self.models.remove(&key) {
                 self.model_bytes -= model.bytes;
                 unused.extend(self.uses.remove(uses::looks(&model.parts)));
@@ -925,7 +1000,7 @@ mod tests {
         assert_eq!(cpu.indices, [0, 1, 2, 3, 4, 5, 5, 4, 6]);
         // The second mesh has no texture coordinates: drawn plain.
         assert_eq!(cpu.parts, [
-            super::Part { first: 0, count: 3, look: textured, centre: [0.5, 0.5, 0.0] },
+            super::Part { first: 0, count: 3, look: textured, centre: [0.5, 0.5, 0.0], level: 0 },
             super::Part { centre: [0.5, 0.5, 1.0], ..super::Part::plain(3, 6) }
         ]);
         assert_eq!((cpu.triangles(), cpu.bytes()), (3, 7 * VERTEX * 4 + 9 * 4));
