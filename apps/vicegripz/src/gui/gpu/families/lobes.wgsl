@@ -266,14 +266,20 @@ const COAT_F0: f32 = 0.02;
 // on the coat's normal `normal`, the coat's own Fresnel taking its share
 // of the light from what lies under it.
 fn coat_over(base: vec3<f32>, coat: f32, coat_roughness: f32, normal: vec3<f32>, v: vec3<f32>, l: vec3<f32>, sun: vec3<f32>, sky: f32, occlusion: f32) -> vec3<f32> {
+    return coat_over_f0(base, coat, COAT_F0, coat_roughness, normal, v, l, sun, sky, occlusion);
+}
+
+// The same with the coat's reflectance at normal incidence `f0` (a
+// vehicle's paint states 0.04 or 0.08: feed 75 §3).
+fn coat_over_f0(base: vec3<f32>, coat: f32, f0: f32, coat_roughness: f32, normal: vec3<f32>, v: vec3<f32>, l: vec3<f32>, sun: vec3<f32>, sky: f32, occlusion: f32) -> vec3<f32> {
     let h = normalize(l + v);
     let voh = clamp(dot(v, h), 0.0, 1.0);
-    let fc = COAT_F0 + (1.0 - COAT_F0) * pow(1.0 - voh, 5.0);
+    let fc = f0 + (1.0 - f0) * pow(1.0 - voh, 5.0);
     let nol = clamp(dot(normal, l), 0.0, 1.0);
     let nov = clamp(abs(dot(normal, v)), 1e-4, 1.0);
     let a = max(0.001, coat_roughness * coat_roughness);
     let coat_sun = fc * d_ggx(clamp(dot(normal, h), 0.0, 1.0), a) * v_smith(nov, nol, a) * nol * sun;
-    let fv = COAT_F0 + (1.0 - COAT_F0) * pow(1.0 - nov, 5.0);
+    let fv = f0 + (1.0 - f0) * pow(1.0 - nov, 5.0);
     let coat_sky = sky_specular(reflect(-v, normal), coat_roughness) * fv * sky * mix(0.5, 1.0, occlusion);
     return base * (1.0 - fv * coat) + (coat_sun + coat_sky) * coat;
 }

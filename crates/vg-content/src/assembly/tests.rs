@@ -52,6 +52,13 @@ fn names_split_into_stem_and_detail() {
 }
 
 #[test]
+fn a_vehicle_seen_from_afar_takes_its_far_model_never_the_high() {
+    assert_eq!(Lods { hi: Some(1), mid: Some(2), plain: Some(3) }.distant(), Some(3));
+    assert_eq!(Lods { hi: Some(1), mid: Some(2), plain: None }.distant(), Some(2));
+    assert_eq!(Lods { hi: Some(1), mid: None, plain: None }.distant(), None);
+}
+
+#[test]
 fn a_vehicle_gathers_its_parts_and_the_shared_wheels() {
     let entries = [
         entry(0, "van.#ft", 120, true),

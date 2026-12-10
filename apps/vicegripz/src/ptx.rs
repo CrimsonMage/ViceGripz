@@ -21,13 +21,22 @@
 //!
 //! Time: an effect's clock runs over its duration (picked once) and loops
 //! as `num_loops` says; its event emitters spawn over their part of that
-//! time. Particles live in world space from their spawn on. An effect is
+//! time, a one-shot emitter (its rule's byte +0x2f0) its whole count at
+//! once, in the first frame of its part in each loop. Particles live in world space from their spawn on. An effect is
 //! run ahead by its `pre_update_time` when it starts, so steam is
 //! already flowing when it is first drawn.
+//!
+//! Evolutions: the game's named values (`speed`, `throttle`, ...) move
+//! the rules' curves (`evolution.rs`); an instance keeps its rules as
+//! read and the rules blended at its values, made again when a value
+//! changes ([`EffectInstance::set_evolution`]).
 
 pub mod behaviours;
 pub mod domain;
 mod emitter;
+pub mod evolution;
+pub mod engine_damage;
+pub mod exhaust;
 pub mod particle;
 pub mod point;
 pub mod random;
@@ -130,14 +139,48 @@ impl EffectRules {
     }
 }
 
+impl EffectRules {
+    /// The rules with their curves moved by the evolution values
+    /// `values`: the effect's own (by its list), and each event's
+    /// emitter rule, domains and particle behaviours (by the event's).
+    pub fn evolved(&self, values: &evolution::Values) -> EffectRules {
+        let mut effect = self.effect.clone();
+        if let Some(list) = &self.effect.evolutions {
+            evolution::evolve_all(&mut effect.keyframes, list, values);
+        }
+        EffectRules { effect, events: self.events.iter().map(|e| e.evolved(values)).collect() }
+    }
+}
+
+impl EventRules {
+    /// The event's rules with the curves its evolution list names moved
+    /// by `values`.
+    pub fn evolved(&self, values: &evolution::Values) -> EventRules {
+        let Some(list) = &self.event.evolutions else {
+            return self.clone();
+        };
+        let mut emitter = self.emitter.clone();
+        let mut particle = self.particle.clone();
+        evolution::evolve_all(&mut emitter.keyframes, list, values);
+        for domain in [&mut emitter.creation, &mut emitter.target].into_iter().flatten() {
+            evolution::evolve_all(&mut domain.keyframes, list, values);
+        }
+        for behaviour in &mut particle.behaviours {
+            evolution::evolve_all(&mut behaviour.keyframes, list, values);
+        }
+        event_rules(&self.event, emitter, particle)
+    }
+}
+
 fn event_rules(event: &EventEmitter, emitter: EmitterRule, particle: ParticleRule) -> EventRules {
     let batch = Batch {
         particle_rule: particle.name_hash,
         textures: particle.textures,
         frame_count: particle.frame_count().unwrap_or(1).max(1),
-        blend: rules::blend_mode(particle.draw_low),
+        blend: rules::blend_mode(&particle),
         lighting: rules::lighting(&particle),
         soft: particle.option(properties::SOFT).is_some(),
+        sort: point::SortMode::of(particle.sort_mode),
     };
     EventRules {
         event: event.clone(),
@@ -152,7 +195,12 @@ fn event_rules(event: &EventEmitter, emitter: EmitterRule, particle: ParticleRul
 /// An effect playing at a place.
 #[derive(Debug, Clone)]
 pub struct EffectInstance {
+    /// The rules as played (blended at `values`), and as read.
     rules: Arc<EffectRules>,
+    base: Arc<EffectRules>,
+    values: evolution::Values,
+    /// Whether it was told to stop emitting (its particles live on).
+    stopped: bool,
     transform: Transform,
     /// Its own seed (the effect instance's +0x2a0).
     seed: u32,
@@ -195,7 +243,7 @@ impl EffectInstance {
         let duration = random::lerp(effect.duration[0], effect.duration[1], random::bias(seed, 1));
         let playback = random::lerp(effect.playback_rate[0], effect.playback_rate[1], random::bias(seed, 2));
         let emitters = (0..rules.events.len() as u32).map(|k| EmitterInstance::new(random::mixed(seed, k + 1))).collect();
-        let mut instance = EffectInstance { rules, transform, seed, time: 0.0, duration: duration.max(1e-3), loops_done: 0, playback: if playback > 0.0 { playback } else { 1.0 }, zoom, fade: 1.0, emitters };
+        let mut instance = EffectInstance { base: Arc::clone(&rules), rules, values: evolution::Values::default(), stopped: false, transform, seed, time: 0.0, duration: duration.max(1e-3), loops_done: 0, playback: if playback > 0.0 { playback } else { 1.0 }, zoom, fade: 1.0, emitters };
         instance.pre_update();
         instance
     }
@@ -203,6 +251,33 @@ impl EffectInstance {
     /// Draws it at `fade` of its alpha (0..1).
     pub fn set_fade(&mut self, fade: f32) {
         self.fade = fade.clamp(0.0, 1.0);
+    }
+
+    /// Moves it to `transform` (its particles stay where they are: they
+    /// live in world space).
+    pub fn set_transform(&mut self, transform: Transform) {
+        self.transform = transform;
+    }
+
+    /// Sets evolution `name_hash` (the lower-case hash of its name) to
+    /// `value` (0..1): the rules are blended anew where the rounded value
+    /// changed.
+    pub fn set_evolution(&mut self, name_hash: u32, value: f32) {
+        if self.values.set(name_hash, value) {
+            self.rules = if self.values.all_zero() { Arc::clone(&self.base) } else { Arc::new(self.base.evolved(&self.values)) };
+        }
+    }
+
+    /// The value evolution `name_hash` is set to.
+    #[cfg(test)]
+    pub fn evolution(&self, name_hash: u32) -> f32 {
+        self.values.get(name_hash)
+    }
+
+    /// Stops it emitting: its particles live out their lives, then it is
+    /// done ([`EffectInstance::alive`]).
+    pub fn stop(&mut self) {
+        self.stopped = true;
     }
 
     fn pre_update(&mut self) {
@@ -218,7 +293,12 @@ impl EffectInstance {
 
     /// Whether it emits still or has particles alive.
     pub fn alive(&self) -> bool {
-        rules::still_emitting(self.rules.effect.num_loops, self.loops_done) || self.particle_count() > 0
+        self.emitting() || self.particle_count() > 0
+    }
+
+    /// Whether it spawns still: not stopped, loops left.
+    fn emitting(&self) -> bool {
+        !self.stopped && rules::still_emitting(self.rules.effect.num_loops, self.loops_done)
     }
 
     /// Particles alive.
@@ -255,7 +335,7 @@ impl EffectInstance {
 
     fn step(&mut self, dt: f32, environment: &Environment) {
         let effect_time = (self.time / self.duration).clamp(0.0, 1.0);
-        let emitting = rules::still_emitting(self.rules.effect.num_loops, self.loops_done);
+        let emitting = self.emitting();
         let effect_tint = self.tint(effect_time);
         let camera_distance = rules::length(rules::sub(self.transform.position, environment.camera));
         for (emitter, event) in self.emitters.iter_mut().zip(&self.rules.events) {
@@ -281,7 +361,8 @@ impl EffectInstance {
                 // The attractor domain is not read. (left out)
                 attractor: None,
             };
-            emitter.step(event, &ctx, playback, emitting && (start..=end).contains(&effect_time), dt);
+            let spawn_loop = (emitting && (start..=end).contains(&effect_time)).then_some(self.loops_done);
+            emitter.step(event, &ctx, playback, spawn_loop, dt);
         }
         self.time += dt * self.playback;
         while self.time >= self.duration {
@@ -300,7 +381,7 @@ impl EffectInstance {
             return;
         }
         for (emitter, event) in self.emitters.iter().zip(&self.rules.events) {
-            if emitter.len() == 0 || event.batch.blend == BlendMode::Subtractive {
+            if emitter.len() == 0 || event.batch.blend == BlendMode::Refract {
                 continue;
             }
             let batch = out.batch(&event.batch);

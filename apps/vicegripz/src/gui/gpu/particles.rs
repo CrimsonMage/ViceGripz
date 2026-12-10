@@ -1,6 +1,7 @@
 //! The title's ptx sprite renderer (`particles.wgsl`) for the points the
 //! CPU simulation writes (`crate::ptx`, handed over in
-//! [`super::Frame::particles`]): sorted back to front within each batch,
+//! [`super::Frame::particles`]): ordered within each batch by its rule's
+//! sort mode ([`crate::ptx::point::SortMode`]),
 //! the farthest batch first, packed into a storage buffer and drawn as
 //! quads pulled from it, one draw per batch, into the timecycle's exposed
 //! light after the atmosphere (`atmosphere.rs`), before its exposure is
@@ -33,9 +34,16 @@ pub use super::sources::PARTICLES_WGSL;
 const POINT_BYTES: u64 = 96;
 /// Bytes of the frame's sprite view (`SpriteView`).
 const VIEW_BYTES: u64 = 48;
-/// What an emissive brightness of 1 is, in cd/m². (inferred: chosen so
-/// the fire pit's flames read as flames by day and by night)
-const EMISSIVE_NITS: f32 = 4000.0;
+/// What an emissive brightness of 1 is, in cd/m². Read: the title's
+/// sprite pixel program sends texture x colour x the point's emissive
+/// (the draw-batch program's random pick between the rule's emissive
+/// keys, unscaled) x two per-draw factors found 1 in every captured draw,
+/// times the second word of the lux compression record (1/lux), which the
+/// composite multiplies back by lux: one unit of the title's lit light per
+/// unit of emissive, and the timecycle's `particle_emissive_intensity_mult`
+/// is 1 in every cycle at every hour. That the title's lit light is in
+/// cd/m², as ours, is inferred from its sky (thousands by day, as ours).
+const EMISSIVE_NITS: f32 = 1.0;
 /// The depth gap soft sprites fade over (metres). (inferred: the title's
 /// constants are per effect, feed 50 §3.4.3, and not read)
 const SOFT_RANGE: f32 = 0.5;
@@ -272,17 +280,12 @@ impl Particles {
     /// The points of `list`, sorted and packed per batch, and the runs to
     /// draw (the farthest batch first).
     fn pack_runs(&mut self, list: &DrawList, eye: [f32; 3], forward: [f32; 3]) -> Vec<Run> {
-        let depth = |p: &Point| (0..3).map(|k| (p.position[k] - eye[k]) * forward[k]).sum::<f32>();
-        let mut by_batch: Vec<Vec<(f32, usize)>> = vec![Vec::new(); list.batches.len()];
-        for (n, point) in list.points.iter().enumerate() {
-            if let Some(points) = by_batch.get_mut(point.batch as usize) {
-                points.push((depth(point), n));
-            }
-        }
+        let by_batch = sorted_by_batch(list, eye);
+        let depth = |n: usize| (0..3).map(|k| (list.points[n].position[k] - eye[k]) * forward[k]).sum::<f32>();
         let mut order: Vec<(f32, usize)> = Vec::new();
-        for (batch, points) in by_batch.iter_mut().enumerate() {
-            points.sort_by(|a, b| b.0.total_cmp(&a.0));
-            if let Some(&(farthest, _)) = points.first() {
+        for (batch, points) in by_batch.iter().enumerate() {
+            let farthest = points.iter().map(|&(_, n)| depth(n)).reduce(f32::max);
+            if let Some(farthest) = farthest {
                 order.push((farthest, batch));
             }
         }
@@ -417,6 +420,24 @@ impl Particles {
     }
 }
 
+/// Per batch of `list` its points' numbers, each with its key by the
+/// batch's sort mode, from the least key up (a stable sort: unsorted
+/// batches keep their order).
+fn sorted_by_batch(list: &DrawList, eye: [f32; 3]) -> Vec<Vec<(f32, usize)>> {
+    let mut by_batch: Vec<Vec<(f32, usize)>> = vec![Vec::new(); list.batches.len()];
+    for (n, point) in list.points.iter().enumerate() {
+        let Some(batch) = list.batches.get(point.batch as usize) else {
+            continue;
+        };
+        let distance = (0..3).map(|k| (point.position[k] - eye[k]).powi(2)).sum::<f32>().sqrt();
+        by_batch[point.batch as usize].push((batch.sort.key(distance, point.age, point.pick), n));
+    }
+    for points in &mut by_batch {
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    by_batch
+}
+
 /// A particle texture onto the GPU (colour formats viewed through sRGB);
 /// `None` where the device cannot take it.
 fn upload_sprite(device: &wgpu::Device, queue: &wgpu::Queue, image: &SpriteImage) -> Option<SpriteTexture> {
@@ -447,13 +468,14 @@ fn upload_sprite(device: &wgpu::Device, queue: &wgpu::Queue, image: &SpriteImage
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ptx::point::SortMode;
 
     fn batch(textures: [(usize, u64); 2]) -> Batch {
         let mut ids = [0u64; 11];
         for (slot, id) in textures {
             ids[slot] = id;
         }
-        Batch { particle_rule: 1, textures: ids, frame_count: 1, blend: BlendMode::Alpha, lighting: Lighting::Lit, soft: false }
+        Batch { particle_rule: 1, textures: ids, frame_count: 1, blend: BlendMode::Alpha, lighting: Lighting::Lit, soft: false, sort: SortMode::default() }
     }
 
     #[test]
@@ -481,5 +503,20 @@ mod tests {
         assert_eq!(out.len() as u64 * 4, POINT_BYTES);
         assert_eq!(f32::from_bits(out[16]), 3.0);
         assert_eq!(&out[20..], &[8, 4, 9, 0]);
+    }
+
+    #[test]
+    fn each_batch_is_drawn_from_the_least_key_of_its_sort_mode() {
+        let at = |x: f32, age: f32, batch: u32| Point { position: [x, 0.0, 0.0], age, batch, ..Point::default() };
+        let mut far_first = batch([(0, 0), (0, 0)]);
+        far_first.sort = SortMode::NegatedDistance;
+        let mut young_first = batch([(0, 0), (0, 0)]);
+        young_first.sort = SortMode::Age;
+        let list = DrawList {
+            points: vec![at(1.0, 3.0, 0), at(5.0, 1.0, 0), at(3.0, 2.0, 0), at(1.0, 3.0, 1), at(5.0, 1.0, 1), at(3.0, 2.0, 1)],
+            batches: vec![far_first, young_first],
+        };
+        let order: Vec<Vec<usize>> = sorted_by_batch(&list, [0.0; 3]).iter().map(|b| b.iter().map(|&(_, n)| n).collect()).collect();
+        assert_eq!(order, [vec![1, 2, 0], vec![4, 5, 3]]);
     }
 }

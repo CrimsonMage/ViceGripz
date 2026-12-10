@@ -21,10 +21,13 @@ use crate::rpf9::{self, Reader};
 use crate::scan::Item;
 
 /// The layer words a hair drawable's grooms are named with, the most
-/// used first (counted over the names that resolve in the dump).
-pub const LAYERS: [&str; 33] = [
+/// used first (counted over the names that resolve in the dump), then
+/// those a ponytail's grooms were found to carry (the protagonist's in a
+/// captured frame: eight grooms, of which the first list named two).
+pub const LAYERS: [&str; 39] = [
     // A person's hair.
     "base", "hairline", "top", "main", "front", "fringe", "bun", "sides", "back", "ponytail", "nape", "crown", "side", "full", "tail", "strands", "lod1",
+    "babyhair", "baseclumps", "cap", "ponytail_base", "ponytail_filler", "ponytail_tie",
     // An animal's fur (its `..._fur_<part>_<length>_<NN>` drawables).
     "head", "body", "neck", "belly", "whiskers", "paws", "ear", "ears", "legs", "arms", "feet", "mane", "hands", "beard", "wings", "rear",
 ];

@@ -55,11 +55,39 @@ pub fn spawn_count(amount: f32, carry: f32) -> (u32, f32) {
 }
 
 /// The amount spawned over `dt` seconds at `rate` a second, at the
-/// event's playback rate `playback`. (inferred: the feed's RAGE
-/// convention; the title's spawn function was not found)
+/// event's playback rate `playback`. The rate a second times the step is
+/// read (the title's spawn amount, 0x140673090); the time scale it also
+/// multiplies by (the emitter's, 0x1455a5cb0) is taken as the event's
+/// playback rate (inferred), and the share of a frame an emitter starts
+/// or ends within and the spawn over distance are left out.
 pub fn spawn_amount(rate: f32, dt: f32, playback: f32) -> f32 {
     rate * dt * playback
 }
+
+/// The amount a one-shot emitter spawns: its spawn rate's pick itself, a
+/// count, not a rate (read: 0x140673090 takes the pick, times the
+/// emitter's scale, without the step or the time scale where the rule's
+/// one-shot byte is set).
+pub fn burst_amount(rate: f32) -> f32 {
+    rate.max(0.0)
+}
+
+/// Whether an emitter rule is one-shot by its byte +0x2f0: at 1 it
+/// spawns only in the frame it starts (the emitter's prep, 0x144adae20,
+/// spawns it only when its start flags are set, not by its event's
+/// time), its whole count at once (0x140673090), keeping no fraction
+/// over (0x144f659f0) and with every particle born at the frame's start
+/// (0x140c6bd10). Read in the title's executable; that the start flags
+/// mean the emitter's first frame in a loop of its effect is inferred
+/// (they are cleared after each spawn, 0x144ad98d6).
+pub fn is_one_shot(byte: u8) -> bool {
+    byte == 1
+}
+
+/// A new particle's corners' reach where no size behaviour sets it: one
+/// metre each side (the point initialiser 0x144ad9dd0 writes its extents
+/// and colour, +0x58 and +0x60, as eight halves of 1.0: read).
+pub const UNSIZED_EXTENTS: [f32; 4] = [1.0; 4];
 
 /// What a domain's spawn amount is scaled by where its byte +0x1a9 asks
 /// (1 its surface, 2 its volume; other values 1), from its half extents
@@ -77,13 +105,6 @@ pub fn domain_measure(shape: DomainShape, mode: u8, outer: [f32; 3], inner: [f32
         (DomainShape::Cylinder, 2) => PI * 2.0 * y * (x * z - xi * zi),
         _ => 1.0,
     }
-}
-
-/// Whether an emitter keeps the fraction of a particle left over from
-/// one frame to the next: not where its rule's byte +0x2f0 is 1 (feed 65,
-/// S2, read).
-pub fn keeps_carry(no_carry_byte: u8) -> bool {
-    no_carry_byte != 1
 }
 
 /// Where in the frame (0 its start, 1 its end) new particle `k` of an
@@ -329,15 +350,19 @@ pub fn flipbook_grid(frames: u32, width: u32, height: u32) -> (u32, u32) {
     (columns, frames.div_ceil(columns))
 }
 
-/// How a particle rule blends, by the low byte of its draw word (+0x410).
-/// (inferred: the engine family's blend sets in order: normal, add,
-/// subtract, composite, composite alpha; fire is 1, moths 0, steam 3,
-/// smoke 4, distortion 2)
-pub fn blend_mode(draw_low: u8) -> BlendMode {
-    match draw_low {
-        1 => BlendMode::Additive,
-        2 => BlendMode::Subtractive,
-        _ => BlendMode::Alpha,
+/// How a particle rule blends: a refracting rule (its `refract` shader
+/// option) bends what is behind and is not drawn; an emissive one adds
+/// its light; the rest lie over what is behind by their alpha.
+/// (inferred: the title picks additive or blended per particle by a flag
+/// whose source is not traced; its byte +0x410, once taken for the
+/// blend, is the sort mode, read)
+pub fn blend_mode(rule: &ParticleRule) -> BlendMode {
+    if rule.option(properties::REFRACT).is_some() {
+        return BlendMode::Refract;
+    }
+    match lighting(rule) {
+        Lighting::Emissive => BlendMode::Additive,
+        Lighting::Lit | Lighting::Translucent => BlendMode::Alpha,
     }
 }
 

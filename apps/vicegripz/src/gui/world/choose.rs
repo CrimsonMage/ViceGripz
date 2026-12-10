@@ -297,21 +297,27 @@ impl WorldView {
         if let Some(wanted) = self.then_pick.take() {
             selected = place.get(&wanted).copied().into_iter().collect();
         }
-        // What is wanted soon is kept on the GPU as what is drawn is.
-        let wanted: HashSet<u64> = instances.iter().chain(&props).chain(&underlay).map(|i| i.model).chain(region.prefetch.iter().map(key)).collect();
+        // What is wanted soon is kept on the GPU as what is drawn is; the
+        // traffic's vehicles are kept (and dropped) by its own budget.
+        let traffic = self.traffic.model_keys();
+        let wanted: HashSet<u64> = instances.iter().chain(&props).chain(&underlay).map(|i| i.model).chain(region.prefetch.iter().map(key)).chain(traffic).collect();
         let outgoing = self.outgoing(&numbers);
         let (present, asked, texture_bytes, dropped) = self.make_room(&wanted, eye);
         let new = wanted.iter().filter(|k| !present.contains(k) && **k != MARKER).count();
         let already = region.models.iter().filter(|m| present.contains(&key(m))).count();
         let point_count = numbers.iter().filter(|&&n| n >= POINT_BASE).count();
+        let count = |n: usize| crate::gui::kit::thousands(n as u64);
         self.message = format!(
-            "{} placements, {} scattered props and {point_count} scenario points of {} models ({} on the GPU already, {new} to load, {dropped} dropped); not drawn: {} whose model no image names, {} of other levels of detail.",
-            instances.len() - point_count,
-            props.len(),
-            region.models.len(),
-            present.len(),
-            region.unresolved,
-            region.other_levels
+            "{} placements, {} scattered props and {} scenario points of {} models ({} on the GPU already, {} to load, {} dropped); not drawn: {} whose model no image names, {} of other levels of detail",
+            count(instances.len() - point_count),
+            count(props.len()),
+            count(point_count),
+            count(region.models.len()),
+            count(present.len()),
+            count(new),
+            count(dropped),
+            count(region.unresolved),
+            count(region.other_levels)
         );
         let threads = loaders();
         let loading = Arc::new(Loading {

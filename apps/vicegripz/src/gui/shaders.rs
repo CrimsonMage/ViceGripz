@@ -86,7 +86,7 @@ impl ArchiveView {
                     .map(|i| i as u32)
                     .collect();
             }
-            kit::label(ui, &format!("{} of {} records", self.rows.len(), self.programs().len()));
+            kit::label(ui, &format!("{} of {} records", kit::thousands(self.rows.len() as u64), kit::thousands(self.programs().len() as u64)));
         });
         const COLUMNS: [kit::Column; 3] = [kit::num("#", 64.0), kit::num("Bytes", 80.0), kit::col("Name", 160.0)];
         kit::header(ui, &COLUMNS, None, 0.0);
@@ -97,7 +97,7 @@ impl ArchiveView {
             for row in range {
                 let index = self.rows[row] as usize;
                 let p = &self.programs()[index];
-                let cells = [index.to_string(), p.unpacked.to_string(), name(p).to_owned()];
+                let cells = [index.to_string(), kit::thousands(p.unpacked as u64), name(p).to_owned()];
                 let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
                 if kit::row(ui, row, self.selected == Some(index), &COLUMNS, &cells, None).clicked() {
                     picked = Some(index);
@@ -121,7 +121,7 @@ impl ArchiveView {
         if self.lines.is_empty() {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.4);
-                ui.label(egui::RichText::new("Pick a shader record from the list").color(super::theme::palette().dim).size(15.0));
+                ui.label(egui::RichText::new("Pick a shader record from the list").color(super::theme::palette().dim).size(super::theme::HEADING));
             });
             return;
         }

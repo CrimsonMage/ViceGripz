@@ -21,10 +21,10 @@ pub const PART_BYTES: u32 = 64;
 /// vectors, the wind table's block and the sea's (`wind.wgsl`).
 pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 10 + 4 * (crate::wind_table::WIND_FLOATS + crate::ocean::SEA_FLOATS) as u64;
 /// Bytes of a light (`PointLight` in the shader), and the lights a view
-/// holds at most (the lights, the nearest first, then the lit windows:
-/// `lamps.rs`).
+/// holds at most (the lights, the nearest first, then the windows:
+/// `lamps.rs`'s `GLOWS` and `WINDOWS`).
 pub const LIGHT_BYTES: u64 = 64;
-pub const MAX_LIGHTS: u64 = 163_840;
+pub const MAX_LIGHTS: u64 = 131_072 + 65_536;
 /// Vectors of four floats the rooms' light takes at most (`rooms` of the
 /// shader: two per room, four per opening).
 pub const ROOM_VECTORS: u64 = 1 << 16;
@@ -61,7 +61,7 @@ pub const CUBE_BINDINGS: [u32; 2] = [DETAIL_BINDING + 1, DETAIL_BINDING + 2];
 pub const UBER_BYTES: u64 = 16 * vg_content::look::MATERIAL_ROWS as u64;
 /// Textures the views sample in one stage at most: the frame's and a
 /// material's, with room.
-pub const STAGE_TEXTURES: u32 = 40;
+pub const STAGE_TEXTURES: u32 = 48;
 /// The sky's cubes and the environment table.
 const IRRADIANCE_SIZE: u32 = 32;
 const PREFILTER_SIZE: u32 = 128;
@@ -163,6 +163,8 @@ pub struct Shared {
     pub no_reflections: wgpu::TextureView,
     /// The lights' glows (`vs_glow`, `fs_glow`).
     pub glow: wgpu::RenderPipeline,
+    /// The night's lit windows (`windows.rs`).
+    pub windows: super::windows::Programs,
     /// The timecycle's sky, atmosphere, exposure and tone curve.
     pub atmosphere: super::atmosphere::Programs,
     pub sky: Sky,
@@ -553,6 +555,15 @@ fn frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             texture_entry(16, D::D2, wgpu::TextureSampleType::Float { filterable: false }),
             // The screen-space reflections (`reflect.wgsl`).
             texture_entry(17, D::D2, float),
+            // The night's window light (`windows.wgsl`).
+            texture_entry(18, D::D2Array, wgpu::TextureSampleType::Float { filterable: false }),
+            // The vehicle's paint records (`vehicle_records.rs`).
+            wgpu::BindGroupLayoutEntry {
+                binding: 19,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(4) },
+                count: None,
+            },
         ],
     })
 }
@@ -676,12 +687,13 @@ impl Shared {
             reflect: compute(device, &programs, &reflect, "cs_reflect"),
             no_reflections: super::reflect::none(device),
             glow: glow_pipeline(device, &programs, &scene, &frame_layout),
+            windows: super::windows::Programs::new(device, queue, &programs),
             atmosphere,
             sky: bake_sky(device, queue, &programs),
             timer: super::timer::Timer::new(device, queue),
             raytrace: super::raytrace::Programs::new(device, queue, &programs),
             hair: super::hair_tables::HairTables::new(device, queue, hair),
-            hair_vis: super::hair_vis::Programs::new(device, &programs, &scene, &super::hair_vis::Layouts { scene: &layout, cut: &cut_pipeline_layout, frame: &frame_layout, material: &material_layout }),
+            hair_vis: super::hair_vis::Programs::new((device, queue), &programs, &scene, &super::hair_vis::Layouts { scene: &layout, cut: &cut_pipeline_layout, frame: &frame_layout, material: &material_layout }),
             frame_layout,
             material_layout,
             cut_layout,

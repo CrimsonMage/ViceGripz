@@ -809,7 +809,9 @@ fn flora_transmits() -> bool {
 fn flora_blend(lit: vec3<f32>, s: Surface, colour: vec4<f32>, in: Varyings, v: vec3<f32>) -> vec4<f32> {
     let values = flora_row(0u);
     let path_values = flora_row(1u);
-    let absorption = values.rgb;
+    // A vehicle's window: its absorption by its window tint
+    // (`vehicle_paint.wgsl`).
+    let absorption = values.rgb * window_absorb_tint(in.stream.a);
     let least = values.w;
     let formula = max(0.0, path_values.x);
     let base = select(mix(least, formula, in.stream.a), formula, least < 0.0);

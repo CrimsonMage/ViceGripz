@@ -1,5 +1,5 @@
-//! A view's targets and buffers: its colour, depth, occlusion, shadow
-//! and ray-mask textures, the frame's uniform and light buffers, and the
+//! A view's targets and buffers: its colour, depth, occlusion, shadow,
+//! ray-mask and window-light textures, the frame's uniform and light buffers, and the
 //! bind groups that hold them, made again when the view's size changes.
 
 use eframe::egui_wgpu::wgpu;
@@ -40,11 +40,16 @@ pub struct ViewTargets {
     pub(super) lights_sent: usize,
     /// The rooms' light (`Frame::rooms`, `rooms_bytes`).
     pub(super) rooms: wgpu::Buffer,
+    /// The vehicle's paint records and the words last sent
+    /// (`vehicle_records.rs`).
+    pub(super) vehicle_records: super::super::vehicle_records::Records,
     /// The ray-traced shadows' mask, where the device traces rays
     /// (`raytrace.rs`).
     pub(super) ray_mask: Option<wgpu::TextureView>,
     /// The grown strands' visibility target (`hair_vis.rs`).
     pub(super) hair: super::super::hair_vis::Targets,
+    /// The night's window light (`windows.rs`).
+    pub(super) windows: super::super::windows::Targets,
     pub(super) frames: u32,
 }
 
@@ -90,14 +95,15 @@ struct FrameBuffers<'a> {
     lights: &'a wgpu::Buffer,
     grid: &'a wgpu::Buffer,
     rooms: &'a wgpu::Buffer,
+    vehicle_records: &'a wgpu::Buffer,
 }
 
 fn uniform(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
 }
 
-fn frame_bind(device: &wgpu::Device, shared: &Shared, sky: &Sky, buffers: &FrameBuffers, shadow: &wgpu::TextureView, (occlusion, ray_mask, reflections): (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView)) -> wgpu::BindGroup {
-    let FrameBuffers { frame, lights, grid, rooms } = buffers;
+fn frame_bind(device: &wgpu::Device, shared: &Shared, sky: &Sky, buffers: &FrameBuffers, shadow: &wgpu::TextureView, (occlusion, ray_mask, reflections, windows): (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView)) -> wgpu::BindGroup {
+    let FrameBuffers { frame, lights, grid, rooms, vehicle_records } = buffers;
     use wgpu::BindingResource as R;
     let entries = [
         wgpu::BindGroupEntry { binding: 0, resource: frame.as_entire_binding() },
@@ -118,6 +124,8 @@ fn frame_bind(device: &wgpu::Device, shared: &Shared, sky: &Sky, buffers: &Frame
         wgpu::BindGroupEntry { binding: 15, resource: R::TextureView(&shared.hair.scattering) },
         wgpu::BindGroupEntry { binding: 16, resource: R::TextureView(ray_mask) },
         wgpu::BindGroupEntry { binding: 17, resource: R::TextureView(reflections) },
+        wgpu::BindGroupEntry { binding: 18, resource: R::TextureView(windows) },
+        wgpu::BindGroupEntry { binding: 19, resource: vehicle_records.as_entire_binding() },
     ];
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("frame"), layout: &shared.frame_layout, entries: &entries })
 }
@@ -192,12 +200,16 @@ impl ViewTargets {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let buffers = FrameBuffers { frame: &frame, lights: &lights, grid: &light_grid, rooms: &rooms };
+        let vehicle_records = super::super::vehicle_records::Records::new(device);
+        let buffers = FrameBuffers { frame: &frame, lights: &lights, grid: &light_grid, rooms: &rooms, vehicle_records: &vehicle_records.buffer };
         let ray_mask = shared.raytrace.as_ref().map(|_| view(&target(device, "ray mask", size, 1, wgpu::TextureFormat::R32Float, 1, U::STORAGE_BINDING | U::TEXTURE_BINDING)));
         let reflections = super::super::reflect::Reflections::new(device, &shared.reflect, &shared.clamp, size, &depth);
+        let windows = super::super::windows::Targets::new(device, &shared.windows, size, &depth, &lights);
+        let hair = super::super::hair_vis::Targets::new(device, &shared.hair_vis, size, &depth);
         ViewTargets {
-            frame_bind: frame_bind(device, shared, sky, &buffers, &shadow_all, (&ao, ray_mask.as_ref().unwrap_or(&shared.no_occlusion), &reflections.result)),
-            frame_bare: frame_bind(device, shared, sky, &buffers, &shared.no_shadow, (&shared.no_occlusion, &shared.no_occlusion, &shared.no_reflections)),
+            frame_bind: frame_bind(device, shared, sky, &buffers, &shadow_all, (&ao, ray_mask.as_ref().unwrap_or(&shared.no_occlusion), &reflections.result, &windows.light)),
+            frame_bare: frame_bind(device, shared, sky, &buffers, &shared.no_shadow, (&shared.no_occlusion, &shared.no_occlusion, &shared.no_reflections, &shared.windows.none)),
+            windows,
             reflections,
             resolved_texture,
             ray_mask,
@@ -207,6 +219,7 @@ impl ViewTargets {
             light_grid,
             lights_sent: 0,
             rooms,
+            vehicle_records,
             size,
             colour,
             resolved,
@@ -218,7 +231,7 @@ impl ViewTargets {
             occlusion_bind,
             blur_bind,
             instances: instance_buffer(device, 0),
-            hair: super::super::hair_vis::Targets::new(device, &shared.hair_vis, size),
+            hair,
             frames: 0,
         }
     }

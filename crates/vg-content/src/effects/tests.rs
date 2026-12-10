@@ -77,6 +77,40 @@ impl Builder {
         self.array(at + 0x10, list, entries.len() as u16);
     }
 
+    /// An evolution list naming `names`, with one evolved property
+    /// `hash` of curves (evolution, source, entries); where it starts.
+    fn evolution_list(&mut self, names: &[&str], hash: u32, curves: &[(u32, u8, &[(f32, [f32; 4])])]) -> usize {
+        let list = self.alloc(evolution::EVOLUTION_LIST_SIZE);
+        let evolutions = self.alloc(evolution::EVOLUTION_SIZE * names.len());
+        for (k, name) in names.iter().enumerate() {
+            let text = self.text(name);
+            let at = evolutions + evolution::EVOLUTION_SIZE * k;
+            self.pointer(at, text);
+            self.u32(at + 8, hash_lower(name));
+        }
+        self.array(list, evolutions, names.len() as u16);
+        let items = self.alloc(evolution::EVOLVED_CURVE_SIZE * curves.len());
+        for (k, (index, source, entries)) in curves.iter().enumerate() {
+            let at = items + evolution::EVOLVED_CURVE_SIZE * k;
+            // The entries are laid out as a keyframe property's, whose
+            // array is at +0x10; the curve's is at +0.
+            let scratch = self.alloc(0x40);
+            self.keyframes(scratch, hash, entries);
+            let header: [u8; 16] = self.bytes[scratch + 0x10..scratch + 0x20].try_into().unwrap();
+            self.bytes[at..at + 16].copy_from_slice(&header);
+            self.u32(at + 0x20, *index);
+            self.bytes[at + 0x24] = *source;
+        }
+        let property = self.alloc(evolution::EVOLVED_PROPERTY_SIZE);
+        self.array(property, items, curves.len() as u16);
+        self.u32(property + 0x10, hash);
+        self.u32(property + 0x14, 1);
+        self.array(list + 0x10, property, 1);
+        self.u32(list + 0x28, 11);
+        self.u32(list + 0x30, 1);
+        list
+    }
+
     /// A dictionary of one rule; where it starts.
     fn dictionary(&mut self, hash: u32, rule: usize) -> usize {
         let dictionary = self.alloc(0x40);
@@ -164,6 +198,8 @@ fn minimal_list() -> (Vec<u8>, usize) {
     b.pointer(event + 0x50, emitter);
     b.pointer(event + 0x58, particle);
     b.u32(event + 0x78, u32::MAX);
+    let evolutions = b.evolution_list(&["speed", "LOD"], properties::SPAWN_RATE_OVER_TIME, &[(0, 0, &[(0.0, [6.0, 8.0, 0.0, 0.0])]), (1, 1, &[])]);
+    b.pointer(event + 0x30, evolutions);
     let events = b.alloc(8);
     b.pointer(events, event);
     b.array(effect + 0x38, events, 1);
@@ -203,7 +239,7 @@ fn a_minimal_list_reads_its_three_rules() {
     assert!(emitter.property(properties::SPAWN_RATE_OVER_DIST).unwrap().is_empty());
     assert_eq!(emitter.property(properties::PARTICLE_LIFE).unwrap().range(0.0), (2.0, 4.0));
 
-    assert_eq!((particle.tex_frame_id, particle.draw, particle.draw_low), ([15, 40], DrawKind::Sprite, 3));
+    assert_eq!((particle.tex_frame_id, particle.draw, particle.sort_mode), ([15, 40], DrawKind::Sprite, 3));
     let kinds: Vec<BehaviourKind> = particle.behaviours.iter().map(|b| b.kind).collect();
     assert_eq!(kinds, [BehaviourKind::Size, BehaviourKind::AnimateTexture, BehaviourKind::NoKeyframes]);
     let size = particle.behaviour(BehaviourKind::Size).unwrap().property(properties::SIZE_MIN).unwrap();
@@ -213,6 +249,25 @@ fn a_minimal_list_reads_its_three_rules() {
     let lighting = particle.option(properties::LIGHTING_MODE).unwrap();
     assert_eq!((lighting.option_name(), lighting.value_name()), (Some("lightingmode"), Some("<steam>")));
     assert!(particle.option(properties::SOFT).is_some() && particle.option(properties::REFRACT).is_none());
+}
+
+#[test]
+fn an_event_emitters_evolutions_name_their_curves() {
+    let (system, _) = minimal_list();
+    let list = read_list(&system, &[]).expect("a list");
+    let effect = list.effect(effect_key("puff")).expect("effect");
+    assert!(effect.evolutions.is_none() && !effect.has_evolutions);
+    let evolutions = effect.event_emitters[0].evolutions.as_ref().expect("the event's list");
+    assert_eq!(evolutions.evolutions.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["speed", "LOD"]);
+    assert_eq!((evolutions.name_hash(1), evolutions.map_sizes), (Some(hash_lower("lod")), [11, 1]));
+    let spawn = evolutions.property(properties::SPAWN_RATE_OVER_TIME).expect("evolved spawn rate");
+    assert_eq!((spawn.blend_mode, spawn.curves.len()), (1, 2));
+    let speed = &spawn.curves[0];
+    assert_eq!((speed.evolution, speed.source, speed.curve.hash), (0, EvolutionSource::Game, properties::SPAWN_RATE_OVER_TIME));
+    assert_eq!(speed.curve.range(0.0), (6.0, 8.0));
+    assert_eq!((spawn.curves[1].source, spawn.curves[1].curve.is_empty()), (EvolutionSource::LevelOfDetail, true));
+    assert!(evolutions.moves_anything());
+    assert_eq!(speed.raw.len(), evolution::EVOLVED_CURVE_SIZE);
 }
 
 #[test]
@@ -337,4 +392,12 @@ fn the_dumps_library_reads() {
     assert!((alpha.evaluate(0.223)[3] - 0.353).abs() < 2e-3 && alpha.evaluate(1.0)[3] == 0.0);
     let haze = list.particle(steam.event_emitters[1].particle_rule).unwrap();
     assert!(haze.option(properties::REFRACT).is_some());
+
+    // Evolutions: most event emitters carry a list, every curve names an
+    // evolution of it.
+    let events: Vec<&EventEmitter> = library.lists.iter().flat_map(|f| &f.list.effects).flat_map(|e| &e.event_emitters).collect();
+    let listed = events.iter().filter(|e| e.evolutions.is_some()).count();
+    assert!(listed * 10 > events.len() * 9, "{listed} of {} event emitters have evolutions", events.len());
+    let within = |l: &EvolutionList| l.properties.iter().flat_map(|p| &p.curves).all(|c| c.evolution < l.evolutions.len());
+    assert!(events.iter().filter_map(|e| e.evolutions.as_ref()).all(within));
 }

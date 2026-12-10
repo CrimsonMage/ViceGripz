@@ -149,9 +149,11 @@ pub struct OutfitState {
 }
 
 impl OutfitState {
-    /// The hair's colour set worn, if any.
-    pub fn hair_colour_set(&self) -> Option<u32> {
-        self.appearance.as_ref()?.hair_colour_set
+    /// The hair's colour set worn, if any, and the drawables the
+    /// outfit's items name (whose hair it colours).
+    pub fn hair_colour_set(&self) -> Option<(u32, Vec<u64>)> {
+        let appearance = self.appearance.as_ref()?;
+        Some((appearance.hair_colour_set?, appearance.drawables.clone()))
     }
 }
 

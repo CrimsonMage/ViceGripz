@@ -65,7 +65,7 @@ fn list(rate: f32, life: f32, num_loops: i32, pre_update: f32) -> FxList {
         behaviours: vec![velocity(), behaviour(BehaviourKind::Size, vec![size(properties::SIZE_MIN), size(properties::SIZE_MAX)])],
         textures: [0; 11],
         shader_options: Vec::new(),
-        draw_low: 0,
+        sort_mode: 0,
         draw: DrawKind::Sprite,
         keyframe_texture: None,
         raw: Vec::new(),
@@ -79,6 +79,7 @@ fn list(rate: f32, life: f32, num_loops: i32, pre_update: f32) -> FxList {
         playback_rate: [1.0, 1.0],
         zoom: [1.0, 1.0],
         colour_tint: [u32::MAX; 2],
+        evolutions: None,
         raw: Vec::new(),
     };
     let effect = EffectRule {
@@ -98,6 +99,7 @@ fn list(rate: f32, life: f32, num_loops: i32, pre_update: f32) -> FxList {
         cull_distance: 0.0,
         lod_evolution: [0.0; 2],
         has_evolutions: false,
+        evolutions: None,
         keyframes: Vec::new(),
         event_emitters: vec![event],
         raw: Vec::new(),
@@ -188,4 +190,116 @@ fn fades_and_tints_follow_their_rules() {
     assert_eq!(rules::distance_fade(130.0, 75.0, 120.0), 0.0);
     assert!((rules::distance_fade(97.5, 75.0, 120.0) - 0.5).abs() < 1e-5);
     assert_eq!(rules::tint_of(0xff00_80ff), [1.0, 0.0, 128.0 / 255.0, 1.0]);
+}
+
+/// The list with its event's spawn rate evolved by `throttle` to 4 times
+/// the rate.
+fn throttled(rate: f32) -> FxList {
+    use vg_content::effects::{Evolution, EvolutionList, EvolutionSource, EvolvedCurve, EvolvedProperty};
+    let mut list = list(rate, 100.0, -1, 0.0);
+    let curve = EvolvedCurve { evolution: 0, source: EvolutionSource::Game, flags: [0; 2], curve: constant(properties::SPAWN_RATE_OVER_TIME, [4.0 * rate, 4.0 * rate, 0.0, 0.0]), raw: Vec::new() };
+    let throttle = Evolution { name: "throttle".into(), name_hash: vg_content::schema::hash_lower("throttle"), raw: Vec::new() };
+    let property = EvolvedProperty { hash: properties::SPAWN_RATE_OVER_TIME, blend_mode: 1, curves: vec![curve] };
+    list.effects[0].event_emitters[0].evolutions = Some(EvolutionList { evolutions: vec![throttle], properties: vec![property], map_sizes: [11, 1], raw: Vec::new() });
+    list
+}
+
+#[test]
+fn an_evolution_moves_the_spawn_rate_and_a_stopped_effect_ends() {
+    let list = throttled(10.0);
+    let throttle = vg_content::schema::hash_lower("throttle");
+    let mut idle = instance(&list, 7);
+    run(&mut idle, 1.0);
+    let mut full = instance(&list, 7);
+    full.set_evolution(throttle, 1.0);
+    assert_eq!(full.evolution(throttle), 1.0);
+    run(&mut full, 1.0);
+    let (slow, fast) = (idle.particle_count(), full.particle_count());
+    assert!((9..=11).contains(&slow) && (38..=42).contains(&fast), "{slow} {fast}");
+    // Stopped, it spawns no more and is done once its particles are.
+    full.stop();
+    run(&mut full, 1.0);
+    assert_eq!(full.particle_count(), fast);
+    assert!(full.alive());
+}
+
+/// A list of one looping effect spawning `rate` a second, particles
+/// living a second (`exhaust.rs`'s tests).
+pub(super) fn looping_list(rate: f32) -> FxList {
+    list(rate, 1.0, -1, 0.0)
+}
+
+/// The list with its emitter one-shot (its rule's byte +0x2f0 at 1).
+fn one_shot(count: f32, num_loops: i32) -> FxList {
+    let mut list = list(count, 0.1, num_loops, 0.0);
+    let mut raw = vec![0u8; vg_content::effects::rules::EMITTER_RULE_SIZE];
+    raw[0x2f0] = 1;
+    list.emitters[0].raw = raw;
+    list
+}
+
+#[test]
+fn a_one_shot_emitter_spawns_its_count_at_once_each_loop() {
+    // Read as a rate, 3 a second over a 1 s effect of 0.1 s lives leaves
+    // at most one particle alive; as a burst all three live together.
+    let list = one_shot(3.0, -1);
+    let mut effect = instance(&list, 7);
+    run(&mut effect, 1.0 / 60.0);
+    assert_eq!(effect.particle_count(), 3);
+    run(&mut effect, 0.5);
+    assert_eq!(effect.particle_count(), 0, "no more within the loop");
+    // The next loop fires it again.
+    run(&mut effect, 0.5 + 1.0 / 60.0);
+    assert_eq!(effect.particle_count(), 3);
+    // A rule played once fires once.
+    let once = one_shot(2.0, 0);
+    let mut effect = instance(&once, 7);
+    run(&mut effect, 1.0 / 60.0);
+    assert_eq!(effect.particle_count(), 2);
+    run(&mut effect, 2.0);
+    assert!(!effect.alive());
+}
+
+#[test]
+fn a_particle_no_size_behaviour_sizes_reaches_a_metre_each_side() {
+    let mut list = list(10.0, 1.0, -1, 0.0);
+    list.particles[0].behaviours.truncate(1);
+    let mut effect = instance(&list, 2);
+    run(&mut effect, 0.5);
+    let mut out = DrawList::default();
+    effect.points(&Environment::default(), &mut out);
+    assert!(!out.points.is_empty());
+    assert!(out.points.iter().all(|p| p.extents == rules::UNSIZED_EXTENTS));
+}
+
+#[test]
+fn a_rule_blends_by_its_lighting_and_refraction_never_by_its_sort_byte() {
+    use super::BlendMode;
+    use vg_content::effects::ShaderOption;
+    const EMISSIVE: u32 = 0xc16b_33cc;
+    let rule = |options: &[(u32, u32)], sort_mode: u8| ParticleRule {
+        name_hash: 1,
+        name: "p".into(),
+        tex_frame_id: [0, 0],
+        behaviours: Vec::new(),
+        textures: [0; 11],
+        shader_options: options.iter().map(|&(option, value)| ShaderOption { option, value }).collect(),
+        sort_mode,
+        draw: DrawKind::Sprite,
+        keyframe_texture: None,
+        raw: Vec::new(),
+    };
+    for sort_mode in 0..=4 {
+        assert_eq!(rules::blend_mode(&rule(&[(properties::LIGHTING_MODE, EMISSIVE)], sort_mode)), BlendMode::Additive);
+        assert_eq!(rules::blend_mode(&rule(&[], sort_mode)), BlendMode::Alpha);
+        assert_eq!(rules::blend_mode(&rule(&[(properties::LIGHTING_MODE, EMISSIVE), (properties::REFRACT, 0)], sort_mode)), BlendMode::Refract);
+    }
+}
+
+#[test]
+fn a_rule_sort_byte_gives_the_title_keys_and_unknown_bytes_leave_points_unsorted() {
+    use super::point::SortMode;
+    let keys: Vec<f32> = (0..6).map(|byte| SortMode::of(byte).key(2.0, 3.0, 0.25)).collect();
+    assert_eq!(keys, [2.0, -2.0, 3.0, -3.0, 0.25, 0.0]);
+    assert_eq!(SortMode::of(200), SortMode::Unsorted);
 }

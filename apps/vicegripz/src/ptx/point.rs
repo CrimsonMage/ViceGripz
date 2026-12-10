@@ -18,6 +18,10 @@ pub struct Point {
     pub rotation: f32,
     /// Q[44], high half: the share of its life gone (0..1).
     pub life: f32,
+    /// Seconds since it was born, and a pick of its own (0..1): what
+    /// the age and random sort modes order by.
+    pub age: f32,
+    pub pick: f32,
     /// Q[48]: flipbook frames A (byte 0) and B (byte 1) and the blend
     /// toward B (bits 16..29).
     pub frame_a: u32,
@@ -46,9 +50,58 @@ pub enum BlendMode {
     Alpha,
     /// Added to what is behind (the title's transmittance 1).
     Additive,
-    /// Taken from what is behind: the distortion sprites' blend; not
-    /// drawn (refraction is not ported).
-    Subtractive,
+    /// Bending what is behind (heat haze): not drawn, refraction is
+    /// not ported.
+    Refract,
+}
+
+/// How a batch's points are ordered for drawing: by a key per point,
+/// drawn from the least key up. The title's particle sort modes, by the
+/// rule's byte +0x410 (read: the GPU draw-batch program makes the key
+/// from it; its merge sort takes the lesser key first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortMode {
+    /// Key: the distance from the camera (the nearest drawn first).
+    Distance,
+    /// Key: the distance negated (the farthest drawn first: back to
+    /// front, the mode of most rules).
+    #[default]
+    NegatedDistance,
+    /// Key: the age (the youngest drawn first).
+    Age,
+    /// Key: the age negated (the oldest drawn first).
+    NegatedAge,
+    /// Key: a pick per particle.
+    Random,
+    /// No key: drawn as they lie.
+    Unsorted,
+}
+
+impl SortMode {
+    /// The mode of a rule's sort byte.
+    pub fn of(byte: u8) -> SortMode {
+        match byte {
+            0 => SortMode::Distance,
+            1 => SortMode::NegatedDistance,
+            2 => SortMode::Age,
+            3 => SortMode::NegatedAge,
+            4 => SortMode::Random,
+            _ => SortMode::Unsorted,
+        }
+    }
+
+    /// The key of a point at `distance` from the camera, `age` seconds
+    /// old, with its own pick `pick`.
+    pub fn key(self, distance: f32, age: f32, pick: f32) -> f32 {
+        match self {
+            SortMode::Distance => distance,
+            SortMode::NegatedDistance => -distance,
+            SortMode::Age => age,
+            SortMode::NegatedAge => -age,
+            SortMode::Random => pick,
+            SortMode::Unsorted => 0.0,
+        }
+    }
 }
 
 /// How a batch is lit.
@@ -78,6 +131,8 @@ pub struct Batch {
     pub lighting: Lighting,
     /// Its `soft` shader option: faded where it meets what is behind.
     pub soft: bool,
+    /// How its points are ordered.
+    pub sort: SortMode,
 }
 
 /// A frame's points and the batches they are drawn in.

@@ -124,12 +124,17 @@ pub fn has_entries(resource: &Resource, at: usize) -> bool {
 /// The keyframe property at `at`.
 pub fn read(resource: &Resource, at: usize) -> Option<KeyframeProperty> {
     let hash = resource.u32(at + PROPERTY_HASH)?;
-    let (start, count) = resource.array(at + ENTRIES)?;
+    Some(KeyframeProperty { hash, entries: read_entries(resource, at + ENTRIES)? })
+}
+
+/// The entries of the array (pointer, count, capacity) at `at`: a
+/// keyframe property's, or an evolved curve's (`evolution.rs`).
+pub fn read_entries(resource: &Resource, at: usize) -> Option<Vec<Keyframe>> {
+    let (start, count) = resource.array(at)?;
     if count > MAX_ENTRIES {
         return None;
     }
-    let entries = (0..count).map(|k| entry(resource, start + ENTRY_SIZE * k)).collect::<Option<_>>()?;
-    Some(KeyframeProperty { hash, entries })
+    (0..count).map(|k| entry(resource, start + ENTRY_SIZE * k)).collect()
 }
 
 fn entry(resource: &Resource, at: usize) -> Option<Keyframe> {

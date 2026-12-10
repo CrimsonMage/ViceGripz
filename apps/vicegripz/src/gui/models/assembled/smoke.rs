@@ -13,7 +13,10 @@
 //! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
 //! `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the top of the
 //! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed|clip[<n>]` (the n-th idle clip offered), `face:on|off|<seconds>`, `blink:<0..1>|off|live`, `layering:on|off`, `facemesh:detailed|coarse` (`face.rs`), `network:on|off` (`network.rs`), `speak:<bank item>:<#stream|line>[:<seconds>]|off` (`speech.rs`), `style:<n|item<n>|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
-//! `strands:title|dense` (`hair.rs`),
+//! `strands:title|dense` (`hair.rs`), `engine:on|off`, `throttle:<0-1>`,
+//! `backfire`, `nitrous`, `misfire`, `air:<degrees>`, `damage:<0-2000>`,
+//! `exhaust-info:<NAME>`, `wait:<seconds>` (`exhaust.rs`), `preset:<n>`
+//! (`colours.rs`),
 //! `aexport:<folder>`, `snap:<name>` (a picture, `snap.rs`).
 
 use std::sync::atomic::Ordering;
@@ -60,10 +63,13 @@ impl Assembled {
     fn ready_for_step(&self) -> bool {
         let uploaded = self.view.gpu.lock().is_ok_and(|gpu| gpu.settled());
         let clips_settled = self.clips_reading.is_none() && (self.kind != Kind::Ped || self.ped.is_none() || self.offered_for == self.ped || self.clips.is_none());
-        clips_settled && self.face.settled() && self.snap.is_none() && !self.smoke.is_empty() && self.catalog.is_some() && self.reading.is_none() && !self.stale && self.exporting.is_none() && uploaded
+        clips_settled && self.face.settled() && self.exhaust.settled() && self.colours.settled() && !self.exhaust.holding() && self.snap.is_none() && !self.smoke.is_empty() && self.catalog.is_some() && self.reading.is_none() && !self.stale && self.exporting.is_none() && uploaded
     }
 
     pub(super) fn smoke_step(&mut self, cx: &Context, state: &State, ctx: &egui::Context) {
+        if self.exhaust.holding() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         if !self.ready_for_step() {
             return;
         }
@@ -74,6 +80,9 @@ impl Assembled {
         let rest: Vec<&str> = words.collect();
         let first = rest.first().copied().unwrap_or_default();
         let number = first.parse::<f32>().unwrap_or(0.0);
+        if self.vehicle_effect_step(what, first) {
+            return;
+        }
         match what {
             "vehicle" | "weapon" | "ped" => {
                 self.kind = match what {
@@ -92,18 +101,7 @@ impl Assembled {
             "vpart" => self.part_step(first),
             "vextra" => self.extra_step(first, rest.get(1) != Some(&"off")),
             "vopen" => self.open_step(first, rest.get(1).and_then(|d| d.parse().ok()).unwrap_or(60.0)),
-            "paint" => {
-                for (slot, text) in [(tint::PRIMARY, first), (tint::SECONDARY, rest.get(1).copied().unwrap_or_default())] {
-                    if let Some(c) = colour(text) {
-                        self.shading.tints[usize::from(slot)] = c;
-                    }
-                }
-            }
-            "finish" => {
-                if let Some(c) = colour(first) {
-                    self.shading.tints[usize::from(tint::FINISH)] = c;
-                }
-            }
+            "paint" | "finish" | "skin" | "hair" => self.colour_step(what, first, rest.get(1).copied().unwrap_or_default()),
             "radius" => {
                 self.vchoice.radius = Some(number);
                 self.stale = true;
@@ -115,17 +113,17 @@ impl Assembled {
             // `sun:<azimuth>:<elevation>` about the view (180 behind what is seen).
             "sun" => self.view.sun = Some([number, rest.get(1).and_then(|e| e.parse().ok()).unwrap_or(30.0)]),
             "dirt" => self.shading.dirt = number.clamp(0.0, 1.0),
+            // `pfinish:<default|gloss|metallic>` forces a paint's finish
+            // over its preset's records; `pfinish:preset` the records
+            // again. `wear:<0-1>` how much wear layer A shows.
+            "pfinish" => super::paint::forced_finish(&mut self.shading.paint, first),
+            "wear" => self.shading.paint.wear = number.clamp(0.0, 1.0),
             "fit" => self.fit_step(first, rest.get(1).copied().unwrap_or("none")),
             "slot" => self.slot_step(first, rest.get(1).copied().unwrap_or("none"), rest.get(2).copied()),
             "tint" => self.tint_step(first, rest.get(1).copied().unwrap_or_default()),
             "prow" => self.palette_step(first, &rest[1.min(rest.len())..]),
             // `outfit:<#n|none|first>`: the outfit worn (`outfit.rs`).
             "outfit" => self.outfit_step(first),
-            "skin" | "hair" => {
-                if let Some(c) = colour(first) {
-                    self.shading.tints[usize::from(if what == "skin" { tint::SKIN } else { tint::HAIR })] = c;
-                }
-            }
             "alod" => {
                 self.low = first == "low";
                 self.stale = true;
@@ -168,6 +166,32 @@ impl Assembled {
             }
             _ => self.message = format!("unknown step {what}"),
         }
+    }
+
+    /// The colour steps: `paint:<rrggbb>[:<rrggbb>]` (primary and
+    /// secondary), `finish:<rrggbb>`, `skin:<rrggbb>`, `hair:<rrggbb>`.
+    fn colour_step(&mut self, what: &str, first: &str, second: &str) {
+        let slots: &[(u8, &str)] = match what {
+            "paint" => &[(tint::PRIMARY, first), (tint::SECONDARY, second)],
+            "finish" => &[(tint::FINISH, first)],
+            "skin" => &[(tint::SKIN, first)],
+            _ => &[(tint::HAIR, first)],
+        };
+        for &(slot, text) in slots {
+            if let Some(c) = colour(text) {
+                self.shading.tints[usize::from(slot)] = c;
+            }
+        }
+    }
+
+    /// The vehicle's colour preset (`preset:<n>`, `colours.rs`) and its
+    /// exhaust's steps (`exhaust.rs`); whether `what` was one of them.
+    fn vehicle_effect_step(&mut self, what: &str, value: &str) -> bool {
+        if what == "preset" {
+            self.preset_step(value);
+            return true;
+        }
+        self.exhaust_step(what, value)
     }
 
     /// The view's steps: `aflat`, `aturntable`, `abg:<n>`, `aturn:<degrees>`,

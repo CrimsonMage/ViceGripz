@@ -350,7 +350,7 @@ impl ItemsView {
         self.scan_bar(ui);
         kit::toolbar(ui, |ui| {
             self.kind_filter(ui);
-            kit::label(ui, &format!("{} of {} payloads", self.rows.len(), self.items().len()));
+            kit::label(ui, &format!("{} of {} payloads", kit::thousands(self.rows.len() as u64), kit::thousands(self.items().len() as u64)));
         });
         kit::header(ui, &COLUMNS, None, 0.0);
         let height = kit::LIST_ROW;
@@ -385,7 +385,7 @@ impl ItemsView {
             "payload",
             &[
                 ("Kind", kit::Value::Text(item.kind.name().to_owned())),
-                ("Offset", kit::Value::Mono(format!("{:#x}", item.offset))),
+                ("Offset", kit::Value::Tag(format!("{:#x}", item.offset))),
                 ("Size", kit::Value::Text(format!("{} in the file, {} unpacked", size_text(item.size), size_text(item.unpacked)))),
                 ("Stored as", kit::Value::Text(stored)),
             ],
@@ -478,8 +478,11 @@ impl ItemsView {
     fn content(&mut self, ui: &mut egui::Ui, item: &Item) {
         if !self.instances.is_empty() {
             kit::note(ui, &self.facts);
-            kit::toolbar(ui, |ui| self.view.controls(ui));
-            self.view.show(ui, &self.instances);
+            let rect = self.view.show(ui, &self.instances).rect;
+            kit::floating_toolbar(ui, "payload-view", rect, egui::Align2::LEFT_BOTTOM, |ui| {
+                self.view.controls(ui);
+                kit::overflow(ui, "More: shading, rays, the sun, the backdrop", |ui| self.view.more_controls(ui));
+            });
             return;
         }
         let height = ui.text_style_height(&egui::TextStyle::Monospace);
@@ -569,15 +572,12 @@ impl ItemsView {
             let Some((index, item)) = picked else {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.4);
-                    ui.label(egui::RichText::new("Pick a payload from the list").color(theme::palette().dim).size(15.0));
+                    ui.label(egui::RichText::new("Pick a payload from the list").color(theme::palette().dim).size(theme::HEADING));
                 });
                 return;
             };
             let what = if self.stream.is_some() { "stream as WAV" } else { "payload" };
-            let export = kit::toolbar(ui, |ui| {
-                kit::field(ui, &mut state.export, "export folder", 260.0);
-                kit::button(ui, kit::glyph::EXPORT, &format!("Export {what}"), "Write it into the folder named").clicked()
-            });
+            let export = kit::toolbar(ui, |ui| kit::export(ui, &mut state.export, &format!("Export {what}"), "Write it into the folder named"));
             if export {
                 self.export(worker, index, item, state);
             }

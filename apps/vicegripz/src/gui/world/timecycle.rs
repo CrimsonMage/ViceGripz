@@ -1,4 +1,5 @@
-//! The title's timecycle for the World view: its weathers read once, on
+//! The title's timecycle for the World view (and the Assembled view,
+//! whose particles are lit by it): its weathers read once, on
 //! a thread of their own, from the dump's scanned archives
 //! (`vg_content::timecycle::load_all`: under a second) with its
 //! modifiers and the visual settings, and handed to the view, which is lit by them from then on
@@ -16,19 +17,22 @@ use vg_content::timecycle::Read;
 use crate::gui::view3d::View3d;
 
 #[derive(Default)]
-pub(super) struct Timecycle {
+pub(crate) struct Timecycle {
     reading: Option<Receiver<Read>>,
     read: bool,
 }
 
 impl Timecycle {
     /// Starts reading the weathers once, and hands them to `view` once
-    /// read, with the level's visible water quads (`water`).
-    pub(super) fn feed(&mut self, view: &mut View3d, (root, cache): (&Path, &Path), water: &vg_content::water::Water, ctx: &egui::Context) {
+    /// read, with the level's visible water quads (`water`, where the
+    /// view shows the level).
+    pub(crate) fn feed(&mut self, view: &mut View3d, (root, cache): (&Path, &Path), water: Option<&vg_content::water::Water>, ctx: &egui::Context) {
         if self.read {
             return;
         }
-        if view.water.is_empty() {
+        if let Some(water) = water
+            && view.water.is_empty()
+        {
             view.water = water.quads.iter().filter(|q| !q.invisible).copied().collect();
         }
         if std::env::var("VG_TIMECYCLE").is_ok_and(|v| v == "off") {
@@ -48,7 +52,7 @@ impl Timecycle {
     }
 
     /// Whether the weathers are not being read.
-    pub(super) fn settled(&self) -> bool {
+    pub(crate) fn settled(&self) -> bool {
         self.reading.is_none()
     }
 }

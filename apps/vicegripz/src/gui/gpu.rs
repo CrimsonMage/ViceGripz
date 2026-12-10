@@ -60,6 +60,8 @@ mod timer;
 pub mod title;
 pub mod upload;
 mod uses;
+pub mod vehicle_records;
+mod windows;
 
 pub use draw::ViewCallback;
 
@@ -107,6 +109,9 @@ pub struct Shading {
     /// A vehicle's lights switched on, a bit each
     /// (`look::vehicle::LampGroup`).
     pub lamps: u32,
+    /// What a vehicle's paint records are built from besides the tints
+    /// and the dirt (`vehicle_records.rs`).
+    pub paint: vehicle_records::PaintInputs,
 }
 
 impl Default for Shading {
@@ -117,7 +122,7 @@ impl Default for Shading {
         tints[usize::from(tint::SKIN)] = [0.78, 0.57, 0.45];
         tints[usize::from(tint::HAIR)] = [0.18, 0.11, 0.07];
         tints[usize::from(tint::FINISH)] = [0.16, 0.16, 0.17];
-        Shading { tints, lights: false, dirt: 0.0, lamps: vg_content::look::vehicle::LampGroup::DEFAULT_ON }
+        Shading { tints, lights: false, dirt: 0.0, lamps: vg_content::look::vehicle::LampGroup::DEFAULT_ON, paint: vehicle_records::PaintInputs::default() }
     }
 }
 

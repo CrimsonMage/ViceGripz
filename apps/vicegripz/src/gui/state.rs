@@ -14,6 +14,8 @@ pub struct State {
     pub theme: String,
     /// The dump's files at the left unfolded, once the user chose.
     pub files: Option<bool>,
+    /// The views' side panels unfolded, once the user chose.
+    pub side: Option<bool>,
 }
 
 impl State {
@@ -30,6 +32,7 @@ impl State {
             export: line("export").unwrap_or_default().to_owned(),
             theme: line("theme").unwrap_or_default().to_owned(),
             files: line("files").map(|v| v == "open"),
+            side: line("side").map(|v| v == "open"),
             file,
         }
     }
@@ -39,11 +42,12 @@ impl State {
     pub fn save(&self) {
         let folder = self.folder.as_deref().map(|p| p.display().to_string());
         let text = format!(
-            "folder={}\nexport={}\ntheme={}\nfiles={}\n",
+            "folder={}\nexport={}\ntheme={}\nfiles={}\nside={}\n",
             folder.unwrap_or_default(),
             self.export,
             self.theme,
-            self.files.map_or("", |open| if open { "open" } else { "folded" })
+            self.files.map_or("", |open| if open { "open" } else { "folded" }),
+            self.side.map_or("", |open| if open { "open" } else { "folded" })
         );
         if let Some(dir) = self.file.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -85,6 +89,10 @@ mod tests {
         let again = State::load(dir.path());
         assert_eq!(again.folder.as_deref(), Some(Path::new("/somewhere/dump")));
         assert_eq!(again.export, state.export);
+        assert_eq!(again.side, None);
+        state.side = Some(false);
+        state.save();
+        assert_eq!(State::load(dir.path()).side, Some(false));
 
         // A folder inside this source tree is refused.
         state.export = concat!(env!("CARGO_MANIFEST_DIR"), "/exports").to_owned();

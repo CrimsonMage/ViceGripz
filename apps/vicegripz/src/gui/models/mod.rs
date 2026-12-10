@@ -451,7 +451,7 @@ impl ModelsView {
         }
         let rest = self.unscanned.get_or_insert_with(|| unscanned(&self.cache, &self.root));
         if rest.is_empty() {
-            ui.label(egui::RichText::new("\u{2713} all scanned").color(super::theme::palette().dim))
+            ui.label(egui::RichText::new("All scanned").color(super::theme::palette().dim))
                 .on_hover_text("Every archive of the folder is scanned: every model is listed");
         } else if kit::button(ui, kit::glyph::SCAN, &format!("Scan {} more", rest.len()), "Scan the archives of the folder not scanned yet; the world is opened again with them").clicked() {
             self.scan = Some(start_scan(&self.cache, rest.clone(), ui.ctx()));
@@ -483,6 +483,18 @@ impl ModelsView {
 
     /// Draws the view; a line for the status bar and what the window is
     /// to do.
+    /// Whether the side panel of the mode shown is unfolded: the
+    /// assembly's list and controls, or a model's inspector.
+    pub fn side_open(&self) -> bool {
+        if self.assembling { self.assembled.side_open } else { self.pane.materials_open }
+    }
+
+    /// Unfolds or folds the side panels of both modes.
+    pub fn set_side_open(&mut self, open: bool) {
+        self.assembled.side_open = open;
+        self.pane.materials_open = open;
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, world: &mut WorldView, state: &mut State) -> (Option<String>, Option<Action>) {
         let ctx = ui.ctx().clone();
         self.take_data(world, &ctx);
@@ -504,7 +516,8 @@ impl ModelsView {
         } else {
             kit::toolbar(ui, |ui| {
                 mode_switch(ui, &mut self.assembling);
-                ui.label(egui::RichText::new(format!("{} of {} models", self.rows.len(), data.world.index.models.len())).color(super::theme::palette().muted));
+                let shown = format!("{} of {} models", kit::thousands(self.rows.len() as u64), kit::thousands(data.world.index.models.len() as u64));
+                ui.label(egui::RichText::new(shown).color(super::theme::palette().muted));
                 if let Some(pass) = &self.pass {
                     let share = pass.done.load(Ordering::Relaxed) as f32 / pass.total.max(1) as f32;
                     ui.add(egui::ProgressBar::new(share).desired_width(160.0).text(format!("reading {} images", pass.total)))

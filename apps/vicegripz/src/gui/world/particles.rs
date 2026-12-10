@@ -4,43 +4,41 @@
 //! (`crate::ptx`) every frame and handed to the view as points, drawn by
 //! the sprite renderer (`gpu/particles.rs`).
 //!
-//! The effect library and the entity effect info (`data.rpf`) and the
-//! particle texture database (`data/ttdb/vfx/ttdb_vfx.ttpf`) are read
-//! once, on a thread, when a region is first shown; the textures a
-//! playing effect's batches read are decoded on threads of their own and
-//! given to the GPU as they come.
+//! The effect library, the particle textures and the vehicles' effect
+//! info (`gui/effect_assets.rs`) and the entity effect info (`data.rpf`)
+//! are read once, on a thread, when a region is first shown; the
+//! textures a playing effect's batches read are decoded on threads of
+//! their own and given to the GPU as they come. The traffic's exhausts
+//! (`particles/exhausts.rs`) play here too.
 
 mod ambient;
+mod exhausts;
 
-use std::collections::{HashMap, HashSet};
+pub(super) use exhausts::Source as ExhaustSource;
+
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use vg_content::effects::{self, EntityInfo};
-use vg_content::textures::{Library as TextureLibrary, TextureFile};
 
-use crate::gui::gpu::particles::{SPRITE_SLOTS, SpriteImage};
+use crate::gui::effect_assets::{self, EffectAssets, SpriteTextures};
 use crate::gui::view3d::View3d;
-use crate::gui::view_textures::{self, Decoded};
 use crate::gui::world::Data;
 use crate::ptx::{DrawList, EffectInstance, EffectRules, Environment, System, Transform};
 
-/// Where the particle texture database lies below the dump's folder.
-const VFX_TEXTURES: &str = "data/ttdb/vfx/ttdb_vfx.ttpf";
-/// The largest side a particle texture is read at (texels).
-const SPRITE_SIDE: u32 = 1024;
 /// How often the simulation's cost is written to standard error.
 const REPORT_EVERY: Duration = Duration::from_secs(5);
 
-/// What is read once: the effect library, the entity effect info (which
-/// effect each ambient record plays) and the particle textures.
+/// What is read once: the effect library, the particle textures and the
+/// vehicles' effect info, and the entity effect info (which effect each
+/// ambient record plays).
 struct Loaded {
-    library: effects::Library,
+    assets: EffectAssets,
     info: EntityInfo,
-    textures: Arc<TextureLibrary>,
 }
 
 /// An effect asked for: its name (or hash) and where.
@@ -61,10 +59,11 @@ pub(super) struct WorldParticles {
     ambient: ambient::Ambient,
     /// The effects resolved so far by key (`None`: none drawn as sprites).
     resolved: HashMap<u32, Option<Arc<EffectRules>>>,
-    /// Textures asked for, and those come back on `decoded`.
-    requested: HashSet<u64>,
-    decoded: Option<(Sender<(u64, Option<SpriteImage>)>, Receiver<(u64, Option<SpriteImage>)>)>,
-    arrived: usize,
+    /// The sprite textures asked for and come back.
+    sprites: SpriteTextures,
+    /// The traffic's exhausts, and its vehicles this frame.
+    exhausts: exhausts::Exhausts,
+    sources: Vec<ExhaustSource>,
     last_step: Option<Instant>,
     /// The simulation's time and frames since the last report.
     spent: Duration,
@@ -86,9 +85,14 @@ impl WorldParticles {
         true
     }
 
+    /// The traffic's vehicles this frame, whose exhausts play.
+    pub(super) fn set_exhaust_sources(&mut self, sources: Vec<ExhaustSource>) {
+        self.sources = sources;
+    }
+
     /// Whether nothing is being read: a picture can be taken.
     pub(super) fn settled(&self) -> bool {
-        self.failed || (self.wanted.is_empty() && self.loaded.is_some() && self.ambient.settled() && self.arrived >= self.requested.len())
+        self.failed || (self.wanted.is_empty() && self.loaded.is_some() && self.ambient.settled() && self.sprites.settled())
     }
 
     /// Reads what is wanted, places the region's effects (the region
@@ -110,7 +114,8 @@ impl WorldParticles {
         }
         self.place_wanted(&loaded);
         self.choose_ambient(&loaded, view);
-        self.poll_textures(view);
+        self.exhausts.feed(&self.sources, &loaded.assets, (&mut self.resolved, &mut self.sprites), (view.camera().eye, view.indoors));
+        self.sprites.poll(view);
         self.step(view);
     }
 
@@ -118,9 +123,10 @@ impl WorldParticles {
     /// the hour, and asks for the textures of those started.
     fn choose_ambient(&mut self, loaded: &Arc<Loaded>, view: &View3d) {
         let resolved = &mut self.resolved;
-        let started = self.ambient.choose(view.camera().eye, view.daylight.hour, |key| rules_of(resolved, loaded, key));
+        let library = &loaded.assets.library;
+        let started = self.ambient.choose(view.camera().eye, view.daylight.hour, |key| effect_assets::rules_of(resolved, library, key));
         for rules in started {
-            self.request(loaded, texture_ids(&rules));
+            self.sprites.request_rules(&loaded.assets.textures, &rules);
         }
     }
 
@@ -142,51 +148,15 @@ impl WorldParticles {
     /// Starts the effects asked for, and asks for their textures.
     fn place_wanted(&mut self, loaded: &Arc<Loaded>) {
         for wanted in std::mem::take(&mut self.wanted) {
-            let Some((list, rule)) = loaded.library.effect(effects::effect_key(&wanted.effect)) else {
+            let Some((list, rule)) = loaded.assets.library.effect(effects::effect_key(&wanted.effect)) else {
                 eprintln!("particles: no effect {} in the library", wanted.effect);
                 continue;
             };
             let rules = Arc::new(EffectRules::resolve(list, rule));
-            self.request(loaded, texture_ids(&rules));
+            self.sprites.request_rules(&loaded.assets.textures, &rules);
             let seed = self.placed ^ wanted.at.iter().fold(0u32, |h, v| h.rotate_left(7) ^ v.to_bits());
             self.placed += 1;
             self.system.place(EffectInstance::new(rules, Transform::at(wanted.at), seed));
-        }
-    }
-
-    /// Decodes the textures of `ids` not asked for yet, on a thread.
-    fn request(&mut self, loaded: &Arc<Loaded>, ids: Vec<u64>) {
-        let fresh: Vec<u64> = ids.into_iter().filter(|id| self.requested.insert(*id)).collect();
-        if fresh.is_empty() {
-            return;
-        }
-        let (send, _) = self.decoded.get_or_insert_with(channel);
-        let (send, textures) = (send.clone(), Arc::clone(&loaded.textures));
-        std::thread::spawn(move || {
-            for id in fresh {
-                let image = view_textures::decode_sprite(&textures, id, SPRITE_SIDE).and_then(|decoded| match decoded {
-                    Decoded::Plain { texture, .. } => Some(SpriteImage::Plain(texture)),
-                    Decoded::Rgba(image) => Some(SpriteImage::Rgba(image)),
-                    Decoded::Cube(_) => None,
-                });
-                if send.send((id, image)).is_err() {
-                    return;
-                }
-            }
-        });
-    }
-
-    /// Gives the GPU the textures decoded since the last frame.
-    fn poll_textures(&mut self, view: &View3d) {
-        let Some((_, receive)) = &self.decoded else {
-            return;
-        };
-        let Ok(mut gpu) = view.gpu.lock() else {
-            return;
-        };
-        while let Ok((id, image)) = receive.try_recv() {
-            self.arrived += 1;
-            gpu.add_sprite_texture(id, image);
         }
     }
 
@@ -199,9 +169,11 @@ impl WorldParticles {
         let environment = Environment { wind: view.wind_table(), camera: view.camera().eye };
         self.system.update(dt, &environment);
         self.ambient.update(dt, &environment);
+        self.exhausts.update(dt, &environment);
         let mut list = DrawList::default();
         self.system.draw_list(&environment, &mut list);
         self.ambient.points(&environment, &mut list);
+        self.exhausts.points(&environment, &mut list);
         self.note(now.elapsed(), list.points.len());
         view.particles = (!list.points.is_empty()).then(|| Arc::new(list));
     }
@@ -216,30 +188,15 @@ impl WorldParticles {
         }
         let (effects, particles) = self.system.counts();
         let (ambient, ambient_particles) = self.ambient.counts();
+        let (exhausts, exhaust_particles) = self.exhausts.counts();
         eprintln!(
-            "particles: {effects} effects placed and {ambient} ambient playing, {} particles, {points} points; CPU simulation and points {:.3} ms a frame over {} frames",
-            particles + ambient_particles,
+            "particles: {effects} effects placed, {ambient} ambient and {exhausts} vehicle exhausts playing, {} particles, {points} points; CPU simulation and points {:.3} ms a frame over {} frames",
+            particles + ambient_particles + exhaust_particles,
             self.spent.as_secs_f64() * 1e3 / f64::from(self.frames.max(1)),
             self.frames
         );
         (self.spent, self.frames, self.since) = (Duration::ZERO, 0, Some(Instant::now()));
     }
-}
-
-/// The rules of effect `key`, resolved once into `resolved`; `None`
-/// where it has no sprites to draw.
-fn rules_of(resolved: &mut HashMap<u32, Option<Arc<EffectRules>>>, loaded: &Loaded, key: u32) -> Option<Arc<EffectRules>> {
-    let rules = resolved.entry(key).or_insert_with(|| {
-        let (list, rule) = loaded.library.effect(key)?;
-        let rules = EffectRules::resolve(list, rule);
-        (!rules.events.is_empty()).then(|| Arc::new(rules))
-    });
-    rules.clone()
-}
-
-/// The texture ids `rules`' batches may read.
-fn texture_ids(rules: &EffectRules) -> Vec<u64> {
-    rules.events.iter().flat_map(|e| SPRITE_SLOTS.map(|slot| e.batch.textures[slot])).filter(|&id| id != 0).collect()
 }
 
 /// Reads the effect library and the particle textures on a thread.
@@ -254,19 +211,13 @@ fn read(root: PathBuf, cache: PathBuf, ctx: egui::Context) -> Receiver<Option<Lo
 }
 
 fn load(root: &Path, cache: &Path) -> anyhow::Result<Loaded> {
-    let started = Instant::now();
+    let assets = effect_assets::load(root, cache)?;
     let archive = root.join("data.rpf");
     let index = crate::items::index_of(cache, &archive)?;
     let mapped = vg_content::map::Mapped::open(&archive)?;
-    let library = effects::read_archive(mapped.bytes(), &index.items);
-    if library.lists.is_empty() {
-        anyhow::bail!("{}: no effect lists found", archive.display());
-    }
     let info = effects::entity_info::find(cache, &archive, mapped.bytes(), &index.items).unwrap_or_else(|| {
         eprintln!("particles: {}: no entity effect info; no ambient effects", archive.display());
         EntityInfo::default()
     });
-    let textures = TextureLibrary::of(vec![TextureFile::open(&root.join(VFX_TEXTURES))?]);
-    eprintln!("particles: {} effect lists, the entity effect info and the particle textures read in {:.2} s", library.lists.len(), started.elapsed().as_secs_f64());
-    Ok(Loaded { library, info, textures: Arc::new(textures) })
+    Ok(Loaded { assets, info })
 }

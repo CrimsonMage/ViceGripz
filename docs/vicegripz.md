@@ -113,6 +113,17 @@ picture once what is shown has settled (`<name>.png` beside the
 `--screenshot` picture, or a path) and goes on with the next steps, so
 one start of the viewer takes a set of pictures (`gui/snap.rs`).
 
+**The window's look** (`gui/theme.rs`, `gui/kit.rs`). Three themes,
+Sunset (the default), Neon Night and Ocean Dusk, each a ramp of tinted
+near-neutral surfaces with hairlines and three text roles, and one
+accent from the theme's gradient (the gradient itself stays for the
+map's tiles), so the model in the view carries the colour. A 3D view's
+controls float over its corner, the rarer ones in an overflow menu;
+the side panels fold to a rail (the command key and B for the files,
+with Shift for the view's panel; Ctrl, or Cmd on macOS), remembered.
+Hashes, offsets and ids show as small mono tags, counts with thousands
+separators. Restyled following unslop by Damir Sokolovsky (github.com/heydamir/unslop, CC BY 4.0).
+
 **The programs at startup** (`gui/gpu/program_cache/`). The running
 viewer never parses WGSL: the build script (`apps/vicegripz/build.rs`)
 parses and validates every program `gui/gpu/sources.rs` lists and embeds
@@ -770,9 +781,9 @@ with what would trace it:
 - the alpha test's noise: an interleaved gradient noise that stays put,
   where the title's moves each frame (the `AlphaClip` programs' noise and
   its frame input);
-- an interior room's share of lit rooms (0.7) and
-  glow scale (0.003), ours (`standard_interior`'s probe and ambient
-  inputs, the lit rooms' choice, the emissive exposure);
+- an interior room's glow scale (0.003), ours (`standard_interior`'s
+  probe and ambient inputs, the emissive exposure); which rooms are lit
+  the window boxes decide (below), from a stand-in schedule;
 - the dirt's per-instance colour ramp and level (`t147`/`t148`, `t4`
   bits 16 to 23 in the dirt programs): not among a placement's members
   (a prison map's entity records hold nothing dirt-like), so run-time or
@@ -1829,11 +1840,13 @@ What the data gives and does not, for the characters:
   the title paints per character at run time. A normal map carries the
   relief: a female upper body's shows the folds under the breasts, the
   lines of the abdomen and the navel, but no nipples (they are painted
-  in the colour map). Where the colour map is in no database the
-  material came out in the title's white default, which hid the tone
-  (every body type's head was white); it now counts as no colour on
-  skin, so the tone is drawn: the outfit's (*Outfits and appearance*),
-  else the picked one. The specular maps are not read by the skin
+  in the colour map). These placeholders are not what the title draws:
+  the catalogue's item states name each part's own maps (*Outfits and
+  appearance*), drawn now. Where neither the material's nor the
+  catalogue's colour map is in a database the material came out in the
+  title's white default, which hid the tone (every body type's head was
+  white); it counts as no colour on skin, so the tone is drawn: the
+  outfit's, else the picked one. The specular maps are not read by the skin
   shading (their channels' meaning on skin is not known; the title's
   skin lobes are used).
 - **Outfits and appearance** (`vg_content::appearance`, after the
@@ -1888,18 +1901,32 @@ What the data gives and does not, for the characters:
   cutscene hair) is passed by. It sets the skin tone to its tone's
   colour (taken as linear light: inferred, a found body colour map's
   channel ratios match that reading better), and the hair's colour set
-  (the hair item's: the protagonist's `2f94d443`; `fr1`'s first
-  outfit's `25d4fd66`, a light ash row, from 212, 190, 169 to 117, 100,
+  (the hair item's: the protagonist's a near-black set; `fr1`'s first
+  outfit's a light ash row, from 212, 190, 169 to 117, 100,
   82 along the strand, where the hair colour record of the same name
   holds a near-black first colour: which the title draws is open). What
   the data names is worn as it is: the protagonist's choice 166 is a
   buzz cut, a balcony bra and briefs; the male player's choice 0 a
-  crew-neck tee, canvas shoes and a chain, no trousers. The **head's
-  colour map** is the title's run-time composite of the base tone, the
-  skin layers (masks and colours blended by the weights) and the
-  bedding; how a layer's blend mode and colours are applied is not read
-  (the colours look like coordinates in a palette), so the tone alone
-  stands in, as on the body type's hands and feet. The bedding layer's
+  crew-neck tee, canvas shoes and a chain, no trousers. **The body's
+  own maps** (head, body, hands, feet) are the ones the catalogue's item
+  states name for their drawables, not their materials' (which name
+  placeholders no database holds): in the live prologue frame the
+  protagonist's upper and lower body draws bind exactly the albedos her
+  worn states name (`61210a63220f6879`, `684784bdaaf9dd3c`), and her
+  head draw the colour, overlay and normal maps her head drawable's
+  catalogue states name (`8edb5664da38c47e`, a 1,024-texel BC1 map of
+  the whole head and neck in one skin, with the lips, ears, freckles and
+  the mouth's atlas; `953715153d75447c`), each byte for byte the
+  database's, so no composite is made for her head at run time (READ).
+  An assembly draws a body part with its worn state's maps, else with
+  the first of its drawable's catalogue variants whose colour map a
+  database holds (inferred: which the title takes without an outfit is
+  not read); the face picture (*A named character's own face*) and the
+  tone stand in only where neither is found. Before, her head was a
+  borrowed picture (cooler, greyer, the stand-in's hair painted on the
+  nape as a dark band) beside a body in the flat tone. The skin layer
+  presets the bag names are not painted (how a layer's blend mode and
+  colours apply is not read). The bedding layer's
   mask (64 or 128 texels, one rounded blob) is not in the head's
   texture coordinates: laid on them as a stand-in it covered the face,
   not the scalp (a hairline's shape seen from above: the title projects
@@ -2066,7 +2093,14 @@ What the data gives and does not, for the characters:
   and the light's cosine; the light that crossed other strands first
   added as the title's series, once and twice through `k A_TT`; all but R
   times the scattering's colour; all weighed by how the strand's round
-  faces the light; no cosine of the light's angle. The strands are
+  faces the light; no cosine of the light's angle. The sun's light on a
+  strand is under the cascades' shadow, the head and the hair over it
+  shadowing it: their bias is three of the cascade's texels in metres
+  (it was a fixed clip depth, 40 cm over the cascades' 800 m of depth,
+  so no head shadowed the hair behind it and a low sun behind a head lit
+  the back of its hair through it). The title's own is a shadow mask
+  on the screen, its samples of the same depth squared and averaged
+  (not ported). The strands are
   thinner than a pixel, so the azimuthal lobes are averaged over the
   fibre's offsets (the title knows `h` per pixel). The strand's material
   is the groom's row of the title's property atlas (64 × 128 RGBA8,
@@ -2080,8 +2114,10 @@ What the data gives and does not, for the characters:
   translucency, a weight of the light coming round a strand
   whatever its direction (where the record's +80 bit 10 is set, as on
   the captured player), faded with the distance from the eye by
-  `sat(1.1111 - 222.22 k d)` (`k` a frame constant times a view
-  constant, not read: 0, no fade) and laid in as `((1 - sB) lit
+  `sat(1.1111 - 222.22 k d)` (`d` the view depth, `k` the `tan` of
+  half the vertical field of view over 2048, both read off the captured
+  frame's constants: a fade by the strand's size on the screen, none
+  within about 2.3 m at that view) and laid in as `((1 - sB) lit
   sat(1 + c) + sB) (1.5 - 0.5 sB)` (`c` not read; the azimuth's cosine
   stands in). R is scaled by `1 - 0.7 a`, `a` a per-character amount
   (wetness-like, inferred) read through tables not ported: 0, dry.
@@ -2130,26 +2166,49 @@ What the data gives and does not, for the characters:
   1-8) does among those that curl as its name says (`curly`, `wavy`,
   `coily`, an afro; `straight`), the densest in that eighth; without a
   class, the densest of them (a guess). The strands are grown as the title's programs grow
-  them, in the rest pose: roots as the interpolation program places
-  them (`groom::Roots::Title`): per strand up to four tries, each a
-  scalp triangle by a hash and a place on it at weights
-  `(1 - sqrt r1, sqrt r1 (1 - r2), sqrt r1 r2)`, kept where a random
-  number falls under `sat(density × accept / divisor)`, the density the
-  blend of the three guides' density bytes (+0x00 byte 2: the evaluator
-  reads the program's term as a byte of a per-guide word and the data
-  favours this one; inferred), `accept` byte 2 of the triangle's word
-  at +0x48 (at least 1; the bytes of a groom's levels of detail sum
-  alike, coarser triangles taking larger ones, and they follow the
-  triangles' areas, correlation 0.7 to 1.0 on the grooms looked at, some
-  21,000 a square metre in all for most grooms and ten times that for a
-  few: a weight by area), the divisor a per-draw value not in the data, taken as the
-  most a triangle's densest guide times its byte gives (inferred), the
-  density at least 0.4 of the groom's densest guide's wherever it is
-  any (inferred: the title beds the scalp under thin hair in textures
-  of the appearance, not read, and without them a man's front hairline
-  thinned to bare skin); a
-  strand all four of whose tries fail is not grown (the dense counts
-  spread their roots by area times the guides' mean density instead).
+  them, in the rest pose: roots as the interpolation programs place
+  them (`groom::Roots::Title`). A groom has **two sets of strands**, each
+  grown by its own dispatch of `CS_InterpolateStrands`: their whole
+  counts are the root's +0xd0 and +0xd4, and the title draws each count
+  times the drawn share (the instance record's +0x5c: +268 and +260 of
+  the 336-byte record equal the counts times the share for all 127
+  records of a captured frame). The first set's count is the sum of the
+  triangles' first bytes (word at +0x48, byte 0; every groom checked),
+  the second's the sum of their second bytes, which are the triangle's
+  third byte times its guides' first bytes (+0x00 byte 0), times 1 to 3.
+  Per strand up to four tries, each a scalp triangle by a hash and a
+  place on it at weights `(1 - sqrt r1, sqrt r1 (1 - r2), sqrt r1 r2)`,
+  kept where a random number falls under the root's weight over the
+  groom's mean: the triangle's first byte in the first set, its third
+  byte (at least 1) times the blend of its guides' first bytes in the
+  second. The programs divide by a dispatch constant that is the drawn
+  share times that mean (5.649 against 5.646 for the protagonist's main
+  groom's first set, 2.4069 against 2.4064 for its second, 14.468
+  against 14.47 for her ponytail's tail) and multiply the weight by the
+  share, so the share cancels. No guide's density byte is read (the
+  earlier density term, its 0.4 floor and its divisor are gone). A
+  strand all four of whose tries fail is not grown. **The second set's
+  lift** (`groom/lift.rs`, read from the second set's programs): a
+  second-set strand, the blend of its guides as any, is moved off it
+  across its scalp triangle's plane: by the blend of its guides' byte 1
+  (millimetres), times one of the program's 64 scattered offsets (its
+  own constant words: points spread as a normal distribution of
+  deviation 0.565 a side; here 64 such points from a hash, the table not
+  reproduced), along the direction square to the strand's first segment
+  and to the triangle's normal and the one square to both; each point
+  by that offset times `1 - b/255`, `b` the groom's sixteen profile
+  bytes at +0x90 read at the point's share of the strand's length. Every
+  one of the 20,010 grooms has a lift (most 3 to 8 mm), and 16,443 a
+  second set. Without it a groom whose triangles are locks (three guides
+  from a 2 mm triangle meeting at one tip: fr1's wavy lob's `top`, 62
+  triangles, 3,294 second-set strands) grew each lock as a flat fan
+  between its guides: the few dozen 5 mm ribbons with scalp between. Not
+  ported: the instance's taper of the offset along the strand (its
+  record's +280), the program's walk from point to point that keeps the
+  strand's length, and its own way of picking the triangle (a modulo
+  over the triangle's third byte; here the first set's hash). The dense
+  counts spread their roots by area times the guides' mean density
+  instead.
   Each strand the
   blend of its triangle's three guides by the root's barycentric
   weights (`CS_InterpolateStrands`), and nothing else for a groom
@@ -2159,15 +2218,25 @@ What the data gives and does not, for the characters:
   **styling pass** (`CS_InterpolateStrandStyle`): the groom's curls
   (offset +0x20: each a box across the strand and samples of the place
   across it and the share of the strand's length the point lands at)
-  are swept along the strand, one curl per strand (two random bits),
-  mirrored or not (one more), in a frame turned about the strand by the
+  are swept along the strand, one curl per strand (by its guides'
+  cumulative curl weights at offset +0x28, blended by the root's place,
+  as the strand type is picked: how many fall under a random number,
+  modulo the curls; nearly every styled groom has one curl and weights
+  of 255), mirrored or not (a random bit, except in frame mode 1), in a
+  frame turned about the strand by the
   blend of its three guides' turns by the root's weights (offset +0x24,
   bytes at `2 pi / 255` a step from `-pi`, as the interpolation program
   blends them), so a curly strand winds and is shorter than its guides.
-  The frame starts from one of 64 fixed directions in the plane square
-  to the root's tangent, picked by the strand's random number, made
-  square to each point's tangent and turned by those angles (feed 69,
-  port question 5; the program's table of 64 is not given, so evenly
+  The frame starts by the groom's frame mode (the low three bits of
+  +0x50, as the interpolation program reads them): mode 0 (about a
+  third of the styled grooms) the scalp triangle's first edge, from its
+  first guide's root to its second's, so every strand of a triangle
+  curls in the same plane; modes 2 and 3 one of 64 directions in the
+  triangle's plane picked by the strand's random number; mode 1 a
+  direction the program works out from the strand (not ported: a random
+  one about the root's tangent stands in). It is made square to each
+  point's tangent and turned by those angles (the program's table of 64
+  directions is not given, so evenly
   spaced, inferred). Each offset's radius is pulled toward 0.8 mm by
   `min(1 - k/3, strength)`: the strength the instance record's +328 byte
   over 255 (its writer not found; 255 on every captured instance, so 1),
@@ -2198,10 +2267,8 @@ What the data gives and does not, for the characters:
   strand keeps `1 - amount (1 - lerp(floor, 1, u))`, no cut where the
   amount is 0, as in most grooms), its points spread over what is left.
   The groom's seed (+0x80) times 658,489 is mixed into every strand's
-  random numbers. Not ported: the root's lift (byte 1 of a per-scalp-
-  vertex word, millimetres, blended by the root's weights; the +0x90
-  profile's `1 - b/255` scales an offset of the root before its
-  triangle is tested again), the word array's header offset not given.
+  random numbers. The root's lift is the second set's only (above);
+  the first set's programs read neither byte 1 nor the +0x90 profile.
   **Where the rows come from** (feeds 69, 71, 72; `groom::bands`,
   `groom::library`): the atlas rows are byte copies of band objects,
   four to a row (one per strand type), named by the hair's colour set
@@ -2237,9 +2304,15 @@ What the data gives and does not, for the characters:
   bytes whose properties `86a7e2f6` and `3938f375` are the property set
   and the default colour set); the worn colour set is the hair item's
   `f7b14eb8` in the outfit worn (*Outfits and appearance*), in place of
-  the default where the library holds it (`Library::rows(name, worn)`):
-  the protagonist's `2f94d443`, the male player's `54ac0d8c`; with no
-  outfit worn, the default. Where both rows
+  the default where the library holds it (`Library::rows(name, worn)`),
+  and only for the hair drawable the outfit's items name: another style
+  put in the hair slot keeps its own default (`assembled/hair.rs`,
+  `worn_colour_of`; the protagonist's first outfit, a buzz cut, names
+  a near-black set, which had coloured every style; in the
+  captured frame she wears `hairponytail 001` in its default
+  `0e79beff`, a brown, colour row 26 and property row 100 of the
+  atlases). The male player has his own set; with no outfit worn,
+  the default. Where both rows
   resolve the strands carry them to the pixel program in a 16 × 8
   texture in the material's packed slot (`hair::rows_texture`), the
   strand's type in its second colour stream and the visibility buffer.
@@ -2257,11 +2330,19 @@ What the data gives and does not, for the characters:
   vertices per strand point, both on the strand, moved across it by half
   its width in the vertex program, square to the strand and to the line
   to the eye (to the sun into a shadow map), the ribbon's normal toward
-  the eye; v from root to tip, in the hair's family and tint. **The
-  footprint**: a strand is drawn no narrower than a pixel's footprint at
-  its distance (the clip `w` there times the pixel's height at a unit of
-  `w`, clamped to 1e-6 to 0.01 m), and covers the share of that its own
-  width is, `sat(width / footprint) × (1 + boost × 720/255 / screen
+  the eye; v where the point reads its rows, in the hair's family and
+  tint. **The rows' ramp**: the width, colour and property rows are read
+  at `sat(length from the root × 1 / ramp)` where bit 2 of the root's
+  byte at +0x24 is clear, the ramp a half float at +0xe8 (0.1 m for most
+  grooms: the row's tip sample from 10 cm down), else at the share `t`
+  of the strand (the record's +0x80 bit 0 and the high half of +0x5c
+  copy the two for all 127 records; `groom::Strand::along`). **The
+  footprint**: a strand is drawn no narrower than its footprint at its
+  distance, two pixels (the clip `w` there times twice the pixel's
+  height at a unit of `w`, clamped to 1e-6 to 0.01 m: the program's
+  constant, the high half of `user_data[12]` over 256, gave 0.001234 m a
+  metre away, twice the frame's pixel at its projection), and covers
+  the share of that its own width is, `sat(width / footprint) × (1 + boost × 720/255 / screen
   height)` (the boost is the record's byte: none here). **The
   visibility buffer** (`gpu/hair_vis.rs`, `draw/hair.rs`, `hair.wgsl`
   `fs_hair_vis`/`fs_hair_resolve`), as the title draws hair
@@ -2269,8 +2350,9 @@ What the data gives and does not, for the characters:
   single-sampled, with no colour and no sample mask, into a pair of
   32-bit words and a depth, a pixel kept where its coverage passes
   interleaved gradient noise, `fract(52.982918 × fract(0.06711056 x +
-  0.00583715 y))`, inside the record's quad mask (+140 byte 3; all four
-  quads here, no record). Then one fullscreen draw per grown part in the
+  0.00583715 y))`, its pixel moved by 5.588238 times `(strand + 37 +
+  frame) mod 64`, inside the record's quad mask (+140 byte 3; all four
+  quads, as the protagonist's record has it). Then one fullscreen draw per grown part in the
   colour pass shades each kept pixel once and writes its depth, so the
   four samples' depth test lays it into the scene. The title's words hold
   the strand's instance and segment and the program reads its points
@@ -2281,12 +2363,21 @@ What the data gives and does not, for the characters:
   the noise every frame and averages the frames in its temporal filter
   and then blurs its picture where there is hair (`VS_TiledHairBlur`,
   `PS_SingleDrawBlurLow`, after its temporal filter; the evaluator's
-  feed 68, A4). This renderer has no temporal filter, so the noise
-  stands still (its frame term left out: moved each frame it would
-  shimmer) and the blur is all that softens it: after the colour pass
-  (`draw/hair.rs`, `blur_grown`; `hair.wgsl`, `fs_hair_blur`) each
-  pixel with a hair pixel among its eight neighbours or itself takes a
-  3 × 3 Gaussian of the resolved picture along the screen's axes (1 at
+  feed 68, A4). This renderer has no temporal filter. Without one the
+  noise stood still and a strand read as scattered dots: at 0.75 m a
+  strand's 0.1 to 0.24 mm against its 0.9 mm footprint is a coverage of
+  0.11 to 0.26, one pixel in four to nine of its ribbon. So the hair has
+  an average of its own (inferred, a stand-in for the filter, whose
+  weights are not read): the noise moves with the frame, and after the
+  colour pass (`draw/hair.rs`, `blur_grown`; `hair.wgsl`,
+  `fs_hair_blur`) each pixel near the hair is mixed into the frames
+  before it while the view, its strands and their placing stand still
+  (weight one over the frames averaged, at least one in 64, the noise's
+  cycle; anything else changing starts it again, so a moving view
+  shimmers as the title's would before its filter), the average kept
+  for the next frame. Then each pixel with a hair pixel among its eight
+  neighbours or itself takes a 3 × 3 Gaussian of that average along the
+  screen's axes (1 at
   the centre, `w` on the edges, `w^2` at the corners, `w =
   2^(-0.7213475 / sigma^2)`), with no depth test, as the title's; its
   sigma, two per-draw values lerped by the hair's projected size, is not
@@ -2445,7 +2536,10 @@ side), the least recently used dropped first.
 `weapon`, `ped` (the kind); `pick:<name>` or `pick:#<n>`;
 `random[:<seed>]`; vehicles `rim:<name|#n|none>`, `tyre:...`,
 `vpart:<name>`, `paint:<rrggbb>[:<rrggbb>]`, `radius:<m>`, `lights`,
-`dirt:<0-1>`; weapons `fit:<slot>:<name|#n|none>`; characters
+`dirt:<0-1>`, `preset:<n>` (the n-th colour preset, from 0), the
+exhaust's `engine:on|off`, `throttle:<0-1>`, `backfire`, `nitrous`,
+`misfire`, `air:<degrees>`, `damage:<0-5000>`, `exhaust-info:<NAME>`,
+`freeze:<ms>|off`, `wait:<seconds>` (see "Vehicles' effects"); weapons `fit:<slot>:<name|#n|none>`; characters
 `slot:<slot>:<#drawable|name|none>[:<#variant|words>]` (a name: a part
 of the drawable's label, `fullbodyboilersuit 003`), `tint:<slot>:<rrggbb>`,
 `skin:<rrggbb>`, `hair:<rrggbb>`, `outfit:<#n|none|first>` (the n-th
@@ -3373,9 +3467,9 @@ The families:
 | Family | Shaders | Drawn as | Read from the title's programs |
 |---|---|---|---|
 | plain | `standard*`, `prop*`, `cable`, `trunk*`, `signs`, the layered and `uber` ground shaders, unnamed ones | colour (layers, grime), normal map, the specular map's red as metalness and green as perceptual roughness; the two-layer shaders' `lyr0materialatex` as that map; the four-layer (`standard_uber_4lyr_*`) blend below | `standard`: colour, normal, metal/roughness slots traced; the fourth map's alpha is a wetness/porosity term (not drawn); `standard_2lyr`: `lyr0materialatex` red the metalness, green the roughness (traced) |
-| paint | a vehicle's `standard_vehicle_2lyr*` material whose colour is in no database | the picked colour under a clear coat of reflectance 0.02, metallic flakes; the normal map; the `materiala` map's red and green as metal and roughness where it is held | `standard_vehicle_2lyr`'s vehicle variation pixel program traced (`look::vehicle`): first layer only; colour mixed with per-part paint records (the picker stands for them) by a material value; flakes and the coat's values per paint, not read (procedural flakes, a fixed coat) |
-| chrome, rubber, trim | rims, brake discs; tyres; a vehicle's two-layer materials whose colour a database holds | their sRGB colour where they name one, else dark grey (rims chrome, tyres rubber); normal and `materiala` maps | slots traced in the vehicle program (`lyr0diffusetex`, `lyr0normaltex`, `lyr0materiala`); the wear layers (dirt, rust by per-part records and the slot-10 mask) not drawn |
-| glass | `*glass*`, `*window*` (`standard_vehicle_glass`); a vehicle's `standard_vehicle_alpha` lamp covers (lens) | blended by Fresnel, tinted by its colour texture (a lens by its colour and alpha) | no glass program read (forward-only); cracks not drawn |
+| paint | a vehicle's `standard_vehicle_2lyr*` material whose colour is in no database (or, where none is, its most named body colour) | from the vehicle's paint and layer records (below): a base and two wear layers, the base's flakes and clear coat, the coat's absorption, dirt and grime; the normal map; the `materiala` map's red and green blending metal and roughness between the layer's ends | `standard_vehicle_2lyr`'s vehicle variation program traced (feed 75) and its CPU writer read (feed 76): records in the title's layouts, filled from the vehicle metadata's records; the slot maps, wear levels and vehicle record stand-ins |
+| chrome, rubber, trim | rims, brake discs; tyres; a vehicle's two-layer materials whose colour a database holds | their sRGB colour where they name one, else dark grey (rims chrome, tyres rubber); normal and `materiala` maps; a tyre's own dirt map; a brake disc's glow by the brake lights | slots traced in the vehicle program; the tyre's dirt and the disc's glow (feed 75 §6, §7) with stand-ins for the per-vertex bands and the light record |
+| glass | `*glass*`, `*window*` (`standard_vehicle_glass`); a vehicle's `standard_vehicle_alpha` lamp covers (lens) | a vehicle's windows and lamp covers: `standard_alpha`'s absorbing glass with their values, the absorption by the window tint in their paint record; other glass blended by Fresnel, tinted by its colour texture | `standard_vehicle_glass`: `standard_alpha`'s rule with its offsets (feed 75 §5); the dirt on glass, the alternative set and cracks not drawn |
 | lamp | `*emissive*`, `*reflector*`, `signs_emissive` | the emissive layers by their program (above); others the emissive map times `emissivemultiplier`; lit with the lights switch or at night | `standard_emissive_layer*`: traced and ported |
 | decal | `*decal*`, `*licenseplate*`, `*advert*`, `*_alpha` | blended by its alpha | guessed |
 | skin, eye, hair, cloth | the characters' shaders | skin: the picked tone mottled a few per cent over the texture coordinates, pores from a fine noise where there is no normal map (a head's; faded where finer than a pixel), lit by the title's skin lobes (below); teeth plain (their colour or off-white); a garment's second packed map's blue a brightness offset weighted by its green, a sheen (below) | `ped_standard_muv`, `ped_standard_skin`, `ped_standard_head` slots partly traced (the garment's red is a per-character tint mask, not occlusion); the skin's and the garments' lobes traced, their per-material values stand-ins |
@@ -3440,21 +3534,132 @@ Traced in the title's tiled lighting program for skin
 
 A vehicle's or weapon's material is shaded by its shader's program
 where that was read (`look::vehicle`, `gpu/families/vehicle.wgsl`;
-part flag bit 31, its values in the material values' rows 0 to 2):
-what the vehicle variation program reads is the first layer's
-colour, normal map (`lyr0bumpiness`), `materiala` (metal, roughness) and
-`materialb` maps by `lyr0uvset`; the paint comes from per-part records
-(a colour, a ramp row and layer of a gradient array for colour-shifting
-paint, metal and roughness ranges, two wear layers) that the game fills
-from the vehicle's colours, chosen per vertex through a per-draw table.
+part flag bit 31, its values in the material values' rows 0 to 2, a
+lamp's emissive layer in rows 3, 16 and 17).
+
+A vehicle's paint is drawn from **paint records** as the title's
+programs read them (`look::paint`, `gpu/vehicle_records.rs`,
+`gpu/families/vehicle_paint.wgsl`; the evaluator's feed 75 for the
+programs and feed 76 for the CPU writer that fills them). The window
+builds, per vehicle and in the title's layouts, a vehicle record of
+1,580 bytes, a slot map of 260 words per paint use, a paint record of
+100 bytes per paint and three layer records of 76 bytes per paint
+(the base, wear layer B, wear layer A), and binds them as one storage
+buffer (frame binding 19). A draw's slot map is bits 24 to 31 of its
+part's word; a pixel's slot is the map's word at round(255 × the first
+colour stream's alpha) and its paint the map's word 256 plus the slot,
+as the programs find it. From the records:
+
+* the **base and two wear layers**: each layer its colour, its metal
+  and roughness ends blended by the `materiala` map (or a fixed
+  roughness); wear layer A (scratches) by its mask (record word 10)
+  sharpened and thresholded per channel and by the place map, wear
+  layer B by its own mask (or A's, by flag bit 1), under A; the mix
+  `wBase = 1 - wA - wB`;
+* **flakes** under the coat: Worley cells of the size byte over the
+  second coordinates times the vehicle's scale, the title's linear
+  congruential hash, a flake where its hash is under the density cubed,
+  its tilt drawn from the GGX distribution of the tilt byte; past a
+  cell a pixel the pattern's level rises, its tilt fades by 2^-L and the
+  roughness widens by d³t²(1 − 2^-L);
+* a **clear coat** of the base's amount and roughness, reflectance 0.04
+  (0.08 by the coat word's bit 27), the base's reflectance re-expressed
+  under it, the coat's GGX lobe taking its Fresnel share from what is
+  under it, and its absorption (three halves over the layer records:
+  sigma, a depth growing toward grazing angles to a cap);
+* the **dirt** (the dirt map's first channel by the vehicle record's
+  dirt weights: the vehicle's dirt colour, rougher, the coat taken off)
+  and the **grime** map; a tyre's own dirt map; a brake disc's glow by
+  the brake lights times mix(VEH+180, VEH+184) by night;
+* the **three-stop colour shift** (flag bit 28) is ported but never set
+  for a vehicle (only another entity kind's writer sets it, feed 76).
+
+The layer records' words come from the vehicle metadata as the title's
+writer makes them (`look::paint::writer`, its byte rules fitted on
+every record of each table: rebuilt from the files, 94.8% of the live
+layer records match in every field): the base's colour, palette row
+and layer from the preset's palette record, wear layer B's from the
+palette's wear-B colour set (set by the material, variant 0 standing
+in for the per-vehicle byte), wear layer A's from the material's own
+palette record, the roughness sets, the specular (pearl) colour, the
+paint type's coat, flakes and absorption, and the material's flake
+records (`vehicle_colours` resolves the preset to these records). The
+base's colour follows the panel's primary and secondary pickers.
+
+Which part takes which paint is the preset's **slot table**
+(`vehicle_colours::slots`, feed 78 §11), built as the title's builder
+does: the mods' part definitions list the part ids (the first colour
+stream's alpha) a part key covers, a RULE sends a colour group to a part
+key on the channels of its mask, and the group's ASSIGN, COLOUR, FINISH,
+SPECULAR, WEAR and TINT settings write their channel for every part they
+reach (the part definition's priority first, the RULE's second, the
+later setting on a tie; a COLOUR's alternatives keyed by the winning
+ASSIGN's class, a SPECULAR's by the FINISH's config); each part's wear
+preset then follows its material and wear level, and parts with equal
+paints share a slot (the variant and tint read at the slot's index, as
+the title's compaction leaves them). Every part starts from its
+**model's defaults** (feed 79 §14): the model colour data (struct
+f14244fd, keyed by a 64-bit name its vehicle spec names at +0x18) holds
+default sets (per part a palette and a specular colour's names, and a
+material set's name), material sets (per part a material's name), a
+6-byte entry per part and the dirt-mask list (slot table +0xd00; where
+that list is empty, byte 4 of each part's entry). Each default is found
+by its name: the file's precomputed index arrays are stale on 8 of 70
+records. An ASSIGN's references are found by name, a COLOUR's,
+SPECULAR's and FINISH's by their stored table index (the place in the
+one image that holds the whole table), as the title does. A part's wear
+preset comes from the wear record its material names (material +0x34,
+READ by comparison on 762 of 763 materials), at its wear level. From
+the files alone this builds the feed's worked presets exactly: stanier's
+first preset 124 slots and deviant's base spec preset 122, slot 0's
+palette, specular, paint type, material and wear preset as the feed
+gives them. Every slot is a paint made by the
+writer (flag bits from the paint type and material); the body's slot
+maps send every part to its slot (where the model has no colour data,
+only the parts a rule painted), the slots painted with
+the preset's primary and secondary colours following the pickers. On
+the deviant this gives the feed's interior: seats in their textile
+material and palette, carpet, belts, roof lining, chrome trim. Not
+known, and stood in for (marked in the code): the mods taken as active
+(every mod the preset lists, in order: how the title turns a preset into
+its mod state is only partly traced, feed 79 §13), the default set's
+entry (the first, as on 346 of 347 live vehicles), the alternative
+material a part's byte 3 sends its wear to (material +0x38 by the
+resident object's layout; no part of the worked presets sets it), the
+per-vehicle wear level (1), wear-B default (0) and seed, the paint record's wear words (the live records' commonest,
+wear layer A raised by the self-test's `wear:<0-1>`), the vehicle
+record (the live vehicles' commonest values, the dirt slider as its
+dirt amount), and a paint whose type is unnamed (a gloss coat;
+`pfinish:<default|gloss|metallic|preset>` forces one). A vehicle's
+windows and lamp covers are `standard_alpha`'s absorbing glass with
+their own values (feed 75 §5); their absorption is multiplied by the
+window tint the preset names, in the windows' paint record (+96), as
+the glass's mesh program takes it (a clear grey where none is named).
 The `materialb` map's alpha, less a material value, goes to the
-G-buffer as a material of its own (not drawn). Measured on two
-vehicles: the share of the colour texture against the paint is 0 on
-every two-layer material, the body's paint materials name 4 by 4
-stand-ins found in no database, and the trims' `lyr0diffusetex` held
-in a database are stored plain (BC7) and are masks, not colours (drawn
-as colour, yellow and violet): the per-part records carry the trims'
-colours too, so untextured trim is drawn dark grey.
+G-buffer as a material of its own (not drawn).
+
+A vehicle's **cabin** has no shader, drawable or texture dictionary of
+its own (feed 77 §9, MEASURED on four models): the dashboard, seats,
+door cards, steering wheel and lining are vertices of the body's own
+`standard_vehicle_2lyr` materials (with `_2lyr_decal` stitching, a
+`_2lyr_cutout` grille and `_emissive_layer` dials), drawn by the same
+programs. What makes them the cabin is their first colour stream's
+alpha, a part id (global: interior parts 40-58, 172-195, 201-207), which
+the slot map sends to the cabin's own paints. So an assembled vehicle
+keeps its first colour stream (other assemblies drop it), and the body's
+slot maps send the interior parts to two cabin paints, hard trim and
+textile (`look::paint::cabin`): flag bit 3 (no simple dirt) and no coat
+on both, a textile's flag bit 14, fixed roughness and second-lobe word,
+as the live interior paints hold them; the lobe and the G-buffer flag
+128 that bit 3 also sets are carried, not lit (the lighting's entry is
+open). Where the preset's slot table paints a cabin part (below), the
+part takes that paint; the two stand-ins, in neutral colours, stay for
+the parts no rule paints. The cabin's textures are the material's: its own
+interior normal map, and on a textile two shared fabric pattern masks
+in the wear masks' words, so the wear layers grain it. The first colour
+stream's alpha is not a coverage or dirt weight on a vehicle; the
+material's `diffusetex` is read by no program (its id is a default
+found in no dictionary).
 A vehicle's lamps (its `*emissive*` materials) belong to its lights by
 the bone most of their points ride on, as the title switches each light
 by its bone: `headlight`, `taillight`, `brakelight`, `indicator`,
@@ -3467,7 +3672,12 @@ the vehicle (the `akane`'s reflectors, the head and tail lamps of both
 ends on one bone), each pixel takes its light by where it stands along
 the vehicle: headlights in the front fifth, tail lights in the back
 fifth, the rest other (the vehicle's long axis and the way it faces from
-its `bumper_f`/`bumper_r`, `bonnet`/`boot` or light bones). Tail and
+its `bumper_f`/`bumper_r`, `bonnet`/`boot` or light bones). A lamp
+whose material is an emissive layer (`standard_vehicle_emissive_layer`)
+glows by that program's chain (feed 75 §6.3: its map times the vertex
+colour and its tint, raised per channel, by its day and night
+multipliers, faded from the eye, times its light record: white, on or
+off by the switch, as measured). Other lamps: tail and
 brake lights glow red, indicators amber, the rest white, a guess by the
 light, as the programs' drafts (`xharness drafts`, sliced back from the
 emissive target) put the game's colour in data the dump does not hold:
@@ -3499,13 +3709,11 @@ fuller on the facets of the normal map turned toward the eye (a stand-in),
 and an untextured bowl takes its light's colour by day too (its part's
 paint record carries it in the title).
 
-A vehicle's glass passes light by a grey transmittance too (its
-transmission program), so its tint is no colour; its material's
-absorption values (`1c250a16`, `2054b735`: 1500 and 500 a metre, their
-fourth the share, 0 on the glass read) switch absorption off, so the
-window tint a vehicle shows is the game's per-vehicle data; the cracks
-are a global crack texture (`vehglassCrackTextureSampler`) placed by
-damage data the dump does not hold. Neither is drawn.
+A vehicle's glass is the absorbing glass above (its absorption values,
+`1c250a16`, 1500 a metre with a share of 0, times the window tint's
+absorbed colour from the paint record: feed 75 §5.4); the glass's
+alternative set, its dirt and the cracks (a crack texture placed by
+damage data the dump does not hold) are not drawn.
 
 Where a vehicle's colours would be: each vehicle's archive (in
 `levels.rpf`, one nested archive a vehicle) holds a few `#mt`
@@ -3568,8 +3776,40 @@ node without one (30 mph). One paint colour for all vehicles (the
 picker's), as in the Models view; the lamps' groups by place assume an
 unturned vehicle.
 
+**What it costs.** A kind of vehicle is assembled once per detail and
+shared by every vehicle of it: the vehicles are instances of its
+models (a frame each), drawn as one run per model, so N vehicles of K
+kinds cost K assemblies (`traffic/models.rs`). A vehicle is drawn from
+its `_hi` models near the eye, its `_mid` models at their finest level,
+then at their coarsest (where the cabin drops to the lod shader, feed
+on the vehicle shaders, 9.7), and its far model (`<name>`, one
+lod-shaded body) beyond; an assembly holds one level of each drawable.
+The switch distances come from the bodies' own drawables (their level
+distances at +0x70, read): the `_hi` model hands over to the `_mid`
+where the `_hi` drawable's finest level ends (inferred: the title's
+model switches are the vehicle's config floats, not read), the `_mid`
+drops to its coarsest level where its finest ends, and to the far model
+at the farthest distance its drawable states; where a drawable states
+none, 25 m and 80 m (ours). On the 31 kinds the busy run read, no
+`_hi` drawable stated a distance (so the 25 m hand-over is ours) and
+every `_mid` drawable's finest level was also its farthest, ending at
+30 m: those kinds go from `_mid` to the far model at 30 m and never
+take the coarse `_mid` step. A far car's body and parts never read their
+`_hi` models (its wheels, shared by every kind, take any of theirs),
+and a kind stands in at another detail while the one wanted is read.
+At most 32 kinds and details stay resident (eight kinds at four; one
+in use in the last 2 s is never dropped), two are read at once, and a
+kind no vehicle wanted for 20 s is dropped with the models no other
+kind shares (ours too: the title's population and streaming budgets
+are not read). The world's own eviction leaves the resident kinds alone. The
+exhausts play only within their smoke's range. Until 2026-12-10 a
+vehicle whose models still waited for their paced upload was taken as
+dropped, read again and queued again every frame: the World view's
+memory grew about 0.5 GB a second with the traffic on until the 8 GB
+cap stopped it (HEAD and the tree alike, measured).
+
 Smoke steps: `parked:on|off`, `traffic:on|off`, `traffic:<cars>`,
-`markers:on|off`, `roadlines:on|off`, `vehicles:<radius>`,
+`exhausts:on|off`, `markers:on|off`, `roadlines:on|off`, `vehicles:<radius>`,
 `waitvehicles`, `frames:<n>`, `lookcar[:<distance>]`,
 `lookparked[:<distance>]`, `drive[:<name>]` (after `waitcollision`),
 `hold:<throttle>:<steering>:<seconds>`, `stopdriving`.
@@ -4175,49 +4415,86 @@ whose direction lies within 0.3 of level is lit as a point (the street
 lamps' spots point along their arms as read, their pools cut in half: the
 frame of `direction` is not understood).
 
-**The lit windows** (`vg_content::windows`). The title lights its
-buildings' windows at night with programs of their own
-(`VS_DistantWindowEmissives`, `PS_DistantWindowEmissives`,
-`CS_DistanceWindowEmissivesCulling`, `visualsettings.dat`'s
-`windowemissives.*`). Their data is in the maps: a `CMapData` holds at
-+1040 a struct of three lists; one is a window per 28-byte record (its
-type found by its member `groupId` at +24): the window's middle (three
-floats), the half of its width and of its height as two vectors of three
-half floats (a window some 1.4 by 1.3 m), its `groupId`, and a byte
-(0 to 255; a cell of the title's 16 by 16 atlas of window looks is a
-reading); another list holds the groups (112 bytes: a box of two
-vectors, the building's key at +32, a seed at +40, a small number at
-+44 (0 to 4 as read), and four 16-byte lists of the group's windows).
-The title's vertex program (`VS_DistantWindowEmissives`) lights a window
-by a per-group record built elsewhere (two brightnesses, the seed, a
-start and a spread in minutes, two colours): its offset is the seed plus
-bits 6 to 11 of the window's word through MurmurHash3's finaliser,
-modulo the spread; the window takes the first state once the time of day
-is past the start plus that offset, else the second (a colour of 0:
-unlit). The start, spread, brightnesses and colours are not in the maps
-nor in `visualsettings.dat`; where they come from is not found. The levels' archive holds 526,152
-windows in 65 maps (35 s for the first pass, kept in the cache folder as
-`<archive>.windows`). At night the windows within 1.5 km of the region's
-circle are handed to the view and the nearest 32,768 lit ones within 2 km
-drawn in the glow pass as quads on their glass (lifted 5 cm toward the
-eye, softened at their frame). Which windows are lit and in what colour
-the title chooses on the GPU from a group's seed and a palette that are
-not read, so here a stand-in: four in ten lit, chosen by a hash of each
-window's place, in a warm, neutral or cool white at 2 cd/m² (0.4 to 1.6
-times, by the hash) times the timecycle's
-`window_emissive_intensity_multiplier`, times its share by distance as
-the title draws it (`visualsettings.dat` `windowemissives.*`): its quad
-in the frame's surfaces at every distance (`deferredQuadScales` 1), plus
-an added glow fading in from 0 at 80 m through 0.2 at 100 m and 0.5 at
-200 m to 1 at 500 m (`additiveQuadScales`, `additiveQuadDistances`)
-times `additiveQuadIntensityMultiplier` 5: a far window six times as
-bright as a near one (12 cd/m² on the skyline, where 12 looked right;
-the near towers' windows at 12 read as white tiles). Ours, not the
-title's: the quad fades in from nothing at 100 m to whole at 150 m (as
-the LOD lights do). The title's quad carries a cell of its atlas of
-window looks (frames, blinds), which is not read; ours is one flat
-colour, which near painted the room's colour over the facade and its
-frames. Near, the buildings' own room windows show.
+**The lit windows** (`vg_content::windows`, `gui/gpu/windows.rs`,
+`windows.wgsl`). The title lights its buildings' windows at night with
+programs of their own (`VS_DistantWindowEmissives`,
+`PS_DistantWindowEmissives`, `CS_DistanceWindowEmissivesCulling`,
+`visualsettings.dat`'s `windowemissives.*`). Their data is in the maps:
+a `CMapData` holds at +1040 a struct of three lists; one is a window per
+28-byte record (its type found by its member `groupId` at +24): a corner
+(three floats), the window's width and height as two vectors of three
+half floats, its `groupId`, and a byte (0 to 255; a cell of the title's
+16 by 16 atlas of window looks is a reading); another list holds the
+groups (112 bytes: a box of two vectors, the building's key at +32, a
+seed at +40, a small number at +44 (0 to 4 as read), and four 16-byte
+lists of the group's windows). The window lies back from its corner
+along both vectors (`corner - s across - t up`, s and t from 0 to 1), as
+the title's vertex program builds its quad and box (READ in the
+evaluator's capture), and the maps agree: a facade's windows in a row
+stand `|across|` apart, each touching the next. (Read before as a middle
+and half extents, each window was drawn twice its size about its
+corner: the light sat half outside its building.) The levels' archive
+holds 526,152 windows in 65 maps (35 s for the first pass, kept in the
+cache folder as `<archive>.windows`).
+
+The title's vertex program lights a window by a per-group record built
+elsewhere (two brightnesses, the seed, a start and a spread in minutes,
+two colours): its offset is the seed plus bits 6 to 11 of the window's
+word through MurmurHash3's finaliser, modulo the spread; the window takes
+the first state once the time of day is past the start plus that offset,
+else the second (a colour of 0: unlit); its colour is the state's bytes
+times its brightness over 255, held at 255. The start, spread,
+brightnesses and colours are not in the maps nor in `visualsettings.dat`;
+where they come from is not found. Here a stand-in: four in ten lit,
+chosen by a hash of each window's place, in a warm, neutral or cool white
+of 0.05 (0.4 to 1.6 times, by the hash; bytes over 255) times the
+timecycle's `window_emissive_intensity_multiplier`; an unlit window is
+handed, black, within 400 m (its box darkens a room; farther, only the
+lit ones matter). At night the windows within 1.5 km of the region's
+circle are handed to the view, and the nearest 65,536 within 2 km in view
+drawn, after the depth pass, into a target of two layers the colour pass
+reads (`windows.wgsl`, the evaluator's feed on interior panes, A1.3):
+
+- **Boxes** (the title's `DISTANT_WINDOW_EMISSIVES_DEFERRED`): its pixel
+  program acts only on pixels its G-buffer marks as interior windows (the
+  interior programs set the mark) and multiplies their emissive by 50
+  times the box's colour (black: the room goes dark). Ours shades forward,
+  so the boxes write that factor where the frame's surface (the depth
+  buffer read back to a place) lies in the box (0.5 m either side of the
+  glass, inferred), and an interior window's pixel (`families/interior.wgsl`)
+  multiplies its room's light by it; outside any box the room keeps its
+  own light. The title's G-buffer program has no hour and no switch for
+  the room's lamps (A1.1): the stand-in share of lit rooms is gone, the
+  boxes decide.
+- **Quads** (`DISTANT_WINDOW_EMISSIVES`): added on pixels that are not
+  interior windows (both pixel programs read the pixel's material class,
+  a 16-bit id modulo 30: the deferred acts on classes 4, 23 and 24 with
+  the interior flag, the forward glow on every other class, unless its
+  block's word +104 says everywhere), so on a coarser model's facade:
+  the colour times 250
+  times the look's texel to the power 1.3 (the atlas is not found: a
+  flat white texel here).
+
+Both sizes come from a curve by the window's depth (a base and three
+steps over four distances), times a growth with depth held between 1
+and 4 (READ): the boxes' curve is 1 throughout (the capture's constant
+block), the quads' `additiveQuadScales` 0, 0.2, 0.5, 1 at 80, 100, 200,
+500 m (so no quad nearer than 80 m; the file's values taken as the
+block's steps is inferred). The growth's divisor is two values not read:
+here the depth where a pixel spans 0.5 m (inferred). Ours, not the
+title's: a quad lights a pixel only where the frame's surface lies on its
+plane (within 1 m, or two pixels far off), so no window light lies
+outside a drawn building or on the sky (where the title's forward quads,
+depth-tested one way, could), and its light is spread over each pixel by
+the share of the pixel the window covers (a box filter), so a window
+smaller than a pixel dims instead of flickering. The coarser models
+keep the interior programs through the first two levels (about the
+downtown tower: the LOD's and the first SLOD's materials are
+`standard_2lyr_interior` and kin, as the finest model's), so the boxes
+light them as they do the finest; the coarsest (levels 3, 4) are
+`structure_lod`, `standard` and `standard_emissive_layer` (their own
+lit windows in the emissive layer), and take the quads alone.
+`VG_WINDOWS=off` leaves the target clear (to measure and compare).
 
 An interior window's room is masked by the window's colour alpha a (0
 clear glass, 1 frame) as the title's `standard_2lyr_interior` masks it
@@ -4361,9 +4638,35 @@ lookup takes the first list that has the name.
   keyframes on the CPU. The live textures in the captured frame match
   the stored ones byte for byte (the evaluator's feed 55).
 
+**Evolutions** (`effects/evolution.rs`): named game values (`speed`,
+`throttle`, `temp`, `damage`, `LOD`, ...) that move an effect's curves
+toward other curves. A list is 0x38 bytes: +0x00 an array of
+evolutions (0x18 each: a pointer to the name, +8 its lower-case hash),
++0x10 an array of evolved properties (0x18 each: +0 an array of curves,
++0x10 the hash of the keyframe property moved, +0x14 a blend mode),
++0x20 a map of the properties by hash (not read; its buckets and
+entries at +0x28 and +0x30). An evolved curve (0x30 bytes) holds +0
+keyframe entries as a property's, +0x20 the evolution's number in the
+list, +0x24 what drives it (0 a game value, 1 the level of detail, 2,
+3, 4 the camera's forward, top and side views: every one of 12,634
+curves of `LOD` has 1, measured against the names), two bytes after it
+kept raw. An event emitter's list is at its +0x30 (11,123 of 11,233
+have one) and carries the curves of its emitter rule, its domains and
+its particle rule's behaviours (their property hashes differ by role,
+so a curve finds its property by hash alone); an effect rule's at +0x48
+names the same evolutions and holds the effect's own curves (414
+lists). Blend modes over 41,374 properties: 1 on 40,363, 2 on 940, 0 on
+67, 3 on 4. The simulation blends `v + (c - v) * w` per evolution (the
+GPU update's formula, feed 55 §7.3); mode 2 takes the greatest of the
+evolutions' blends, the others apply them in turn (inferred: mode 2's
+curves rise from a base of 0). The blended curve is made once per change
+of the values (rounded to 1/64), at the union of the keys, which is exact
+for linear curves; an empty curve blends from its default (100 for a
+percent scalar, inferred).
+
 Not read yet: the GPU's keyframe slot table at the root's +0x20, the
-evolution lists (+0x48 of an effect rule) that scale curves by game
-values, the model particles' drawables. A behaviour's own fields after
+GPU evolution block at an event emitter's +0x60, the model particles'
+drawables. A behaviour's own fields after
 its curves are kept raw (0x60 bytes, the colour behaviour's reaching
 furthest), with each property's invert byte (+0x38 of the reader's
 0x40-byte block); the simulation names the ones it reads. What places
@@ -4468,7 +4771,13 @@ quadratic in the gap, d |d| influence dt; the flipbook at frames a
 second, or start to last once over the life; sizes (h, h, w, w) × 0.5 ×
 the tblr scalar; the colour blended between up to five curves by
 thresholds; the emitter's size, acceleration and dampening scalars in
-percent). Inferred: the spawn amount (rate a second × dt), the noise
+percent; the spawn amount, rate a second × dt × the time scale, and a
+one-shot emitter's, emitter rule byte +0x2f0 = 1: its rate's pick taken
+as a count, spawned whole once a loop when the effect starts, every
+particle born at the frame's start, truncated with no carry; a particle
+no Size behaviour sizes is 1 m each side, the point initialiser's
+halves of 1.0). Inferred: the time scale taken as the event's playback
+rate, that a one-shot's start flags mean the first frame of a loop, the noise
 behaviour's table (a sine stand-in), gravity's value (9.8), the
 attractor's domain (not read, so attractors do nothing), how the draw
 uses a stretch left to it, the effect's zoom in percent. `vicegripz
@@ -4483,8 +4792,13 @@ shown optional sets, each while the camera is within its culling
 distance and the hour within its fade hours (fading in and out over
 them), its probability a fixed pick per placement; and the self-test's
 `fx:<effect>:x:y:z`. The library, the entity effect info and the
-particle textures (`data/ttdb/vfx/ttdb_vfx.ttpf`, side at most 1024,
-BC4 and BC6H uploaded as they are) are read on threads.
+particle textures (every texture database under the dump, the particle
+one `data/ttdb/vfx/ttdb_vfx.ttpf` among them, with the alias table;
+side at most 1024, BC4 and BC6H uploaded as they are) are read on
+threads. A rule's texture id may be an alias: the nitrous flames'
+colour (`0c537fce63f70c68`, in no database) is kept once as
+`b4d3615307934cc8`, a 4 by 4 white default in `peds_loose.ttpf` (the
+title's memory holds the id in its alias table).
 
 The sprites (`gpu/particles.rs`, `particles.wgsl`) are drawn into the
 timecycle's light after the atmosphere and before its exposure is
@@ -4493,17 +4807,192 @@ sorted back to front, the farthest batch first, quads pulled from a
 storage buffer, one draw per batch, premultiplied (additive batches
 with alpha 0). A batch reads its colour texture, else its shape atlas
 through its colour ramp (fire), else its alpha atlas, else its emissive
-sprite; distortion-only sprites (heat haze) are not drawn. The
+sprite; distortion-only sprites (heat haze) are not drawn. Emissive
+rules add their light and the rest blend by their alpha; rules with
+the `refract` option are not drawn (inferred: the title picks additive
+or blended per draw by bit 0 of the flags word at byte 16 of the draw's
+constant block; the CPU code that writes it is not found, and the 22
+sprite draws of the one captured frame, smoke and dust of the frozen
+prologue scene, all have it clear: flags `00880000`, `00880010`,
+`00890000`, read from the title's memory). The
+rule's byte +0x410, once taken for the blend, is its **sort mode**
+(read: the title copies it into the GPU emitter record's word at 388,
+which the GPU draw-batch program turns into the sort key: 0 the
+distance from the camera, 1 that negated, 2 the age, 3 that negated, 4
+a random pick; the title's merge sort draws the least key first);
+smoke and flames have every value (`effects` counts them). Each batch
+is ordered by its rule's mode (`ptx::point::SortMode`; the random pick
+is a hash of the particle's seed, ours, and a byte above 4 leaves the
+points as they lie); batches are still drawn the farthest first.
+Measured under a held nitrous (about 1,200 points, five 5-second
+spans each): sorting and packing 0.023 to 0.036 ms a frame sorted back
+to front, 0.015 to 0.048 ms by the modes, within the spread. The
 flipbook's grid is not stored: columns the power of two at or above
 √(frames × aspect) (inferred, matching every atlas seen). Lit sprites
 take the sun (through the shadow cascades at the pivot, wrapped about
 the facing) and the sky; steam takes the sun from either side; emissive
-ones their intensity × 4,000 cd/m² (inferred). Sprites fade where they
+ones their colour × their emissive, as cd/m². Read: the title's sprite
+pixel program multiplies texture, colour and the point's emissive (the
+draw-batch program's pick between the rule's emissive keys, unscaled)
+by two per-draw factors (1 in every captured draw) and by the second
+word of the lux compression record, 1/lux, which the composite
+multiplies back: one unit of lit light per unit of emissive; the
+timecycle's `particle_emissive_intensity_mult` is 1 in every cycle at
+every hour. Inferred: that the title's lit light is cd/m² as ours (its
+sky is thousands by day). Until 2026-12-10 a unit was 4,000 cd/m²
+(inferred). Sprites fade where they
 meet the scene's depth and near the eye. Fog on particles, the light
 atlas, trails, model particles, refraction and mesh domains are not
 done. Measured on the steam and fire pit together (240 points): the
 CPU simulation 0.02 ms a frame, sorting and packing 0.014 ms, the GPU
 pass 0.01 ms.
+
+## Vehicles' effects: exhaust, backfire, nitrous
+
+The vehicles' effect info (`CVfxVehicleInfoMgr`) is a `PSIN` payload of
+`packs.rpf`, ciphered there, so it is found through the native tables
+(`VG_RPF9_WORKSPACE`) among the archive's top metadata members, once,
+the member kept in the cache folder (`effects/vehicle_info.rs`). Its
+root holds 86 small maps of a key to a record; every record is kept
+with its members by the payload's schema and its bytes. A vehicle record
+(`CVfxVehicleInfo`, 76 bytes) is 19 keys into other maps: +0 the exhaust
+record, +20 the wheels', the rest kept by hash. An exhaust record (36
+bytes) names, by key, its smoke (`CVfxVehicleExhaustSmokeInfo`:
+`ptFxHashName`, `ptFxCutOffSpeed`, `ptFxRange`, `ptFxScale`,
+`ptFxSpeedEvoMin/Max`, `ptFxTempEvoMin/Max`,
+`ptFxThrottleEvoOnGearChange`), its nitrous, ignition, start-up, stall,
+misfire, backfire and quick-shift effects (`ptFxHashName`, `ptFxRange`,
+and a scale or four unnamed values). Counted: 643 records, 88 vehicle
+records (81 with an exhaust), 13 exhaust and 10 smoke records; the
+exhausts name 20 effects, all in the effect library. A vehicle record's
+key is `VFXVEHICLEINFO_<NAME>` in lower case; the generic car's
+(`CAR`, 89dfe45c) serves 64 models. Which record a model plays is a
+field of its model data (feed 74 takes it for `vfxInfoName`), not read:
+a vehicle plays the record of its own name where there is one, else
+`CAR`'s (inferred); the Assembled view steps through the others.
+
+The pipes are the body skeleton's bones `exhaust`, `exhaust_2`, ...
+(the elegy has one, the 216cstreamer four), each effect at its bone's
+frame with no offset (read, feed 74 §3), one instance per pipe and kind
+(`ptx/exhaust.rs`). The smoke loops while the engine runs, the forward
+speed is at most `ptFxCutOffSpeed` (20 m/s for cars) and the eye within
+`ptFxRange` (60 m); its evolutions: `speed` = ramp(|v|, speed min, max),
+`temp` = ramp(the air's degrees, temp min, max), `damage` = ramp(engine
+damage, 0, 1000), `throttle` the throttle, `tunnel` 1 indoors; every
+scale capped at 50 (read). Starting the engine fires the ignition once
+per pipe (its `sputter` and `strain` falling from 1 to 0 over a
+second, `damage` over 0..2000), then the start-up the next frame. The
+air is 23 degrees where nothing gives it (the dump's, measured: the
+generic car's idle `temp` 0.6). Backfires come from the title's audio
+(exhaust pops on a throttle lift, a shift or the rev limiter); here a
+button fires one at each pipe. A backfire's flame emitters are
+one-shot (byte +0x2f0, see "Particles"): each backfire bursts its 1 to 3
+flames at once, living 0.05 to 0.15 s (`effects --simulate`: 3
+particles at 0.1 s, 0.24 to 0.30 m wide); its side emitters have no
+spawn rate and spawn none, as stored. The misfire's spawn rates ride on
+its own `misfire` evolution, set to 1 while it plays (inferred). The
+nitrous plays 1,015 particles, almost all of its lit smoke; its top,
+lingering and ignition flames have no Size behaviour, so are 1 m each
+side (sprites up to 2 m wide, measured with `effects --simulate`). Until
+2026-12-10 its side and bloom flames, its sparks, the backfire's sparks
+and the lit smoke were left undrawn as "blend byte 2"; that byte is the
+sort mode (see "Particles"), and they are drawn now, additive as
+emissive rules (inferred). The title's sprite pixel program picks its
+lane (transmittance 1 for additive, else 1 - alpha) by bit 0 of a flags
+word at byte 16 of a constant block of the draw, so per batch, not per
+particle (read); what the CPU writes into that bit is not traced. The
+self-test's `freeze:<ms>` arms the next shot: the effects play that many
+milliseconds from it, then hold still until `freeze:off`, so a burst
+lasting a tenth of a second can be pictured. Seen so, at night behind
+the elegy's pipe: the backfire's flame grows from the pipe over its
+first 35 ms, drifts off it and is gone by 0.15 s, with spark
+streaks; its core clips to white (the emissive scale, 4,000 cd/m² a
+unit, is ours). The nitrous draws as a white mass about 2.5 m across:
+its unsized flames are 2 m sprites at emissive 1 to 20, so it waits on
+the title's emissive scale. The misfire has only smoke rules (its
+`misfire` evolution spawns about ten puffs), so it shows no flame, as
+stored. Nitrous plays while the boost
+is on, three seconds a press (inferred); a looping one-shot is stopped
+after a second (inferred).
+
+A vehicle record also keys an engine group (struct 9c16e563: +0 its
+engine-damage record, +8 the overturned one), found by its struct's hash
+as the maps are not named (`effects/vehicle_info/engine_damage.rs`). An
+engine-damage record (`CVfxVehicleEngineDamageInfo`, 3fb15300, 48
+bytes: +0 `ptFxHasPanel`, +16 an array of entries) lists effects
+(struct 8f1be117, 112 bytes: `ptFxHashName`, `ptFxAttachBoneId` the
+lower-case hash of a bone's name, `ptFxAttachBoneOffset` in the bone's
+frame, `ptFxRange`, a scale, a key of its params). The params (21bc1e6b,
+28 words) give the damage range (start and end, each drawn per vehicle
+between a min and a max), `ptFxProbability`, the bonnet's open-ratio
+range, the `speed`, `damage` and `panel` evolutions' ranges and a
+trigger mode (layouts and names read, evaluator's feed on the
+vehicles' effects §2b). The generic car's has 28 entries: smoke at the
+engine from damage 100 to 120, under the wheel arches from 50 to 60, a
+bonnet fire from 1000, wreck fires from 1500 to 2000, battery sparks,
+radiator smoke and leaks (`ptx/engine_damage.rs`). An entry plays while
+the damage lies in its drawn range, the bonnet's ratio in its range,
+the vehicle drew it by its probability and the eye is within range;
+the draws are a hash of our own (the title's generator is not traced).
+Not played: the event modes (a radiator pop, the bonnet opening or
+shutting, the explosion), entries that wait for the zone's fire or a
+timer, and the fire, deformation and second-zone evolutions.
+
+**In the Assembled view** an Exhaust section starts the engine, sets
+the throttle (0..1), the air's temperature and the engine damage
+(0..5000, the damage's scale: the smoke's and ignition's evolutions,
+and the record's engine-damage effects at their bones, the bonnet shut
+and the vehicle standing, inferred), and fires a backfire, nitrous or
+misfire. The sprites are lit by the timecycle's
+air (and drawn only with Studio shading), so the timecycle is read into
+the view when the engine first starts. Self-test steps: `engine:on|off`,
+`throttle:<0-1>`, `backfire`, `nitrous`, `misfire`, `air:<degrees>`,
+`damage:<0-5000>`, `exhaust-info:<NAME>`, `freeze:<ms>|off`,
+`wait:<seconds>`. **In the
+World view** every parked and driving vehicle within its smoke's range
+idles its exhaust at no throttle (inferred: the title starts and stops
+engines by what its drivers do), at its speed along the road; the
+traffic section's Exhausts switch (self-test `exhausts:on|off`) holds
+them off.
+
+## Vehicles' colours: presets and mods
+
+There is no colour table per model (no `carcols`): a database of mods
+does that work, in `packs.rpf`'s nested `vehicle_metadata.rpf` (1,962
+resourced metadata images, not ciphered; the evaluator's feed 73;
+`vehicle_colours.rs`). Each image is a page directory whose blocks hold
+records with their name's hash at `Name`; the records are found by
+their structs' hashes and read by their members' hashes, which these
+images hash in lower case (`Name` is e6e17f14). A **preset** (51019114)
+names its model (`handling`: the model's name, lower-case hash) and
+one mod per slot; a **mod** (0caef606) its slot and its settings; a
+**colour** setting (c328e66e) its group's palette colour, a
+**specular** setting (84f5099b) its specular colour, a **finish**
+(1f6c6730) its paint type and config, a **rule** (501ff112) which mesh
+part key a group paints at which priority, a **tint** (ec982b65) a tint
+colour. A **palette colour** (f1379639, 88 bytes) holds +0x0c its base palette
+row (-1: none, the colour is the paint's own) and +0x10 its layer,
++0x14 the sRGB colour (R, G, B, A from the lowest byte), +0x20 and
++0x30 the wear-B rows of two sets of three variants with their layers
+at +0x2c and +0x3c, +0x40.. the wear-B colours (feed 76, read from the
+paint writer: an earlier fit of the base row to +0x20 held on 783
+records by chance); a **tint colour** (40f4fa58) the light absorbed and
+let through. An **assign** setting (b94308f5) names a group's paint
+material, second colour, paint type and specular. The paint types
+(2b84f07e), materials (9e4de959), roughness sets (307f162c), flake
+records (cf980e6f) and wear presets (cc518af0) are kept as whole
+records by name for the paint writer, and a resolved preset names per
+body slot its paint type and config (finish) and material (assign). A slot's
+label is a string member: up to 15 bytes in place (the last byte 0x80
+and the length) or a reference and a 16-bit length. Read in 0.6 s over
+1,961 images: 3,879 presets, 52,783 mods, 12,275 settings, 1,523
+palette colours, 44 tint colours (the aggregate images repeat records:
+the first of a name is kept); 3,683 presets resolve a primary body
+colour. Which preset the title's spawner picks is not known. The
+Assembled vehicle shows its first preset, a stepper over the others
+(`preset:<n>`): the primary and secondary body colours become the paint
+pickers' (sRGB to linear), which stay to change by hand; the window
+tint is shown and kept for the vehicle shader, not drawn yet.
 
 ## Scripts
 

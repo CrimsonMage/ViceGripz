@@ -141,6 +141,10 @@ fn an_outfit_walks_its_parts_items_and_parents_into_its_bag() {
     assert_eq!(bag.worn[0].state.as_ref().map(|s| (s.drawable, s.albedo)), Some((0xd0d0, 0xa1b0)));
     assert_eq!(bag.drawables().collect::<Vec<_>>(), vec![0xd0d0]);
     assert_eq!(bag.unknown, vec![0x99]);
+    // The state's textures are the drawable's, as the title draws it.
+    let worn = catalogue.appearance(0x10, &Library::default());
+    assert_eq!(worn.textures_of(0xd0d0).map(|t| (t.albedo, t.normal)), Some((0xa1b0, 0)));
+    assert_eq!(worn.textures_of(0xd0d1), None);
 }
 
 #[test]

@@ -34,9 +34,12 @@
 //! archetypes and entities ([`extension`], read over an archive by
 //! [`extension_pass`]), the entity effect info that turns their keys into
 //! effects ([`entity_info`]), and the two joined into the ambient effects
-//! of a region ([`placed`]).
+//! of a region ([`placed`]). Evolutions, the game values that move an
+//! effect's curves, are [`evolution`]; the vehicles' effects (exhaust,
+//! backfire, nitrous, ...) are named by [`vehicle_info`].
 
 pub mod entity_info;
+pub mod evolution;
 pub mod extension;
 pub mod extension_pass;
 pub mod keyframe;
@@ -45,6 +48,7 @@ pub mod placed;
 pub mod properties;
 pub mod resource;
 pub mod rules;
+pub mod vehicle_info;
 
 #[cfg(test)]
 mod placement_tests;
@@ -53,6 +57,7 @@ mod tests;
 
 pub use keyframe::{Keyframe, KeyframeProperty, KeyframeTexture};
 pub use entity_info::{AmbientInfo, EntityInfo, EntityInfoEntry};
+pub use evolution::{Evolution, EvolutionList, EvolutionSource, EvolvedCurve, EvolvedProperty};
 pub use extension::{ParticleEffectExtension, ParticleEffectInstance};
 pub use extension_pass::ParticleExtensions;
 pub use particle::{Behaviour, DrawKind, ParticleRule, ShaderOption};

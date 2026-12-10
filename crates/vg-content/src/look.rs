@@ -48,6 +48,7 @@ pub mod vehicle;
 pub mod room;
 pub mod lobe;
 pub mod lettering;
+pub mod paint;
 
 use std::path::Path;
 
@@ -167,6 +168,7 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
         room,
         lobe,
         lettering,
+        vehicle_maps: families.name(material.shader).filter(|name| name.starts_with("standard_vehicle")).map_or([None; 4], |name| vehicle::maps_of(name, |p| by_parameter(material, library, own, p))),
         ..look
     }
 }
@@ -575,6 +577,12 @@ pub struct Look {
     /// Lettering cut from a distance field (`lettering.rs`; its atlas in
     /// [`LETTERING_SLOT`]).
     pub lettering: Option<lettering::Lettering>,
+    /// The maps a vehicle's two-layer program reads beside its first
+    /// layer's (`vehicle::maps_of`; in [`VEHICLE_MAP_SLOTS`]).
+    pub vehicle_maps: [Option<u64>; 4],
+    /// A vehicle part's slot map among its paint records, plus one (0:
+    /// not a vehicle's; `paint::PaintUse`).
+    pub vehicle_paint: u8,
 }
 
 /// The GPU's texture slots of a look: the nine of every material, then a
@@ -597,6 +605,15 @@ pub const LOBE_TEXTURE_SLOT: usize = 9 + 4;
 /// layer's normal map, read as it is: a decal has no layers, and the
 /// first layer's normal slot is a road marking's retroreflection mask's).
 pub const LETTERING_SLOT: usize = 9 + 5;
+
+/// The four-layer slots a vehicle's maps take (`Look::vehicle_maps`:
+/// wear layer A's mask, wear layer B's mask or a tyre's dirt map, the
+/// dirt map, the grime map; linear): the third and fourth layers' normal
+/// maps', the fourth and first layers' material maps' (a vehicle's part
+/// has no four layers, and its program reads no two-layer masks, which
+/// take slot 17 on other parts; the special looks' and the lettering's
+/// slots, 13 and 14, are left to them).
+pub const VEHICLE_MAP_SLOTS: [usize; 4] = [9 + 6, 9 + 7, 9 + 11, 9 + 8];
 
 /// The four-layer slots a two-layer material's masks take ([`LayerMasks`]:
 /// the first two surface maps' and the mask's).
@@ -654,6 +671,11 @@ impl Look {
         }
         if let (None, Some(room)) = (self.uber, self.room) {
             uber[ROOM_ATLAS_SLOT - 9] = room.atlas;
+        }
+        if self.uber.is_none() {
+            for (slot, texture) in VEHICLE_MAP_SLOTS.into_iter().zip(self.vehicle_maps) {
+                uber[slot - 9] = uber[slot - 9].or(texture);
+            }
         }
         if let (None, Some(lobe)) = (self.uber, self.lobe) {
             uber[LOBE_TEXTURE_SLOT - 9] = lobe.texture;

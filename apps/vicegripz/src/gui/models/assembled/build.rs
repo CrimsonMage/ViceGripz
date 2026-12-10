@@ -273,11 +273,29 @@ fn named_colour(material: &model::Material) -> Option<u64> {
 }
 
 /// The paint slots of a vehicle's materials: each colour id no database
-/// holds, the most used first (primary), the rest secondary.
+/// holds, the most used first (primary), the rest secondary. Where no
+/// such id is a two-layer body material's (`standard_vehicle_2lyr`: a
+/// body whose colour textures are all real, as the deviant's and the
+/// stanier's), the most named colour of its body materials is the
+/// primary instead: a stand-in for the title's slot maps, which say per
+/// vertex which paint a part takes and are filled by its CPU from the
+/// vehicle's part map (not traced; INFERRED).
 fn paint_slots(materials: &[&model::Material], data: &Data) -> HashMap<u64, u8> {
     let held = |id: u64| data.library.as_ref().is_some_and(|l| l.find(id).is_some());
-    rank_paint(materials.iter().filter_map(|m| named_colour(m)).filter(|&id| !held(id)))
+    let unheld = rank_paint(materials.iter().filter_map(|m| named_colour(m)).filter(|&id| !held(id)));
+    let Some(library) = data.library.as_ref() else {
+        return unheld;
+    };
+    let families = vg_content::look::shader_families(library);
+    let body: Vec<&&model::Material> = materials.iter().filter(|m| families.name(m.shader) == Some(BODY_SHADER)).collect();
+    if body.iter().any(|m| named_colour(m).is_some_and(|id| unheld.contains_key(&id))) {
+        return unheld;
+    }
+    rank_paint(body.iter().filter_map(|m| named_colour(m))).into_iter().filter(|&(_, slot)| slot == tint::PRIMARY).collect()
 }
+
+/// The vehicle body's two-layer shader (its paint's).
+const BODY_SHADER: &str = "standard_vehicle_2lyr";
 
 /// Colour ids by how often they are named: the most the primary paint.
 fn rank_paint(ids: impl Iterator<Item = u64>) -> HashMap<u64, u8> {
@@ -415,6 +433,48 @@ fn garment_variant(shade: &Shade, placed: &Placed, name: Option<&str>) -> Option
     wardrobe.of(vg_content::assembly::stem(name)).iter().find(|v| library.find(v.normal).is_some()).copied()
 }
 
+/// The colour and normal maps the title draws a character's own body
+/// part (head, body, hands, feet) with: those the worn outfit's item
+/// state names for its drawable (READ: in the live prologue frame the
+/// protagonist's upper and lower body bind exactly these, and her head
+/// the one her head drawable's catalogue states name, byte for byte),
+/// else the first of the drawable's catalogue variants whose colour map
+/// a database holds (which variant the title takes without an outfit is
+/// not read: inferred). Its materials name placeholders no database
+/// holds, so without this the skin tone stood in. `None` where neither
+/// names a colour map a database holds.
+fn skin_maps(data: &Data, request: &Request, placed: &Placed, name: Option<&str>) -> Option<SkinMaps> {
+    let own = matches!(&placed.role, Role::Part(p) if matches!(p.as_str(), "head" | "body" | "hands" | "feet"));
+    let name = name.filter(|_| request.kind == Kind::Ped && own)?;
+    let library = data.library.as_ref()?;
+    let held = |id: u64| id != 0 && library.find(id).is_some();
+    let stem = vg_content::assembly::stem(name);
+    let key = vg_content::wardrobe::asset_key(stem);
+    if let Some(worn) = request.state_textures.iter().find(|t| t.drawable == key && held(t.albedo)) {
+        return Some(SkinMaps { colour: worn.albedo, normal: Some(worn.normal).filter(|&n| held(n)) });
+    }
+    let archive = data.world.index.models.get(placed.model as usize)?.archive;
+    let wardrobe = data.wardrobe(archive);
+    let variant = wardrobe.of(stem).iter().find(|v| held(v.albedo))?;
+    Some(SkinMaps { colour: variant.albedo, normal: Some(variant.normal).filter(|&n| held(n)) })
+}
+
+/// A body part's own maps (`skin_maps`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SkinMaps {
+    colour: u64,
+    normal: Option<u64>,
+}
+
+/// A body part's look with its own maps: drawn as skin from them, the
+/// tone no longer standing in.
+fn with_skin_maps(look: Look, maps: Option<SkinMaps>) -> Look {
+    let Some(maps) = maps.filter(|_| look.family == Family::Skin) else {
+        return look;
+    };
+    Look { colour: Some(maps.colour), normal: maps.normal.or(look.normal), ..look }
+}
+
 /// A garment's look with its variant's normal map (the drawable names a
 /// stand-in) and, where it has a tint palette, its colour read through
 /// it: the variant's albedo of a layered garment is the palette's
@@ -476,6 +536,10 @@ pub struct Request {
     /// The low-detail heads whose pictures of the face may be painted
     /// onto the worn head (`vg_content::face`), the nearest in shape taken.
     pub face: Vec<u32>,
+    /// The textures the worn outfit's item states name for their
+    /// drawables (`vg_content::appearance::StateTextures`): the maps the
+    /// title draws the body's own parts with.
+    pub state_textures: Vec<vg_content::appearance::StateTextures>,
     /// The face in motion, at the time asked (`super::face`).
     pub face_motion: Option<super::face::FaceRequest>,
     /// The hair as strands (`super::hair`): the grooms, the style asked
@@ -495,6 +559,17 @@ pub(in crate::gui) fn skeleton_of(data: &Data, model: u32) -> Option<Skeleton> {
     let archive = data.archives.get(usize::from(entry.archive))?;
     let system = vg_content::image::load_system(archive.file.bytes(), &archive.items, entry.item as usize).ok()??;
     vg_content::skeleton::read(&system, entry.at as usize)
+}
+
+/// How far each level of model `model`'s drawable is drawn (the
+/// drawable's own distances, `model::LEVEL_DISTANCES`; `model::ALWAYS`
+/// past its last level) and which levels hold geometry, the finest first.
+pub(in crate::gui) fn levels_of(data: &Data, model: u32) -> Option<([f32; LEVELS], [bool; LEVELS])> {
+    let entry = data.world.index.models.get(model as usize)?;
+    let archive = data.archives.get(usize::from(entry.archive))?;
+    let system = vg_content::image::load_system(archive.file.bytes(), &archive.items, entry.item as usize).ok()??;
+    let drawable = model::drawable(&system, entry.at as usize)?;
+    Some((drawable.level_distances, std::array::from_fn(|l| !drawable.levels[l].is_empty())))
 }
 
 /// Reads the request's models.
@@ -702,12 +777,17 @@ struct Shade<'a> {
 
 /// A mesh as an assembly draws it: no vertex colours as occlusion (the
 /// first colour stream is the world's ambient occlusion; on a character's
-/// head it holds something else, which came out as dark blotches), and
+/// head it holds something else, which came out as dark blotches), but a
+/// vehicle's kept (`keep_colours`: its alpha says which paint slot each
+/// point takes and its colour scales the wear layers, feed 75 §0-1; its
+/// red is dark, so it is taken for no occlusion, `gpu.rs`), and
 /// the faces' normals where the stored ones are not read right (a head's
 /// agree within 30 degrees on a third of its triangles, a garment's, a
 /// body's or a weapon's on nineteen in twenty).
-fn tidied(mut mesh: vg_content::mesh::Mesh) -> vg_content::mesh::Mesh {
-    mesh.colours.clear();
+fn tidied(mut mesh: vg_content::mesh::Mesh, keep_colours: bool) -> vg_content::mesh::Mesh {
+    if !keep_colours {
+        mesh.colours.clear();
+    }
     let [faces, _, close] = vg_content::mesh::normal_agreement(&mesh);
     if faces > 0 && close * 10 < faces * 7 {
         mesh.normals = vg_content::mesh::face_normals(&mesh.points, &mesh.triangles);
@@ -855,7 +935,7 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
     };
     let level = level_of(&drawable.levels, shade.request.low);
     for (k, geometry) in drawable.levels[level].iter().enumerate() {
-        let Some(mut mesh) = model::mesh(image, geometry).map(tidied) else {
+        let Some(mut mesh) = model::mesh(image, geometry).map(|m| tidied(m, shade.request.kind == Kind::Vehicle)) else {
             piece.unread += 1;
             continue;
         };
@@ -947,14 +1027,18 @@ fn push_geometry(shade: &Shade, at: &At, geometry: &model::Geometry, mesh: vg_co
     // A garment read through its palette carries its rows in its look:
     // its own key (bit 61), sent each time as the rows may change.
     let key = key | u64::from(palette.is_some()) << 61;
-    // A head painted with its character's face is another model (sub bit 17).
-    let face = shade.face.filter(|_| placed.role == Role::Part("head".into()));
-    let key = key | u64::from(face.is_some()) << 17 | at.face_mark;
+    // The body's own part with the maps its catalogue state names is
+    // another model (sub bit 18); a head painted with its character's
+    // face (sub bit 17) is one only where the catalogue names no map.
+    let skin = skin_maps(shade.data, shade.request, placed, piece.name.as_deref());
+    let face = shade.face.filter(|_| skin.is_none() && placed.role == Role::Part("head".into()));
+    let key = key | u64::from(face.is_some()) << 17 | u64::from(skin.is_some()) << 18 | at.face_mark;
     let looks: Vec<Look> = vg_content::scene::part_looks(&loaded, shade.data.library.as_ref())
         .into_iter()
         .map(|l| assembled_look(l, &material, shade.request.kind, &placed.role, shade.paint, shade.slot_tint, shade.data))
         .map(|l| dressed(l, variant.as_ref(), palette))
         .map(|l| super::vehicle::with_lamp_group(l, &loaded.parts[0].mesh, || model::part_bones(&at.image.system, drawable.at, at.level, geometry.part), piece.skeleton.as_ref()))
+        .map(|l| with_skin_maps(l, skin))
         .map(|l| Look { colour: face.or(l.colour), ..l })
         .collect();
     let family = looks.first().map_or(Family::Plain, |l| l.family);
@@ -975,10 +1059,16 @@ const DIFFUSE: u32 = 0xc8e8_c282;
 /// `request.face` nearest its shape (`vg_content::face`), kept in the
 /// texture cache under an id of its own (the high bits `0xface`, then the
 /// two models); its id. `None` without a worn head or a stand-in, or
-/// where the stand-in's picture does not read.
+/// where the stand-in's picture does not read, or where the head has a
+/// map of its own (`skin_maps`).
 fn face_map(data: &Data, cache: &Mutex<TextureCache>, request: &Request, images: &[Option<Loaded3>]) -> Option<u64> {
     let at = request.placed.iter().position(|p| p.role == Role::Part("head".into()))?;
     let (image, drawable, _) = images[at].as_ref()?;
+    // The title's own map of the head, where its catalogue names one, is
+    // drawn instead (`skin_maps`).
+    if skin_maps(data, request, &request.placed[at], model::drawable_name(&image.system, drawable.at).as_deref()).is_some() {
+        return None;
+    }
     let head = model::mesh(image, drawable.levels[0].first()?)?;
     let stand_ins: Vec<(u32, vg_content::mesh::Mesh, model::Drawable)> = request
         .face
@@ -1066,6 +1156,20 @@ mod tests {
         assert_eq!(damaged_panel(&part("dmg_bumper_f_02"), &body), Some(2));
         assert_eq!(damaged_panel(&part("bonnet_02"), &body), None);
         assert_eq!(damaged_panel(&Role::Body, &body), None);
+    }
+
+    #[test]
+    fn a_body_parts_own_maps_replace_the_tone_on_skin_only() {
+        let skin = Look { family: Family::Skin, tint: tint::SKIN, normal: Some(7), ..Look::default() };
+        let maps = SkinMaps { colour: 0xa1b0, normal: None };
+        let drawn = with_skin_maps(skin, Some(maps));
+        assert_eq!((drawn.colour, drawn.normal), (Some(0xa1b0), Some(7)));
+        let drawn = with_skin_maps(skin, Some(SkinMaps { normal: Some(9), ..maps }));
+        assert_eq!(drawn.normal, Some(9));
+        assert_eq!(with_skin_maps(skin, None), skin);
+        // Teeth or eyes in a head's drawable keep their own look.
+        let eye = Look { family: Family::Eye, ..Look::default() };
+        assert_eq!(with_skin_maps(eye, Some(maps)), eye);
     }
 
     #[test]

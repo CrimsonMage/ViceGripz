@@ -232,7 +232,7 @@ impl WorldView {
 
     /// Enter and Go in, with a line on what they do.
     fn enter_buttons(&mut self, ui: &mut egui::Ui) {
-        kit::note(ui, "Enter the interior picked, or the one about the eye: its rooms are listed here and what is drawn is cut to the rooms seen through its portals.");
+        kit::note(ui, "Enter the interior picked, or the one about the eye; its rooms are listed here and what is drawn is cut to the rooms seen through its portals");
         ui.horizontal(|ui| {
             if kit::button(ui, "\u{1f6aa}", "Enter", "Enter the interior picked or nearest, where the eye is").clicked() {
                 self.enter_interior(false);

@@ -74,6 +74,7 @@ pub mod synthetic;
 pub mod textures;
 pub mod timecycle;
 pub mod usable;
+pub mod vehicle_colours;
 pub mod vehicles;
 pub mod water;
 pub mod wardrobe;

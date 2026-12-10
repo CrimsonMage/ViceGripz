@@ -226,15 +226,16 @@ impl Pane {
         self.pieces().into_iter().filter_map(|p| shown.pieces[p].skeleton.as_ref()).collect()
     }
 
-    /// The toolbar above the view: the view's own controls, the level
-    /// of detail and the part, the overlays, the turntable, framing.
-    fn controls(&mut self, ui: &mut egui::Ui) {
-        kit::toolbar(ui, |ui| {
+    /// The toolbar floating over the view: the view's own controls, the
+    /// level of detail and the part, the overlays, the turntable,
+    /// framing, and the overflow menu.
+    fn controls(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        kit::floating_toolbar(ui, "model-view", rect, egui::Align2::LEFT_BOTTOM, |ui| {
             self.view.controls(ui);
             kit::divider(ui);
             let before = (self.level, self.piece);
             egui::ComboBox::from_id_salt("model-lod")
-                .selected_text(format!("LOD  {}", LEVEL_NAMES[self.level]))
+                .selected_text(format!("LOD {}", LEVEL_NAMES[self.level]))
                 .width(120.0)
                 .show_ui(ui, |ui| {
                     for (l, name) in LEVEL_NAMES.iter().enumerate() {
@@ -252,13 +253,14 @@ impl Pane {
                 self.frame();
             }
             kit::divider(ui);
-            kit::toggle(ui, &mut self.boxed, kit::glyph::BOX, "Box", "The model's box with its size");
+            kit::toggle(ui, &mut self.boxed, kit::glyph::BOX, "", "Box: the model's box with its size");
             let skeleton = self.shown.as_ref().is_some_and(|s| self.pieces().iter().any(|&p| s.pieces[p].skeleton.is_some()));
-            kit::toggle_enabled(ui, skeleton, &mut self.bones, kit::glyph::BONES, "Bones", "The skeleton as lines, where the model has one");
-            kit::toggle(ui, &mut self.turntable, kit::glyph::TURN, "Turntable", "Turn the model slowly about its middle");
-            if kit::icon(ui, kit::glyph::FRAME, "Frame the model: look at it whole").clicked() {
+            kit::toggle_enabled(ui, skeleton, &mut self.bones, kit::glyph::BONES, "", "Bones: the skeleton as lines, where the model has one");
+            kit::toggle(ui, &mut self.turntable, kit::glyph::TURN, "", "Turntable: turn the model slowly about its middle");
+            if kit::icon_button(ui, kit::glyph::FRAME, "Frame the model: look at it whole").clicked() {
                 self.frame();
             }
+            kit::overflow(ui, "More: shading, rays, the sun, the backdrop", |ui| self.view.more_controls(ui));
         });
     }
 
@@ -289,16 +291,17 @@ impl Pane {
         let name = piece.name.clone().unwrap_or_else(|| format!("{:08x}", piece.hash));
         let triangles: usize = self.pieces().iter().flat_map(|&p| &shown.pieces[p].levels[self.level]).map(|s| s.triangles).sum();
         let unread: usize = self.pieces().iter().map(|&p| shown.pieces[p].unread[self.level]).sum();
-        ui.add(egui::Label::new(egui::RichText::new(&name).size(15.0).strong().color(theme::palette().text)).wrap())
+        ui.add(egui::Label::new(egui::RichText::new(&name).family(theme::medium()).size(theme::HEADING).color(theme::palette().text)).wrap())
             .on_hover_text(if piece.name.is_some() { "The name the image states" } else { "No name stated: the hash of its name" });
         let placed = cx.data.counts.get(&piece.hash).copied().unwrap_or(0);
         let mut rows = vec![
             ("Kind", Value::Text(super::kind_name(shown.root).to_owned())),
             ("Archive", Value::Text(super::ModelsView::archive_name(cx.data, entry))),
-            ("Payload", Value::Mono(entry.item.to_string())),
+            ("Payload", Value::Tag(entry.item.to_string())),
+            ("Hash", Value::Tag(format!("{:08x}", piece.hash))),
             ("Category", Value::Text(cx.category.map_or_else(|| "not known yet".to_owned(), |c| c.name().to_owned()))),
-            ("Parts", Value::Mono(shown.pieces.len().to_string())),
-            ("Triangles", Value::Mono(if unread > 0 { format!("{triangles} ({unread} geometries unread)") } else { triangles.to_string() })),
+            ("Parts", Value::Mono(super::kit::thousands(shown.pieces.len() as u64))),
+            ("Triangles", Value::Mono(if unread > 0 { format!("{} ({unread} geometries unread)", super::kit::thousands(triangles as u64)) } else { super::kit::thousands(triangles as u64) })),
             ("Placed", Value::Text(format!("{placed} times in the world"))),
         ];
         if let Some((low, high)) = self.bounds() {
@@ -370,7 +373,7 @@ impl Pane {
                 super::swatch(ui, PALETTE[k % PALETTE.len()]);
                 ui.label(egui::RichText::new(format!("{k}  {shader}")).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(format!("{} meshes \u{b7} {triangles} tris", subs.len())).monospace().size(11.5).color(theme::palette().dim));
+                    ui.label(egui::RichText::new(format!("{} meshes \u{b7} {} tris", subs.len(), super::kit::thousands(triangles as u64))).monospace().size(11.5).color(theme::palette().dim));
                 });
             });
             if let Some(a) = Self::texture_rows(ui, material) {
@@ -395,7 +398,7 @@ impl Pane {
             .and_then(|p| shown.pieces[p].name.clone())
             .map(|n| n.split('.').next().unwrap_or_default().to_owned())
             .unwrap_or_else(|| format!("model-{model}"));
-        kit::field(ui, &mut state.export, "export folder (outside the repository)", ui.available_width());
+        kit::field(ui, &mut state.export, "Export folder, outside the repository", ui.available_width());
         ui.horizontal(|ui| {
             let glb = kit::button(ui, kit::glyph::EXPORT, "glTF .glb", "The part or parts and level shown, with textures, into the folder above").clicked();
             let obj = kit::button(ui, kit::glyph::EXPORT, "OBJ", "The part or parts and level shown as OBJ, into the folder above").clicked();
@@ -456,6 +459,7 @@ impl Pane {
         if self.turntable {
             ui.ctx().request_repaint();
         }
+        self.controls(ui, rect);
     }
 
     /// Draws the pane; what the window is to do.
@@ -467,7 +471,7 @@ impl Pane {
                 if self.reading.is_some() {
                     ui.spinner();
                 } else {
-                    ui.label(egui::RichText::new("Pick a model from the list").color(theme::palette().dim).size(15.0));
+                    ui.label(egui::RichText::new("Pick a model from the list").color(theme::palette().dim).size(theme::HEADING));
                 }
                 ui.label(&self.message);
             });
@@ -480,14 +484,12 @@ impl Pane {
             });
         } else {
             egui::Panel::right("model-inspector-folded").exact_size(30.0).resizable(false).frame(theme::strip_frame()).show(ui, |ui| {
-                if theme::folded_strip(ui, "\u{2039}", "Inspector", "Show the inspector (Ctrl+Shift+B)") {
+                if theme::folded_strip(ui, "\u{2039}", "Inspector", &format!("Show the inspector ({})", kit::shortcut(ui.ctx(), true, "B"))) {
                     self.materials_open = true;
                 }
             });
         }
         egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 0))).show(ui, |ui| {
-            self.controls(ui);
-            ui.add_space(4.0);
             self.view(ui);
         });
         action
@@ -498,7 +500,7 @@ impl Pane {
     fn inspector(&mut self, ui: &mut egui::Ui, cx: &Context, world: &mut WorldView, state: &mut State) -> Option<Action> {
         let mut action = None;
         ui.horizontal(|ui| {
-            if theme::chevron(ui, "\u{203a}", "Fold the inspector (Ctrl+Shift+B)") {
+            if theme::chevron(ui, "\u{203a}", &format!("Fold the inspector ({})", kit::shortcut(ui.ctx(), true, "B"))) {
                 self.materials_open = false;
             }
             theme::heading(ui, "Inspector");
@@ -520,7 +522,7 @@ impl Pane {
             kit::section(ui, "model-export", "Export", "", false, |ui| self.export_row(ui, cx, state));
             let count = self.shown.as_ref().map_or(0, |s| self.pieces().iter().map(|&p| s.pieces[p].materials.len()).sum());
             kit::section(ui, "model-materials", "Materials", &count.to_string(), true, |ui| {
-                kit::note(ui, "The eye shows or hides a material; a texture in a database opens in the texture view.");
+                kit::note(ui, "The eye shows or hides a material; a texture in a database opens in the texture view");
                 if let Some(a) = self.materials(ui, cx) {
                     action = Some(a);
                 }

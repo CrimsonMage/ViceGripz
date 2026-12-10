@@ -317,7 +317,8 @@ impl TextureView {
             }
             kit::segmented(ui, &mut self.grid, &[(false, "List", "The textures as rows"), (true, "Thumbnails", "The textures as pictures, decoded as they come into view")]);
         });
-        ui.label(egui::RichText::new(format!("{} of {} textures", self.rows.len(), self.file.entries().len())).color(theme::palette().muted));
+        let shown = format!("{} of {} textures", kit::thousands(self.rows.len() as u64), kit::thousands(self.file.entries().len() as u64));
+        ui.label(egui::RichText::new(shown).color(theme::palette().muted).size(theme::SMALL));
         let picked = if self.grid {
             self.grid_rows(ui, worker)
         } else {
@@ -452,8 +453,7 @@ impl TextureView {
             );
             kit::toggle_enabled(ui, self.channel == Channel::Rgb, &mut self.alpha, "", "Alpha", "Blend the colour over a checkerboard by its alpha");
             kit::divider(ui);
-            kit::field(ui, &mut state.export, "export folder", 220.0);
-            kit::button(ui, kit::glyph::EXPORT, "Export PNG", "The picture on screen as PNG, into the folder named").clicked()
+            kit::export(ui, &mut state.export, "Export PNG", "The picture on screen as PNG, into the folder named")
         });
         if let Some(note) = self.shown.as_ref().and_then(|s| packed_note(s.constant)) {
             kit::note(ui, &note);
@@ -481,7 +481,7 @@ impl TextureView {
         let packed: u64 = chunks.iter().map(|c| c.packed).sum();
         let depth = if e.depth > 1 { format!(" \u{d7} {}", e.depth) } else { String::new() };
         let left = [
-            ("Id", kit::Value::Mono(format!("{:016x}", e.id))),
+            ("Id", kit::Value::Tag(format!("{:016x}", e.id))),
             ("Size", kit::Value::Mono(format!("{} \u{d7} {}{depth}", e.width, e.height))),
             ("Format", kit::Value::Text(format!("{}, {:?}", pixels::format_name(e.format), e.shape))),
             ("Mips", kit::Value::Text(format!("{} kept + {} streamed", e.base_mips, e.streamed_mips))),
@@ -555,7 +555,7 @@ impl TextureView {
             let Some(e) = entry else {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.4);
-                    ui.label(egui::RichText::new("Pick a texture from the list").color(theme::palette().dim).size(15.0));
+                    ui.label(egui::RichText::new("Pick a texture from the list").color(theme::palette().dim).size(theme::HEADING));
                 });
                 return;
             };

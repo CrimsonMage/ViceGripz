@@ -1,7 +1,7 @@
-//! The window's frame around the views: the app bar (the mark, the open
-//! file, the views as one segmented choice, the theme, settings and
-//! help) and the status bar (a pill, a short line whose whole text is
-//! its tooltip, the frame time).
+//! The window's frame around the views: the app bar, one row (the mark,
+//! the open file, the views as one segmented choice, the theme, settings
+//! and help) and the status bar (the state's dot, a short line whose
+//! whole text is its tooltip, the frame time in mono).
 
 use eframe::egui;
 
@@ -35,30 +35,35 @@ pub fn short(line: &str) -> String {
     format!("{} \u{2026}", &head[..end])
 }
 
-/// The keys of the window, for the help.
+/// The keys of the window, for the help: the keys (`{cmd}` stands for
+/// the platform's command key, Ctrl or Cmd), and what they do.
 const KEYS: [(&str, &str); 14] = [
-    ("Ctrl+B", "Fold or unfold the dump's files"),
-    ("Ctrl+Shift+B", "Fold or unfold the side panel of the view"),
-    ("W A S D", "Fly forward, left, back, right (fly mode)"),
-    ("Q / E", "Down / up (fly mode)"),
-    ("Shift", "Four times as fast (fly mode)"),
-    ("Wheel, + / \u{2212}", "Fly speed; zoom on the map and minimap"),
+    ("{cmd}+B", "Fold or unfold the dump's files"),
+    ("{cmd}+Shift+B", "Fold or unfold the view's side panel"),
+    ("W A S D", "Fly forward, left, back, right"),
+    ("Q E", "Fly down, up"),
+    ("Shift", "Fly four times as fast"),
+    ("Ctrl", "Fly at a quarter of the speed"),
+    ("Wheel + \u{2212}", "Fly speed; zoom on the map and minimap"),
     ("Drag", "Look (fly) or turn about the middle (orbit)"),
-    ("Click", "Pick a placement; Ctrl or Shift adds or takes out"),
+    ("Click", "Pick a placement; with {cmd} or Shift, add or take out"),
     ("M", "Hide or show the minimap (pointer over the view)"),
     ("Double-click", "Zoom in on the map"),
     ("Gizmo drag", "Move along an axis, turn about the up axis"),
-    ("Ctrl+Z / Undo", "Take an edit back (the side panel's buttons)"),
     ("Enter", "Go to the place typed"),
     ("Esc", "Close a pop-up"),
 ];
+
+/// `text` with `{cmd}` named for the platform the window runs on.
+fn with_command_key(text: &str, ctx: &egui::Context) -> String {
+    text.replace("{cmd}", kit::command_key(ctx))
+}
 
 impl App {
     /// The app bar across the top.
     pub(super) fn app_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("appbar").frame(theme::bar_frame()).show_separator_line(false).show(ui, |ui| {
             theme::bar_background(ui.painter(), ui.max_rect().expand2(egui::vec2(14.0, 6.0)));
-            ui.add_space(2.0);
             let full = ui.available_rect_before_wrap();
             ui.horizontal(|ui| {
                 ui.set_min_height(32.0);
@@ -72,7 +77,6 @@ impl App {
                     self.theme_switch(ui);
                 });
             });
-            ui.add_space(4.0);
         });
     }
 
@@ -84,10 +88,12 @@ impl App {
             ui.label(egui::RichText::new("No file open").color(p.dim));
             return;
         };
-        ui.label(egui::RichText::new(format!("{}  {name}", glyph::FOLDER)).color(p.muted))
+        let (at, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+        kit::icon(ui.painter(), at, kit::Icon::Folder, p.muted);
+        ui.label(egui::RichText::new(name).color(p.muted))
             .on_hover_text(self.selected.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
         if let Content::Archive(pane) = &self.content {
-            let info = kit::icon(ui, glyph::INFO, "The archive's header and table of contents");
+            let info = kit::icon_button(ui, glyph::INFO, "The archive's header and table of contents");
             egui::Popup::from_toggle_button_response(&info).show(|ui| {
                 theme::caption(ui, "Archive");
                 pane.records.header(ui);
@@ -108,7 +114,7 @@ impl App {
             _ => PaneTab::Payloads,
         };
         let options = [
-            (PaneTab::Payloads, first, "What the file holds (Ctrl+B folds the files at the left)"),
+            (PaneTab::Payloads, first, "What the file holds"),
             (PaneTab::Records, "Shaders", "The shader records found in the archive, and their programs as text"),
             (PaneTab::World, "World", "The map and the world in 3D: regions, a flight over the whole map"),
             (PaneTab::Models, "Models", "Every model in a list, one at a time or assembled"),
@@ -137,7 +143,7 @@ impl App {
     fn theme_switch(&mut self, ui: &mut egui::Ui) {
         let mut chosen = theme::current();
         egui::ComboBox::from_id_salt("theme")
-            .selected_text(format!("{}  {}", glyph::THEME, theme::THEMES[chosen].name))
+            .selected_text(theme::THEMES[chosen].name)
             .width(130.0)
             .show_ui(ui, |ui| {
                 for (n, t) in theme::THEMES.iter().enumerate() {
@@ -156,19 +162,19 @@ impl App {
     /// Settings in a pop-up: the export folder, the shading, the frame
     /// times.
     fn settings(&mut self, ui: &mut egui::Ui) {
-        let button = kit::icon(ui, glyph::SETTINGS, "Settings");
+        let button = kit::icon_button(ui, glyph::SETTINGS, "Settings");
         egui::Popup::from_toggle_button_response(&button)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_min_width(320.0);
                 theme::caption(ui, "Settings");
                 kit::label(ui, "Export folder");
-                if kit::field(ui, &mut self.state.export, "a folder outside the repository", 300.0).lost_focus() {
+                if kit::field(ui, &mut self.state.export, "Folder outside the repository", 300.0).lost_focus() {
                     self.state.save();
                 }
                 ui.add_space(kit::GAP);
                 let mut studio = super::gpu::STUDIO.load(std::sync::atomic::Ordering::Relaxed);
-                if kit::toggle(ui, &mut studio, glyph::LIGHT, "Studio shading", "Shading by the materials' families (paint, glass, skin, ...); off: the plain path") {
+                if kit::toggle(ui, &mut studio, glyph::LIGHT, "Studio shading", "Shading by the materials' families (paint, glass, skin and the rest); off: the plain path") {
                     super::gpu::STUDIO.store(studio, std::sync::atomic::Ordering::Relaxed);
                 }
                 kit::toggle(ui, &mut self.show_frames, "", "Frame times in the status bar", "The last frames' times at the right of the status bar");
@@ -177,14 +183,21 @@ impl App {
 
     /// The keys in a pop-up.
     fn help(&mut self, ui: &mut egui::Ui) {
-        let button = kit::icon(ui, glyph::HELP, "Keys and help");
+        let button = kit::icon_button(ui, glyph::HELP, "Keys and help");
         egui::Popup::from_toggle_button_response(&button)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_min_width(420.0);
                 theme::caption(ui, "Keys");
-                let rows: Vec<(&str, kit::Value)> = KEYS.iter().map(|(k, d)| (*k, kit::Value::Text((*d).to_owned()))).collect();
-                kit::props(ui, "keys", &rows);
+                ui.add_space(4.0);
+                let ctx = ui.ctx().clone();
+                egui::Grid::new("keys").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for (keys, what) in KEYS {
+                        kit::keycap(ui, &with_command_key(keys, &ctx));
+                        ui.label(egui::RichText::new(with_command_key(what, &ctx)).color(theme::palette().muted));
+                        ui.end_row();
+                    }
+                });
                 ui.add_space(kit::GAP);
                 kit::note(ui, "Nothing is written to the dump. Indexes go to the cache folder, exports to the folder in Settings.");
             });
@@ -196,13 +209,14 @@ impl App {
             ui.horizontal(|ui| {
                 ui.set_min_height(24.0);
                 theme::status_pill(ui, if settled { "Ready" } else { "Working" }, !settled);
+                ui.add_space(4.0);
                 let p = theme::palette();
                 let right = if self.show_frames { 200.0 } else { 0.0 };
                 let width = (ui.available_width() - right).max(80.0);
                 let line = short(&self.status);
                 let response = ui
                     .allocate_ui_with_layout(egui::vec2(width, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(line).color(p.muted)).truncate())
+                        ui.add(egui::Label::new(egui::RichText::new(line).color(p.muted).size(theme::SMALL)).truncate())
                     })
                     .inner;
                 if self.status.len() > SHORT / 2 {
@@ -211,7 +225,7 @@ impl App {
                 if self.show_frames {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let median = self.frames.split_whitespace().nth(1).unwrap_or("");
-                        ui.label(egui::RichText::new(format!("{median} ms")).monospace().color(p.dim)).on_hover_text(self.frames.as_str());
+                        kit::figure(ui, &format!("{median} ms")).on_hover_text(self.frames.as_str());
                     });
                 }
             });

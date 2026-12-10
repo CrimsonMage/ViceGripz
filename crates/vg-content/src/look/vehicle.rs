@@ -6,16 +6,15 @@
 //! Traced in the title's programs:
 //!
 //! * `standard_vehicle_2lyr` (and its `_lod`, `_cutout`, `_secmo`,
-//!   `_prop` variants) draws a vehicle with its *vehicle variation* pixel
-//!   program, which reads the first layer only: its colour, normal map
-//!   (`lyr0bumpiness`), `materiala` map (red the metalness, green the
-//!   roughness) and `materialb` map (its alpha, less a material value, a
-//!   material of its own in the G-buffer, not drawn here), by the set of
-//!   coordinates `lyr0uvset` names. The
-//!   paint's colour, its metal and roughness ranges and its wear layers
-//!   come from per-part records the game fills from the vehicle's colours;
-//!   the colour texture is mixed with the paint by a material value
-//!   ([`TEXTURE_SHARE`]: 0 all paint, 1 all texture).
+//!   `_prop`, `_wheel_inst`, `_tyre_inst` variants) draws a vehicle with
+//!   its *vehicle variation* pixel program: its first layer's colour,
+//!   normal map and `materiala` map (red blending the metalness, green the
+//!   roughness between the paint's ends), and the paint itself from the
+//!   per-part paint and layer records (`paint.rs`: a base and two wear
+//!   layers, flakes, a clear coat), mixed with the colour texture by a
+//!   material value ([`TEXTURE_SHARE`]: 0 all paint, 1 all texture). Its
+//!   other maps ([`maps_of`]): the wear layers' masks, the dirt map, the
+//!   grime map.
 //! * `weapon` reads no colour: its specular map's red is a region id
 //!   (`min(7, 63 r)`), each region coloured and finished from per-weapon
 //!   records.
@@ -27,9 +26,38 @@
 use crate::model::Material;
 use crate::schema::hash;
 
+use super::paint::PaintUse;
+use super::tint;
+
 /// `standard_vehicle_2lyr`'s value at 0xd0 of its constants: how much of
 /// the colour texture shows over the paint (name not known).
 pub const TEXTURE_SHARE: u32 = 0x5f88_dae9;
+
+/// The texture parameters of the maps the two-layer program reads beside
+/// its first layer's, by their names' hashes, with the material texture
+/// record's word each is (feed 77 §9.2, MEASURED on the live records:
+/// the record's 22 words are the parameters in order): wear layer A's
+/// mask (word 10), wear layer B's (word 19), the dirt map (word 18), the
+/// grime map (`dusttexture`, word 21); the tyre's dirt map (word 9, feed
+/// 75 §7). A cabin's textile names the shared fabric pattern masks in
+/// words 10 and 19, so it is grained by the same machinery.
+pub mod map {
+    pub const LAYER_A_MASK: u32 = 0xb9f4_bdac;
+    pub const LAYER_B_MASK: u32 = 0x6401_11c6;
+    pub const DIRT: u32 = 0x7bac_e7bd;
+    pub const GRIME: u32 = 0xfb03_ae36;
+    pub const TYRE_DIRT: u32 = 0x84d2_2f74;
+}
+
+/// The maps a vehicle's material whose shader is named `shader` reads
+/// beside its first layer's, in the order of `Look::vehicle_maps`: wear
+/// layer A's mask, wear layer B's (a tyre's dirt map instead: a tyre has
+/// no wear layer B), the dirt map, the grime map; `find` gives a texture
+/// parameter's key.
+pub fn maps_of(shader: &str, find: impl Fn(u32) -> Option<u64>) -> [Option<u64>; 4] {
+    let second = if shader.contains("tyre") { map::TYRE_DIRT } else { map::LAYER_B_MASK };
+    [map::LAYER_A_MASK, second, map::DIRT, map::GRIME].map(find)
+}
 
 /// Which of a vehicle's lights a lamp's surface is, by the bone it rides
 /// on (`headlight_l`, `taillight_r`, `brakelight_m`, `indicator_lf`,
@@ -155,18 +183,24 @@ impl Kind {
 /// the GPU's material values (`families/vehicle.wgsl`): the kind, the
 /// colour texture's share, 0, and whether the metal and roughness map is
 /// read; the clear coat's strength and roughness and the flakes' density
-/// and strength; the emissive multiplier, the glass's opacity, a lamp's
-/// light ([`LampGroup`]).
+/// and strength (0: the paint records hold the paint's); the emissive
+/// multiplier, the glass's opacity, a lamp's light ([`LampGroup`]). Row
+/// 0's third value is 1 on a brake disc (`_emissive_brakedisc_inst`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Shading {
     pub kind: Kind,
     pub values: [[u32; 4]; 3],
+    /// A lamp's emissive layer's values (`flora::Program::Emissive`'s
+    /// first three rows: the day and night multipliers, the occlusion's
+    /// share, the view falloff; the tint and the coordinate set; the
+    /// exponents), in the material rows [`PROGRAM_ROWS`]; 0 where the
+    /// material is not an emissive layer (row 2's w says it is).
+    pub program: [[u32; 4]; 3],
 }
 
-/// The values a coat of paint is drawn with, where the paint's own (its
-/// per-part records) are not read: a coat of reflectance 0.02 nearly
-/// smooth, flakes a fifth of a millimetre apart.
-const COAT: [f32; 4] = [1.0, 0.03, 5000.0, 0.06];
+/// The material rows a vehicle's emissive layer's values take
+/// ([`Shading::program`]): rows the vehicle's parts do not otherwise use.
+pub const PROGRAM_ROWS: [usize; 3] = [3, 16, 17];
 
 /// How opaque glass is seen square on, before its tint texture's alpha
 /// (the title's glass draws forward; its program is not traced).
@@ -180,18 +214,23 @@ impl Shading {
         let kind = Kind::of_shader(shader)?;
         let value = |parameter: u32, default: f32| material.value(parameter).map_or(default, |v| v.value[0]);
         let share = if kind == Kind::Paint { value(TEXTURE_SHARE, 0.0) } else { 1.0 };
-        let coat = if kind == Kind::Paint { COAT } else { [0.0; 4] };
         let glass_opacity = if matches!(kind, Kind::Glass | Kind::Lens) { GLASS_OPACITY } else { 0.0 };
+        let disc = f32::from(u8::from(shader.contains("brakedisc")));
         let floats = [
-            [f32::from(kind as u8), share, 0.0, f32::from(u8::from(mapped))],
-            coat,
+            [f32::from(kind as u8), share, disc, f32::from(u8::from(mapped))],
+            [0.0; 4],
             [value(hash("emissivemultiplier"), 1.0), glass_opacity, f32::from(LampGroup::Other as u8), 0.0],
         ];
         let mut values = [[0u32; 4]; 3];
         for (slot, row) in values.iter_mut().zip(floats) {
             *slot = row.map(f32::to_bits);
         }
-        Some(Shading { kind, values })
+        let mut shading = Shading { kind, values, program: [[0; 4]; 3] };
+        if let Some(emissive) = super::flora::vehicle_program(shader, material).filter(|f| f.program == super::flora::Program::Emissive) {
+            shading.program.copy_from_slice(&emissive.values[..3]);
+            shading.values[2][3] = 1f32.to_bits();
+        }
+        Some(shading)
     }
 
     /// As a paint that shows no texture: a two-layer material whose colour
@@ -241,6 +280,21 @@ impl Shading {
     /// The colour texture's share against the paint.
     pub fn texture_share(&self) -> f32 {
         f32::from_bits(self.values[0][1])
+    }
+
+    /// The paint a part of this kind takes among the vehicle's records
+    /// (`paint::PaintUse`; `tint` the part's picked colour, primary or
+    /// secondary), none for a weapon's.
+    pub fn paint_use(&self, tint: u8) -> Option<PaintUse> {
+        match self.kind {
+            Kind::Paint if tint == tint::SECONDARY => Some(PaintUse::Secondary),
+            Kind::Paint => Some(PaintUse::Primary),
+            Kind::Trim | Kind::Lamp => Some(PaintUse::Trim),
+            Kind::Wheel => Some(PaintUse::Rim),
+            Kind::Tyre => Some(PaintUse::Tyre),
+            Kind::Glass | Kind::Lens => Some(PaintUse::Glass),
+            Kind::WeaponRegions | Kind::WeaponStandard => None,
+        }
     }
 }
 
@@ -293,9 +347,19 @@ mod tests {
         assert_eq!(paint.all_paint().texture_share(), 0.0);
         let trim = paint.with_kind(Kind::Trim);
         assert_eq!((trim.kind, trim.values[1], f32::from_bits(trim.values[0][0])), (Kind::Trim, [0; 4], 2.0));
+        assert_eq!((paint.paint_use(tint::SECONDARY), trim.paint_use(tint::NONE)), (Some(PaintUse::Secondary), Some(PaintUse::Trim)));
         assert_eq!(f32::from_bits(paint.with_kind(Kind::Glass).values[2][1]), GLASS_OPACITY);
         // A tyre shows its texture whole.
         let tyre = Shading::of("standard_vehicle_2lyr_tyre_inst", &material, false).unwrap();
         assert_eq!(tyre.values[0].map(f32::from_bits), [5.0, 1.0, 0.0, 0.0]);
+        let disc = Shading::of("standard_vehicle_2lyr_emissive_brakedisc_inst", &material, false).unwrap();
+        assert_eq!((disc.kind, f32::from_bits(disc.values[0][2])), (Kind::Wheel, 1.0));
+    }
+
+    #[test]
+    fn a_tyre_reads_its_dirt_map_where_the_body_reads_layer_bs_mask() {
+        let find = |p: u32| Some(u64::from(p));
+        assert_eq!(maps_of("standard_vehicle_2lyr", find)[1], Some(u64::from(map::LAYER_B_MASK)));
+        assert_eq!(maps_of("standard_vehicle_2lyr_tyre_inst", find)[1], Some(u64::from(map::TYRE_DIRT)));
     }
 }

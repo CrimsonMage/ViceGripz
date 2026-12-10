@@ -5,27 +5,36 @@
 //!    place on a scalp triangle, the strand the blend of the triangle's
 //!    three guides by the root's barycentric weights, point by point.
 //!    The roots are placed as the program places them ([`Roots::Title`]:
-//!    a triangle by a hash, a place on it from two random numbers, kept
-//!    by the density there and the triangle's own byte, four tries) or
-//!    spread over the triangles by area and density ([`Roots::Spread`]).
-//! 2. **Frame**: each strand point gets a frame across the strand: a
-//!    random direction across it (the program's third frame mode draws
-//!    it from a table of random directions), turned about the strand by
-//!    the dominant guide's four turns, eased from root to tip.
+//!    the groom's two sets of strands, each its whole count times the
+//!    share drawn; per strand a triangle by a hash, a place on it from
+//!    two random numbers, kept by the triangle's weight over the mean,
+//!    four tries) or spread over the triangles by area and density
+//!    ([`Roots::Spread`]). A second-set strand is then lifted off the
+//!    blend across its scalp (`lift.rs`).
+//! 2. **Frame**: each strand point gets a frame across the strand, its
+//!    start by the groom's frame mode (+0x50, three bits): mode 0 the
+//!    scalp triangle's first edge, modes 2 and 3 a random direction in
+//!    the triangle's plane (the program draws it from a table of
+//!    directions), turned about the strand by the guides' four turns,
+//!    eased from root to tip.
 //! 3. **Styling** (`CS_InterpolateStrandStyle`), for a styled groom: the
-//!    strand takes one of the groom's curls (two random bits) and may be
-//!    mirrored (one more); each output point at share `t` of the strand
+//!    strand takes one of the groom's curls (by its guides' blended curl
+//!    weights, +0x28) and may be mirrored (a random bit; never in frame
+//!    mode 1); each output point at share `t` of the strand
 //!    is put at the curl's share of the strand's length (so a curly
 //!    strand is shorter than its guides) and moved across the strand by
 //!    the curl's offset in that frame.
 //!
 //! Each strand point's width is the title's width atlas's (`atlas.rs`):
-//! the groom's row, the band of the strand's type, at the point's share
-//! `t` of the strand, in metres, over the share of the strands drawn. The
+//! the groom's row, the band of the strand's type, at the point's place
+//! along the rows ([`Strand::along`]: its length from the root over the
+//! groom's ramp length, or its share `t` of the strand), in metres, over
+//! the share of the strands drawn. The
 //! window draws the strands as strips facing the eye, widened to the
 //! pixel's footprint (`assembled/hair.rs`, `facing_ribbons`).
 
 use super::atlas::{WidthRow, drawn_width};
+use super::lift::lifted;
 use super::{Curl, Groom};
 
 /// A whole number from `seed`, well mixed (a hash, so strands come out
@@ -76,11 +85,14 @@ fn unit(v: [f32; 3]) -> Option<[f32; 3]> {
 /// Where a groom's strands are rooted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Roots {
-    /// As the interpolation program roots them: per strand up to four
-    /// tries of a triangle picked by a hash and a place on it, kept where
-    /// a random number falls under the density there times the
-    /// triangle's byte ([`Groom::accept`]) over a divisor; a strand all
-    /// of whose tries fail is not grown.
+    /// As the interpolation programs root them: the groom's two sets,
+    /// each its whole count ([`Groom::strand_counts`]) times the share
+    /// drawn; per strand up to four tries of a triangle picked by a hash
+    /// and a place on it, kept where a random number falls under the
+    /// root's weight over the groom's mean ([`Groom::root_weight`],
+    /// [`Groom::second_weight`]); a strand all of whose tries fail is not
+    /// grown. A groom without counts tries the budget's strands in the
+    /// first set.
     Title,
     /// Spread over the triangles by their area times their guides' mean
     /// density, every strand grown (ours).
@@ -99,7 +111,9 @@ pub struct Growth {
     /// none ([`Groom::page_width`]).
     pub width: WidthRow,
     /// The share of the title's strands of the groom drawn: each strand's
-    /// width is divided by it (more strands than the title's, thinner).
+    /// width is divided by it (more strands than the title's, thinner),
+    /// and with [`Roots::Title`] the whole counts are multiplied by it (the
+    /// instance record's drawn share at +0x5c).
     pub drawn_share: f32,
     /// Where the strands are rooted.
     pub roots: Roots,
@@ -125,26 +139,32 @@ impl Default for Growth {
 }
 
 /// A strand: its points, each point's width as drawn (metres, before
-/// the window widens it to the pixel's footprint), and its type (the band
-/// of the rows it takes, 0 to 3).
+/// the window widens it to the pixel's footprint), each point's place
+/// along the atlas rows, and its type (the band of the rows it takes, 0
+/// to 3).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Strand {
     pub points: Vec<[f32; 3]>,
     pub widths: Vec<f32>,
+    /// Where each point reads the groom's width, colour and property rows
+    /// (0 the root's sample, 1 the tip's): its length from the root over
+    /// the groom's ramp length, at most 1 ([`Groom::ramp_length`]), or
+    /// where the groom has none its share `t` of the strand.
+    pub along: Vec<f32>,
     pub band: usize,
 }
 
 /// Strands grown on the groom's scalp: roots placed by
 /// [`Growth::roots`], each grown by [`grow`].
 pub fn strands(groom: &Groom, growth: &Growth) -> Vec<Strand> {
-    roots(groom, growth).into_iter().map(|(tri, seed)| grow(groom, &tri, seed, growth)).collect()
+    roots(groom, growth).into_iter().map(|(tri, seed, set)| grow(groom, &tri, (seed, set), growth)).collect()
 }
 
 /// Each strand's skin (in the order [`strands`] grows them): the blend of
 /// its three guides' skins by its root's place, as (palette bone, weight)
 /// pairs adding up to 1; empty where the groom has no skin.
 pub fn strand_skins(groom: &Groom, growth: &Growth) -> Vec<Vec<(usize, f32)>> {
-    roots(groom, growth).into_iter().map(|(tri, seed)| blended_skin(groom, &tri, root_blend(seed))).collect()
+    roots(groom, growth).into_iter().map(|(tri, seed, _)| blended_skin(groom, &tri, root_blend(seed))).collect()
 }
 
 /// The most points a styled strand is cut into to follow its curl.
@@ -162,15 +182,39 @@ pub fn strand_points(groom: &Groom, growth: &Growth) -> usize {
     groom.points_per_guide.max(growth.styled_points).max(curl)
 }
 
-/// Where the strands grow: per strand its scalp triangle and the seed
-/// that places its root ([`root_blend`]).
-fn roots(groom: &Groom, growth: &Growth) -> Vec<([u32; 3], u32)> {
+/// Where the strands grow: per strand its scalp triangle, the seed
+/// that places its root ([`root_blend`]) and its set.
+fn roots(groom: &Groom, growth: &Growth) -> Vec<([u32; 3], u32, Set)> {
     let points = strand_points(groom, growth);
     let wanted = (growth.segments / points.saturating_sub(1).max(1)).min(growth.most);
     match growth.roots {
-        Roots::Title => title_roots(groom, wanted),
+        Roots::Title => {
+            let tried = title_tries(groom, growth.drawn_share, wanted);
+            let mut out = title_roots(groom, Set::First, tried[0]);
+            out.extend(title_roots(groom, Set::Second, tried[1]));
+            out
+        }
         Roots::Spread => spread_roots(groom, wanted),
     }
+}
+
+/// The strands tried in each set: the whole counts times the share drawn,
+/// or where the groom has none `fallback` in the first set.
+fn title_tries(groom: &Groom, drawn_share: f32, fallback: usize) -> [usize; 2] {
+    if groom.strand_counts == [0, 0] {
+        return [fallback, 0];
+    }
+    groom.strand_counts.map(|count| (count as f32 * drawn_share.clamp(0.0, 1.0)).round() as usize)
+}
+
+/// The groom's two sets of strands, each grown by its own program
+/// (`CS_InterpolateStrands`: the first by the variant that weighs the
+/// triangles' first bytes, the second by those that weigh their third
+/// bytes and the guides' first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Set {
+    First,
+    Second,
 }
 
 /// What the groom's seed (+0x80) is multiplied by before it is mixed
@@ -184,47 +228,37 @@ const TRIANGLE_SALT: u32 = 0x3c6e_f372;
 const KEEP_SALT: u32 = 0xa54f_f53a;
 const TYPE_SALT: u32 = 0x0007_e9e5;
 const CUT_SALTS: [u32; 2] = [0x510e_527f, 0x9b05_688c];
+/// Mixed into the second set's seeds, so its strands are not the first's.
+const SECOND_SET_SALT: u32 = 0x1f83_d9ab;
 
-/// The least density, as a share of the groom's densest guide's, a root
-/// is kept by where its guides have any (inferred). The title beds the
-/// scalp under thin hair in textures of the character's appearance (the
-/// evaluator's feed 64: a hair component's bedding record, not read
-/// here); without them the guides' low bytes at a hairline thinned the
-/// strands until the head's bare skin showed through (a man's front
-/// hairline), so the thin edges are kept at least this dense.
-const LEAST_KEPT_SHARE: f32 = 0.4;
-
-/// [`Roots::Title`]: `tried` strands, each kept at the first of
+/// [`Roots::Title`]: `tried` strands of `set`, each kept at the first of
 /// [`ROOT_TRIES`] tries whose random number falls under
-/// `sat(density × accept / divisor)`, the density the root's blend of its
-/// guides' bytes (0-1, at least [`LEAST_KEPT_SHARE`] of the densest where
-/// it is any), `accept` the triangle's byte. The divisor is a per-draw
-/// value of the program not found in the data: here the most any
-/// triangle's densest guide times its byte gives (inferred), so the
-/// densest place always keeps its strand.
-fn title_roots(groom: &Groom, tried: usize) -> Vec<([u32; 3], u32)> {
+/// `sat(weight / mean)`, the root's weight in its set over the groom's
+/// mean ([`Groom::root_weights`]), as the programs keep them: they divide
+/// by the drawn share times the mean, a constant of the dispatch, and
+/// multiply the weight by the share. Roots spread over the triangles by
+/// their weights; no guide's density is read.
+fn title_roots(groom: &Groom, set: Set, tried: usize) -> Vec<([u32; 3], u32, Set)> {
     let count = groom.triangles.len();
-    let divisor = keep_divisor(groom);
-    if count == 0 || divisor <= 0.0 {
+    let mean = groom.root_weights()[set as usize];
+    if count == 0 || mean <= 0.0 {
         return Vec::new();
     }
-    let least = LEAST_KEPT_SHARE
-        * (0..groom.density.len() as u32)
-            .map(|g| guide_density(groom, g))
-            .fold(0.0, f32::max);
-    let kept_density = |density: f32| if density > 0.0 { density.max(least) } else { 0.0 };
+    let salt = match set {
+        Set::First => 0,
+        Set::Second => SECOND_SET_SALT,
+    };
     let mut out = Vec::with_capacity(tried);
     for strand in 0..tried as u32 {
         for attempt in 0..ROOT_TRIES {
-            let seed = mix(strand.wrapping_mul(ROOT_TRIES).wrapping_add(attempt) ^ groom.seed.wrapping_mul(GROOM_SEED_SCALE));
+            let seed = mix(strand.wrapping_mul(ROOT_TRIES).wrapping_add(attempt) ^ groom.seed.wrapping_mul(GROOM_SEED_SCALE) ^ salt);
             let triangle = mix(seed ^ TRIANGLE_SALT) as usize % count;
-            let tri = groom.triangles[triangle];
-            let chance = (kept_density(root_density(groom, &tri, root_blend(seed)))
-                * f32::from(groom.accept(triangle))
-                / divisor)
-                .clamp(0.0, 1.0);
-            if unit_random(seed ^ KEEP_SALT) < chance {
-                out.push((tri, seed));
+            let weight = match set {
+                Set::First => groom.root_weight(triangle),
+                Set::Second => groom.second_weight(triangle, root_blend(seed)),
+            };
+            if unit_random(seed ^ KEEP_SALT) < (weight / mean).clamp(0.0, 1.0) {
+                out.push((groom.triangles[triangle], seed, set));
                 break;
             }
         }
@@ -232,37 +266,9 @@ fn title_roots(groom: &Groom, tried: usize) -> Vec<([u32; 3], u32)> {
     out
 }
 
-/// A guide's density byte as a share (0-1).
-fn guide_density(groom: &Groom, guide: u32) -> f32 {
-    f32::from(groom.density.get(guide as usize).copied().unwrap_or(0)) / 255.0
-}
-
-/// The density at a root: its three guides' blended by `blend`.
-fn root_density(groom: &Groom, tri: &[u32; 3], blend: [f32; 3]) -> f32 {
-    tri.iter()
-        .zip(blend)
-        .map(|(&g, b)| guide_density(groom, g) * b)
-        .sum()
-}
-
-/// The most a triangle's densest guide times its byte gives.
-fn keep_divisor(groom: &Groom) -> f32 {
-    let densest = |tri: &[u32; 3]| {
-        tri.iter()
-            .map(|&g| guide_density(groom, g))
-            .fold(0.0, f32::max)
-    };
-    groom
-        .triangles
-        .iter()
-        .enumerate()
-        .map(|(t, tri)| densest(tri) * f32::from(groom.accept(t)))
-        .fold(0.0, f32::max)
-}
-
 /// [`Roots::Spread`]: `wanted` strands over the triangles by
 /// [`triangle_weight`].
-fn spread_roots(groom: &Groom, wanted: usize) -> Vec<([u32; 3], u32)> {
+fn spread_roots(groom: &Groom, wanted: usize) -> Vec<([u32; 3], u32, Set)> {
     let weights: Vec<f32> = groom
         .triangles
         .iter()
@@ -279,7 +285,7 @@ fn spread_roots(groom: &Groom, wanted: usize) -> Vec<([u32; 3], u32)> {
         while carried >= 1.0 {
             carried -= 1.0;
             let seed = (out.len() as u32).wrapping_mul(3) ^ (t as u32) << 12;
-            out.push((*tri, seed));
+            out.push((*tri, seed, Set::First));
         }
     }
     out
@@ -343,6 +349,31 @@ fn strand_type(groom: &Groom, tri: &[u32; 3], blend: [f32; 3], seed: u32) -> usi
         .count()
 }
 
+/// Salt of the random number a strand's curl is picked by (ours, as
+/// [`TYPE_SALT`]).
+const CURL_SALT: u32 = 0x2545_f491;
+
+/// A strand's curl (a number into [`Groom::curls`]): how many of the blend
+/// of its three guides' cumulative curl weights (+0x28, out of 255) fall
+/// under a random number of the strand, modulo the number of curls, as
+/// the interpolation program picks it; by two random bits where the
+/// groom has no weights.
+fn curl_choice(groom: &Groom, tri: &[u32; 3], blend: [f32; 3], seed: u32) -> usize {
+    let count = groom.curls.len().max(1);
+    let u = unit_random(seed ^ CURL_SALT);
+    let weights = tri.map(|g| groom.curl_weights.get(g as usize).copied());
+    if weights.iter().any(Option::is_none) {
+        return (mix(seed ^ 0x00c0_ffee) & 3) as usize % count;
+    }
+    let under = (0..3)
+        .filter(|&k| {
+            let threshold: f32 = (0..3).map(|c| blend[c] * f32::from(weights[c].map_or(255, |w| w[k])) / 255.0).sum();
+            threshold < u
+        })
+        .count();
+    under % count
+}
+
 /// The share of its length a strand keeps after the groom's two random
 /// cuts (+0x64, +0x68).
 fn kept_length(groom: &Groom, seed: u32) -> f32 {
@@ -364,26 +395,53 @@ fn cut_to(points: Vec<[f32; 3]>, share: f32) -> Vec<[f32; 3]> {
     (0..points.len()).map(|k| along(&points, &lengths, kept * k as f32 / last).0).collect()
 }
 
-/// One strand from the guides of `tri`, its root placed by `seed`.
-fn grow(groom: &Groom, tri: &[u32; 3], seed: u32, growth: &Growth) -> Strand {
-    let points = shaped(groom, tri, seed, growth);
+/// One strand of `set` from the guides of `tri`, its root placed by `seed`.
+fn grow(groom: &Groom, tri: &[u32; 3], (seed, set): (u32, Set), growth: &Growth) -> Strand {
+    let points = shaped(groom, tri, (seed, set), growth);
     let row = groom.page_width.as_ref().unwrap_or(&growth.width);
     let band = strand_type(groom, tri, root_blend(seed), seed);
-    let widths = strand_widths(row, growth.drawn_share, band, points.len());
-    Strand { points, widths, band }
+    let along = rows_along(&points, groom.ramp_length);
+    let widths = strand_widths(row, growth.drawn_share, band, &along);
+    Strand { points, widths, along, band }
+}
+
+/// Where each of `points` reads the atlas rows: its length from the root
+/// over `ramp_length`, at most 1, as the vertex program reads the rows
+/// where the instance's bit 0 is clear (`s = sat(length x 1 / ramp)`, the
+/// reciprocal at the record's +0x5e); its share `t` of the points where
+/// the groom has no ramp.
+fn rows_along(points: &[[f32; 3]], ramp_length: Option<f32>) -> Vec<f32> {
+    let last = points.len().saturating_sub(1).max(1) as f32;
+    let Some(ramp) = ramp_length.filter(|r| *r > 0.0) else {
+        return (0..points.len()).map(|k| k as f32 / last).collect();
+    };
+    let mut length = 0.0f32;
+    let mut out = Vec::with_capacity(points.len());
+    for k in 0..points.len() {
+        if k > 0 {
+            length += self::length(sub(points[k], points[k - 1]));
+        }
+        out.push((length / ramp).min(1.0));
+    }
+    out
 }
 
 /// The points of the strand from the guides of `tri` placed by `seed`:
 /// their blend (`CS_InterpolateStrands`), styled by a curl where the
 /// groom has them (`CS_InterpolateStrandStyle`). An unstyled strand is
-/// the blend alone, as the title's: nothing moves it off its guides, so
-/// neighbouring strands run together as the guides do.
-fn shaped(groom: &Groom, tri: &[u32; 3], seed: u32, growth: &Growth) -> Vec<[f32; 3]> {
+/// the blend alone, as the title's, a second-set strand lifted off it
+/// (`lift.rs`): nothing else moves a strand off its guides.
+fn shaped(groom: &Groom, tri: &[u32; 3], (seed, set): (u32, Set), growth: &Growth) -> Vec<[f32; 3]> {
     let blend = root_blend(seed);
-    let points = cut_to(blended(groom, tri, blend), kept_length(groom, seed));
+    let mut points = cut_to(blended(groom, tri, blend), kept_length(groom, seed));
+    if set == Set::Second {
+        points = lifted(groom, tri, blend, points, seed);
+    }
     let curl = (growth.styling && !groom.curls.is_empty()).then(|| {
         let pick = mix(seed ^ 0x00c0_ffee);
-        (&groom.curls[(pick & 3) as usize % groom.curls.len()], pick >> 4 & 1 == 1)
+        // Frame mode 1 never mirrors; the others by a random bit.
+        let mirrored = groom.frame_mode != 1 && pick >> 4 & 1 == 1;
+        (&groom.curls[curl_choice(groom, tri, blend, seed)], mirrored)
     });
     let Some((curl, mirrored)) = curl else {
         return points;
@@ -396,18 +454,15 @@ fn shaped(groom: &Groom, tri: &[u32; 3], seed: u32, growth: &Growth) -> Vec<[f32
         curl,
         mirrored,
         &turns,
-        frame_start(&points, seed),
+        frame_start(groom, tri, &points, seed),
         strand_points(groom, growth),
     )
 }
 
-/// The widths of a strand of type `band` cut into `count` points, each at
-/// its share of the strand: the row's, over the share drawn.
-fn strand_widths(row: &WidthRow, drawn_share: f32, band: usize, count: usize) -> Vec<f32> {
-    let last = count.saturating_sub(1).max(1) as f32;
-    (0..count)
-        .map(|k| drawn_width(row.at(band, k as f32 / last), drawn_share))
-        .collect()
+/// The widths of a strand of type `band`, each point at its place
+/// `along` the row: the row's, over the share drawn.
+fn strand_widths(row: &WidthRow, drawn_share: f32, band: usize, along: &[f32]) -> Vec<f32> {
+    along.iter().map(|&s| drawn_width(row.at(band, s), drawn_share)).collect()
 }
 
 /// The blend of `tri`'s three guides by `blend`, point by point.
@@ -430,23 +485,54 @@ fn blended(groom: &Groom, tri: &[u32; 3], blend: [f32; 3]) -> Vec<[f32; 3]> {
 const FRAME_DIRECTIONS: u32 = 64;
 const FRAME_SALT: u32 = 0x6a09_e667;
 
-/// The direction a styled strand's frame starts from (the evaluator's
-/// feed 69, port question 5): one of [`FRAME_DIRECTIONS`] fixed
-/// directions in the plane square to the root's tangent, picked by the
-/// strand's random number; [`styled`] makes it square to each point's
-/// tangent and turns it by the guides' blended angles. The program's
-/// table of 64 cosine and sine pairs is not given, so here they are
-/// evenly spaced about the tangent, from two axes square to it
-/// (inferred).
-fn frame_start(points: &[[f32; 3]], seed: u32) -> [f32; 3] {
+/// The direction a styled strand's frame starts from, by the groom's
+/// frame mode ([`Groom::frame_mode`], as the interpolation program
+/// starts it): mode 0 the scalp triangle's first edge, from its first
+/// guide's root to its second's (the same for every strand of the
+/// triangle, so their curls lie alike); modes 2 and 3 one of
+/// [`FRAME_DIRECTIONS`] directions in the triangle's plane, `cos a` along
+/// that edge and `sin a` along the square to it, `a` picked by the
+/// strand's random number. The program's table is 64 scattered points
+/// (not unit, the lift's table: `lift.rs`), not reproduced; only their
+/// directions count here, so these are evenly spaced (inferred). Mode 1
+/// (a direction worked out from the strand, not ported) and a triangle
+/// with no area take [`tangent_frame`]. [`styled`] makes the direction
+/// square to each point's tangent and turns it by the guides' blended
+/// angles.
+fn frame_start(groom: &Groom, tri: &[u32; 3], points: &[[f32; 3]], seed: u32) -> [f32; 3] {
+    let root = |corner: usize| groom.guide(tri[corner] as usize).first().map_or([0.0; 3], |p| [p[0], p[1], p[2]]);
+    let origin = root(0);
+    let Some(edge) = unit(sub(root(1), origin)) else {
+        return tangent_frame(points, seed);
+    };
+    let to_third = sub(root(2), origin);
+    let across = unit(sub(to_third, scale(edge, dot(to_third, edge))));
+    match (groom.frame_mode, across) {
+        (0, _) => edge,
+        (2 | 3, Some(across)) => {
+            let angle = frame_angle(seed);
+            add(scale(edge, angle.cos()), scale(across, angle.sin()))
+        }
+        _ => tangent_frame(points, seed),
+    }
+}
+
+/// The angle of the frame direction picked by `seed` among
+/// [`FRAME_DIRECTIONS`] evenly spaced ones.
+fn frame_angle(seed: u32) -> f32 {
+    let pick = mix(seed ^ FRAME_SALT) % FRAME_DIRECTIONS;
+    pick as f32 * std::f32::consts::TAU / FRAME_DIRECTIONS as f32
+}
+
+/// A random frame direction about the root's tangent (where the
+/// triangle's plane gives none): one of [`FRAME_DIRECTIONS`] from two
+/// axes square to the tangent, the world axis least along it first.
+fn tangent_frame(points: &[[f32; 3]], seed: u32) -> [f32; 3] {
     let tangent = points.get(1).and_then(|&p| unit(sub(p, points[0]))).unwrap_or([0.0, 0.0, -1.0]);
-    // The world axis least along the tangent, made square to it, and the
-    // axis square to both.
     let axis = if tangent[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
     let first = unit(sub(axis, scale(tangent, dot(axis, tangent)))).unwrap_or([1.0, 0.0, 0.0]);
     let second = cross(tangent, first);
-    let pick = mix(seed ^ FRAME_SALT) % FRAME_DIRECTIONS;
-    let angle = pick as f32 * std::f32::consts::TAU / FRAME_DIRECTIONS as f32;
+    let angle = frame_angle(seed);
     add(scale(first, angle.cos()), scale(second, angle.sin()))
 }
 
@@ -629,46 +715,63 @@ mod tests {
     }
 
     #[test]
-    fn title_roots_are_kept_by_their_triangles_bytes_and_density() {
+    fn title_roots_spread_by_their_triangles_first_bytes_and_counts() {
         let mut image = image(5);
-        // Per triangle a word: byte 2 is 1 for the first, 9 for the second.
+        // Per triangle a word: byte 0 is 1 for the first, 9 for the
+        // second (the strands each roots of ten); byte 2 is 1 for both.
         let words = image.graphics.len();
-        image
-            .graphics
-            .extend_from_slice(&(1u32 << 16).to_le_bytes());
-        image
-            .graphics
-            .extend_from_slice(&(9u32 << 16).to_le_bytes());
+        image.graphics.extend_from_slice(&(1u32 | 1 << 16).to_le_bytes());
+        image.graphics.extend_from_slice(&(9u32 | 1 << 16).to_le_bytes());
         image.graphics[0x48..0x4c].copy_from_slice(&(words as u32).to_le_bytes());
         let mut groom = Groom::read(&image).unwrap();
-        assert_eq!(
-            (groom.accept(0), groom.accept(1), groom.accept(5)),
-            (1, 9, 1)
-        );
-        let growth = Growth {
-            segments: 4000,
-            most: 1000,
-            ..Growth::default()
-        };
-        let tried = 1000;
+        assert_eq!((groom.root_weight(0), groom.root_weight(1)), (1.0, 9.0));
+        assert_eq!(groom.root_weights()[0], 5.0);
+        // The whole counts times the share drawn are tried.
+        groom.strand_counts = [2000, 0];
+        let growth = Growth { segments: 400, most: 10, drawn_share: 0.5, ..Growth::default() };
         let found = roots(&groom, &growth);
-        assert!(
-            found.len() < tried && found.len() > tried / 2,
-            "{}",
-            found.len()
-        );
-        let on_second = found
-            .iter()
-            .filter(|(tri, _)| *tri == groom.triangles[1])
-            .count();
-        assert!(
-            on_second > 3 * (found.len() - on_second),
-            "{on_second} of {}",
-            found.len()
-        );
-        // No density: no strand is kept.
+        assert!(found.len() <= 1000 && found.len() > 900, "{}", found.len());
+        // The second triangle keeps every try (its chance, 9 over 5, is
+        // capped at 1), the first one in five: five strands on the second
+        // for each on the first.
+        let on_second = found.iter().filter(|(tri, _, _)| *tri == groom.triangles[1]).count();
+        let on_first = found.len() - on_second;
+        assert!(on_second > 4 * on_first && on_second < 6 * on_first, "{on_second} of {}", found.len());
+        // The guides' density bytes are not read.
         groom.density = vec![0; 4];
-        assert!(roots(&groom, &growth).is_empty());
+        assert_eq!(roots(&groom, &growth).len(), found.len());
+    }
+
+    #[test]
+    fn the_second_set_weighs_its_triangles_third_bytes_and_its_guides_first() {
+        let mut image = image(5);
+        let words = image.graphics.len();
+        image.graphics.extend_from_slice(&(1u32 << 16).to_le_bytes());
+        image.graphics.extend_from_slice(&(3u32 << 16).to_le_bytes());
+        image.graphics[0x48..0x4c].copy_from_slice(&(words as u32).to_le_bytes());
+        let mut groom = Groom::read(&image).unwrap();
+        groom.guide_weights = vec![2; 4];
+        assert_eq!(groom.second_weight(1, [0.2, 0.3, 0.5]), 6.0);
+        assert_eq!(groom.root_weights()[1], 4.0);
+        groom.strand_counts = [0, 400];
+        let found = roots(&groom, &Growth { drawn_share: 1.0, ..Growth::default() });
+        let on_second = found.iter().filter(|(tri, _, _)| *tri == groom.triangles[1]).count();
+        assert!(found.len() > 300 && found.len() <= 400, "{}", found.len());
+        assert!(on_second > 2 * (found.len() - on_second), "{on_second} of {}", found.len());
+    }
+
+    #[test]
+    fn rows_run_along_the_ramp_length_or_the_strands_share() {
+        let points: Vec<[f32; 3]> = (0..5).map(|k| [0.0, 0.0, -0.05 * k as f32]).collect();
+        assert_eq!(rows_along(&points, None), vec![0.0, 0.25, 0.5, 0.75, 1.0]);
+        // A 10 cm ramp on a 20 cm strand: the tip's sample from halfway.
+        let along = rows_along(&points, Some(0.1));
+        assert!((along[1] - 0.5).abs() < 1e-5 && along[2] == 1.0 && along[4] == 1.0, "{along:?}");
+        // The widths follow: the row's tip from halfway down.
+        let mut row = WidthRow::constant(0.0002);
+        row.bands[0][super::super::atlas::SAMPLES - 1] = 0.00005;
+        let widths = strand_widths(&row, 1.0, 0, &along);
+        assert!(widths[1] > 0.0001 && (widths[3] - 0.00005).abs() < 1e-9, "{widths:?}");
     }
 
     #[test]
@@ -714,17 +817,6 @@ mod tests {
         assert!((cut_points[4][2] + 0.2).abs() < 1e-5, "{cut_points:?}");
     }
 
-    #[test]
-    fn a_thin_hairline_keeps_at_least_a_share_of_the_densest_places_strands() {
-        let mut groom = Groom::read(&image(5)).unwrap();
-        // The first triangle's guides thin (a hairline), the second's last
-        // guide dense: a tenth of a share would keep a strand in thirty.
-        groom.density = vec![10, 10, 10, 250];
-        let found = roots(&groom, &Growth { segments: 4000, most: 1000, ..Growth::default() });
-        let on_first = found.iter().filter(|(tri, _)| *tri == groom.triangles[0]).count();
-        assert!(on_first * 3 > found.len() - on_first, "{on_first} of {}", found.len());
-    }
-
     /// A circle of radius `r` across the strand, once round, the strand
     /// landing evenly along its length.
     fn circle(r: f32, samples: usize) -> Curl {
@@ -751,9 +843,9 @@ mod tests {
     const UNTURNED: [(Option<[u8; 4]>, f32); 3] = [(None, 1.0), (None, 0.0), (None, 0.0)];
 
     #[test]
-    fn a_styled_strands_frame_starts_square_to_its_root_among_64_directions() {
+    fn a_tangent_frame_starts_square_to_its_root_among_64_directions() {
         let points: Vec<[f32; 3]> = (0..5).map(|k| [0.0, 0.0, -0.05 * k as f32]).collect();
-        let starts: Vec<[f32; 3]> = (0..400).map(|s| frame_start(&points, s)).collect();
+        let starts: Vec<[f32; 3]> = (0..400).map(|s| tangent_frame(&points, s)).collect();
         for d in &starts {
             assert!(d[2].abs() < 1e-5 && (length(*d) - 1.0).abs() < 1e-5, "{d:?}");
         }
@@ -801,5 +893,37 @@ mod tests {
             twisted[0],
             out[0]
         );
+    }
+
+    #[test]
+    fn a_frame_starts_by_the_grooms_mode() {
+        let mut groom = Groom::read(&image(5)).unwrap();
+        let tri = [0, 1, 2];
+        let points: Vec<[f32; 3]> = (0..5).map(|k| [0.0, 0.0, -0.05 * k as f32]).collect();
+        // Mode 0: the triangle's first edge, from guide 0's root to guide
+        // 1's, for every strand of the triangle.
+        groom.frame_mode = 0;
+        for seed in [1, 2, 3, 99] {
+            let start = frame_start(&groom, &tri, &points, seed);
+            assert!((start[0] - 1.0).abs() < 1e-5 && start[1].abs() < 1e-5, "{start:?}");
+        }
+        // Modes 2 and 3: random, in the triangle's plane.
+        groom.frame_mode = 3;
+        let starts: Vec<[f32; 3]> = (0..8).map(|seed| frame_start(&groom, &tri, &points, seed)).collect();
+        assert!(starts.iter().all(|s| s[2].abs() < 1e-5 && (length(*s) - 1.0).abs() < 1e-4));
+        assert!(starts.windows(2).any(|w| length(sub(w[0], w[1])) > 0.1));
+    }
+
+    #[test]
+    fn a_curl_is_picked_by_its_guides_weights() {
+        let mut groom = Groom::read(&image(5)).unwrap();
+        groom.curls = vec![Curl::default(); 2];
+        let blend = [0.2, 0.3, 0.5];
+        // Every threshold at 255: none falls under the number, curl 0.
+        groom.curl_weights = vec![[255; 4]; 4];
+        assert!((0..32).all(|seed| curl_choice(&groom, &[0, 1, 2], blend, seed) == 0));
+        // Every threshold at 0: all three fall under it, 3 modulo 2.
+        groom.curl_weights = vec![[0, 0, 0, 255]; 4];
+        assert!((0..32).all(|seed| curl_choice(&groom, &[0, 1, 2], blend, seed) == 1));
     }
 }

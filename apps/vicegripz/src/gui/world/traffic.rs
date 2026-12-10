@@ -6,8 +6,9 @@
 //! `CScenarioVehicleInfo` defines; each names a model set, whose models
 //! are vehicles with a handling entry (`traffic/facts.rs`). The vehicles
 //! are assembled as the Models view assembles them (`traffic/models.rs`),
-//! at most [`Budget::types`] kinds at once and within
-//! [`Budget::radius`] of the eye. The traffic drives the title's road
+//! once per kind and detail and shared by every vehicle of it (each an
+//! instance of its models), at most [`Budget::types`] kinds wanted at
+//! once and within [`Budget::radius`] of the eye. The traffic drives the title's road
 //! paths at their speed limits (`traffic/drive.rs`), moved by the
 //! physics' fixed steps: a frozen world holds it.
 
@@ -27,6 +28,7 @@ use crate::physics::{Physics, Pose, groups};
 mod drive;
 mod facts;
 mod models;
+mod paint;
 mod panel;
 mod physical;
 
@@ -54,6 +56,9 @@ impl Default for Budget {
     }
 }
 
+/// How often what the traffic holds and costs is written to standard
+/// error.
+const REPORT_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 /// The eye moves this far (metres) before the parked vehicles about it
 /// are chosen again.
 const REPLAN: f32 = 40.0;
@@ -81,6 +86,11 @@ pub(super) struct Traffic {
     pub roads: bool,
     pub parked_on: bool,
     pub moving_on: bool,
+    /// The vehicles' exhausts held off (`particles/exhausts.rs`).
+    pub exhausts_off: bool,
+    /// The vehicles' presets' paints held off (all take the view's
+    /// records; `paint`).
+    pub paint_off: bool,
     pub budget: Budget,
     facts: Option<Arc<Facts>>,
     reading: Option<Receiver<Result<Facts, String>>>,
@@ -92,11 +102,15 @@ pub(super) struct Traffic {
     cars: Vec<Car>,
     car_names: Vec<String>,
     shop: Shop,
+    /// The vehicles' paint records (`paint`).
+    paints: paint::Paints,
     instances: Vec<Instance>,
     /// The vehicle driven by hand (or by the self-test), on the physics.
     driven: Option<Driven>,
     /// Steps the traffic was moved by (the self-test counts them).
     pub steps: u64,
+    /// The CPU time spent and frames since the last report.
+    cost: (std::time::Duration, u32, Option<std::time::Instant>),
     pub message: String,
 }
 
@@ -104,6 +118,12 @@ impl Traffic {
     /// Whether anything of it is asked for.
     fn wanted(&self) -> bool {
         self.markers || self.roads || self.parked_on || self.moving_on
+    }
+
+    /// The models of the vehicle kinds resident: the world keeps them on
+    /// the GPU, the traffic's budget drops them (`models::Shop`).
+    pub fn model_keys(&self) -> Vec<u64> {
+        self.shop.model_keys()
     }
 
     /// The instances of the vehicles to draw this frame.
@@ -129,12 +149,50 @@ impl Traffic {
         };
         self.plan_parked(ctx, data, &facts, [eye[0], eye[1]]);
         self.keep_cars(&facts, eye);
-        self.order_models(data, names);
+        let started = std::time::Instant::now();
+        self.order_models();
         self.shop.check(gpu);
-        if self.shop.poll(gpu) || self.shop.pending() > 0 {
+        let came = self.shop.poll(gpu);
+        self.lay_out(&facts, physics, eye);
+        if !self.paint_off
+            && let Ok(mut gpu) = gpu.lock()
+        {
+            let dirt = gpu.shading.dirt;
+            self.paints.settle((root, cache), ctx, &mut gpu.shading.paint, dirt);
+        }
+        self.shop.start(data, names);
+        self.shop.drop_stale(gpu);
+        if came || self.shop.pending() > 0 {
             ctx.request_repaint();
         }
-        self.lay_out(&facts, physics);
+        self.note(started.elapsed());
+    }
+
+    /// Adds a frame's CPU time; writes what the traffic holds and costs
+    /// when it is time.
+    fn note(&mut self, spent: std::time::Duration) {
+        self.cost.0 += spent;
+        self.cost.1 += 1;
+        let since = *self.cost.2.get_or_insert_with(std::time::Instant::now);
+        if since.elapsed() < REPORT_EVERY {
+            return;
+        }
+        let (kinds, model_bytes, texture_bytes) = self.shop.resident();
+        let mib = |b: usize| b as f64 / 1048576.0;
+        eprintln!(
+            "traffic: {} vehicles shown, {} instances; {kinds} kinds resident ({:.1} MiB of models, {:.1} MiB of textures given), {} assemblies and {} kinds dropped so far; CPU {:.3} ms a frame over {} frames",
+            self.vehicles_drawn(),
+            self.instances.len(),
+            mib(model_bytes),
+            mib(texture_bytes),
+            self.shop.assemblies,
+            self.shop.dropped,
+            self.cost.0.as_secs_f64() * 1e3 / f64::from(self.cost.1.max(1)),
+            self.cost.1
+        );
+        let (made, laid, words) = self.paints.held();
+        eprintln!("traffic: paint records: {made} blocks made, {laid} laid ({:.2} MiB)", mib(4 * words));
+        self.cost = (std::time::Duration::ZERO, 0, Some(std::time::Instant::now()));
     }
 
     fn read_facts(&mut self, ctx: &egui::Context, data: &Arc<Data>, names: &Arc<Gathered>, root: &std::path::Path, cache: &std::path::Path) {
@@ -208,9 +266,12 @@ impl Traffic {
         facts::local_mix(&self.parked, self.budget.types)
     }
 
-    fn order_models(&mut self, data: &Arc<Data>, names: &Arc<Gathered>) {
+    /// Asks for the far models of the kinds wanted, so cars can start
+    /// as soon as they are read (the nearer details are asked for by the
+    /// vehicles that stand near, `lay_out`).
+    fn order_models(&mut self) {
         for name in self.kinds() {
-            self.shop.order(&name, data, names, true);
+            self.shop.get(&name, models::Detail::Far);
         }
     }
 
@@ -225,7 +286,7 @@ impl Traffic {
         let roads = &facts.roads;
         let near = |car: &Car| drive::stand(roads, car).is_some_and(|s| (s.position[0] - eye[0]).hypot(s.position[1] - eye[1]) <= far);
         self.cars.retain(near);
-        let kinds: Vec<String> = self.kinds().into_iter().filter(|k| self.shop.ready.contains_key(k)).collect();
+        let kinds: Vec<String> = self.kinds().into_iter().filter(|k| self.shop.any(k).is_some()).collect();
         if kinds.is_empty() || self.cars.len() >= self.budget.cars {
             return;
         }
@@ -237,8 +298,9 @@ impl Traffic {
                 self.car_names.push(name.clone());
                 self.car_names.len() - 1
             });
-            let length = self.shop.ready.get(name).map_or(4.5, |a| a.high[1] - a.low[1]);
-            self.cars.push(Car { model, length, from: node, link, along: 0.0, speed: 0.0, seed: drive::mix(seed, node) });
+            let length = self.shop.any(name).map_or(4.5, |a| a.high[1] - a.low[1]);
+            let start = drive::mix(seed, node);
+            self.cars.push(Car { model, length, from: node, link, along: 0.0, speed: 0.0, seed: start, spawn: start });
         }
     }
 
@@ -261,7 +323,7 @@ impl Traffic {
                 d.driver = physical::Driver { brake: 1.0, ..physical::Driver::default() };
             }
         }
-        let radius = self.shop.ready.get(&d.name).map_or(0.33, |a| a.wheel_radius);
+        let radius = self.shop.any(&d.name).map_or(0.33, |a| a.wheel_radius);
         let controls = physical::controls(&d.handling, d.driver, d.vehicle.speed(), radius, d.vehicle.wheels().len(), dt);
         d.vehicle.update(physics, controls, dt);
     }
@@ -274,14 +336,14 @@ impl Traffic {
         let names: Vec<String> = name.map(str::to_owned).into_iter().chain(self.kinds()).collect();
         let (name, assembled, handling) = names
             .iter()
-            .find_map(|n| Some((n.clone(), self.shop.ready.get(n)?.clone(), facts.vehicles.handling(vg_content::schema::hash_lower(n))?)))
+            .find_map(|n| Some((n.clone(), self.shop.any(n)?.clone(), facts.vehicles.handling(vg_content::schema::hash_lower(n))?)))
             .ok_or("no vehicle with a handling entry is assembled yet")?;
         let roads = &facts.roads;
         let (node, link) = drive::starts(roads, [near[0], near[1]], 80.0, 64, 0.0, 1)
             .into_iter()
             .min_by(|a, b| distance(roads.nodes[a.0 as usize].position, near).total_cmp(&distance(roads.nodes[b.0 as usize].position, near)))
             .ok_or("no road near")?;
-        let car = Car { model: 0, length: 0.0, from: node, link, along: 0.0, speed: 0.0, seed: 0 };
+        let car = Car { model: 0, length: 0.0, from: node, link, along: 0.0, speed: 0.0, seed: 0, spawn: 0 };
         let stand = drive::stand(roads, &car).ok_or("no road near")?;
         let p = stand.position;
         let hit = physics.cast_ray([p[0], p[1], p[2] + 20.0], [0.0, 0.0, -1.0], 60.0, groups::STATIC_WORLD, None).ok_or("no collision under the road yet")?;
@@ -305,32 +367,89 @@ impl Traffic {
 
     /// The instances of every vehicle whose model is assembled; the
     /// driven one where its body stands in `physics`.
-    fn lay_out(&mut self, facts: &Facts, physics: &Physics) {
+    /// Lays out the instances of the vehicles shown, each of its kind at
+    /// the detail its distance from `eye` asks (`models::Detail`), and
+    /// so asks for the details wanted.
+    fn lay_out(&mut self, facts: &Facts, physics: &Physics, eye: [f32; 3]) {
         self.instances.clear();
+        let shop = &mut self.shop;
+        let mut paints = (!self.paint_off).then_some(&mut self.paints);
+        let mut tint_of = |name: &str, spawn: u32| paints.as_mut().map_or([0; 4], |p| p.tint_of(name, spawn));
+        let mut at = |name: &str, place: [f32; 3]| shop.at(name, distance(place, eye));
         if let Some(d) = &self.driven
-            && let (Some(pose), Some(a)) = (d.vehicle.pose(physics), self.shop.ready.get(&d.name))
+            && let Some(pose) = d.vehicle.pose(physics)
+            && let Some(a) = at(&d.name, pose.position)
         {
-            push_posed(&mut self.instances, a, posed(pose));
+            push_posed(&mut self.instances, &a, posed(pose), tint_of(&d.name, 0));
         }
         if self.parked_on {
             for p in self.parked.iter().take(self.budget.parked) {
-                let Some(a) = self.shop.ready.get(&p.name) else {
+                let Some(a) = at(&p.name, p.position) else {
                     continue;
                 };
                 let forward = [-p.heading.sin(), p.heading.cos(), 0.0];
-                push_vehicle(&mut self.instances, a, p.position, forward);
+                push_vehicle(&mut self.instances, &a, (p.position, forward), tint_of(&p.name, p.point));
             }
         }
         for car in &self.cars {
             let (Some(name), Some(stand)) = (self.car_names.get(car.model), drive::stand(&facts.roads, car)) else {
                 continue;
             };
-            if let Some(a) = self.shop.ready.get(name) {
-                push_vehicle(&mut self.instances, a, stand.position, stand.forward);
+            if let Some(a) = at(name, stand.position) {
+                push_vehicle(&mut self.instances, &a, (stand.position, stand.forward), tint_of(name, car.spawn));
             }
         }
         // The view draws a model's instances as one run.
         self.instances.sort_by_key(|i| i.model);
+    }
+}
+
+/// The keys of the exhausts' sources: a kind in the high bits (parked,
+/// driving, driven), the point's or car's number below.
+const PARKED_SOURCE: u64 = 1 << 40;
+const CAR_SOURCE: u64 = 2 << 40;
+const DRIVEN_SOURCE: u64 = 3 << 40;
+
+impl Traffic {
+    /// The vehicles shown whose models are assembled, as the exhausts'
+    /// sources (`particles/exhausts.rs`): the driven one, the parked
+    /// within the budget, the traffic; none with the exhausts held off.
+    pub fn exhaust_sources(&self, physics: &Physics) -> Vec<super::particles::ExhaustSource> {
+        if self.exhausts_off {
+            return Vec::new();
+        }
+        let source = |key: u64, name: &str, frame: Matrix, speed: f32| {
+            let a = self.shop.any(name)?;
+            Some(super::particles::ExhaustSource { key, name: name.to_owned(), frame, pipes: Arc::clone(&a.pipes), speed })
+        };
+        let mut out = Vec::new();
+        if let Some(d) = &self.driven
+            && let Some(pose) = d.vehicle.pose(physics)
+        {
+            out.extend(source(DRIVEN_SOURCE, &d.name, posed(pose), d.vehicle.speed().abs()));
+        }
+        if self.parked_on {
+            for p in self.parked.iter().take(self.budget.parked) {
+                let Some(a) = self.shop.any(&p.name) else {
+                    continue;
+                };
+                let forward = [-p.heading.sin(), p.heading.cos(), 0.0];
+                out.extend(source(PARKED_SOURCE | u64::from(p.point), &p.name, frame(a, p.position, forward), 0.0));
+            }
+        }
+        let Some(facts) = &self.facts else {
+            return out;
+        };
+        for car in &self.cars {
+            let (Some(name), Some(stand)) = (self.car_names.get(car.model), drive::stand(&facts.roads, car)) else {
+                continue;
+            };
+            let Some(a) = self.shop.any(name) else {
+                continue;
+            };
+            out.extend(source(CAR_SOURCE | u64::from(car.seed), name, frame(a, stand.position, stand.forward), car.speed));
+        }
+        out
     }
 }
 
@@ -351,9 +470,10 @@ pub fn frame(a: &Assembled, ground: [f32; 3], forward: [f32; 3]) -> Matrix {
     [[r[0], f[0], u[0], at[0]], [r[1], f[1], u[1], at[1]], [r[2], f[2], u[2], at[2]]]
 }
 
-/// The instances of vehicle `a` standing at `ground` facing `forward`.
-fn push_vehicle(out: &mut Vec<Instance>, a: &Assembled, ground: [f32; 3], forward: [f32; 3]) {
-    push_posed(out, a, frame(a, ground, forward));
+/// The instances of vehicle `a` standing at `ground` facing `forward`,
+/// its paint records named by `records` (`paint::Paints::tint_of`).
+fn push_vehicle(out: &mut Vec<Instance>, a: &Assembled, (ground, forward): ([f32; 3], [f32; 3]), records: [u8; 4]) {
+    push_posed(out, a, frame(a, ground, forward), records);
 }
 
 /// A body's pose as a frame: its turn's matrix and its place.
@@ -371,12 +491,13 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-/// The instances of vehicle `a` in the frame `whole`.
-fn push_posed(out: &mut Vec<Instance>, a: &Assembled, whole: Matrix) {
+/// The instances of vehicle `a` in the frame `whole`, its paint records'
+/// first word in their tint bytes (`records`).
+fn push_posed(out: &mut Vec<Instance>, a: &Assembled, whole: Matrix, records: [u8; 4]) {
     for (matrix, subs) in &a.pieces {
         let m = assembly::mul(&whole, matrix);
         for sub in subs {
-            out.push(Instance { category: vg_content::category::Category::Dynamic as u8, ..Instance::plain(sub.key, m, sub.low, sub.high) });
+            out.push(Instance { category: vg_content::category::Category::Dynamic as u8, tint_colour: records, ..Instance::plain(sub.key, m, sub.low, sub.high) });
         }
     }
 }
@@ -386,7 +507,7 @@ mod tests {
     use super::*;
 
     fn assembled() -> Assembled {
-        Assembled { pieces: Vec::new(), low: [-1.0, -2.0, -0.5], high: [1.0, 2.0, 1.0], wheels: Vec::new(), wheel_radius: 0.3 }
+        Assembled { pieces: Vec::new(), low: [-1.0, -2.0, -0.5], high: [1.0, 2.0, 1.0], wheels: Vec::new(), wheel_radius: 0.3, pipes: Arc::default(), switches: models::Switches::default() }
     }
 
     #[test]

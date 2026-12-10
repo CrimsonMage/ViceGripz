@@ -70,8 +70,11 @@ pub struct HairRequest {
     pub styles: Arc<OnceLock<StyleLibrary>>,
     pub cache: PathBuf,
     /// The colour set the outfit worn names for the hair (its hair
-    /// item's, `super::outfit`), in place of the style's default.
-    pub worn_colour: Option<u32>,
+    /// item's, `super::outfit`), in place of the style's default, and the
+    /// asset keys of the drawables the outfit's items name: the set is
+    /// its hair item's, so it colours only that hair (another style put
+    /// in the hair slot keeps its own default).
+    pub worn_colour: Option<(u32, Vec<u64>)>,
 }
 
 /// The high bits of a style's rows texture's id ([`rows_texture`]); a
@@ -157,12 +160,22 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &
 
 /// The rows of the style `style` whose hair drawable is named `name`,
 /// where the title's library resolves either: the colour set the outfit
-/// worn names (`HairRequest::worn_colour`), else the style's default.
+/// worn names where `name` is its hair (`HairRequest::worn_colour`), else
+/// the style's default.
 fn style_rows(data: &Data, hair: &HairRequest, style: &Style, name: &str) -> Option<StyleRows> {
     let archive = data.archives.get(usize::from(style.grooms.first()?.archive))?;
     let library = hair.styles.get_or_init(|| StyleLibrary::load(&hair.cache, &archive.path, archive.file.bytes(), &archive.items));
-    let rows = library.rows(name, hair.worn_colour);
+    let rows = library.rows(name, worn_colour_of(hair.worn_colour.as_ref(), name));
     (rows.colour.is_some() || rows.property.is_some()).then_some(rows)
+}
+
+/// The colour set `worn` (the set, and the outfit's drawables) gives the
+/// hair drawable named `name`: the set where the outfit names that
+/// drawable (by its stem's asset key, as the library keys styles).
+fn worn_colour_of(worn: Option<&(u32, Vec<u64>)>, name: &str) -> Option<u32> {
+    let (set, drawables) = worn?;
+    let stem = name.rsplit_once(".#").map_or(name, |(stem, _)| stem);
+    drawables.contains(&vg_content::wardrobe::asset_key(stem)).then_some(*set)
 }
 
 /// The texture a style's rows ride in to the hair's pixel program (its
@@ -362,12 +375,12 @@ fn grow_layer(data: &Data, entry: &groom::Entry, growth: &Growth, rig: &Rig, (st
 const STRANDS_PER_SQUARE_METRE: f32 = 300_000.0;
 /// The fewest strands a layer grows about each of its guides.
 const STRANDS_PER_GUIDE: usize = 40;
-/// The title's counts: strands tried a square metre of scalp. Its main
-/// head groom drew 6,016 strands in a captured frame (the evaluator's
-/// feed 56), and the median head groom's scalp is 0.036 m² (of 1,965
-/// grooms that fit a head): some 170,000 a square metre (inferred: the
-/// count the program is dispatched with is a per-draw value not found in
-/// the data).
+/// The title's counts where a groom's root holds none (its counts are
+/// read, `Groom::strand_counts`): strands tried a square metre of scalp.
+/// Its main head groom drew 6,016 strands in a captured frame (the
+/// evaluator's feed 56), and the median head groom's scalp is 0.036 m²
+/// (of 1,965 grooms that fit a head): some 170,000 a square metre
+/// (inferred).
 const TITLE_STRANDS_PER_SQUARE_METRE: f32 = 170_000.0;
 /// The title's counts: the fewest strands tried about each guide (a tail
 /// rooted in its tie's small ring; inferred, the dense counts' rule
@@ -388,10 +401,11 @@ fn layer_strands(g: &groom::Groom, per_area: f32, per_guide: usize, range: (f32,
         .clamp(range.0, range.1)
 }
 
-/// Each layer's own budget. The title's counts (`dense` off): the
-/// strands its program would be dispatched with
-/// ([`TITLE_STRANDS_PER_SQUARE_METRE`]), rooted as it roots them, each its
-/// row's width. The dense counts: as many strands as the scalp's area
+/// Each layer's own budget. The title's counts (`dense` off): the whole
+/// counts of the groom's two sets of strands as its root holds them, all
+/// drawn (a drawn share of 1: the title's at the closest distances; it
+/// drew 0.51 to 0.63 of them a metre away, by a rule not read), rooted
+/// as it roots them, each its row's width. The dense counts: as many strands as the scalp's area
 /// holds at [`STRANDS_PER_SQUARE_METRE`], spread by area, all cut down
 /// alike where the style's segments would pass [`STYLE_SEGMENTS`] (shared
 /// by the buffers' sizes, a long tail's many points took the budget and
@@ -405,13 +419,9 @@ fn layer_budgets<'a>(
     let points = |g: &groom::Groom| groom::strand_points(g, growth);
     let title: Vec<f32> = layers
         .iter()
-        .map(|(_, g)| {
-            layer_strands(
-                g,
-                TITLE_STRANDS_PER_SQUARE_METRE,
-                TITLE_STRANDS_PER_GUIDE,
-                TITLE_LAYER,
-            )
+        .map(|(_, g)| match g.strand_counts.iter().sum::<u32>() {
+            0 => layer_strands(g, TITLE_STRANDS_PER_SQUARE_METRE, TITLE_STRANDS_PER_GUIDE, TITLE_LAYER),
+            whole => whole as f32,
         })
         .collect();
     if !dense {
@@ -615,7 +625,7 @@ pub(super) fn facing_ribbons(strands: &[groom::Strand], look: Look) -> CpuModel 
     let white = f32::from_bits(u32::MAX);
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
-    for (n, groom::Strand { points, widths, band }) in strands.iter().enumerate() {
+    for (n, groom::Strand { points, widths, along, band }) in strands.iter().enumerate() {
         let band = f32::from_bits(*band as u32 & 3);
         let count = points.len();
         if count < 2 {
@@ -627,7 +637,9 @@ pub(super) fn facing_ribbons(strands: &[groom::Strand], look: Look) -> CpuModel 
             let d: [f32; 3] = std::array::from_fn(|a| points[(k + 1).min(count - 1)][a] - points[k.saturating_sub(1)][a]);
             let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9);
             let tangent = d.map(|c| c / l);
-            let v = k as f32 / (count - 1) as f32;
+            // Where the point reads its rows: the colour and property rows
+            // are read along this in the window, as the widths were.
+            let v = along[k];
             let width = widths[k];
             for side in [0.0f32, 1.0] {
                 let p = points[k];
@@ -732,5 +744,19 @@ impl Assembled {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_outfits_colour_set_colours_only_its_own_hair() {
+        let own = "someone_hairshort_000.#dr";
+        let worn = (0x1234_5678, vec![vg_content::wardrobe::asset_key("someone_hairshort_000")]);
+        assert_eq!(worn_colour_of(Some(&worn), own), Some(0x1234_5678));
+        assert_eq!(worn_colour_of(Some(&worn), "someone_hairlong_001.#dr"), None, "another style in the hair slot");
+        assert_eq!(worn_colour_of(None, own), None);
     }
 }

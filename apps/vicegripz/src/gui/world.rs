@@ -36,7 +36,7 @@ mod loading;
 pub(crate) use loading::set_texture_budget;
 mod map;
 mod room_light;
-mod timecycle;
+pub(crate) mod timecycle;
 mod named;
 mod panel;
 mod particles;
@@ -395,7 +395,7 @@ impl WorldView {
         if self.shown.is_none() {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.4);
-                ui.label(egui::RichText::new("Pick a middle on the map and load the region").color(theme::palette().dim).size(15.0));
+                ui.label(egui::RichText::new("Pick a middle on the map and load the region").color(theme::palette().dim).size(theme::HEADING));
             });
             return;
         }
@@ -415,19 +415,16 @@ impl WorldView {
                 .resizable(false)
                 .frame(theme::strip_frame())
                 .show(ui, |ui| {
-                    if theme::folded_strip(ui, "\u{2039}", "Inspector", "Show the side panel (Ctrl+Shift+B)") {
+                    if theme::folded_strip(ui, "\u{2039}", "Inspector", &format!("Show the side panel ({})", super::kit::shortcut(ui.ctx(), true, "B"))) {
                         self.side_open = true;
                     }
                 });
         }
-        let started = std::time::Instant::now();
-        self.view_controls(ui);
-        super::gpu::phases::ui_part(super::gpu::phases::UiPart::ViewControls, started);
-        ui.add_space(4.0);
         // The gizmo takes the pointer before the camera does.
         let gizmo = self.last_rect.and_then(|rect| self.gizmo(ui, rect));
         if let (Some(data), Some(shown)) = (&self.data, &self.shown) {
-            self.timecycle.feed(&mut self.view, (&self.root, &self.cache), &data.world.water, ui.ctx());
+            self.timecycle.feed(&mut self.view, (&self.root, &self.cache), Some(&data.world.water), ui.ctx());
+            self.particles.set_exhaust_sources(self.traffic.exhaust_sources(&self.physics.physics));
             self.particles.feed(&mut self.view, data, (&self.root, &self.cache), shown.circle, ui.ctx());
             self.view.indoors = self.inside.is_some();
             // The room the eye stands in sets the exposure's curve (its
@@ -482,6 +479,9 @@ impl WorldView {
         let started = std::time::Instant::now();
         self.minimap(ui, rect);
         super::gpu::phases::ui_part(super::gpu::phases::UiPart::Minimap, started);
+        let started = std::time::Instant::now();
+        self.view_controls(ui, rect);
+        super::gpu::phases::ui_part(super::gpu::phases::UiPart::ViewControls, started);
         self.traffic_overlay(ui, rect);
         self.traffic_frame(&ui.ctx().clone());
         self.cruise(ui.ctx());
@@ -542,9 +542,9 @@ impl WorldView {
         let index = &data.world.index;
         let world = format!(
             "{} placements of {} maps, {} models named.",
-            index.placements.len(),
-            index.counts.maps,
-            index.models.len()
+            super::kit::thousands(index.placements.len() as u64),
+            super::kit::thousands(index.counts.maps),
+            super::kit::thousands(index.models.len() as u64)
         );
         let Some(shown) = &self.shown else {
             return world;
@@ -563,8 +563,8 @@ impl WorldView {
         let (atlases, atlas_bytes) = gpu.imposter_atlases();
         format!(
             "Region {state} \u{b7} {} of {} models \u{b7} {:.2} M triangles. {} failed; on the GPU {} of meshes, {} of {} textures (budget {}; {} read smaller, {} left out), {} of {atlases} imposter atlases; last frame {} of {} placements in view, {:.2} M triangles. {world}",
-            shown.loaded + shown.already,
-            loading.region.models.len(),
+            super::kit::thousands((shown.loaded + shown.already) as u64),
+            super::kit::thousands(loading.region.models.len() as u64),
             loading.triangles.load(Ordering::Relaxed) as f64 / 1e6,
             shown.failed,
             size_text(gpu.model_bytes as u64),
@@ -574,8 +574,8 @@ impl WorldView {
             loading.textures_smaller.load(Ordering::Relaxed),
             loading.textures_left.load(Ordering::Relaxed),
             size_text(atlas_bytes as u64),
-            self.view.seen.0,
-            self.view.seen.1,
+            super::kit::thousands(self.view.seen.0 as u64),
+            super::kit::thousands(self.view.seen.1 as u64),
             gpu.drawn.0 as f64 / 1e6
         )
     }

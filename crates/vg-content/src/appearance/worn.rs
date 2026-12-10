@@ -53,6 +53,21 @@ pub struct LayerWorn {
     pub weight: Option<f32>,
 }
 
+/// The textures a worn item's state names for its drawable: the title
+/// draws that drawable with them, not with its material's own maps (READ
+/// in the live prologue frame: the protagonist's upper and lower body
+/// draws bind exactly the albedos their worn states name, byte for byte;
+/// her materials name a placeholder no database holds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateTextures {
+    /// The drawable's asset key.
+    pub drawable: u64,
+    /// The colour map's id (0 none).
+    pub albedo: u64,
+    /// The normal map's id (0 none).
+    pub normal: u64,
+}
+
 /// What an outfit gives a character's appearance.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Appearance {
@@ -77,6 +92,8 @@ pub struct Appearance {
     pub decorations: Vec<u32>,
     /// The asset keys of the drawables its items' states name.
     pub drawables: Vec<u64>,
+    /// The textures those states name, a drawable's first state met.
+    pub state_textures: Vec<StateTextures>,
     /// Outfits walked and items worn.
     pub outfits: usize,
     pub items: usize,
@@ -111,6 +128,7 @@ impl Appearance {
             brows_colour_set: bag.of_category(category::BROWS, property::HAIR_COLOUR_SET),
             decorations: bag.values(property::DECORATION_PRESETS).to_vec(),
             drawables: bag.drawables().collect(),
+            state_textures: state_textures(bag),
             outfits: bag.outfits.len(),
             items: bag.worn.len(),
             unknown: bag.unknown.len(),
@@ -127,6 +145,26 @@ impl Appearance {
             self.bedding.is_some(),
             self.hair_colour_set.is_some(),
         ]
+    }
+}
+
+/// The textures the worn states name, a drawable once (the first state
+/// met: the walk's order).
+fn state_textures(bag: &Bag) -> Vec<StateTextures> {
+    let mut out: Vec<StateTextures> = Vec::new();
+    for state in bag.worn.iter().filter_map(|w| w.state.as_ref()).filter(|s| s.drawable != 0) {
+        if !out.iter().any(|t| t.drawable == state.drawable) {
+            out.push(StateTextures { drawable: state.drawable, albedo: state.albedo, normal: state.normal });
+        }
+    }
+    out
+}
+
+impl Appearance {
+    /// The textures the worn states name for the drawable `drawable`
+    /// (an asset key).
+    pub fn textures_of(&self, drawable: u64) -> Option<StateTextures> {
+        self.state_textures.iter().find(|t| t.drawable == drawable).copied()
     }
 }
 

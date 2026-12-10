@@ -22,7 +22,7 @@ pub mod worn;
 pub use bag::Bag;
 pub use catalogue::Catalogue;
 pub use library::Library;
-pub use worn::{Appearance, Offered};
+pub use worn::{Appearance, Offered, StateTextures};
 
 #[cfg(test)]
 mod tests;

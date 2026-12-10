@@ -4,6 +4,7 @@
 //! against its worked examples; meanings inferred unless the comment
 //! says read. Every structure keeps its bytes raw beside the fields read.
 
+use super::evolution::{self, EvolutionList};
 use super::keyframe::{self, KeyframeProperty};
 use super::resource::Resource;
 
@@ -65,8 +66,11 @@ pub struct EffectRule {
     pub cull_distance: f32,
     /// The level-of-detail evolution's near and far distances.
     pub lod_evolution: [f32; 2],
-    /// Whether it carries an evolution list (+0x48; not read further).
+    /// Whether it carries an evolution list (+0x48).
     pub has_evolutions: bool,
+    /// Its evolution list (+0x48, `evolution.rs`): the evolutions its
+    /// event emitters' lists name, and the effect's own evolved curves.
+    pub evolutions: Option<EvolutionList>,
     /// Its five keyframe properties, by hash.
     pub keyframes: Vec<KeyframeProperty>,
     /// One per emitter and particle rule pair it plays.
@@ -78,6 +82,10 @@ pub struct EffectRule {
 /// Bytes of an event emitter (measured: 0x88 apart).
 pub const EVENT_EMITTER_SIZE: usize = 0x88;
 const EVENT_RATIO: usize = 0x10;
+/// The event emitter's evolution list (measured: a list on 11,123 of the
+/// dump's 11,233 event emitters; +0x60 is the GPU's evolution block, the
+/// evaluator's feed 55 §7.3, not read).
+const EVENT_EVOLUTIONS: usize = 0x30;
 const EVENT_EMITTER_NAME: usize = 0x40;
 const EVENT_PARTICLE_NAME: usize = 0x48;
 const EVENT_PLAYBACK_RATE: usize = 0x68;
@@ -103,6 +111,9 @@ pub struct EventEmitter {
     pub zoom: [f32; 2],
     /// Colour tint, least and greatest, RGBA8 (as the u32 holds it).
     pub colour_tint: [u32; 2],
+    /// Its evolution list (+0x30): the curves of its emitter rule, its
+    /// domains and its particle rule's behaviours that evolutions move.
+    pub evolutions: Option<EvolutionList>,
     /// Its bytes as they are.
     pub raw: Vec<u8>,
 }
@@ -249,6 +260,7 @@ pub fn read_effect(resource: &Resource, at: usize, name_hash: u32) -> Option<Eff
         cull_distance: resource.f32(at + EFFECT_CULL_DISTANCE)?,
         lod_evolution: pair(resource, at + EFFECT_LOD_EVOLUTION)?,
         has_evolutions: resource.u64(at + EFFECT_EVOLUTIONS)? != 0,
+        evolutions: evolution::read_at(resource, at + EFFECT_EVOLUTIONS),
         keyframes: keyframe::read_run(resource, at + EFFECT_KEYFRAMES, EFFECT_KEYFRAME_COUNT)?,
         event_emitters,
         raw: raw(resource, at, EFFECT_RULE_SIZE),
@@ -268,6 +280,7 @@ pub fn read_event_emitter(resource: &Resource, at: usize) -> Option<EventEmitter
         playback_rate: pair(resource, at + EVENT_PLAYBACK_RATE)?,
         zoom: pair(resource, at + EVENT_ZOOM)?,
         colour_tint: [resource.u32(at + EVENT_COLOUR_TINT)?, resource.u32(at + EVENT_COLOUR_TINT + 4)?],
+        evolutions: evolution::read_at(resource, at + EVENT_EVOLUTIONS),
         raw: raw(resource, at, EVENT_EMITTER_SIZE),
     })
 }

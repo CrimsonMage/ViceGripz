@@ -58,7 +58,7 @@ fn placement_rows(data: &Data, p: &Placement, terrain: bool, name: Option<&Strin
     let mut rows = vec![
         ("Name", Value::Text(name.cloned().unwrap_or_else(|| "not named".into()))),
         ("Category", Value::Text(what.name().to_owned())),
-        ("Archetype", Value::Mono(format!("{:08x}", p.model))),
+        ("Archetype", Value::Tag(format!("{:08x}", p.model))),
         ("Kind", Value::Text(kind.to_owned())),
         ("Exists", Value::Text(category::hours_text(category::hours(&data.world, p)))),
         ("Entity", Value::Text(format!("{} of {}", p.ordinal, if p.inside != 0 { "the interior" } else { "the map" }))),
@@ -122,6 +122,26 @@ impl WorldView {
             ui.add(egui::DragValue::new(&mut self.radius).range(10.0..=4000.0).speed(5.0).suffix(" m")).on_hover_text("How far about the middle the region reaches");
             kit::label(ui, "Budget");
             ui.add(egui::DragValue::new(&mut self.budget).range(0.5..=24.0).speed(0.1).suffix(" M tris")).on_hover_text("Millions of triangles loaded at most");
+            self.streaming_menu(ui);
+            kit::divider(ui);
+            if theme::primary(ui, "Load region").on_hover_text("Load the region about the middle").clicked() {
+                self.load_region(ui.ctx());
+            }
+            if kit::button(ui, "\u{2708}", "Fly the whole map", "From the middle picked on the map: flat colours by category, levels of detail by distance, regions streamed in and out about the eye").clicked() {
+                let centre = self.centre;
+                self.start_fly(ui.ctx(), centre, None);
+            }
+            if !self.message.is_empty() {
+                kit::message(ui, &self.message);
+            }
+        });
+    }
+
+    /// The region's streaming choices in the toolbar's overflow menu:
+    /// levels of detail by distance, and following the eye.
+    fn streaming_menu(&mut self, ui: &mut egui::Ui) {
+        kit::overflow(ui, "Streaming: levels of detail by distance, following the eye", |ui| {
+            kit::label(ui, "Streaming");
             kit::toggle(
                 ui,
                 &mut self.by_distance,
@@ -136,27 +156,16 @@ impl WorldView {
                 "Follow eye",
                 "With LOD by distance: what is drawn is chosen again as the eye moves (a tenth of the radius); models left behind are dropped, the farthest first",
             );
-            kit::divider(ui);
-            if theme::primary(ui, "Load region").on_hover_text("Load the region about the middle").clicked() {
-                self.load_region(ui.ctx());
-            }
-            if theme::primary(ui, "\u{2708}  Fly the whole map")
-                .on_hover_text("From the middle picked on the map: flat colours by category, levels of detail by distance, regions streamed in and out about the eye")
-                .clicked()
-            {
-                let centre = self.centre;
-                self.start_fly(ui.ctx(), centre, None);
-            }
-            if !self.message.is_empty() {
-                kit::message(ui, &self.message);
-            }
         });
     }
 
-    /// The toolbar over the 3D view: the view's controls, the minimap
-    /// and the compass.
-    pub(super) fn view_controls(&mut self, ui: &mut egui::Ui) {
-        kit::toolbar(ui, |ui| {
+    /// The toolbar floating over the 3D view's bottom-left corner (the
+    /// compass is along the top, the minimap at the bottom right): the
+    /// view's controls, the minimap and the compass; in its overflow
+    /// menu the view's rarer controls, the minimap's turning and the
+    /// physics.
+    pub(super) fn view_controls(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        kit::floating_toolbar(ui, "world-view", rect, egui::Align2::LEFT_BOTTOM, |ui| {
             if let Some(look) = self.view.controls(ui) {
                 let flat = look == super::super::view3d::Look::Flat;
                 if flat != self.flat {
@@ -166,17 +175,22 @@ impl WorldView {
                 }
             }
             kit::divider(ui);
-            kit::toggle(ui, &mut self.minimap.shown, "\u{1f5fa}", "Minimap", "The map about the eye, in the corner (M); a click goes there, the wheel zooms, the corner resizes");
-            kit::toggle_enabled(ui, self.minimap.shown, &mut self.minimap.rotate, glyph::TURN, "Turn with view", "The minimap turns with the view, else north is up");
-            kit::toggle(ui, &mut self.compass, "\u{2316}", "Compass", "The heading along the top of the view");
-            self.physics_toolbar(ui);
+            kit::toggle(ui, &mut self.minimap.shown, "\u{1f5fa}", "", "Minimap (M): the map about the eye, in the corner; a click goes there, the wheel zooms, the corner resizes");
+            kit::toggle(ui, &mut self.compass, "\u{2316}", "", "Compass: the heading along the top of the view");
+            kit::overflow(ui, "More: shading, rays, the sun, the minimap's turning, physics", |ui| {
+                self.view.more_controls(ui);
+                kit::label(ui, "Minimap");
+                kit::toggle_enabled(ui, self.minimap.shown, &mut self.minimap.rotate, glyph::TURN, "Turn with view", "The minimap turns with the view, else north is up");
+                kit::label(ui, "Physics");
+                ui.horizontal_wrapped(|ui| self.physics_toolbar(ui));
+            });
         });
     }
 
     /// The inspector at the right of a region.
     pub(super) fn inspector(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if theme::chevron(ui, "\u{203a}", "Fold the side panel (Ctrl+Shift+B)") {
+            if theme::chevron(ui, "\u{203a}", &format!("Fold the side panel ({})", kit::shortcut(ui.ctx(), true, "B"))) {
                 self.side_open = false;
             }
             theme::heading(ui, if self.view.mode == Mode::Fly { "Fly" } else { "Region" });
@@ -222,7 +236,7 @@ impl WorldView {
         ui.horizontal(|ui| {
             let field = kit::field(ui, &mut self.teleport, "Teleport to x, y[, z]", (ui.available_width() - 40.0).max(120.0));
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (kit::icon(ui, glyph::GO, "Go there (Enter)").clicked() || entered)
+            if (kit::icon_button(ui, glyph::GO, "Go there (Enter)").clicked() || entered)
                 && let Some(at) = places::parse_place(&self.teleport)
             {
                 self.teleport_to(ui.ctx(), at);
@@ -236,7 +250,12 @@ impl WorldView {
             kit::label(ui, "Speed");
             ui.add(egui::DragValue::new(&mut self.view.speed).range(0.0..=5000.0).suffix(" m/s")).on_hover_text("Metres a second; wheel or + and - while flying, down to 0.1 (0 follows the orbit's distance). Hold Shift for four times as fast, Ctrl for a quarter");
         });
-        kit::note(ui, "W A S D, Q E down and up, Shift four times as fast, Ctrl a quarter, wheel or + and - the speed; drag to look. M the minimap; Ctrl+B the files, Ctrl+Shift+B this panel.");
+        let keys = format!(
+            "W A S D to fly, Q E down and up; Shift four times as fast, Ctrl a quarter; wheel or + and \u{2212} the speed; drag to look; M the minimap; {} the files, {} this panel",
+            kit::shortcut(ui.ctx(), false, "B"),
+            kit::shortcut(ui.ctx(), true, "B")
+        );
+        kit::note(ui, &keys);
     }
 
     /// What is picked: a scenario point, or a placement with its edit.
@@ -304,7 +323,7 @@ impl WorldView {
         let now = self.effective(&data, placement);
         let picked = self.picked();
         if now.inside != 0 {
-            kit::note(ui, "An entity of an interior: its record is the interior's own and stands in every copy of it; not edited here.");
+            kit::note(ui, "An entity of an interior: its record is the interior's own and stands in every copy of it; not edited here");
         }
         ui.add_enabled_ui(now.inside == 0, |ui| self.fields(ui, placement, &now, &picked));
         ui.horizontal(|ui| {
@@ -427,7 +446,7 @@ impl WorldView {
         let Some(kind) = self.view.only_kind.or(picked) else {
             ui.horizontal(|ui| {
                 ui.add_space(26.0);
-                kit::note(ui, "Pick a point to show only its type.");
+                kit::note(ui, "Pick a point to show only its type");
             });
             return;
         };
@@ -499,7 +518,7 @@ impl WorldView {
         ui.horizontal(|ui| {
             let field = kit::field(ui, &mut self.goto, "Go to x, y[, z]", (ui.available_width() - 40.0).max(120.0));
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (kit::icon(ui, glyph::GO, "Load the region about it (Enter)").clicked() || entered)
+            if (kit::icon_button(ui, glyph::GO, "Load the region about it (Enter)").clicked() || entered)
                 && let Some(at) = places::parse_place(&self.goto)
             {
                 go = Some((at, self.radius));

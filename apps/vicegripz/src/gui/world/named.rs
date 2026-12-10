@@ -116,7 +116,7 @@ pub(super) fn seen(seen_by: &[usize], group: Group) -> usize {
 /// Returns the group to jump to.
 pub(super) fn legend(ui: &mut egui::Ui, gathered: Option<&Gathered>, hidden: &mut u64, seen_by: &[usize]) -> Option<Group> {
     let Some(g) = gathered else {
-        crate::gui::kit::note(ui, "Names are being gathered: points are drawn by their type's hash meanwhile.");
+        crate::gui::kit::note(ui, "Gathering names; points are drawn by their type's hash meanwhile");
         return None;
     };
     let mut totals: HashMap<Group, (u32, u32)> = HashMap::new();

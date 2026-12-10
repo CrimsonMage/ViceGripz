@@ -209,7 +209,7 @@ fn eye_marker(painter: &egui::Painter, at: Pos2, direction: egui::Vec2, half: f3
     painter.add(egui::Shape::convex_polygon(cone.clone(), theme::faded(p.accent_3, 0.16), Stroke::NONE));
     painter.line_segment([at, cone[1]], Stroke::new(1.0, theme::faded(p.accent_3, 0.7)));
     painter.line_segment([at, cone[13]], Stroke::new(1.0, theme::faded(p.accent_3, 0.7)));
-    // The arrow: a dart of the gradient, its tip ahead.
+    // The arrow: a dart of the accent, its tip ahead.
     let side = egui::vec2(-direction.y, direction.x);
     let tip = at + direction * 11.0;
     let left = at - direction * 7.0 + side * 7.0;
@@ -217,8 +217,8 @@ fn eye_marker(painter: &egui::Painter, at: Pos2, direction: egui::Vec2, half: f3
     let notch = at - direction * 3.0;
     painter.circle_filled(at, 12.0, theme::faded(p.accent, 0.22));
     let mut mesh = egui::Mesh::default();
-    for (pos, colour) in [(tip, p.accent_3), (left, p.accent), (notch, p.accent_2), (right, p.accent)] {
-        mesh.colored_vertex(pos, colour);
+    for pos in [tip, left, notch, right] {
+        mesh.colored_vertex(pos, p.accent);
     }
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
@@ -280,14 +280,14 @@ impl WorldView {
             crate::gui::kit::card_frame().inner_margin(egui::Margin::same(6)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     use crate::gui::kit::{self, glyph};
-                    fit = kit::icon(ui, glyph::FRAME, "Fit: the whole world").clicked();
-                    if kit::icon(ui, "+", "Zoom in (wheel, pinch)").clicked() {
+                    fit = kit::icon_button(ui, glyph::FRAME, "Fit: the whole world").clicked();
+                    if kit::icon_button(ui, "+", "Zoom in (wheel, pinch)").clicked() {
                         zoom_by = Some(0.5);
                     }
-                    if kit::icon(ui, "\u{2212}", "Zoom out (wheel, pinch)").clicked() {
+                    if kit::icon_button(ui, "\u{2212}", "Zoom out (wheel, pinch)").clicked() {
                         zoom_by = Some(2.0);
                     }
-                    kit::icon(ui, glyph::INFO, "Wheel to zoom about the pointer, drag to move, double-click to zoom in, click to pick the middle of the region");
+                    kit::icon_button(ui, glyph::INFO, "Wheel to zoom about the pointer, drag to move, double-click to zoom in, click to pick the middle of the region");
                 });
             });
         });
@@ -410,8 +410,8 @@ impl WorldView {
             let to = plane.to_world(origin, at);
             self.go_from_minimap(ui.ctx(), to);
         }
-        // The frame: a glow, the card, the tiles clipped inside it.
-        theme::glow(ui.painter(), rect, 12.0, Color32::from_rgb(10, 0, 25), 0.9);
+        // The frame: a soft shadow, the card, the tiles clipped inside it.
+        theme::glow(ui.painter(), rect, 12.0, Color32::BLACK, 0.7);
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 12.0, p.map_bg());
         painter.rect_stroke(rect.expand(1.0), 13.0, Stroke::new(1.0, p.line_strong), egui::StrokeKind::Outside);
@@ -428,7 +428,7 @@ impl WorldView {
             let north = plane.to_screen(origin, [eye[0], eye[1] + plane.per_point * size]) - origin;
             let at = origin + north.normalized() * (size * 0.5 - 13.0);
             painter.circle_filled(at, 9.0, theme::overlay_fill());
-            painter.text(at, egui::Align2::CENTER_CENTER, "N", egui::FontId::new(11.0, theme::bold()), p.accent);
+            painter.text(at, egui::Align2::CENTER_CENTER, "N", egui::FontId::new(11.0, theme::medium()), p.accent);
         }
         let border = if response.hovered() { p.line_strong } else { p.line };
         ui.painter().rect_stroke(rect, 12.0, Stroke::new(1.0, border), egui::StrokeKind::Outside);
@@ -436,14 +436,14 @@ impl WorldView {
         let bar = nice_length(self.minimap.span * 0.3) / plane.per_point;
         let y = rect.bottom() - 9.0;
         let x = rect.right() - 10.0 - bar;
-        painter.line_segment([egui::pos2(x, y), egui::pos2(x + bar, y)], Stroke::new(2.0, p.accent_3));
+        painter.line_segment([egui::pos2(x, y), egui::pos2(x + bar, y)], Stroke::new(2.0, p.muted));
         // Buttons along the top right: turn, zoom, hide; the top left
         // corner resizes (the minimap stands on the bottom right).
         let mut x = rect.right() - 6.0 - 4.0 * 27.0 + 3.0;
         let mut button = |ui: &mut egui::Ui, text: &str, tip: &str| {
             let r = Rect::from_min_size(egui::pos2(x, rect.top() + 6.0), egui::vec2(24.0, 22.0));
             x += 27.0;
-            ui.put(r, egui::Button::new(egui::RichText::new(text).size(12.0)).corner_radius(7)).on_hover_text(tip).clicked()
+            ui.put(r, |ui: &mut egui::Ui| crate::gui::kit::icon_button(ui, text, tip)).clicked()
         };
         if button(ui, if self.minimap.rotate { "\u{27f3}" } else { "N" }, "North up, or turned with the view") {
             self.minimap.rotate = !self.minimap.rotate;
@@ -454,7 +454,7 @@ impl WorldView {
         if button(ui, "\u{2212}", "Farther") {
             self.minimap.span = (self.minimap.span / 0.6).min(30_000.0);
         }
-        if button(ui, "\u{00d7}", "Hide (M)") {
+        if button(ui, crate::gui::kit::glyph::CLOSE, "Hide (M)") {
             self.minimap.shown = false;
         }
         let grip = Rect::from_min_size(rect.left_top() + egui::vec2(4.0, 4.0), egui::vec2(16.0, 16.0));
@@ -539,31 +539,27 @@ impl WorldView {
             if deg % 45 == 0 {
                 let name = heading_name(deg as f32);
                 let c = if deg == 0 { p.accent } else { p.text };
-                inner.text(egui::pos2(x, strip.top() + 9.0), egui::Align2::CENTER_CENTER, name, egui::FontId::new(12.0, theme::bold()), theme::faded(c, fade));
+                inner.text(egui::pos2(x, strip.top() + 9.0), egui::Align2::CENTER_CENTER, name, egui::FontId::new(12.0, theme::medium()), theme::faded(c, fade));
             } else if deg % 15 == 0 {
                 inner.text(egui::pos2(x, strip.top() + 9.0), egui::Align2::CENTER_CENTER, deg.to_string(), egui::FontId::proportional(10.0), theme::faded(p.dim, fade));
             }
         }
-        // The heading: a marker of the gradient at the middle, and the
-        // number under the strip.
+        // The heading: a marker of the accent at the middle, and the
+        // number under the strip as a quiet mono tag.
         let c = strip.center().x;
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(egui::pos2(c - 7.0, strip.top() - 1.0), p.accent);
-        mesh.colored_vertex(egui::pos2(c + 7.0, strip.top() - 1.0), p.accent_3);
-        mesh.colored_vertex(egui::pos2(c, strip.top() + 7.0), p.accent_2);
-        mesh.add_triangle(0, 1, 2);
-        painter.add(mesh);
-        painter.line_segment([egui::pos2(c, strip.top() + 7.0), egui::pos2(c, strip.bottom() - 2.0)], Stroke::new(1.0, theme::faded(p.accent_2, 0.6)));
+        let marker = vec![egui::pos2(c - 6.0, strip.top() - 1.0), egui::pos2(c + 6.0, strip.top() - 1.0), egui::pos2(c, strip.top() + 6.0)];
+        painter.add(egui::Shape::convex_polygon(marker, p.accent, Stroke::NONE));
+        painter.line_segment([egui::pos2(c, strip.top() + 6.0), egui::pos2(c, strip.bottom() - 2.0)], Stroke::new(1.0, theme::faded(p.accent, 0.6)));
         let label = format!("{:03.0}\u{b0} {}", heading.round() % 360.0, heading_name(heading));
-        let galley = painter.layout_no_wrap(label, egui::FontId::new(12.5, theme::bold()), p.on_gradient);
-        let pill = Rect::from_center_size(egui::pos2(c, strip.bottom() + 13.0), galley.size() + egui::vec2(18.0, 5.0));
-        theme::gradient_rect(&painter, pill, pill.height() * 0.5);
-        painter.galley(pill.center() - galley.size() * 0.5, galley, p.on_gradient);
+        let galley = painter.layout_no_wrap(label, egui::FontId::monospace(theme::MONO), p.text);
+        let tag = Rect::from_center_size(egui::pos2(c, strip.bottom() + 12.0), galley.size() + egui::vec2(12.0, 4.0));
+        painter.rect(tag, f32::from(theme::RADIUS_TAG), theme::overlay_fill(), Stroke::new(1.0, p.line_strong), egui::StrokeKind::Inside);
+        painter.galley(tag.center() - galley.size() * 0.5, galley, p.text);
         // The eye: where, how high, how far above what stands below.
         let eye = self.view.camera().eye;
         let above = self.ground_below(eye).map_or_else(String::new, |g| format!("   \u{2248} {:.0} m above ground", eye[2] - g));
         let text = format!("x {:.0}   y {:.0}   height {:.0} m{above}", eye[0], eye[1], eye[2]);
-        card_text(&painter, egui::pos2(c, pill.bottom() + 5.0), egui::Align2::CENTER_TOP, &text, p.muted);
+        card_text(&painter, egui::pos2(c, tag.bottom() + 4.0), egui::Align2::CENTER_TOP, &text, p.muted);
     }
 
     /// The ground's height under the eye (the middle height of what is
@@ -627,9 +623,9 @@ fn scale_bar(painter: &egui::Painter, at: Pos2, per_point: f32) {
     let back = Rect::from_min_max(at + egui::vec2(-8.0, -28.0), at + egui::vec2(length + 8.0, 8.0));
     crate::gui::kit::card(painter, back, 9.0);
     let y = at.y;
-    painter.line_segment([egui::pos2(at.x, y), egui::pos2(at.x + length, y)], Stroke::new(2.5, p.accent_3));
+    painter.line_segment([egui::pos2(at.x, y), egui::pos2(at.x + length, y)], Stroke::new(2.5, p.muted));
     for x in [at.x, at.x + length * 0.5, at.x + length] {
-        painter.line_segment([egui::pos2(x, y - 5.0), egui::pos2(x, y + 1.0)], Stroke::new(1.5, p.accent_3));
+        painter.line_segment([egui::pos2(x, y - 5.0), egui::pos2(x, y + 1.0)], Stroke::new(1.5, p.muted));
     }
     painter.text(egui::pos2(at.x, y - 9.0), egui::Align2::LEFT_BOTTOM, length_text(metres), egui::FontId::proportional(12.0), p.text);
 }

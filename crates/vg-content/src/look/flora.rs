@@ -238,6 +238,33 @@ mod cable {
     pub const SURFACE: u32 = 0x88e0_f9b2;
 }
 
+/// The program a vehicle's material takes of these, where its shader is
+/// one of the vehicle's that the title draws as these families do (the
+/// evaluator's feed 75 §5 and §6): its glass (`standard_vehicle_glass*`)
+/// and lamp covers (`standard_vehicle_alpha`) are the absorbing glass of
+/// `standard_alpha` with its values (the same names; the vehicle's own
+/// window tint multiplies the absorption in the window's program), and
+/// its emissive layers (`standard_vehicle_emissive_layer`,
+/// `_emissive_animated_bones`) are the emissive layer's chain.
+pub fn vehicle_program(shader: &str, material: &Material) -> Option<Flora> {
+    let program = if shader.starts_with("standard_vehicle_glass") || shader == "standard_vehicle_alpha" {
+        Program::Glass
+    } else if shader.starts_with("standard_vehicle_emissive_layer") || shader.starts_with("standard_vehicle_emissive_animated") {
+        Program::Emissive
+    } else {
+        return None;
+    };
+    let rows = match program {
+        Program::Emissive => emissive_values(shader, material),
+        _ => transmission_values(material),
+    };
+    let mut values = FloraValues::default();
+    for (row, floats) in values.iter_mut().zip(rows) {
+        *row = floats.map(f32::to_bits);
+    }
+    Some(Flora { program, wind: false, values })
+}
+
 /// The program `shader` (a lower-case shader name) draws `material`
 /// with, if it is one of these families.
 pub fn of(shader: &str, material: &Material) -> Option<Flora> {
@@ -606,6 +633,9 @@ mod tests {
     #[test]
     fn other_families_shaders_have_no_program_here() {
         assert_eq!(of("standard_vehicle_emissive_layer", &Material::default()), None);
+        assert_eq!(vehicle_program("standard_vehicle_emissive_layer", &Material::default()).map(|f| f.program), Some(Program::Emissive));
+        assert_eq!(vehicle_program("standard_vehicle_glass", &Material::default()).map(|f| f.program), Some(Program::Glass));
+        assert_eq!(vehicle_program("standard_vehicle_2lyr", &Material::default()), None);
         assert_eq!(of("ped_standard_emissive_layer", &Material::default()), None);
         assert_eq!(of("standard", &Material::default()), None);
     }

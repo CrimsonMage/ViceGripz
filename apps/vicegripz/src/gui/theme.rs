@@ -1,13 +1,17 @@
-//! The window's look, after a "Miami sunset" page: a deep purple ground,
-//! translucent panels with pink hairlines, a pink-orange-gold gradient
-//! for what is chosen and for the main actions, Noto Sans (read from
-//! the system at run time; egui's own font otherwise). Three palettes of
-//! one structure: Sunset (the default), Neon Night and Ocean Dusk.
+//! The window's look: quiet chrome so the rendered asset carries the
+//! colour. Each theme is a ramp of tinted near-neutrals (the ground, the
+//! panels on it, a raised step, pop-ups; hairlines at a few percent of
+//! the text; three text roles) and one accent taken from the theme's
+//! gradient. The gradient itself stays for content (the map's tiles),
+//! never for the chrome. Three themes of one structure: Sunset (the
+//! default, plum and coral), Neon Night (ink and cyan) and Ocean Dusk
+//! (slate and teal). Noto Sans in two weights and Noto Sans Mono,
+//! shipped with the window (`assets/fonts/`), on every platform.
 //!
 //! [`apply`] sets egui's style from the palette; the helpers draw what
-//! the views share (a section's title, a caption, tabs, gradient
-//! buttons and badges, a status pill, frames) and [`palette`] gives the
-//! colours to whatever paints by hand (the map, the overlays, the sky).
+//! the views share (a section's title, a caption, a primary button, a
+//! quiet tag, the status dot, frames) and [`palette`] gives the colours
+//! to whatever paints by hand (the map, the overlays, the backdrop).
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -17,89 +21,111 @@ use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, Stro
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub name: &'static str,
-    /// The page's ground, the panels on it (their translucent fill laid
-    /// over the ground), pop-ups.
+    /// The page's ground, the panels on it, a raised step (a chosen
+    /// segment, a lit toggle, an active row), pop-ups.
     pub bg: Color32,
     pub panel: Color32,
+    pub raised: Color32,
     pub popup: Color32,
-    /// Hairlines, and the stronger ones of ghost buttons.
+    /// Hairlines: the text at about 8%, and at about 14% for the edge of
+    /// a control under the pointer or a card over a view.
     pub line: Color32,
     pub line_strong: Color32,
-    /// The gradient's three stops (at 0, 60% and 100%) and the cool
-    /// colour of links.
+    /// The one accent of the chrome (the primary action, the selection,
+    /// focus), and the gradient's other two stops, for content only.
     pub accent: Color32,
     pub accent_2: Color32,
     pub accent_3: Color32,
+    /// A second hue for marks on the map (bookmarks), not the chrome.
     pub cool: Color32,
+    /// The three text roles: primary, secondary, muted.
     pub text: Color32,
     pub muted: Color32,
     pub dim: Color32,
-    /// Text drawn on the gradient.
+    /// Text drawn on the accent.
     pub on_gradient: Color32,
-    /// The sky of a 3D view: high up, and at the horizon.
+    /// The backdrop of a 3D view before the title's sky is read: high
+    /// up, and at the horizon (quiet tones of the ground).
     pub sky_top: Color32,
     pub sky_horizon: Color32,
 }
 
-/// Sunset: the page's own values.
+/// Hairlines from the primary text at a share of its strength.
+const fn hairline(text: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied_const(text.r(), text.g(), text.b(), alpha)
+}
+
+/// The share of the text a hairline takes (8%), and a stronger one (14%).
+const LINE: u8 = 20;
+const LINE_STRONG: u8 = 36;
+
+const SUNSET_TEXT: Color32 = Color32::from_rgb(0xf3, 0xed, 0xf0);
+/// Sunset: plum near-neutrals, a coral accent from the pink-orange-gold
+/// gradient.
 pub const SUNSET: Palette = Palette {
     name: "Sunset",
-    bg: Color32::from_rgb(0x14, 0x06, 0x2a),
-    // rgba(28, 8, 44, .72) over the ground.
-    panel: Color32::from_rgb(26, 7, 43),
-    popup: Color32::from_rgb(0x1d, 0x08, 0x30),
-    line: Color32::from_rgba_unmultiplied_const(255, 140, 200, 51),
-    line_strong: Color32::from_rgba_unmultiplied_const(255, 140, 200, 102),
-    accent: Color32::from_rgb(0xff, 0x2d, 0x95),
-    accent_2: Color32::from_rgb(0xff, 0x8a, 0x3d),
-    accent_3: Color32::from_rgb(0xff, 0xd3, 0x6e),
-    cool: Color32::from_rgb(0x2d, 0xe2, 0xe6),
-    text: Color32::from_rgb(0xff, 0xf4, 0xf9),
-    muted: Color32::from_rgb(0xd9, 0xb6, 0xd0),
-    dim: Color32::from_rgb(0xa9, 0x8a, 0xb0),
-    on_gradient: Color32::from_rgb(0x2a, 0x06, 0x36),
-    sky_top: Color32::from_rgb(30, 9, 58),
-    sky_horizon: Color32::from_rgb(206, 104, 118),
+    bg: Color32::from_rgb(0x15, 0x12, 0x17),
+    panel: Color32::from_rgb(0x1a, 0x16, 0x1c),
+    raised: Color32::from_rgb(0x26, 0x20, 0x28),
+    popup: Color32::from_rgb(0x1f, 0x1a, 0x21),
+    line: hairline(SUNSET_TEXT, LINE),
+    line_strong: hairline(SUNSET_TEXT, LINE_STRONG),
+    accent: Color32::from_rgb(0xf2, 0x72, 0x7e),
+    accent_2: Color32::from_rgb(0xf0, 0x95, 0x5a),
+    accent_3: Color32::from_rgb(0xee, 0xc2, 0x7a),
+    cool: Color32::from_rgb(0x5c, 0xc8, 0xc8),
+    text: SUNSET_TEXT,
+    muted: Color32::from_rgb(0xb4, 0xa9, 0xb1),
+    dim: Color32::from_rgb(0x8c, 0x81, 0x89),
+    on_gradient: Color32::from_rgb(0x1c, 0x0f, 0x14),
+    sky_top: Color32::from_rgb(0x1b, 0x17, 0x1d),
+    sky_horizon: Color32::from_rgb(0x30, 0x27, 0x2f),
 };
 
-/// Neon Night: the same structure, cyan first.
+const NEON_TEXT: Color32 = Color32::from_rgb(0xed, 0xf1, 0xf8);
+/// Neon Night: ink near-neutrals, a cyan accent from the cyan-violet-
+/// magenta gradient.
 pub const NEON_NIGHT: Palette = Palette {
     name: "Neon Night",
-    bg: Color32::from_rgb(0x07, 0x0a, 0x1e),
-    panel: Color32::from_rgb(11, 15, 38),
-    popup: Color32::from_rgb(15, 19, 46),
-    line: Color32::from_rgba_unmultiplied_const(120, 200, 255, 51),
-    line_strong: Color32::from_rgba_unmultiplied_const(120, 200, 255, 102),
-    accent: Color32::from_rgb(0x2d, 0xe2, 0xe6),
-    accent_2: Color32::from_rgb(0x7b, 0x5c, 0xff),
-    accent_3: Color32::from_rgb(0xff, 0x4f, 0xd8),
-    cool: Color32::from_rgb(0xff, 0x4f, 0xd8),
-    text: Color32::from_rgb(0xf2, 0xfb, 0xff),
-    muted: Color32::from_rgb(0xa8, 0xc4, 0xdc),
-    dim: Color32::from_rgb(0x7f, 0x93, 0xb5),
-    on_gradient: Color32::from_rgb(0x04, 0x10, 0x1c),
-    sky_top: Color32::from_rgb(6, 10, 34),
-    sky_horizon: Color32::from_rgb(58, 70, 150),
+    bg: Color32::from_rgb(0x0f, 0x11, 0x17),
+    panel: Color32::from_rgb(0x14, 0x17, 0x20),
+    raised: Color32::from_rgb(0x1e, 0x22, 0x30),
+    popup: Color32::from_rgb(0x18, 0x1b, 0x26),
+    line: hairline(NEON_TEXT, LINE),
+    line_strong: hairline(NEON_TEXT, LINE_STRONG),
+    accent: Color32::from_rgb(0x4c, 0xd4, 0xdc),
+    accent_2: Color32::from_rgb(0x8a, 0x76, 0xf0),
+    accent_3: Color32::from_rgb(0xe4, 0x6c, 0xcc),
+    cool: Color32::from_rgb(0xe4, 0x6c, 0xcc),
+    text: NEON_TEXT,
+    muted: Color32::from_rgb(0xa4, 0xac, 0xbd),
+    dim: Color32::from_rgb(0x7b, 0x84, 0x98),
+    on_gradient: Color32::from_rgb(0x06, 0x14, 0x18),
+    sky_top: Color32::from_rgb(0x15, 0x19, 0x25),
+    sky_horizon: Color32::from_rgb(0x24, 0x29, 0x37),
 };
 
-/// Ocean Dusk: teal and blue.
+const OCEAN_TEXT: Color32 = Color32::from_rgb(0xeb, 0xf3, 0xf4);
+/// Ocean Dusk: slate near-neutrals, a teal accent from the teal-blue-
+/// ice gradient.
 pub const OCEAN_DUSK: Palette = Palette {
     name: "Ocean Dusk",
-    bg: Color32::from_rgb(0x06, 0x18, 0x24),
-    panel: Color32::from_rgb(9, 30, 44),
-    popup: Color32::from_rgb(11, 36, 52),
-    line: Color32::from_rgba_unmultiplied_const(120, 220, 230, 51),
-    line_strong: Color32::from_rgba_unmultiplied_const(120, 220, 230, 102),
-    accent: Color32::from_rgb(0x1f, 0xc8, 0xb4),
-    accent_2: Color32::from_rgb(0x3a, 0x96, 0xff),
-    accent_3: Color32::from_rgb(0x9a, 0xe6, 0xf8),
-    cool: Color32::from_rgb(0xff, 0xb8, 0x6b),
-    text: Color32::from_rgb(0xee, 0xfc, 0xff),
-    muted: Color32::from_rgb(0xa9, 0xcf, 0xd8),
-    dim: Color32::from_rgb(0x7f, 0xa3, 0xb0),
-    on_gradient: Color32::from_rgb(0x03, 0x1c, 0x26),
-    sky_top: Color32::from_rgb(8, 30, 48),
-    sky_horizon: Color32::from_rgb(70, 140, 160),
+    bg: Color32::from_rgb(0x0e, 0x14, 0x16),
+    panel: Color32::from_rgb(0x12, 0x19, 0x1c),
+    raised: Color32::from_rgb(0x1b, 0x25, 0x29),
+    popup: Color32::from_rgb(0x16, 0x1e, 0x22),
+    line: hairline(OCEAN_TEXT, LINE),
+    line_strong: hairline(OCEAN_TEXT, LINE_STRONG),
+    accent: Color32::from_rgb(0x3c, 0xc6, 0xb4),
+    accent_2: Color32::from_rgb(0x4d, 0x9b, 0xea),
+    accent_3: Color32::from_rgb(0xa3, 0xdc, 0xea),
+    cool: Color32::from_rgb(0xf0, 0xb0, 0x70),
+    text: OCEAN_TEXT,
+    muted: Color32::from_rgb(0xa1, 0xb1, 0xb5),
+    dim: Color32::from_rgb(0x79, 0x89, 0x8e),
+    on_gradient: Color32::from_rgb(0x04, 0x20, 0x1c),
+    sky_top: Color32::from_rgb(0x14, 0x1c, 0x1f),
+    sky_horizon: Color32::from_rgb(0x22, 0x2f, 0x34),
 };
 
 pub const THEMES: [Palette; 3] = [SUNSET, NEON_NIGHT, OCEAN_DUSK];
@@ -122,20 +148,23 @@ impl Palette {
         mix(self.bg, Color32::BLACK, 0.25)
     }
 
-    /// The gradient at `t` from 0 to 1 (its middle stop at 60%).
+    /// The gradient at `t` from 0 to 1 (its middle stop at 60%): for
+    /// content such as the map's tiles, never for the chrome.
     pub fn gradient(&self, t: f32) -> Color32 {
         let t = t.clamp(0.0, 1.0);
         if t < 0.6 { mix(self.accent, self.accent_2, t / 0.6) } else { mix(self.accent_2, self.accent_3, (t - 0.6) / 0.4) }
     }
 
-    /// Ghost buttons: a faint white over the panel; under the pointer
-    /// the accent at a sixth.
-    fn ghost(&self) -> Color32 {
-        mix(self.panel, Color32::WHITE, 0.06)
+    /// A control under the pointer: the raised step lifted toward the
+    /// text.
+    pub fn hover(&self) -> Color32 {
+        mix(self.raised, self.text, 0.06)
     }
 
-    fn ghost_hover(&self) -> Color32 {
-        mix(self.panel, self.accent, 0.16)
+    /// A well under controls (a segmented choice, a field): a shade
+    /// under the panel.
+    pub fn well(&self) -> Color32 {
+        mix(self.bg, Color32::BLACK, 0.18)
     }
 }
 
@@ -153,28 +182,27 @@ pub fn faded(colour: Color32, alpha: f32) -> Color32 {
 }
 
 /// The font sizes, in points.
-const SMALL: f32 = 11.5;
-const BODY: f32 = 13.5;
-const MONO: f32 = 12.5;
-const HEADING: f32 = 20.0;
+pub const SMALL: f32 = 12.0;
+pub const BODY: f32 = 13.5;
+pub const MONO: f32 = 12.0;
+pub const HEADING: f32 = 16.0;
 
-/// The heavy face of buttons and labels that stand out, the medium face
-/// of tabs, and the heavy italic of titles.
-pub fn bold() -> FontFamily {
-    FontFamily::Name("bold".into())
-}
+/// The corner radii, by size: a tag or keycap, a control, a panel or
+/// card. A control inside a well of [`RADIUS_CONTROL`] with 2 points of
+/// padding takes `RADIUS_CONTROL - 2`.
+pub const RADIUS_TAG: u8 = 4;
+pub const RADIUS_CONTROL: u8 = 6;
+pub const RADIUS_PANEL: u8 = 10;
 
+/// The medium face (500): buttons, titles, the chosen and the named.
+/// The body face is the regular one (400); there is nothing heavier.
 pub fn medium() -> FontFamily {
     FontFamily::Name("medium".into())
 }
 
-pub fn title() -> FontFamily {
-    FontFamily::Name("title".into())
-}
-
 /// Sets the fonts and the theme numbered `n` in [`THEMES`].
 pub fn apply(ctx: &egui::Context, n: usize) {
-    ctx.set_fonts(fonts(&|path| std::fs::read(path).ok()));
+    ctx.set_fonts(fonts());
     set(ctx, n);
 }
 
@@ -186,53 +214,27 @@ pub fn set(ctx: &egui::Context, n: usize) {
     ctx.all_styles_mut(|s| style(s, &p));
 }
 
-/// The faces, read from the system's fonts at run time (none is
-/// shipped): Noto Sans in four weights, DejaVu Sans Mono; DejaVu Sans
-/// behind them for signs Noto lacks.
-const BODY_FACE: &str = "/usr/share/fonts/noto/NotoSans-Regular.ttf";
-const MEDIUM_FACE: &str = "/usr/share/fonts/noto/NotoSans-Medium.ttf";
-const BOLD_FACES: [&str; 2] = ["/usr/share/fonts/noto/NotoSans-Bold.ttf", "/usr/share/fonts/noto/NotoSans-Black.ttf"];
-const TITLE_FACES: [&str; 3] = [
-    "/usr/share/fonts/noto/NotoSans-BlackItalic.ttf",
-    "/usr/share/fonts/noto/NotoSans-BoldItalic.ttf",
-    "/usr/share/fonts/noto/NotoSans-Bold.ttf",
-];
-const MONO_FACE: &str = "/usr/share/fonts/TTF/DejaVuSansMono.ttf";
-const SIGNS_FACE: &str = "/usr/share/fonts/TTF/DejaVuSans.ttf";
-/// The system's symbol faces behind those, for the window's glyphs.
-const SYMBOL_FACES: [&str; 2] = ["/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf", "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf"];
+/// The faces shipped with the window, so it looks the same on every
+/// platform: Noto Sans regular and medium and Noto Sans Mono (SIL Open
+/// Font License 1.1, `assets/fonts/OFL.txt`), subset to Latin and
+/// punctuation.
+const BODY_FACE: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Regular.ttf");
+const MEDIUM_FACE: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Medium.ttf");
+const MONO_FACE: &[u8] = include_bytes!("../../assets/fonts/NotoSansMono-Regular.ttf");
 
-/// egui's fonts with the system's faces put before them (egui's stay
-/// behind as the fallback). `read` reads a font file, `None` where
-/// there is none; a family whose face is missing takes the body's.
-pub fn fonts(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> egui::FontDefinitions {
+/// egui's fonts with the bundled faces put before them; egui's stay
+/// behind for the signs and glyphs the subsets leave out.
+pub fn fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
-    let mut first = |faces: &[&str], name: &str| -> Option<String> {
-        let bytes = faces.iter().find_map(|f| read(f))?;
-        fonts.font_data.insert(name.to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-        Some(name.to_owned())
-    };
-    let body = first(&[BODY_FACE], "noto");
-    let medium_face = first(&[MEDIUM_FACE], "noto-medium");
-    let bold_face = first(&BOLD_FACES, "noto-bold");
-    let title_face = first(&TITLE_FACES, "noto-title");
-    let mono = first(&[MONO_FACE], "dejavu-mono");
-    let mut signs: Vec<String> = first(&[SIGNS_FACE], "dejavu").into_iter().collect();
-    signs.extend(first(&SYMBOL_FACES[..1], "noto-symbols-2"));
-    signs.extend(first(&SYMBOL_FACES[1..], "noto-symbols"));
+    for (name, bytes) in [("noto", BODY_FACE), ("noto-medium", MEDIUM_FACE), ("noto-mono", MONO_FACE)] {
+        fonts.font_data.insert(name.to_owned(), std::sync::Arc::new(egui::FontData::from_static(bytes)));
+    }
     let proportional = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let monospace = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
-    let list = |faces: &[&Option<String>], rest: &[String]| -> Vec<String> {
-        let mut out: Vec<String> = faces.iter().filter_map(|f| (*f).clone()).collect();
-        out.extend(signs.iter().cloned());
-        out.extend(rest.iter().cloned());
-        out
-    };
-    fonts.families.insert(medium(), list(&[&medium_face, &body], &proportional));
-    fonts.families.insert(bold(), list(&[&bold_face, &body], &proportional));
-    fonts.families.insert(title(), list(&[&title_face, &bold_face, &body], &proportional));
-    fonts.families.insert(FontFamily::Monospace, list(&[&mono], &monospace));
-    fonts.families.insert(FontFamily::Proportional, list(&[&body], &proportional));
+    let before = |faces: &[&str], rest: &[String]| -> Vec<String> { faces.iter().map(|f| (*f).to_owned()).chain(rest.iter().cloned()).collect() };
+    fonts.families.insert(medium(), before(&["noto-medium", "noto"], &proportional));
+    fonts.families.insert(FontFamily::Monospace, before(&["noto-mono"], &monospace));
+    fonts.families.insert(FontFamily::Proportional, before(&["noto"], &proportional));
     fonts
 }
 
@@ -241,44 +243,33 @@ pub fn style(style: &mut egui::Style, p: &Palette) {
     style.text_styles = [
         (TextStyle::Small, FontId::proportional(SMALL)),
         (TextStyle::Body, FontId::proportional(BODY)),
-        (TextStyle::Button, FontId::new(BODY, bold())),
+        (TextStyle::Button, FontId::new(BODY, medium())),
         (TextStyle::Monospace, FontId::monospace(MONO)),
-        (TextStyle::Heading, FontId::new(HEADING, title())),
+        (TextStyle::Heading, FontId::new(HEADING, medium())),
     ]
     .into();
-    let spacing = &mut style.spacing;
-    spacing.item_spacing = egui::vec2(8.0, 6.0);
-    spacing.button_padding = egui::vec2(12.0, 4.0);
-    spacing.interact_size = egui::vec2(36.0, 24.0);
-    spacing.window_margin = Margin::same(14);
-    spacing.menu_margin = Margin::same(8);
-    spacing.indent = 16.0;
-    spacing.slider_width = 140.0;
-    spacing.icon_width = 15.0;
-    spacing.icon_width_inner = 9.0;
-    spacing.icon_spacing = 6.0;
-    spacing.scroll.bar_width = 8.0;
-    spacing.scroll.floating = true;
-
+    spacing(&mut style.spacing);
     let v = &mut style.visuals;
     *v = egui::Visuals::dark();
     v.override_text_color = None;
     v.weak_text_color = Some(p.dim);
-    v.hyperlink_color = p.cool;
-    v.faint_bg_color = mix(p.panel, p.accent, 0.04);
-    v.extreme_bg_color = mix(p.bg, Color32::BLACK, 0.3);
-    v.text_edit_bg_color = Some(mix(p.bg, Color32::BLACK, 0.3));
-    v.code.bg_color = mix(p.bg, Color32::BLACK, 0.3);
-    v.warn_fg_color = p.accent_2;
-    v.error_fg_color = p.accent;
+    v.hyperlink_color = p.accent;
+    v.faint_bg_color = mix(p.panel, p.text, 0.02);
+    v.extreme_bg_color = p.well();
+    v.text_edit_bg_color = Some(p.well());
+    v.code.bg_color = p.well();
+    v.warn_fg_color = Color32::from_rgb(0xe0, 0xb0, 0x5c);
+    v.error_fg_color = Color32::from_rgb(0xe5, 0x6a, 0x6e);
     v.panel_fill = p.bg;
     v.window_fill = p.popup;
     v.window_stroke = Stroke::new(1.0, p.line_strong);
-    v.window_corner_radius = CornerRadius::same(16);
-    v.menu_corner_radius = CornerRadius::same(12);
-    v.window_shadow = egui::Shadow { offset: [0, 14], blur: 50, spread: 0, color: Color32::from_rgba_unmultiplied(10, 0, 25, 102) };
-    v.popup_shadow = egui::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_rgba_unmultiplied(10, 0, 25, 110) };
-    v.selection.bg_fill = mix(p.panel, p.accent, 0.32);
+    v.window_corner_radius = CornerRadius::same(RADIUS_PANEL);
+    v.menu_corner_radius = CornerRadius::same(RADIUS_PANEL - 2);
+    // Neutral, soft shadows for what floats; depth otherwise from the
+    // surface steps.
+    v.window_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(90) };
+    v.popup_shadow = egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(80) };
+    v.selection.bg_fill = mix(p.raised, p.accent, 0.22);
     v.selection.stroke = Stroke::new(1.0, p.text);
     v.text_cursor.stroke = Stroke::new(2.0, p.accent);
     v.grid.striped = true;
@@ -286,22 +277,41 @@ pub fn style(style: &mut egui::Style, p: &Palette) {
     v.slider_trailing_fill = true;
     v.indent_has_left_vline = true;
     v.collapsing_header_frame = false;
+    widgets(&mut v.widgets, p);
+}
 
-    let rounding = CornerRadius::same(11);
-    let w = &mut v.widgets;
+/// The spacing, on a 4 point grid.
+fn spacing(spacing: &mut egui::style::Spacing) {
+    spacing.item_spacing = egui::vec2(8.0, 4.0);
+    spacing.button_padding = egui::vec2(10.0, 4.0);
+    spacing.interact_size = egui::vec2(36.0, 24.0);
+    spacing.window_margin = Margin::same(12);
+    spacing.menu_margin = Margin::same(8);
+    spacing.indent = 16.0;
+    spacing.slider_width = 140.0;
+    spacing.icon_width = 16.0;
+    spacing.icon_width_inner = 8.0;
+    spacing.icon_spacing = 8.0;
+    spacing.scroll.bar_width = 8.0;
+    spacing.scroll.floating = true;
+}
+
+/// Every widget's states: at rest the raised step and a hairline; under
+/// the pointer a step up and a stronger hairline; held or focused the
+/// accent's hairline (the focus ring); open as under the pointer.
+fn widgets(w: &mut egui::style::Widgets, p: &Palette) {
+    let rounding = CornerRadius::same(RADIUS_CONTROL);
     // Labels, separators (the hairline), frames of what does not react.
     w.noninteractive.bg_fill = p.panel;
     w.noninteractive.weak_bg_fill = p.panel;
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
     w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
     w.noninteractive.corner_radius = rounding;
-    // Ghost buttons and fields: at rest, under the pointer (the accent's
-    // border, a pink wash), held, open.
     let states = [
-        (&mut w.inactive, p.ghost(), Stroke::new(1.0, p.line_strong), p.text),
-        (&mut w.hovered, p.ghost_hover(), Stroke::new(1.0, p.accent), Color32::WHITE),
-        (&mut w.active, mix(p.panel, p.accent, 0.28), Stroke::new(1.5, p.accent), Color32::WHITE),
-        (&mut w.open, p.ghost_hover(), Stroke::new(1.0, p.line_strong), p.text),
+        (&mut w.inactive, p.raised, Stroke::new(1.0, p.line), p.text),
+        (&mut w.hovered, p.hover(), Stroke::new(1.0, p.line_strong), p.text),
+        (&mut w.active, mix(p.raised, p.text, 0.1), Stroke::new(1.0, p.accent), p.text),
+        (&mut w.open, p.hover(), Stroke::new(1.0, p.line_strong), p.text),
     ];
     for (state, fill, stroke, text) in states {
         state.bg_fill = fill;
@@ -311,192 +321,136 @@ pub fn style(style: &mut egui::Style, p: &Palette) {
         state.corner_radius = rounding;
         state.expansion = 0.0;
     }
-    // A checkbox's box and a slider's rail at rest: darker than a button.
-    w.inactive.bg_fill = mix(p.bg, Color32::BLACK, 0.3);
+    // A checkbox's box and a slider's rail at rest: the well.
+    w.inactive.bg_fill = p.well();
 }
 
-/// A soft glow about `rect`: rings of the colour fading out.
+/// A soft neutral shadow under `rect` (what floats over a view): rings
+/// of `colour` fading out.
 pub fn glow(painter: &egui::Painter, rect: egui::Rect, radius: f32, colour: Color32, strength: f32) {
-    for n in 1..=6 {
+    for n in 1..=4 {
         let grow = n as f32 * 2.0;
-        let alpha = strength * (1.0 - n as f32 / 7.0) * 0.35;
+        let alpha = strength * (1.0 - n as f32 / 5.0) * 0.25;
         painter.rect_filled(rect.expand(grow), radius + grow, faded(colour, alpha));
     }
 }
 
-/// Fills `rect` with the gradient from left to right, its corners
-/// rounded by `radius` (as a mesh with colours at its vertices).
-pub fn gradient_rect(painter: &egui::Painter, rect: egui::Rect, radius: f32) {
-    let p = palette();
-    let radius = radius.min(rect.height() * 0.5).min(rect.width() * 0.5);
-    // The outline: a rounded rectangle's points, each coloured by where
-    // it lies across.
-    let mut outline = Vec::new();
-    let corners = [
-        (egui::pos2(rect.right() - radius, rect.top() + radius), -90.0f32),
-        (egui::pos2(rect.right() - radius, rect.bottom() - radius), 0.0),
-        (egui::pos2(rect.left() + radius, rect.bottom() - radius), 90.0),
-        (egui::pos2(rect.left() + radius, rect.top() + radius), 180.0),
-    ];
-    for (centre, start) in corners {
-        for step in 0..=6 {
-            let angle = (start + step as f32 * 15.0).to_radians();
-            outline.push(centre + egui::vec2(angle.cos(), angle.sin()) * radius);
-        }
-    }
-    let mut mesh = egui::Mesh::default();
-    let colour = |at: egui::Pos2| p.gradient((at.x - rect.left()) / rect.width().max(1.0));
-    mesh.colored_vertex(rect.center(), colour(rect.center()));
-    for &at in &outline {
-        mesh.colored_vertex(at, colour(at));
-    }
-    let n = outline.len() as u32;
-    for i in 0..n {
-        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
-    }
-    painter.add(mesh);
-}
-
-/// A primary button: the gradient, dark heavy text, a pink glow
-/// (brighter under the pointer).
+/// A primary button, the one per screen: the accent, flat, with dark
+/// medium text (a step lighter under the pointer, the text's ring when
+/// focused).
 pub fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let p = palette();
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::new(BODY, bold()), p.on_gradient);
-    let size = galley.size() + egui::vec2(32.0, 10.0);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(size.x, size.y.max(26.0)), egui::Sense::click());
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::new(BODY, medium()), p.on_gradient);
+    let size = egui::vec2(galley.size().x + 24.0, 24.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        let strength = if response.hovered() { 1.0 } else { 0.55 };
-        glow(painter, rect.translate(egui::vec2(0.0, 3.0)), 11.0, p.accent, strength);
-        gradient_rect(painter, rect, 11.0);
-        if response.hovered() {
-            painter.rect_filled(rect, 11.0, Color32::from_white_alpha(20));
+        let radius = f32::from(RADIUS_CONTROL);
+        let fill = match (response.is_pointer_button_down_on(), response.hovered()) {
+            (true, _) => mix(p.accent, Color32::BLACK, 0.1),
+            (_, true) => mix(p.accent, Color32::WHITE, 0.1),
+            _ => p.accent,
+        };
+        painter.rect_filled(rect, radius, fill);
+        if response.has_focus() {
+            painter.rect_stroke(rect.expand(2.0), radius + 2.0, Stroke::new(1.0, p.text), egui::StrokeKind::Inside);
         }
         painter.galley(rect.center() - galley.size() * 0.5, galley, p.on_gradient);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A badge: a pill of the gradient with small heavy upper-case text.
+/// A quiet tag after a title (a mode, a state): small secondary text on
+/// the raised step with a hairline.
 pub fn badge(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let p = palette();
-    let galley = ui.painter().layout_no_wrap(text.to_uppercase(), FontId::new(10.5, bold()), p.on_gradient);
-    let (rect, response) = ui.allocate_exact_size(galley.size() + egui::vec2(16.0, 6.0), egui::Sense::hover());
-    gradient_rect(ui.painter(), rect, rect.height() * 0.5);
-    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, p.on_gradient);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(SMALL), p.muted);
+    let (rect, response) = ui.allocate_exact_size(galley.size() + egui::vec2(12.0, 4.0), egui::Sense::hover());
+    ui.painter().rect(rect, f32::from(RADIUS_TAG), p.raised, Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
+    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, p.muted);
     response
 }
 
-/// A status pill: a glowing dot of the second accent and upper-case
-/// spaced text.
+/// The state of the window in the status bar: a small dot (the accent
+/// while working, a quiet green when ready) and the word.
 pub fn status_pill(ui: &mut egui::Ui, text: &str, busy: bool) -> egui::Response {
     let p = palette();
-    let job = spaced(&text.to_uppercase(), FontId::new(11.0, bold()), p.muted, 1.3);
-    let galley = ui.painter().layout_job(job);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(galley.size().x + 36.0, 22.0), egui::Sense::hover());
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(SMALL), p.muted);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(galley.size().x + 16.0, 20.0), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect(rect, 11.0, faded(p.panel, 0.9), Stroke::new(1.0, p.line_strong), egui::StrokeKind::Inside);
-    let dot = egui::pos2(rect.left() + 13.0, rect.center().y);
-    let colour = if busy { p.accent_2 } else { p.cool };
-    for n in (1..=4).rev() {
-        painter.circle_filled(dot, 4.0 + n as f32 * 1.6, faded(colour, 0.12));
-    }
-    painter.circle_filled(dot, 4.0, colour);
-    painter.galley(egui::pos2(rect.left() + 24.0, rect.center().y - galley.size().y * 0.5), galley, p.muted);
+    let dot = egui::pos2(rect.left() + 4.0, rect.center().y);
+    let colour = if busy { p.accent } else { Color32::from_rgb(0x4c, 0xc3, 0x8a) };
+    painter.circle_filled(dot, 3.0, colour);
+    painter.galley(egui::pos2(rect.left() + 16.0, rect.center().y - galley.size().y * 0.5), galley, p.muted);
     response
 }
 
-/// Text with extra space between its letters.
-fn spaced(text: &str, font: FontId, colour: Color32, spacing: f32) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    job.append(text, 0.0, egui::TextFormat { font_id: font, color: colour, extra_letter_spacing: spacing, ..Default::default() });
-    job
-}
-
-/// A section's title: small, upper case, spaced, in the third accent,
-/// after a star in the first.
+/// A panel's title (the dump's files): medium body text, primary.
 pub fn section(ui: &mut egui::Ui, text: &str) {
-    let p = palette();
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("✦").color(p.accent).size(13.0));
-        ui.label(spaced(&text.to_uppercase(), FontId::new(13.0, bold()), p.accent_3, 2.4));
-    });
-    ui.add_space(2.0);
+    ui.label(egui::RichText::new(text).family(medium()).size(BODY).color(palette().text));
 }
 
-/// An eyebrow above a group of rows: small, heavy, upper case, widely
-/// spaced, in the second accent.
+/// A caption above a group of rows: small medium text, secondary.
 pub fn caption(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let p = palette();
-    ui.add_space(2.0);
-    ui.label(spaced(&text.to_uppercase(), FontId::new(11.0, bold()), p.accent_2, 3.4))
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(text).family(medium()).size(SMALL).color(palette().muted))
 }
 
-/// A title: heavy italic with a pink glow behind.
+/// A title: the heading's size, medium, primary.
 pub fn heading(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let p = palette();
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::new(HEADING, title()), p.text);
-    let (rect, response) = ui.allocate_exact_size(galley.size() + egui::vec2(4.0, 4.0), egui::Sense::hover());
-    let at = rect.min + egui::vec2(2.0, 2.0);
-    let painter = ui.painter();
-    let shadow = painter.layout_no_wrap(text.to_owned(), FontId::new(HEADING, title()), faded(p.accent, 0.12));
-    for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (-1.5, -1.5), (1.5, 1.5), (-1.5, 1.5), (1.5, -1.5)] {
-        painter.galley(at + egui::vec2(dx, dy), shadow.clone(), faded(p.accent, 0.12));
-    }
-    painter.galley(at, galley, p.text);
-    response
+    ui.label(egui::RichText::new(text).family(medium()).size(HEADING).color(palette().text))
 }
 
-/// The tab bar across the top of a view: a dark vertical gradient and a
-/// hairline under it. Paint it behind what a panel holds.
+/// The bar across the top: the ground and a hairline under it. Paint it
+/// behind what the bar holds.
 pub fn bar_background(painter: &egui::Painter, rect: egui::Rect) {
     let p = palette();
-    let top = faded(p.bg, 0.85);
-    let bottom = faded(mix(p.bg, p.accent, 0.05), 0.55);
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(rect.left_top(), top);
-    mesh.colored_vertex(rect.right_top(), top);
-    mesh.colored_vertex(rect.right_bottom(), bottom);
-    mesh.colored_vertex(rect.left_bottom(), bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    painter.add(mesh);
+    painter.rect_filled(rect, 0.0, p.bg);
     painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.line));
 }
 
-/// The frame of a top bar (its gradient is painted by [`bar_background`]).
+/// The frame of the top bar (its ground is painted by
+/// [`bar_background`]).
 pub fn bar_frame() -> egui::Frame {
-    egui::Frame::new().fill(palette().bg).inner_margin(Margin::symmetric(14, 6))
+    egui::Frame::new().fill(palette().bg).inner_margin(Margin::symmetric(12, 4))
 }
 
 /// The frame of the side panels.
 pub fn side_frame() -> egui::Frame {
     let p = palette();
-    egui::Frame::new().fill(p.panel).inner_margin(Margin::symmetric(14, 10)).stroke(Stroke::new(1.0, p.line))
+    egui::Frame::new().fill(p.panel).inner_margin(Margin::symmetric(12, 8)).stroke(Stroke::new(1.0, p.line))
 }
 
 /// The frame of the status line.
 pub fn status_frame() -> egui::Frame {
     let p = palette();
-    egui::Frame::new().fill(mix(p.bg, Color32::BLACK, 0.25)).inner_margin(Margin::symmetric(12, 5)).stroke(Stroke::new(1.0, p.line))
+    egui::Frame::new().fill(p.bg).inner_margin(Margin::symmetric(12, 4)).stroke(Stroke::new(1.0, p.line))
 }
 
 /// The frame of the middle.
 pub fn central_frame() -> egui::Frame {
-    egui::Frame::new().fill(palette().bg).inner_margin(Margin::same(10))
+    egui::Frame::new().fill(palette().bg).inner_margin(Margin::same(8))
 }
 
-/// A small chevron button that folds or unfolds a side panel.
+/// A small chevron button that folds or unfolds a side panel: `text`
+/// names its icon (`\u{2039}` back, `\u{203a}` on), framed only while
+/// hovered or focused.
 pub fn chevron(ui: &mut egui::Ui, text: &str, tip: &str) -> bool {
     let p = palette();
-    let button = egui::Button::new(egui::RichText::new(text).color(p.accent).size(13.0)).corner_radius(8).min_size(egui::vec2(22.0, 22.0));
-    ui.add(button).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+    let visuals = ui.style().interact(&response);
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect(rect, visuals.corner_radius, visuals.weak_bg_fill, visuals.bg_stroke, egui::StrokeKind::Inside);
+    }
+    let icon = super::icons::Icon::for_glyph(text).unwrap_or(super::icons::Icon::Next);
+    let colour = if response.hovered() { p.text } else { p.muted };
+    super::icons::draw(ui.painter(), egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)), icon, colour);
+    response.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-/// What a folded side panel shows in its narrow strip: the chevron that
-/// unfolds it, and its name written along the strip (`label`, upward).
-/// Whether the chevron, or the strip, was clicked.
+/// What a folded side panel shows in its narrow rail: the chevron that
+/// unfolds it, and its name written along the rail (`label`, upward).
+/// Whether the chevron, or the rail, was clicked.
 pub fn folded_strip(ui: &mut egui::Ui, chevron_text: &str, label: &str, tip: &str) -> bool {
     let p = palette();
     let rect = ui.max_rect();
@@ -506,31 +460,31 @@ pub fn folded_strip(ui: &mut egui::Ui, chevron_text: &str, label: &str, tip: &st
         open |= chevron(ui, chevron_text, tip);
     });
     if strip.hovered() {
-        ui.painter().rect_filled(rect, 0.0, faded(p.accent, 0.08));
+        ui.painter().rect_filled(rect, 0.0, faded(p.text, 0.04));
     }
-    let job = spaced(&label.to_uppercase(), FontId::new(11.0, bold()), p.muted, 2.0);
-    let galley = ui.painter().layout_job(job);
-    let at = egui::pos2(rect.center().x - galley.size().y * 0.5, rect.top() + 44.0 + galley.size().x);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(SMALL), p.muted);
+    let at = egui::pos2(rect.center().x - galley.size().y * 0.5, rect.top() + 40.0 + galley.size().x);
     ui.painter().add(egui::epaint::TextShape::new(at, galley, p.muted).with_angle(-std::f32::consts::FRAC_PI_2));
     open
 }
 
-/// The frame of a folded side panel's strip.
+/// The frame of a folded side panel's rail.
 pub fn strip_frame() -> egui::Frame {
     let p = palette();
-    egui::Frame::new().fill(p.panel).inner_margin(Margin::symmetric(3, 8)).stroke(Stroke::new(1.0, p.line))
+    egui::Frame::new().fill(p.panel).inner_margin(Margin::symmetric(2, 8)).stroke(Stroke::new(1.0, p.line))
 }
 
-/// A translucent card drawn over a view (the map's readouts, the
-/// compass, the minimap's frame).
+/// A card drawn over a view (the map's readouts, the compass, the
+/// minimap's frame): the panel nearly opaque.
 pub fn overlay_fill() -> Color32 {
-    faded(palette().panel, 0.82)
+    faded(palette().panel, 0.92)
 }
 
 /// What is painted behind a 3D view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Backdrop {
-    /// The theme's dusk, from high up to the horizon.
+    /// Quiet tones of the theme's ground, a little lighter toward the
+    /// horizon, so the model carries the colour.
     #[default]
     Dusk,
     /// A clear day's sky, tinted by the theme.
@@ -575,14 +529,14 @@ pub fn backdrop(painter: &egui::Painter, rect: egui::Rect, which: Backdrop, tilt
         }
         Backdrop::StudioDark => {
             let top = mix(p.bg, Color32::WHITE, 0.07);
-            let middle = mix(p.panel, p.accent, 0.06);
+            let middle = p.panel;
             let bottom = mix(p.bg, Color32::BLACK, 0.45);
             sweep(painter, rect, &[(0.0, top), (0.55, middle), (1.0, bottom)]);
         }
         Backdrop::StudioLight => {
-            let top = mix(Color32::from_rgb(242, 238, 244), p.accent_3, 0.04);
-            let middle = mix(Color32::from_rgb(222, 216, 226), p.accent, 0.03);
-            let bottom = Color32::from_rgb(178, 172, 184);
+            let top = mix(Color32::from_rgb(240, 240, 240), p.text, 0.2);
+            let middle = mix(Color32::from_rgb(220, 220, 220), p.text, 0.2);
+            let bottom = Color32::from_rgb(176, 176, 178);
             sweep(painter, rect, &[(0.0, top), (0.6, middle), (1.0, bottom)]);
         }
     }
@@ -645,32 +599,70 @@ mod tests {
     use super::*;
 
     #[test]
-    fn system_faces_go_before_eguis_own_and_none_leaves_them_alone() {
+    fn the_bundled_faces_go_before_eguis_own() {
         let default = egui::FontDefinitions::default();
-        let none = fonts(&|_| None);
-        assert_eq!(none.families[&FontFamily::Proportional], default.families[&FontFamily::Proportional]);
-        assert_eq!(none.families[&title()], default.families[&FontFamily::Proportional]);
-        // Made-up files for the body and the bold face only.
-        let some = fonts(&|path| (path == BODY_FACE || path == BOLD_FACES[1]).then(|| vec![1, 2, 3]));
-        let body = &some.families[&FontFamily::Proportional];
+        let fonts = fonts();
+        let body = &fonts.families[&FontFamily::Proportional];
         assert_eq!(body[0], "noto");
         assert_eq!(&body[1..], &default.families[&FontFamily::Proportional][..]);
-        assert_eq!(some.families[&bold()][0], "noto-bold");
-        assert_eq!(some.families[&title()][0], "noto-bold");
-        assert_eq!(some.families[&medium()][0], "noto");
-        assert_eq!(some.families[&FontFamily::Monospace], default.families[&FontFamily::Monospace]);
+        assert_eq!(&fonts.families[&medium()][..2], ["noto-medium", "noto"]);
+        assert_eq!(fonts.families[&FontFamily::Monospace][0], "noto-mono");
+        // Each is a TrueType font.
+        for face in [BODY_FACE, MEDIUM_FACE, MONO_FACE] {
+            assert_eq!(&face[..4], &[0, 1, 0, 0]);
+        }
+    }
+
+    /// The relative luminance of an sRGB colour (WCAG).
+    fn luminance(c: Color32) -> f32 {
+        let channel = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
     #[test]
-    fn the_sunset_style_has_the_pages_colours() {
+    fn every_theme_is_a_quiet_ramp_with_one_readable_accent() {
+        for p in THEMES {
+            // Surfaces are near-neutral: a tint, never a colour of its own.
+            for surface in [p.bg, p.panel, p.raised, p.popup, p.sky_top, p.sky_horizon] {
+                let [r, g, b, _] = surface.to_array();
+                let spread = r.max(g).max(b) - r.min(g).min(b);
+                assert!(spread <= 20, "{}: a surface reads as a colour: {surface:?}", p.name);
+            }
+            // Each step lifts from the one under it.
+            assert!(luminance(p.bg) < luminance(p.panel) && luminance(p.panel) < luminance(p.raised), "{}", p.name);
+            // Hairlines are the text at 6 to 10%.
+            let share = f32::from(p.line.a()) / 255.0;
+            let [r, g, b, _] = p.text.to_array();
+            assert!((0.06..=0.10).contains(&share) && p.line == Color32::from_rgba_unmultiplied(r, g, b, p.line.a()), "{}", p.name);
+            // The three text roles read on the panel; text on the accent too.
+            assert!(contrast(p.text, p.panel) > 12.0, "{}", p.name);
+            assert!(contrast(p.muted, p.panel) > 7.0, "{}", p.name);
+            assert!(contrast(p.dim, p.panel) >= 4.5, "{}", p.name);
+            assert!(contrast(p.on_gradient, p.accent) >= 4.5, "{}", p.name);
+        }
+    }
+
+    #[test]
+    fn the_style_takes_the_palettes_ramp_and_accent() {
         let mut s = egui::Style::default();
         style(&mut s, &SUNSET);
         assert!(s.visuals.dark_mode);
-        assert_eq!(s.visuals.panel_fill, Color32::from_rgb(0x14, 0x06, 0x2a));
-        assert_eq!(s.visuals.hyperlink_color, Color32::from_rgb(0x2d, 0xe2, 0xe6));
-        assert_eq!(s.visuals.widgets.hovered.bg_stroke.color, SUNSET.accent);
-        assert_eq!(s.text_styles[&TextStyle::Heading].family, title());
-        // The gradient's stops.
+        assert_eq!(s.visuals.panel_fill, SUNSET.bg);
+        assert_eq!(s.visuals.hyperlink_color, SUNSET.accent);
+        // Held or focused: the accent's hairline; under the pointer, a step.
+        assert_eq!(s.visuals.widgets.active.bg_stroke.color, SUNSET.accent);
+        assert_eq!(s.visuals.widgets.hovered.bg_stroke.color, SUNSET.line_strong);
+        assert_eq!(s.visuals.widgets.inactive.corner_radius, CornerRadius::same(RADIUS_CONTROL));
+        assert_eq!(s.text_styles[&TextStyle::Heading].family, medium());
+        // The gradient's stops, for content.
         assert_eq!(SUNSET.gradient(0.0), SUNSET.accent);
         assert_eq!(SUNSET.gradient(0.6), SUNSET.accent_2);
         assert_eq!(SUNSET.gradient(1.0), SUNSET.accent_3);

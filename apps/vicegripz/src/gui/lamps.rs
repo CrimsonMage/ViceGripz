@@ -41,36 +41,31 @@ const NO_GLOW: f32 = -1.0;
 /// is far (its glow's w is its category plus [`STOOD_IN_GLOW`]).
 pub const STOOD_IN: u8 = 0x80;
 const STOOD_IN_GLOW: f32 = 4.0;
-/// `PointLight.glow.w` of a lit window (`vs_glow` draws its quad).
-const WINDOW: f32 = 16.0;
-/// Windows drawn at most, the nearest first, and how far.
-pub const WINDOWS: usize = 32768;
+/// `PointLight.glow.w` of a window: drawn by the windows' pass
+/// (`gpu/windows.rs`), not by `vs_glow`. The windows come last in a
+/// frame's lights.
+pub const WINDOW: f32 = 16.0;
+/// Windows handed to the GPU at most, the nearest first, and how far;
+/// and how far an unlit one is handed: its box darkens an interior
+/// window's room, and the interiors' programs are on the finest models
+/// alone, drawn near (a coarser model's facade takes only the lit
+/// windows' glow).
+pub const WINDOWS: usize = 65536;
 const WINDOWS_FARTHEST: f32 = 2000.0;
-/// The share of windows lit at night, and a near lit window's light
-/// (cd/m², before the timecycle's `window_emissive_intensity_multiplier`
-/// and the share by distance below): the title chooses both on the GPU
-/// from a group's schedule not read (its seed is in the maps; its start,
-/// spread, brightnesses and colours are not), so these are stand-ins.
+const UNLIT_FARTHEST: f32 = 400.0;
+/// Stand-ins for the title's light record of a window's group (its two
+/// states' colours and brightnesses and the hour it turns on, chosen on
+/// the GPU from the group's seed: not in the maps nor in
+/// `visualsettings.dat`): the share of windows lit at night, and a lit
+/// window's colour as the title's programs take it (a byte over 255 per
+/// channel, at most 1), before the timecycle's
+/// `window_emissive_intensity_multiplier`. The windows' pass multiplies
+/// it by 50 on a room's light and by 250 for a far window's glow
+/// (`windows.wgsl`); this much makes the far glow some 12 cd/m², which
+/// looked right on the skyline. An unlit window is handed too, black:
+/// the title's box of an unlit window darkens its room.
 const WINDOWS_LIT: f32 = 0.4;
-const WINDOW_NITS: f32 = 2.0;
-/// How the title draws a lit window by its distance (`visualsettings.dat`,
-/// `windowemissives.*`): as an emissive quad in the frame's surfaces at
-/// every distance (`deferredQuadScales` 1 throughout), plus an added glow
-/// that fades in from nothing at 80 m to whole at 500 m
-/// (`additiveQuadScales` at `additiveQuadDistances`) times
-/// `additiveQuadIntensityMultiplier`. A far window is so six times as
-/// bright as a near one ([`WINDOW_NITS`] near: 12 cd/m² far, which looked
-/// right on the skyline; the near towers' windows at 12 read as white tiles).
-const ADDITIVE_DISTANCES: [f32; 4] = [80.0, 100.0, 200.0, 500.0];
-const ADDITIVE_SCALES: [f32; 4] = [0.0, 0.2, 0.5, 1.0];
-const ADDITIVE_MULTIPLIER: f32 = 5.0;
-/// Ours: a lit window's quad fades in from nothing at the first distance
-/// to whole at the second (as `scene.wgsl`'s `LOD_LIGHTS`). The title's
-/// quad carries a cell of its atlas of window looks (frames, blinds),
-/// not read here; ours is one flat colour, which near painted over the
-/// facade and its frames (a window drawn by its model's room lies under
-/// it). Near, the buildings' own windows (`families/interior.wgsl`) show.
-const WINDOW_NEAR_FADE: [f32; 2] = [100.0, 150.0];
+const WINDOW_LIGHT: f32 = 0.05;
 /// The room a light stands in, as the GPU takes it (`PointLight.colour.w`
 /// is its kind plus [`ROOM_STEP`] times this; `scene.wgsl`'s
 /// `light_reaches`): outside, a room of the view's (its number from 1),
@@ -175,59 +170,41 @@ fn hash01(p: [f32; 3], salt: u32) -> f32 {
     (h & 0x00ff_ffff) as f32 / 16_777_216.0
 }
 
-/// How much of a lit window's quad is drawn at `distance` metres
-/// ([`WINDOW_NEAR_FADE`]).
-fn window_near_share(distance: f32) -> f32 {
-    let [near, whole] = WINDOW_NEAR_FADE;
-    let t = ((distance - near) / (whole - near)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+/// Whether the stand-in lights `window` (a share of them, by a hash of
+/// its place).
+fn is_lit(window: &Window) -> bool {
+    hash01(window.corner, 1) < WINDOWS_LIT
 }
 
-/// The share of a window's light at `distance` metres: its quad's, and
-/// the added glow's by the title's distances ([`ADDITIVE_SCALES`]).
-fn window_distance_scale(distance: f32) -> f32 {
-    let at = ADDITIVE_DISTANCES.iter().position(|&d| distance < d).unwrap_or(ADDITIVE_DISTANCES.len());
-    let additive = match at {
-        0 => ADDITIVE_SCALES[0],
-        n if n == ADDITIVE_DISTANCES.len() => ADDITIVE_SCALES[n - 1],
-        n => {
-            let t = (distance - ADDITIVE_DISTANCES[n - 1]) / (ADDITIVE_DISTANCES[n] - ADDITIVE_DISTANCES[n - 1]);
-            ADDITIVE_SCALES[n - 1] + (ADDITIVE_SCALES[n] - ADDITIVE_SCALES[n - 1]) * t
-        }
-    };
-    1.0 + additive * ADDITIVE_MULTIPLIER
-}
-
-/// A window as the GPU takes it (`PointLight`): its middle (no reach),
-/// the half of its width and of its height as vectors, and its light
-/// (`brightness` times its share at its distance); `None` if it is not
-/// lit (the stand-in's share).
-fn window_light(window: &Window, brightness: f32) -> Option<[f32; 16]> {
-    if hash01(window.middle, 1) >= WINDOWS_LIT {
-        return None;
-    }
-    let colour = ROOM_COLOURS[(hash01(window.middle, 2) * ROOM_COLOURS.len() as f32) as usize % ROOM_COLOURS.len()];
-    let nits = WINDOW_NITS * brightness * (0.4 + 1.2 * hash01(window.middle, 3));
-    let [x, y, z] = window.middle;
+/// A window as the GPU takes it (`PointLight`; `windows.wgsl`'s
+/// `WindowRecord`): its corner (no reach), its width and its height as
+/// vectors, and its light's colour (`brightness` times the stand-in's,
+/// black where it is not lit).
+fn window_light(window: &Window, brightness: f32) -> [f32; 16] {
+    let lit = is_lit(window);
+    let colour = ROOM_COLOURS[(hash01(window.corner, 2) * ROOM_COLOURS.len() as f32) as usize % ROOM_COLOURS.len()];
+    let light = if lit { WINDOW_LIGHT * brightness * (0.4 + 1.2 * hash01(window.corner, 3)) } else { 0.0 };
+    let [r, g, b] = colour.map(|c| (c * light).clamp(0.0, 1.0));
+    let [x, y, z] = window.corner;
     let [ax, ay, az] = window.across;
     let [ux, uy, uz] = window.up;
-    Some([x, y, z, 0.0, ax, ay, az, 0.0, ux, uy, uz, 0.0, colour[0] * nits, colour[1] * nits, colour[2] * nits, WINDOW])
+    [x, y, z, 0.0, ax, ay, az, 0.0, ux, uy, uz, 0.0, r, g, b, WINDOW]
 }
 
-/// The lit windows to draw from `eye`, their light times `brightness`
-/// (the timecycle's): those within [`WINDOWS_FARTHEST`] in front of the
-/// view's planes, the nearest first, at most [`WINDOWS`].
+/// The windows to draw from `eye`, their light times `brightness` (the
+/// timecycle's): those whose middle is within [`WINDOWS_FARTHEST`] in
+/// front of the view's planes (an unlit one within [`UNLIT_FARTHEST`]),
+/// the nearest first, at most [`WINDOWS`].
 pub fn windows_near(windows: &[Window], (eye, brightness): ([f32; 3], f32), in_view: impl Fn([f32; 3]) -> bool) -> Vec<[f32; 16]> {
     let far2 = WINDOWS_FARTHEST * WINDOWS_FARTHEST;
-    let mut chosen: Vec<(f32, [f32; 16])> = windows
+    let unlit2 = UNLIT_FARTHEST * UNLIT_FARTHEST;
+    let mut chosen: Vec<(f32, &Window)> = windows
         .iter()
         .filter_map(|w| {
-            let d: f32 = (0..3).map(|k| (w.middle[k] - eye[k]).powi(2)).sum();
-            let share = window_near_share(d.sqrt());
-            if d >= far2 || share <= 0.0 || !in_view(w.middle) {
-                return None;
-            }
-            window_light(w, brightness * share * window_distance_scale(d.sqrt())).map(|l| (d, l))
+            let middle = w.middle();
+            let d: f32 = (0..3).map(|k| (middle[k] - eye[k]).powi(2)).sum();
+            let reach = if is_lit(w) { far2 } else { unlit2 };
+            (d < reach && in_view(middle)).then_some((d, w))
         })
         .collect();
     let keep = chosen.len().min(WINDOWS);
@@ -235,7 +212,7 @@ pub fn windows_near(windows: &[Window], (eye, brightness): ([f32; 3], f32), in_v
         chosen.select_nth_unstable_by(keep, |a, b| a.0.total_cmp(&b.0));
         chosen.truncate(keep);
     }
-    chosen.into_iter().map(|(_, l)| l).collect()
+    chosen.into_iter().map(|(_, w)| window_light(w, brightness)).collect()
 }
 
 /// The lights a view chose for the last frame and what they were chosen
@@ -301,28 +278,34 @@ mod tests {
     }
 
     #[test]
-    fn a_near_window_leaves_its_building_its_own_windows() {
-        assert_eq!(window_near_share(50.0), 0.0);
-        assert!((window_near_share(125.0) - 0.5).abs() < 1e-5);
-        assert_eq!(window_near_share(400.0), 1.0);
-    }
-
-    #[test]
-    fn a_far_window_glows_six_times_as_bright_as_a_near_one() {
-        assert_eq!(window_distance_scale(10.0), 1.0);
-        assert_eq!(window_distance_scale(80.0), 1.0);
-        assert!((window_distance_scale(150.0) - (1.0 + 0.35 * ADDITIVE_MULTIPLIER)).abs() < 1e-5);
-        assert_eq!(window_distance_scale(500.0), 6.0);
-        assert_eq!(window_distance_scale(2000.0), 6.0);
-    }
-
-    #[test]
     fn a_share_of_the_windows_is_lit_each_always_the_same() {
-        let windows: Vec<Window> = (0..1000).map(|i| Window { middle: [200.0 + i as f32 * 1.5, 0.0, 10.0], across: [0.7, 0.0, 0.0], up: [0.0, 0.0, 0.6], group: 0, look: 0 }).collect();
-        let lit = windows_near(&windows, ([0.0; 3], 1.0), |_| true);
-        let share = lit.len() as f32 / 1000.0;
+        let windows: Vec<Window> = (0..1000).map(|i| Window { corner: [200.0 + i as f32 * 0.15, 0.0, 10.0], across: [0.7, 0.0, 0.0], up: [0.0, 0.0, 0.6], group: 0, look: 0 }).collect();
+        let all = windows_near(&windows, ([0.0; 3], 1.0), |_| true);
+        assert_eq!(all.len(), 1000);
+        let share = all.iter().filter(|l| l[12] > 0.0).count() as f32 / 1000.0;
         assert!((share - WINDOWS_LIT).abs() < 0.08, "{share}");
-        assert_eq!(lit, windows_near(&windows, ([0.0; 3], 1.0), |_| true));
-        assert!(lit.iter().all(|l| l[3] == 0.0 && l[15] == WINDOW && l[12] > 0.0));
+        assert_eq!(all, windows_near(&windows, ([0.0; 3], 1.0), |_| true));
+        assert!(all.iter().all(|l| l[3] == 0.0 && l[15] == WINDOW && l[12] <= 1.0));
+        // Its corner and edges as they are, the nearest first.
+        assert_eq!((all[0][0], all[0][4], all[0][10]), (200.0, 0.7, 0.6));
+    }
+
+    #[test]
+    fn far_off_only_the_lit_windows_are_handed() {
+        let windows: Vec<Window> = (0..1000).map(|i| Window { corner: [1000.0 + i as f32 * 0.15, 0.0, 10.0], across: [0.7, 0.0, 0.0], up: [0.0, 0.0, 0.6], group: 0, look: 0 }).collect();
+        let far = windows_near(&windows, ([0.0; 3], 1.0), |_| true);
+        assert!(!far.is_empty() && far.iter().all(|l| l[12] > 0.0));
+    }
+
+    #[test]
+    fn windows_are_chosen_by_their_middle_within_reach() {
+        let at = |x: f32, z: f32| Window { corner: [x, 0.0, z], across: [4.0, 0.0, 0.0], up: [0.0, 0.0, 1.0], group: 0, look: 0 };
+        // Two lit ones (an unlit one is handed only near); a few
+        // centimetres up or down leave their distances as they are.
+        let z = (0..100).map(|k| k as f32 * 0.01).find(|&z| is_lit(&at(2001.0, z)) && is_lit(&at(2003.0, z))).unwrap();
+        // The first's middle is 2 m back from its corner, within 2 km.
+        let chosen = windows_near(&[at(2001.0, z), at(2003.0, z)], ([0.0; 3], 1.0), |_| true);
+        assert_eq!(chosen.len(), 1);
+        assert_eq!(chosen[0][0], 2001.0);
     }
 }

@@ -7,8 +7,9 @@
 // (the box squeezed to a cube about its middle, so the walls meet the
 // cube's faces), turned by the room's quarter turn about its up. A card
 // of furniture from a four-quadrant atlas stands across the room at a
-// share of its depth. The room is lit by the window's daylight and, by
-// night, by its lamps (its light cube, the glow's multiplier); seen
+// share of its depth. The room is lit by the window's daylight and by
+// its lamps (its light cube, the glow's multiplier; at night times its
+// window's box, `windows.wgsl`); seen
 // through the glass it is dimmed by the glass's reflectance and tinted
 // by what the glass absorbs on the way (Beer and Lambert over the
 // thickness, longer at a slant). The window's colour is its frame and the
@@ -24,9 +25,6 @@
 // across the cell. The material's values (`look::room::Room::rows`) in
 // the rows of `UberValues` named here.
 
-// The share of rooms whose lamps are on by night (ours: the title picks
-// by run-time state not read).
-const ROOM_LIT_SHARE: f32 = 0.7;
 // The room's glow per unit of its multiplier, in the scene's emissive
 // scale (a seventh of the emissive layers', `families/flora.wgsl`: a
 // room's lamps lighting its walls, not a sign's tubes seen bare).
@@ -234,13 +232,6 @@ fn window_glow(emissive: vec4<f32>, nov: f32) -> vec3<f32> {
     return glow * ROOM_GLOW_PER_MULTIPLIER * frame.switches.y;
 }
 
-// Whether the lamps of a room are on by night: a share of rooms, picked
-// by a hash of the window's codes and which room of its cell it is.
-fn room_lit(codes: vec4<f32>, index: f32) -> bool {
-    let bytes = round(codes * 255.0);
-    return hash2(vec2<f32>(bytes.r + 256.0 * bytes.b + 17.0 * index, bytes.g + 256.0 * bytes.a)).x < ROOM_LIT_SHARE;
-}
-
 // The window at a pixel: `place_dx`, `place_dy` the room place's slopes
 // across the screen, `dp1`, `dp2` the world's; `alpha` the colour's (the
 // glass's cover), `layer_alpha` the second layer's (1 where there is
@@ -288,12 +279,14 @@ fn interior_window(in: Varyings, alpha: f32, layer_alpha: f32, facade: vec3<f32>
     // opaque: nothing behind it shows.
     let open = select(0.0, clamp(1.0 - alpha, 0.0, 1.0), 1.0 - layer_alpha >= 0.02);
     out.albedo = mix(facade, tint * tint * mix(facade, colour, open), 1.0 - layer_alpha);
-    // By night its lamps light it where they are on (its light cube,
-    // white where it has none).
+    // Its lamps light it (its light cube, white where it has none). The
+    // title's G-buffer program has no hour and no switch for them (the
+    // evaluator's feed, A1.1): which windows are lit at night is its
+    // window boxes' doing, multiplying this light (`windows.wgsl`;
+    // `scene.wgsl`'s `night_window_factor`).
     let has_light = textureDimensions(t_room_light).x > 1u;
     let lamp = select(vec3<f32>(1.0), textureSampleLevel(t_room_light, linear_clamp, direction, level).rgb, has_light);
-    let lit = select(0.0, 1.0, room_lit(in.room_codes, b.index) || frame.hour.x <= 0.5);
-    let lamps = lamp * room_glow_multiplier() * ROOM_GLOW_PER_MULTIPLIER * frame.switches.y * lit;
+    let lamps = lamp * room_glow_multiplier() * ROOM_GLOW_PER_MULTIPLIER * frame.switches.y;
     out.emissive += colour * lamps * room_gates(alpha) * glass_through(nov, refracted_cos);
     return out;
 }

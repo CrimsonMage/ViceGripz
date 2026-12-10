@@ -16,9 +16,15 @@ use crate::ptx::point::{DrawList, Point};
 /// frame is cut into steps of this.
 pub const LONGEST_STEP: f32 = 0.1;
 
-/// The emitter rule's byte that drops the fraction of a particle left
-/// over each frame (+0x2f0, feed 65, S2, read).
-const NO_CARRY: usize = 0x2f0;
+/// The emitter rule's one-shot byte (+0x2f0): at 1 the emitter spawns
+/// its whole count at once, in the frame it starts, and keeps no
+/// fraction of a particle (read in the title's executable: `rules.rs`,
+/// [`rules::is_one_shot`]).
+const ONE_SHOT: usize = 0x2f0;
+
+/// The salt of a particle's pick for the random sort mode (ours: the
+/// title hashes the particle's index, not followed).
+const SORT_PICK: u32 = 0x5027_0004;
 
 /// An event emitter at play.
 #[derive(Debug, Clone)]
@@ -26,13 +32,15 @@ pub struct EmitterInstance {
     seed: u32,
     /// The fraction of a particle carried to the next frame (+0x64).
     carry: f32,
+    /// The effect's loop in which a one-shot emitter last fired.
+    fired_in_loop: Option<u32>,
     next_index: u32,
     particles: Vec<Particle>,
 }
 
 impl EmitterInstance {
     pub fn new(seed: u32) -> EmitterInstance {
-        EmitterInstance { seed, carry: 0.0, next_index: 0, particles: Vec::new() }
+        EmitterInstance { seed, carry: 0.0, fired_in_loop: None, next_index: 0, particles: Vec::new() }
     }
 
     /// The emitter's own pick for property `hash` (its spawn rate, zoom,
@@ -48,29 +56,44 @@ impl EmitterInstance {
 
     /// One frame of `dt` seconds (feed 65, S1, read): its particles aged
     /// and run through every behaviour in turn, the dead dropped, then,
-    /// if `emitting`, the frame's new ones spawned (at the event's
-    /// playback rate `playback`); a new particle gets no update in the
-    /// frame of its birth, only its behaviours' births over the part of
-    /// the frame after it.
-    pub fn step(&mut self, rules: &EventRules, ctx: &Context, playback: f32, emitting: bool, dt: f32) {
+    /// where `spawn_loop` gives the effect's loop it may spawn in, the
+    /// frame's new ones spawned (at the event's playback rate
+    /// `playback`); a new particle gets no update in the frame of its
+    /// birth, only its behaviours' births over the part of the frame
+    /// after it.
+    pub fn step(&mut self, rules: &EventRules, ctx: &Context, playback: f32, spawn_loop: Option<u32>, dt: f32) {
         self.particles.retain_mut(|p| age(p, dt));
         for behaviour in &rules.behaviours.list {
             for particle in &mut self.particles {
                 behaviour.update(particle, ctx, dt);
             }
         }
-        if !emitting {
-            return;
+        if let Some(loop_number) = spawn_loop {
+            self.spawn_frame(rules, ctx, playback, loop_number, dt);
+        }
+    }
+
+    /// The frame's new particles: a rate's share of the frame, or, for a
+    /// one-shot emitter, its whole count once a loop of its effect.
+    fn spawn_frame(&mut self, rules: &EventRules, ctx: &Context, playback: f32, loop_number: u32, dt: f32) {
+        let one_shot = rules::is_one_shot(rules.emitter.raw.get(ONE_SHOT).copied().unwrap_or(0));
+        if one_shot {
+            if self.fired_in_loop == Some(loop_number) {
+                return;
+            }
+            self.fired_in_loop = Some(loop_number);
         }
         let rate = rules::range_value(curve(rules, properties::SPAWN_RATE_OVER_TIME).map_or([0.0; 4], |c| c.evaluate(ctx.emitter_time)), self.pick(properties::SPAWN_RATE_OVER_TIME));
         let measure = rules.emitter.creation.as_ref().map_or(1.0, |d| domain::spawn_scale(d, ctx.emitter_time, ctx.emitter_zoom * ctx.effect_zoom));
-        let amount = rules::spawn_amount(rate * measure, dt, playback);
+        let amount = if one_shot { rules::burst_amount(rate * measure) } else { rules::spawn_amount(rate * measure, dt, playback) };
         let carried = self.carry;
         let (count, carry) = rules::spawn_count(amount, carried);
-        self.carry = if rules::keeps_carry(rules.emitter.raw.get(NO_CARRY).copied().unwrap_or(0)) { carry } else { 0.0 };
+        self.carry = if one_shot { 0.0 } else { carry };
         for k in 0..count {
-            let unrun = dt * (1.0 - rules::birth_fraction(carried, k, amount));
-            let particle = self.spawn(rules, ctx, unrun);
+            // A burst's particles are all born at the frame's start; a
+            // rate's are spread over it (feed 65, S4; 0x140c6bd10, read).
+            let born = if one_shot { 0.0 } else { rules::birth_fraction(carried, k, amount) };
+            let particle = self.spawn(rules, ctx, dt * (1.0 - born));
             self.particles.push(particle);
         }
     }
@@ -108,7 +131,7 @@ impl EmitterInstance {
             frames_stopped: false,
             colour: [1.0; 4],
             emissive: 1.0,
-            extents: [0.0; 4],
+            extents: rules::UNSIZED_EXTENTS,
             stretch: 0.0,
             scalars: Scalars { size: scalar(rules, properties::SIZE_SCALAR, tb), acceleration: scalar(rules, properties::ACCN_SCALAR, tb), dampening: scalar(rules, properties::DAMPENING_SCALAR, tb) },
         };
@@ -212,6 +235,8 @@ fn point(p: &Particle, rules: &EventRules, batch: u32, fade: f32) -> Point {
         position: p.position,
         rotation: p.initial_angle + p.angle,
         life: p.life_ratio.clamp(0.0, 1.0),
+        age: p.age,
+        pick: random::bias(p.seed, SORT_PICK),
         frame_a,
         frame_b,
         frame_blend,

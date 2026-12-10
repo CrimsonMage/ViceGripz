@@ -45,6 +45,17 @@ const ALLOWED_NAMES: &[&str] = &[
 /// `MAX_BYTES`; nothing else about it is checked.
 const OWN_ARTWORK: &[&str] = &["docs/assets/vicegripz-banner.webp"];
 
+/// The fonts the window ships (the project owner's decision,
+/// 2026-12-10): Noto Sans and Noto Sans Mono from the Noto project's
+/// releases, under the SIL Open Font License 1.1 (`OFL.txt` beside
+/// them), subset to Latin and punctuation. Allowed by exact path; each
+/// must be a TrueType font within `MAX_BYTES`.
+const BUNDLED_FONTS: &[&str] = &[
+    "apps/vicegripz/assets/fonts/NotoSans-Regular.ttf",
+    "apps/vicegripz/assets/fonts/NotoSans-Medium.ttf",
+    "apps/vicegripz/assets/fonts/NotoSansMono-Regular.ttf",
+];
+
 /// The one game-format file allowed, by exact path and exact size: the
 /// BCPack format's constant tables, which cannot be derived and ship by
 /// the project owner's decision (2026-12-01). Nothing else of this kind
@@ -145,6 +156,9 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     if path == FORMAT_TABLES.0 {
         return check_format_tables(content);
     }
+    if BUNDLED_FONTS.contains(&path) {
+        return check_bundled_font(content);
+    }
     let mut problems = Vec::new();
     if !allowed_type(path) {
         problems.push("a file type the policy does not allow".to_owned());
@@ -186,6 +200,19 @@ fn check_own_artwork(content: &[u8]) -> Vec<String> {
     let is_webp = content.len() >= 12 && content[..4] == *b"RIFF" && content[8..12] == *b"WEBP";
     if !is_webp {
         problems.push("project artwork must be a WebP picture".to_owned());
+    }
+    if content.len() > MAX_BYTES {
+        problems.push(format!("larger than {} KiB", MAX_BYTES / 1024));
+    }
+    problems
+}
+
+/// One of [`BUNDLED_FONTS`]: a TrueType font (its version tag first) no
+/// larger than `MAX_BYTES`.
+fn check_bundled_font(content: &[u8]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !content.starts_with(&[0x00, 0x01, 0x00, 0x00]) {
+        problems.push("a bundled font must be a TrueType font".to_owned());
     }
     if content.len() > MAX_BYTES {
         problems.push(format!("larger than {} KiB", MAX_BYTES / 1024));
@@ -315,6 +342,15 @@ mod tests {
         assert!(check("docs/assets/vicegripz-banner.webp", webp).is_empty());
         assert!(!check("docs/assets/other.webp", webp).is_empty());
         assert!(!check("docs/assets/vicegripz-banner.webp", b"\x89PNG\r\n").is_empty());
+    }
+
+    #[test]
+    fn only_the_listed_fonts_may_be_a_font() {
+        let font = b"\x00\x01\x00\x00\x00\x10";
+        assert!(check(BUNDLED_FONTS[0], font).is_empty());
+        assert!(!check("apps/vicegripz/assets/fonts/Other.ttf", font).is_empty());
+        assert!(!check(BUNDLED_FONTS[0], b"\x89PNG\r\n").is_empty());
+        assert!(!check(BUNDLED_FONTS[1], &[&font[..], &vec![0; MAX_BYTES]].concat()).is_empty());
     }
 
     #[test]

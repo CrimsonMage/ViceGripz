@@ -968,11 +968,11 @@ impl View3d {
         self.textured = look != Look::Plain;
     }
 
-    /// The view's controls in a toolbar: orbit or fly, how the models
-    /// are drawn (the flat colours only where `flat` allows), the
-    /// families' shading and the backdrop. The look chosen, if it
-    /// changed (applied already unless the caller handles flat colours
-    /// itself).
+    /// The view's controls used most, for its floating toolbar: orbit or
+    /// fly, how the models are drawn, night and wind, and the time and
+    /// weather once the timecycle is read; the rest is in
+    /// [`View3d::more_controls`]. The look chosen, if it changed
+    /// (applied already unless the caller handles flat colours itself).
     pub fn controls(&mut self, ui: &mut egui::Ui) -> Option<Look> {
         use super::kit;
         let mut mode = self.mode;
@@ -1001,26 +1001,36 @@ impl View3d {
             self.set_look(look);
         }
         kit::divider(ui);
-        super::gpu::shading_switch(ui);
-        super::gpu::raytrace::switch(ui);
         let mut night = self.night;
-        if kit::toggle(ui, &mut night, kit::glyph::MOON, "Night", "Night: a moon for the sun, the lamps and signs lit") {
+        if kit::toggle(ui, &mut night, kit::glyph::MOON, "", "Night: a moon for the sun, the lamps and signs lit") {
             self.set_night(night);
         }
         self.wind.switch(ui);
-        self.sun_control(ui);
         self.daylight.controls(ui);
+        changed.then_some(look)
+    }
+
+    /// The view's controls used less, for its toolbar's overflow menu:
+    /// the families' shading, the ray-traced shadows, the sun set by
+    /// hand, and the backdrop until the timecycle is read.
+    pub fn more_controls(&mut self, ui: &mut egui::Ui) {
+        super::kit::label(ui, "Shading");
+        ui.horizontal_wrapped(|ui| {
+            super::gpu::shading_switch(ui);
+            super::gpu::raytrace::switch(ui);
+        });
+        ui.horizontal(|ui| self.sun_control(ui));
         if !self.daylight.ready() {
+            super::kit::label(ui, "Backdrop");
             self.backdrop_choice(ui);
         }
-        changed.then_some(look)
     }
 
     /// The sun set by hand (`sun`): a switch, and its azimuth about the
     /// view and its elevation while on.
     fn sun_control(&mut self, ui: &mut egui::Ui) {
         let mut by_hand = self.sun.is_some();
-        if super::kit::toggle(ui, &mut by_hand, "", "Sun", "Set the sun by hand: its azimuth about the view (0 behind the eye, 180 facing it: lit from behind) and its elevation") {
+        if super::kit::toggle(ui, &mut by_hand, super::kit::glyph::LIGHT, "Sun by hand", "Set the sun by hand: its azimuth about the view (0 behind the eye, 180 facing it: lit from behind) and its elevation") {
             self.sun = by_hand.then_some([180.0, 25.0]);
         }
         if let Some([azimuth, elevation]) = self.sun.as_mut() {
@@ -1051,18 +1061,11 @@ impl View3d {
         self.night = night;
     }
 
-    /// The backdrop as a drop-down.
+    /// The backdrop as a segmented choice (it sits in a pop-up, where a
+    /// drop-down would open a pop-up of its own).
     pub fn backdrop_choice(&mut self, ui: &mut egui::Ui) {
-        egui::ComboBox::from_id_salt(("backdrop", ui.scope_id()))
-            .selected_text(self.backdrop.name())
-            .width(110.0)
-            .show_ui(ui, |ui| {
-                for b in Backdrop::ALL {
-                    ui.selectable_value(&mut self.backdrop, b, b.name());
-                }
-            })
-            .response
-            .on_hover_text("What is behind the models");
+        let options: Vec<(Backdrop, &str, &str)> = Backdrop::ALL.iter().map(|&b| (b, b.name(), "What is behind the models")).collect();
+        super::kit::segmented(ui, &mut self.backdrop, &options);
     }
 }
 

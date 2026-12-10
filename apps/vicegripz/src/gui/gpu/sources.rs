@@ -12,7 +12,8 @@
 /// (`wind.wgsl`) and the families (`scene.wgsl`),
 /// the world's (`families/world.wgsl`), the props' (`families/props.wgsl`),
 /// the plants' (`families/flora.wgsl`), the hair's (`families/hair.wgsl`),
-/// the vehicles' and weapons' (`families/vehicle.wgsl`), the interiors'
+/// the vehicles' and weapons' (`families/vehicle.wgsl`, their paint
+/// records `families/vehicle_paint.wgsl`), the interiors'
 /// rooms (`families/interior.wgsl`), the special looks' lobes
 /// (`families/lobes.wgsl`) and the characters' skin and garments
 /// (`families/peds.wgsl`).
@@ -25,6 +26,7 @@ pub const SCENE_WGSL: &str = concat!(
     include_str!("families/flora.wgsl"),
     include_str!("families/hair.wgsl"),
     include_str!("families/vehicle.wgsl"),
+    include_str!("families/vehicle_paint.wgsl"),
     include_str!("families/interior.wgsl"),
     include_str!("families/lobes.wgsl"),
     include_str!("families/peds.wgsl"));
@@ -40,6 +42,7 @@ pub const TRANSMIT_WGSL: &str = concat!(
     include_str!("families/flora.wgsl"),
     include_str!("families/hair.wgsl"),
     include_str!("families/vehicle.wgsl"),
+    include_str!("families/vehicle_paint.wgsl"),
     include_str!("families/interior.wgsl"),
     include_str!("families/lobes.wgsl"),
     include_str!("families/peds.wgsl"),
@@ -55,6 +58,8 @@ pub const SSAO_WGSL: &str = include_str!("ssao.wgsl");
 pub const REFLECT_WGSL: &str = include_str!("reflect.wgsl");
 /// The tree imposters' atlases (`imposter.rs`).
 pub const IMPOSTER_WGSL: &str = include_str!("imposter.wgsl");
+/// The night's lit windows (`windows.rs`).
+pub const WINDOWS_WGSL: &str = include_str!("windows.wgsl");
 
 /// The timecycle's programs (`atmosphere.rs`), each after the shared air
 /// and the wind and the sea it holds (`wind.wgsl`).
@@ -80,6 +85,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("ssao", SSAO_WGSL),
     ("reflect", REFLECT_WGSL),
     ("imposter", IMPOSTER_WGSL),
+    ("windows", WINDOWS_WGSL),
     ("sky", SKY_WGSL),
     ("atmosphere", ATMOSPHERE_WGSL),
     ("exposure", EXPOSURE_WGSL),

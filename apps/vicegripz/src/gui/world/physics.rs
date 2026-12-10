@@ -535,7 +535,6 @@ impl WorldView {
 
     /// The toolbar's physics switches: freeze, walk, fly into walls.
     pub(super) fn physics_toolbar(&mut self, ui: &mut egui::Ui) {
-        kit::divider(ui);
         let mut frozen = self.physics.physics.frozen();
         if kit::toggle(ui, &mut frozen, "\u{2744}", "Freeze", "Freeze the world: nothing is simulated, everything holds its pose") {
             self.physics.physics.set_frozen(frozen);
@@ -545,7 +544,7 @@ impl WorldView {
         if kit::toggle_enabled(ui, can_walk, &mut walking, "\u{1f6b6}", "Walk", "Walk on the title's collision as its standard ped's capsule: W A S D, gravity, steps and stairs") {
             self.set_walking(walking);
         }
-        kit::toggle_enabled(ui, can_walk, &mut self.physics.fly_collides, "\u{1f9f1}", "Solid", "Flying stops at walls and floors");
+        kit::toggle_enabled(ui, can_walk, &mut self.physics.fly_collides, "\u{25a6}", "Solid", "Flying stops at walls and floors");
         kit::toggle(ui, &mut self.physics.shove_by_click, "\u{270b}", "Shove", "A click pushes the movable prop under the pointer");
         kit::toggle(ui, &mut self.physics.break_by_click, "\u{1f4a5}", "Break", "A click parts the movable prop under the pointer into its groups of pieces");
         if let IndexState::Unavailable(why) = &self.physics.index {

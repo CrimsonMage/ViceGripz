@@ -40,6 +40,9 @@ pub struct Car {
     pub speed: f32,
     /// Picks its turns.
     pub seed: u32,
+    /// Its start's number (its turns' first seed), which picks its paint
+    /// (`paint::Paints::tint_of`).
+    pub spawn: u32,
 }
 
 /// Where a car stands: its place on the road and the way it faces.

@@ -18,21 +18,32 @@
 //! words are not names in the dictionary).
 //!
 //! The groom buffer (the whole graphics segment), as the compute
-//! programs read it: at +0x00 the offset of a word per guide (byte 2
-//! how densely strands grow about it), +0x10 and +0x14 the offsets of
+//! programs read it: at +0x00 the offset of a word per guide (byte 0
+//! its weight in the second set, byte 1 that set's lift in millimetres,
+//! `lift.rs`; byte 2 how densely strands
+//! grow about it, which only the dense counts use), +0x10 and +0x14 the offsets of
 //! eight bones and eight weights per guide (the bones numbers into the
 //! root's palette of body bones), +0x40 of the scalp's
 //! triangles (three 16-bit guide numbers each), +0x44 of the guides'
 //! points (four half floats each: the place, then a number that falls
 //! from root to tip, kept and not read: the strand's width comes from
-//! the title's width atlas, `atlas.rs`), +0x48 of a word per triangle (byte 2 how readily a strand
-//! rooted on it is kept: [`Groom::accept`]), +0x58 the number of guides
+//! the title's width atlas, `atlas.rs`), +0x48 of a word per triangle (byte 0 its share of the
+//! first set's strands: [`Groom::root_weight`]; byte 2 a scale of the
+//! second set's: [`Groom::second_weight`]), +0x58 the number of guides
 //! (16 bits) and of triangles (16 bits), +0x5c the points per guide (a
 //! byte). A styled groom also has (as the styling program reads them)
 //! at +0x20 the offset of its curls ([`Curl`]; their number in the byte
 //! at +0x54, the table's end at +0xac) and at +0x24 of four turns per
 //! guide. How strands are grown from all this is in `grow.rs`, how
 //! grooms make up hairstyles in `style.rs`.
+//!
+//! The root also holds what the title sizes a groom's draws by (read
+//! against the instance records of a captured frame, every groom on
+//! screen agreeing): +0xd0 and +0xd4 the whole counts of its two sets
+//! of strands ([`Groom::strand_counts`]; the strands drawn are these
+//! times the drawn share), +0xe8 a half float, the length along a
+//! strand over which its atlas rows run from root to tip, used where
+//! bit 2 of the byte at +0x24 is clear ([`Groom::ramp_length`]).
 //!
 //! Which groom goes with which `hair*` drawable is in the title's
 //! character variation data, which is not among the plain payloads;
@@ -44,11 +55,13 @@ use crate::scan::Item;
 pub mod atlas;
 pub mod bands;
 mod grow;
+mod lift;
 pub mod library;
 pub mod named;
 mod style;
 
 pub use grow::{Growth, Roots, Strand, strand_points, strand_skins, strands};
+pub use lift::LIFT_PROFILE;
 pub use style::{
     Style, Wanted, curly, default_style, face_grooms, is_tail, length_class, preferred_styles,
     scalp_coverage, styles,
@@ -56,6 +69,24 @@ pub use style::{
 
 /// The word at +0x1c of a groom's root.
 pub const ROOT_TYPE: u32 = 0x7d8f_3db3;
+
+/// The root's whole count of the groom's first set of strands (`u32`):
+/// the sum of its triangles' first bytes ([`Groom::root_weight`]).
+pub const ROOT_FIRST_COUNT: usize = 0xd0;
+/// The root's whole count of the second set (`u32`).
+pub const ROOT_SECOND_COUNT: usize = 0xd4;
+/// The root's flags byte whose bit [`ROOT_ROWS_ALONG_T`] makes the atlas
+/// rows run along the strand's share `t` instead of its length.
+pub const ROOT_FLAGS: usize = 0x24;
+/// The bit of [`ROOT_FLAGS`]: the rows along `t` (the instance record's
+/// bit 0 at +0x80 copies it).
+pub const ROOT_ROWS_ALONG_T: u8 = 1 << 2;
+/// The root's ramp length (a half float, metres; the instance record's
+/// +0x5e holds its reciprocal).
+pub const ROOT_RAMP_LENGTH: usize = 0xe8;
+/// The groom buffer's word whose low three bits are the frame mode
+/// ([`Groom::frame_mode`]; the interpolation program's `& 7` of +0x50).
+pub const FRAME_MODE: usize = 0x50;
 
 /// The system page of a groom is small; larger first pages are not read.
 const SMALL_PAGE: u64 = 16 << 10;
@@ -274,8 +305,20 @@ pub struct Groom {
     /// The word per triangle at the offset in +0x48, as stored (empty if
     /// the table does not read).
     pub triangle_words: Vec<u32>,
-    /// How densely strands grow about each guide (0-255).
+    /// How densely strands grow about each guide (0-255; byte 2 of its
+    /// word): the dense counts' spread, not read by the title's rooting.
     pub density: Vec<u8>,
+    /// Byte 0 of each guide's word: the weight of the second set's roots
+    /// about it ([`Groom::second_weight`]).
+    pub guide_weights: Vec<u8>,
+    /// Byte 1 of each guide's word: how far the second set's strands
+    /// about it are lifted off their guides' blend, millimetres
+    /// (`lift.rs`).
+    pub lifts: Vec<u8>,
+    /// Sixteen bytes from root to tip ([`LIFT_PROFILE`]): a second-set
+    /// strand's lift at a point is `1 - byte / 255` of its root's;
+    /// zeros (the lift whole) where the head is too short.
+    pub lift_profile: [u8; 16],
     /// The groom's curls, if it is styled; each strand takes one.
     pub curls: Vec<Curl>,
     /// Per guide four turns of the strand's frame about the strand, from
@@ -294,6 +337,18 @@ pub struct Groom {
     /// under a random number (`CS_InterpolateStrands`, the evaluator's
     /// feed 68, A3); empty if the table does not read.
     pub type_weights: Vec<[u8; 4]>,
+    /// Per guide the curls' cumulative weights (the offset in +0x28, four
+    /// bytes, as [`Groom::type_weights`]): a strand's curl is how many of
+    /// its root's blended thresholds fall under a random number of its
+    /// own, modulo the number of curls (`CS_InterpolateStrands`, bits 2-3
+    /// of the root point's last word, which the style program adds to the
+    /// curl it reads); empty if the table does not read.
+    pub curl_weights: Vec<[u8; 4]>,
+    /// How a strand's frame across it starts ([`FRAME_MODE`], three
+    /// bits): 0 along the scalp triangle's first edge, 1 a direction the
+    /// program works out from the strand (not ported), 2 and 3 a random
+    /// one in the triangle's plane; all but 1 mirror half the curls.
+    pub frame_mode: u8,
     /// The two random cuts of a strand's length (+0x64, +0x68).
     pub length_cuts: [LengthCut; 2],
     /// The groom's seed (+0x80): times 658,489 it is mixed into every
@@ -302,6 +357,15 @@ pub struct Groom {
     /// The width row the groom's page fills, where its flag says so
     /// ([`bands::page_width`]); else the instance's row (not found).
     pub page_width: Option<atlas::WidthRow>,
+    /// The whole counts of the first and second set of strands
+    /// ([`ROOT_FIRST_COUNT`], [`ROOT_SECOND_COUNT`]); zero where the root
+    /// is too short.
+    pub strand_counts: [u32; 2],
+    /// The length along a strand (metres) its atlas rows run over from
+    /// root to tip, past which the tip's sample holds
+    /// ([`ROOT_RAMP_LENGTH`]); `None` where the rows run along the
+    /// strand's share `t` ([`ROOT_ROWS_ALONG_T`]).
+    pub ramp_length: Option<f32>,
 }
 
 /// A random cut of a strand's length (a pair of half floats): the strand
@@ -331,6 +395,15 @@ impl LengthCut {
 /// offset in +0x0c.
 fn type_weights(buffer: &[u8], guides: usize) -> Vec<[u8; 4]> {
     let Some(start) = table(buffer, 0x0c, 4 * guides) else {
+        return Vec::new();
+    };
+    (0..guides).map(|g| std::array::from_fn(|k| buffer[start + 4 * g + k])).collect()
+}
+
+/// The curls' cumulative weights: four bytes per guide at the offset in
+/// +0x28.
+fn curl_weights(buffer: &[u8], guides: usize) -> Vec<[u8; 4]> {
+    let Some(start) = table(buffer, 0x28, 4 * guides) else {
         return Vec::new();
     };
     (0..guides).map(|g| std::array::from_fn(|k| buffer[start + 4 * g + k])).collect()
@@ -393,6 +466,22 @@ impl Head {
 fn table(buffer: &[u8], at: usize, len: usize) -> Option<usize> {
     let start = u32_at(buffer, at)? as usize;
     (start >= 0x60 && start != u32::MAX as usize && start.checked_add(len)? <= buffer.len()).then_some(start)
+}
+
+/// The root's two whole strand counts ([`ROOT_FIRST_COUNT`],
+/// [`ROOT_SECOND_COUNT`]).
+fn strand_counts(system: &[u8]) -> [u32; 2] {
+    [ROOT_FIRST_COUNT, ROOT_SECOND_COUNT].map(|at| u32_at(system, at).unwrap_or(0))
+}
+
+/// The root's ramp length where its rows run along the strand's length
+/// ([`ROOT_RAMP_LENGTH`], [`ROOT_ROWS_ALONG_T`]).
+fn ramp_length(system: &[u8]) -> Option<f32> {
+    if system.get(ROOT_FLAGS)? & ROOT_ROWS_ALONG_T != 0 {
+        return None;
+    }
+    let length = half(u16_at(system, ROOT_RAMP_LENGTH)?);
+    (length.is_finite() && length > 0.0).then_some(length)
 }
 
 /// The word per triangle at the offset in +0x48.
@@ -462,20 +551,24 @@ impl Groom {
             }
             triangles.push(tri);
         }
-        let density = (0..head.guides)
-            .map(|g| buffer[head.attributes + 4 * g + 2])
-            .collect();
+        let guide_byte = |k: usize| (0..head.guides).map(|g| buffer[head.attributes + 4 * g + k]).collect();
+        let density = guide_byte(2);
+        let guide_weights = guide_byte(0);
+        let lifts = guide_byte(1);
         let triangle_words = triangle_words(buffer, head.triangle_count);
         let twists = twists(buffer, head.guides);
         let curls = curls(buffer);
         let skin = guide_skin(buffer, head.guides);
         let palette = palette(&image.system);
         let type_weights = type_weights(buffer, head.guides);
+        let curl_weights = curl_weights(buffer, head.guides);
         // The head's later fields, where the head reaches them (its
         // tables start after it).
         let head_end = head.attributes.min(head.triangles).min(head.points);
         let in_head = |at: usize| at + 4 <= head_end;
         let length_cuts = [0x64, 0x68].map(|at| if in_head(at) { LengthCut::read(buffer, at) } else { LengthCut::default() });
+        let frame_mode = if in_head(FRAME_MODE) { buffer[FRAME_MODE] & 7 } else { 0 };
+        let lift_profile = if in_head(LIFT_PROFILE + 12) { std::array::from_fn(|k| buffer[LIFT_PROFILE + k]) } else { [0; 16] };
         let seed = if in_head(0x80) { u32_at(buffer, 0x80).unwrap_or(0) } else { 0 };
         Some(Groom {
             low,
@@ -485,14 +578,21 @@ impl Groom {
             triangles,
             triangle_words,
             density,
+            guide_weights,
+            lifts,
+            lift_profile,
             curls,
             twists,
             skin,
             palette,
             type_weights,
+            curl_weights,
+            frame_mode,
             length_cuts,
             seed,
             page_width: bands::page_width(&image.system),
+            strand_counts: strand_counts(&image.system),
+            ramp_length: ramp_length(&image.system),
         })
     }
 
@@ -511,17 +611,40 @@ impl Groom {
             .sum()
     }
 
-    /// How readily a strand rooted on triangle `triangle` is kept: byte 2
-    /// of its word, at least 1, as the interpolation program takes it
-    /// (`CS_InterpolateStrands`; 1 where the table does not read). The
-    /// bytes of a groom's levels of detail sum alike, coarser triangles
-    /// taking larger ones: a weight by area and density, so roots picked
-    /// at random over the triangles and kept by it spread by area.
-    pub fn accept(&self, triangle: usize) -> u8 {
-        self.triangle_words
-            .get(triangle)
-            .map_or(1, |w| (w >> 16) as u8)
-            .max(1)
+    /// The weight of triangle `triangle` in the first set: byte 0 of its
+    /// word, the strands it roots of the whole count (the bytes sum to
+    /// [`ROOT_FIRST_COUNT`] in every groom checked). The interpolation
+    /// program (`CS_InterpolateStrands`, first set) picks a triangle by a
+    /// hash and keeps the root where a random number falls under this
+    /// over the groom's mean ([`Groom::root_weights`]); 1 where the
+    /// table does not read.
+    pub fn root_weight(&self, triangle: usize) -> f32 {
+        self.triangle_words.get(triangle).map_or(1.0, |w| f32::from(*w as u8))
+    }
+
+    /// The weight of a root on triangle `triangle` in the second set, its
+    /// place blended by `blend`: byte 2 of the triangle's word, at least
+    /// one, times the blend of its guides' first bytes, as the second
+    /// set's program weighs it (byte 1 of the word holds the product).
+    pub fn second_weight(&self, triangle: usize, blend: [f32; 3]) -> f32 {
+        let scale = self.triangle_words.get(triangle).map_or(1, |w| (w >> 16) as u8).max(1);
+        let Some(tri) = self.triangles.get(triangle) else {
+            return 0.0;
+        };
+        let guide = |g: u32| f32::from(self.guide_weights.get(g as usize).copied().unwrap_or(1));
+        f32::from(scale) * tri.iter().zip(blend).map(|(&g, b)| guide(g) * b).sum::<f32>()
+    }
+
+    /// The mean weight over the triangles of the first set and of the
+    /// second (a root at a triangle's centre), the divisors the programs
+    /// keep their roots by: the title passes the drawn share times this
+    /// as a constant (checked: 5.649 against 5.646 and 2.4069 against
+    /// 2.4064 for the protagonist's main groom's two sets).
+    pub fn root_weights(&self) -> [f32; 2] {
+        let count = self.triangles.len().max(1) as f32;
+        let first: f32 = (0..self.triangles.len()).map(|t| self.root_weight(t)).sum();
+        let second: f32 = (0..self.triangles.len()).map(|t| self.second_weight(t, [1.0 / 3.0; 3])).sum();
+        [first / count, second / count]
     }
 
     /// The points of guide `guide`, root first.

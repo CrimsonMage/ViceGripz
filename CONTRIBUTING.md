@@ -34,6 +34,12 @@ Allowed:
 - the project's own artwork, listed by path in `xtask/src/policy.rs`
   (today only the README banner, `docs/assets/vicegripz-banner.webp`): pictures
   we made, never anything from a game, as WebP within the size limit;
+- the window's fonts, by the project owner's decision (2026-12-10): Noto
+  Sans (regular, medium) and Noto Sans Mono from the Noto project's
+  releases, subset to Latin and punctuation, in
+  `apps/vicegripz/assets/fonts/` with their SIL Open Font License
+  (`OFL.txt`), allowed in `xtask/src/policy.rs` by exact path as
+  TrueType files within the size limit;
 - one format file, by the project owner's decision (2026-12-01): the
   BCPack format's constant tables,
   `crates/vg-formats/src/bcpack/bcpack-tables.bin`, allowed in

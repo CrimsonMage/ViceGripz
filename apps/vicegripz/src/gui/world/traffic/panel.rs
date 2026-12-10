@@ -100,6 +100,9 @@ impl WorldView {
             kit::toggle(ui, &mut t.moving_on, "\u{27a4}", "Traffic", "Cars that drive the road paths at their speed limits (held while the world is frozen)");
             kit::toggle(ui, &mut t.markers, "\u{2316}", "Spawn markers", "A post and an arrow at each vehicle spawn point about the eye");
             kit::toggle(ui, &mut t.roads, "\u{2504}", "Road paths", "The road paths' links about the eye: roads light, water blue, tracks grey");
+            let mut exhausts = !t.exhausts_off;
+            kit::toggle(ui, &mut exhausts, "\u{2601}", "Exhausts", "The vehicles' exhaust smoke within its range of the eye");
+            t.exhausts_off = !exhausts;
         });
         ui.horizontal(|ui| {
             kit::label(ui, "Within");
@@ -156,7 +159,9 @@ impl WorldView {
 
     /// The traffic's self-test steps; whether `step` is one of them:
     /// `parked:on|off`, `traffic:on|off`, `traffic:<cars>`,
-    /// `markers:on|off`, `roadlines:on|off`, `vehicles:<radius>`,
+    /// `markers:on|off`, `roadlines:on|off`, `exhausts:on|off`,
+    /// `vehiclepaint:on|off` (the presets' paints, or the view's),
+    /// `vehicles:<radius>`,
     /// `drive[:<name>]` (on the road nearest the view's middle; after
     /// `waitcollision`), `hold:<throttle>:<steering>:<seconds>` (the
     /// driver holds them for that long of the physics' time, then
@@ -181,6 +186,8 @@ impl WorldView {
             },
             "markers" => t.markers = on,
             "roadlines" => t.roads = on,
+            "exhausts" => t.exhausts_off = !on,
+            "vehiclepaint" => t.paint_off = !on,
             "vehicles" => t.budget.radius = number.unwrap_or(t.budget.radius),
             "waitvehicles" if !t.settled() => self.smoke.insert(0, step.to_owned()),
             "waitvehicles" => {}
@@ -214,8 +221,8 @@ impl WorldView {
 
 impl super::Traffic {
     /// Vehicles drawn last frame.
-    fn vehicles_drawn(&self) -> usize {
-        let parked = if self.parked_on { self.parked.iter().take(self.budget.parked).filter(|p| self.shop.ready.contains_key(&p.name)).count() } else { 0 };
+    pub(super) fn vehicles_drawn(&self) -> usize {
+        let parked = if self.parked_on { self.parked.iter().take(self.budget.parked).filter(|p| self.shop.any(&p.name).is_some()).count() } else { 0 };
         parked + self.cars.len()
     }
 
@@ -237,7 +244,7 @@ impl super::Traffic {
     fn nearest_parked(&self, eye: [f32; 3]) -> Option<[f32; 3]> {
         self.parked
             .iter()
-            .filter(|p| self.shop.ready.contains_key(&p.name))
+            .filter(|p| self.shop.any(&p.name).is_some())
             .map(|p| p.position)
             .min_by(|a, b| (a[0] - eye[0]).hypot(a[1] - eye[1]).total_cmp(&(b[0] - eye[0]).hypot(b[1] - eye[1])))
     }

@@ -186,7 +186,7 @@ impl WorldLights {
         let (middle, radius) = circle;
         view.lights = about(all, data, middle, radius);
         let [x, y] = middle;
-        view.windows = all.windows.iter().filter(|w| (w.middle[0] - x).hypot(w.middle[1] - y) < radius + WINDOWS_BEYOND).copied().collect();
+        view.windows = all.windows.iter().filter(|w| (w.corner[0] - x).hypot(w.corner[1] - y) < radius + WINDOWS_BEYOND).copied().collect();
         self.chosen_for = Some(circle);
     }
 

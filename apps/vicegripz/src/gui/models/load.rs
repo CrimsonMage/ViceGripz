@@ -235,7 +235,7 @@ pub fn export(data: Arc<Data>, job: Export, ctx: &egui::Context) -> Receiver<Str
                 let text = vg_content::scene::obj(&loaded, data.library.as_ref());
                 std::fs::write(&job.out, text).map_err(|e| format!("{}: {e}", job.out.display()))?;
             }
-            Ok(format!("{} triangles written to {}", loaded.triangles(), job.out.display()))
+            Ok(format!("{} triangles written to {}", crate::gui::kit::thousands(loaded.triangles() as u64), job.out.display()))
         });
         let _ = send.send(written.unwrap_or_else(|e| format!("Not written: {e}")));
         ctx.request_repaint();

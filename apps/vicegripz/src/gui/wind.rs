@@ -82,7 +82,7 @@ impl Wind {
     /// The switch in a view's row of controls.
     pub fn switch(&mut self, ui: &mut egui::Ui) {
         let mut on = self.on;
-        if super::kit::toggle(ui, &mut on, super::kit::glyph::WIND, "Wind", "Wind: trees, grass and cables sway, the water's waves run (off: as modelled)") {
+        if super::kit::toggle(ui, &mut on, super::kit::glyph::WIND, "", "Wind: trees, grass and cables sway, the water's waves run (off: as modelled)") {
             if on { self.run() } else { self.on = false }
         }
     }

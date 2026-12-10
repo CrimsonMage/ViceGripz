@@ -49,13 +49,27 @@ pub(super) fn shaded(mut look: Look, material: &model::Material, data: &Data) ->
         Kind::WeaponRegions | Kind::WeaponStandard => Family::Gun,
         Kind::Trim => Family::Plain,
     };
-    // The vehicle's program reads the first layer only; the vehicle's
-    // values take the rows a plant's or emissive layer's program would.
+    // The part's paint among the vehicle's records (`look::paint`).
+    look.vehicle_paint = shading.paint_use(look.tint).map_or(0, |u| u as u8 + 1);
+    // The vehicle's program reads the first layer only and no two-layer
+    // masks; the vehicle's values take the rows a plant's or emissive
+    // layer's program would.
     look.flora = None;
     look.layer = None;
     look.layer_blend = None;
+    look.layer_masks = None;
+    look.layer_material = None;
     let own_colour = |id: u64| material.textures.iter().any(|t| t.id == id && matches!(Role::of(t.parameter), Role::Colour | Role::Layer(0)));
     look.colour = look.colour.filter(|&id| own_colour(id));
+    // A window or a lamp's cover is the absorbing glass of
+    // `standard_alpha` (`flora::vehicle_program`), its absorption tinted
+    // by the window tint in its paint record (`flora.wgsl`'s
+    // `flora_blend`), not the vehicle program's.
+    if let Some(glass) = vg_content::look::flora::vehicle_program(name, material).filter(|f| f.transmits()) {
+        look.flora = Some(glass);
+        look.vehicle = None;
+        return look;
+    }
     look.vehicle = Some(shading);
     look
 }

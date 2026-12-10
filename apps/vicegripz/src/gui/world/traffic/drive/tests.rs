@@ -34,7 +34,7 @@ fn roads() -> Roads {
 }
 
 fn car(from: u32, link: u32, along: f32, speed: f32) -> Car {
-    Car { model: 0, length: 4.0, from, link, along, speed, seed: 1 }
+    Car { model: 0, length: 4.0, from, link, along, speed, seed: 1, spawn: 1 }
 }
 
 #[test]

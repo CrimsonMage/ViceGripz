@@ -145,7 +145,7 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 // | 24 | a batched prop's lowest level | 13 (unused by non-layered parts) | xlate (translated families) |
 // | 25-28, 29 | a plant, cable, emissive-layer, glass, liquid or tree imposter program (`look::flora`) and its wind; the extras are off for it | 0-6 | flora |
 // | 30 | a translated program, its number in row 13's w (`XLATE_*`): 1 an interior's room behind its windows (`look::room`, `families/interior.wgsl`; slot 9 its card atlas), 2 a retroreflector, 3 an anisotropy, 4 a thin film (`look::lobe`, `families/lobes.wgsl`; row 4 their terms, slot 13 their texture) | 4-5, 12-13 (a lobe 4 and 13): a decal's (bits 16, 20) and a prop's (24), such a part is neither (a retroreflecting decal, a road marking, takes 4 and 13 where it has no height blend: bit 16's rows); clear of a vehicle's 0-2 (bit 31, never an interior); flora's 0-6 overlap but a flora part takes no extras, and the program tests bit 30 only without a flora program | xlate (translated families) |
-// | 31 | a vehicle's or weapon's material (`families/vehicle.wgsl`; its kind a sub-mode in row 0) | 0-2 (bits 12 and 14 cleared for it) | veh |
+// | 31 | a vehicle's or weapon's material (`families/vehicle.wgsl`; its kind a sub-mode in row 0); a lamp's emissive layer in rows 3, 16, 17 (`look::vehicle::PROGRAM_ROWS`) | 0-3, 16-17 (bits 12, 14, 15, 18 and 22 cleared for it) | veh |
 //
 // The hair's lighting (`families/hair.wgsl`, pedshade) takes no bit or
 // row: a grown strand is marked by its vertices (`shade.x` < 0) and its
@@ -160,7 +160,8 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
 /// What a part without four layers keeps in the four-layer slots: a
 /// height-blended decal its height texture, a two-layer material its
 /// masks and its second layer's material map, an interior its card
-/// atlas, a special look its mask, a lettering its font atlas.
+/// atlas, a special look its mask, a lettering its font atlas, a
+/// vehicle's part its wear masks, dirt and grime maps.
 struct KeptSlots {
     height: bool,
     masks: bool,
@@ -168,6 +169,7 @@ struct KeptSlots {
     room: bool,
     lobe: bool,
     lettering: bool,
+    vehicle: bool,
 }
 
 impl KeptSlots {
@@ -178,6 +180,7 @@ impl KeptSlots {
             || (self.room && slot == ROOM_ATLAS_SLOT)
             || (self.lobe && slot == LOBE_TEXTURE_SLOT)
             || (self.lettering && slot == LETTERING_SLOT)
+            || (self.vehicle && vg_content::look::VEHICLE_MAP_SLOTS.contains(&slot))
     }
 }
 
@@ -288,11 +291,29 @@ fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::T
     flags
 }
 
+/// A vehicle's or weapon's values in their rows (`look::vehicle`), and
+/// the flags with bit 31 set and the extras whose rows they take cleared.
+fn vehicle_values(vehicle: &vg_content::look::vehicle::Shading, flags: u32, values: &mut vg_content::look::MaterialValues) -> u32 {
+    values[..vehicle.values.len()].copy_from_slice(&vehicle.values);
+    for (row, value) in vg_content::look::vehicle::PROGRAM_ROWS.into_iter().zip(vehicle.program) {
+        values[row] = value;
+    }
+    flags & !(1 << 12 | 1 << 14 | 1 << 15 | 1 << 18 | 1 << 22) | 1 << 31
+}
+
 /// A vehicle's lamp's last four values with its emissive multiplier 0
 /// where its light is not among `lamps` (`look::vehicle::LampGroup`).
-/// A lamp told apart pixel by pixel takes the switches in `more.y`.
+/// A lamp told apart pixel by pixel takes the switches in `more.y`; a
+/// brake disc whether the brake lights are on.
 fn lamp_switched(mut more: [f32; 4], part: &Part, lamps: u32) -> [f32; 4] {
-    let Some(lamp) = part.look.vehicle.filter(|v| v.kind == vg_content::look::vehicle::Kind::Lamp) else {
+    use vg_content::look::vehicle::{Kind, LampGroup};
+    // A brake disc glows by its light record, which the brake lights'
+    // switch stands for (`more.y`, `vehicle_paint.wgsl`'s `disc_glow`).
+    if part.look.vehicle.is_some_and(|v| v.kind == Kind::Wheel && f32::from_bits(v.values[0][2]) > 0.5) {
+        more[1] = f32::from(u8::from(lamps & 1 << LampGroup::Brake as u32 != 0));
+        return more;
+    }
+    let Some(lamp) = part.look.vehicle.filter(|v| v.kind == Kind::Lamp) else {
         return more;
     };
     match lamp.lamp_group() {
@@ -721,6 +742,7 @@ impl Gpu {
                 room: part.look.room.is_some(),
                 lobe: part.look.lobe.is_some(),
                 lettering: part.look.lettering.is_some(),
+                vehicle: part.look.vehicle_paint > 0,
             };
             for (slot, id) in ids.iter_mut().enumerate().skip(9) {
                 if !kept.keeps(slot) {
@@ -760,10 +782,7 @@ impl Gpu {
         // its values in rows 0 to 2 (where a dirt shader's and a two-layer
         // blend's would be: those are not drawn on it).
         let flags = match part.look.vehicle.filter(|_| uber.is_none()) {
-            Some(vehicle) => {
-                values[..vehicle.values.len()].copy_from_slice(&vehicle.values);
-                flags & !(1 << 12 | 1 << 14) | 1 << 31
-            }
+            Some(vehicle) => vehicle_values(&vehicle, flags, &mut values),
             None => flags,
         };
         let is_cube = |id: u64| frame.textured && !frame.wire && studio && self.textures.get(&id).is_some_and(|t| t.cube);
@@ -990,7 +1009,10 @@ impl Gpu {
                 Pass::Shadow => cascade,
                 _ => 0,
             };
-            let words = [part.look.family as u32, d.flags, number, u32::from(frame.wire) | u32::from(part.look.stack) << 8];
+            // Bits 24 to 31 of the last word: a vehicle part's slot map
+            // plus one (`families/vehicle_paint.wgsl`; bits 16 to 23 are
+            // a hair part's slot, `draw/hair.rs`).
+            let words = [part.look.family as u32, d.flags, number, u32::from(frame.wire) | u32::from(part.look.stack) << 8 | u32::from(part.look.vehicle_paint) << 24];
             let values = part_bytes(self.tint(part, frame), part.look.values.floats(), words, lamp_switched(more_values(part), part, self.shading.lamps));
             if bound_values != Some(values) {
                 pass.set_immediates(0, &values);
@@ -1155,14 +1177,30 @@ impl Gpu {
         // The grown strands, shaded once a pixel (`draw/hair.rs`).
         self.resolve_grown(&mut pass, shared, frame, view, grown);
         let triangles = solid_triangles + self.record(&mut pass, shared, frame, blended, Pass::Blended, 0);
-        // The lights' glows over what is drawn (`vs_glow`).
-        let glows = frame.lights.len().min(device::MAX_LIGHTS as usize) as u32;
+        // The lights' glows over what is drawn (`vs_glow`); the windows
+        // after them are the window pass's.
+        let glows = super::windows::first_window(&frame.lights[..frame.lights.len().min(device::MAX_LIGHTS as usize)]) as u32;
         if glows > 0 && !frame.flat && !frame.wire {
             pass.set_pipeline(&shared.glow);
             pass.set_bind_group(0, &view.frame_bind, &[]);
             pass.draw(0..6, 0..glows);
         }
         triangles
+    }
+
+    /// The night's window light (`windows.rs`) from the windows among
+    /// the frame's lights, against the depth pass's depth (none without
+    /// a depth pass): before the colour pass, which reads it; timed
+    /// between marks 0 and 1, the colour pass to mark 2.
+    fn window_pass(queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, shared: &Shared, frame: &Frame, view: &ViewTargets, depth_pass: bool) {
+        shared.windows.mark(encoder, 0);
+        if depth_pass {
+            let lights = &frame.lights[..frame.lights.len().min(device::MAX_LIGHTS as usize)];
+            let clip = reversed(&frame.clip);
+            let camera = super::windows::Camera { clip, unclip: inverse(&clip), eye: frame.eye, tan_half: frame.tan_half };
+            view.windows.draw(queue, encoder, &shared.windows, &camera, super::windows::first_window(lights) as u32..lights.len() as u32);
+        }
+        shared.windows.mark(encoder, 1);
     }
 
     /// Writes what the view's passes read of `frame`: its uniforms (with
@@ -1178,6 +1216,8 @@ impl Gpu {
         };
         view.frames = view.frames.wrapping_add(1);
         let rooms = write_rooms(queue, &view.rooms, frame);
+        let tint_of = |slot: u8| self.shading.tints[usize::from(slot)];
+        view.vehicle_records.write(queue, (tint_of(tint::PRIMARY), tint_of(tint::SECONDARY)), &self.shading.paint, self.shading.dirt);
         queue.write_buffer(&view.frame, 0, &frame_bytes(frame, cascades, switches, (view.size, rooms), (if occlusion { 1.0 } else { 0.0 }, traced, reflected)));
         queue.write_buffer(&view.occlusion, 0, &occlusion_bytes(frame, view.size, view.frames));
         let mut bytes = bytes_of(&frame.instances).to_vec();
@@ -1278,10 +1318,12 @@ impl Gpu {
             Self::trace_reflections(queue, encoder, shared, frame, view);
         }
         laps.lap(super::phases::Phase::Depth);
+        Self::window_pass(queue, encoder, shared, frame, view, depth_pass);
         let triangles = self.colour_pass(encoder, shared, frame, view, (&solid, &blended, &grown), (depth_pass, air.is_some()));
+        shared.windows.mark(encoder, 2);
         laps.lap(super::phases::Phase::Colour);
         // The hair blur over the resolved picture (`draw/hair.rs`).
-        Self::blur_grown(encoder, shared, view, &grown);
+        Self::blur_grown(encoder, shared, frame, view, &grown);
         self.graded = false;
         if let (Some(_), Some(atmosphere)) = (&air, self.atmosphere.as_mut()) {
             Self::atmosphere_and_particles(atmosphere, &mut self.particles, (device, queue), encoder, shared, frame, view);

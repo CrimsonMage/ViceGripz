@@ -9,8 +9,10 @@ mod background;
 mod capture;
 mod chrome;
 mod daylight;
+mod effect_assets;
 mod frames;
 mod gpu;
+mod icons;
 mod items;
 mod kit;
 mod lamps;
@@ -129,6 +131,8 @@ pub struct App {
     pub files_open: Option<bool>,
     /// The frame times are shown in the status bar.
     show_frames: bool,
+    /// The self-test folded the side panels (`foldside`): not remembered.
+    side_by_test: bool,
     /// An entry to pick once the file is open.
     then_entry: Option<usize>,
     /// Texture databases open as thumbnails.
@@ -167,6 +171,7 @@ impl App {
             frames: String::new(),
             files_open: None,
             show_frames: true,
+            side_by_test: false,
             status: "Pick a file. Texture databases (.ttpf) and archives (.rpf) are read.".into(),
             then_entry: None,
             thumbnails: false,
@@ -264,8 +269,11 @@ impl App {
             tab,
             open_texture: None,
         };
-        pane.world.side_open = !fold_side;
-        pane.models.pane.materials_open = !fold_side;
+        // The side panels as last chosen, unless the self-test folds them.
+        self.side_by_test |= fold_side;
+        let side_open = !fold_side && self.state.side.unwrap_or(true);
+        pane.world.side_open = side_open;
+        pane.models.set_side_open(side_open);
         if self.smoke.first().is_some_and(|s| s == "records") && records_ok {
             self.smoke.remove(0);
             pane.tab = PaneTab::Records;
@@ -351,7 +359,7 @@ impl App {
                 .show_separator_line(false)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if theme::chevron(ui, "\u{2039}", "Fold the files (Ctrl+B)") {
+                        if theme::chevron(ui, "\u{2039}", &format!("Fold the files ({})", kit::shortcut(ui.ctx(), false, "B"))) {
                             self.choose_files(false);
                         }
                         theme::section(ui, "Dump");
@@ -362,7 +370,7 @@ impl App {
         } else {
             let name = self.selected.as_ref().and_then(|p| p.file_name()).map_or_else(|| "files".to_owned(), |n| n.to_string_lossy().into_owned());
             egui::Panel::left("files-folded").exact_size(30.0).resizable(false).frame(theme::strip_frame()).show(ui, |ui| {
-                if theme::folded_strip(ui, "\u{203a}", &name, "Show the files (Ctrl+B)") {
+                if theme::folded_strip(ui, "\u{203a}", &name, &format!("Show the files ({})", kit::shortcut(ui.ctx(), false, "B"))) {
                     self.choose_files(true);
                 }
             });
@@ -378,6 +386,7 @@ impl App {
         if let Some(status) = status {
             self.status = status;
         }
+        self.remember_side();
         let wanted = match &mut self.content {
             Content::Archive(pane) => pane.open_texture.take(),
             _ => None,
@@ -408,9 +417,9 @@ impl App {
         self.state.save();
     }
 
-    /// Ctrl+B folds or unfolds the files, Ctrl+Shift+B the side panel
-    /// of the view shown (the World's flying and categories, the Models
-    /// view's materials).
+    /// The command key (Ctrl, or Cmd on macOS) and B folds or unfolds
+    /// the files; with Shift, the side panel of the view shown (the
+    /// World's inspector, the Models view's list or inspector).
     fn folding_keys(&mut self, ctx: &egui::Context) {
         let (side, files) = ctx.input_mut(|i| {
             let side = i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::B));
@@ -419,13 +428,45 @@ impl App {
         if files {
             self.choose_files(!self.files_shown());
         }
-        if side && let Content::Archive(pane) = &mut self.content {
-            match pane.tab {
-                PaneTab::World => pane.world.side_open = !pane.world.side_open,
-                PaneTab::Models => pane.models.pane.materials_open = !pane.models.pane.materials_open,
-                _ => {}
-            }
+        if side && let Some(open) = self.side_open() {
+            self.set_side_open(!open);
         }
+    }
+
+    /// Whether the side panel of the view shown is unfolded (the World's
+    /// inspector, the Models view's list or inspector); `None` for a view
+    /// without one.
+    fn side_open(&self) -> Option<bool> {
+        let Content::Archive(pane) = &self.content else {
+            return None;
+        };
+        match pane.tab {
+            PaneTab::World => Some(pane.world.side_open),
+            PaneTab::Models => Some(pane.models.side_open()),
+            _ => None,
+        }
+    }
+
+    /// Unfolds or folds the side panels of the World and Models views
+    /// together.
+    fn set_side_open(&mut self, open: bool) {
+        if let Content::Archive(pane) = &mut self.content {
+            pane.world.side_open = open;
+            pane.models.set_side_open(open);
+        }
+    }
+
+    /// Remembers the side panels' folding once it changed (by the keys
+    /// or a panel's own chevron), and applies it to both views.
+    fn remember_side(&mut self) {
+        let Some(open) = self.side_open() else {
+            return;
+        };
+        if !self.side_by_test && self.state.side != Some(open) && (self.state.side.is_some() || !open) {
+            self.state.side = Some(open);
+            self.state.save();
+        }
+        self.set_side_open(open);
     }
 
     fn content(&mut self, ui: &mut egui::Ui) -> Option<String> {

@@ -205,6 +205,13 @@ impl Lods {
         if high { self.hi.or(self.plain).or(self.mid) } else { self.mid.or(self.plain).or(self.hi) }
     }
 
+    /// The model seen from afar: the plain (the far model: a vehicle's
+    /// `<name>` is one lod-shaded body, the evaluator's feed on the
+    /// vehicle shaders, 9.7), else `_mid`; never `_hi`.
+    pub fn distant(&self) -> Option<u32> {
+        self.plain.or(self.mid)
+    }
+
     pub fn any(&self) -> bool {
         self.hi.is_some() || self.mid.is_some() || self.plain.is_some()
     }
@@ -1094,6 +1101,9 @@ pub struct Placed {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct VehicleChoice {
     pub high: bool,
+    /// The far models instead ([`Lods::distant`]; the body and the
+    /// wheels fall back on any of theirs): a vehicle seen from afar.
+    pub distant: bool,
     /// Its parts shown, by their number in [`Vehicle::parts`].
     pub parts: Vec<usize>,
     pub rim: Option<usize>,
@@ -1110,10 +1120,16 @@ pub struct VehicleChoice {
 
 
 impl VehicleChoice {
+    /// The model of `lods` it takes.
+    fn model_of(&self, lods: &Lods) -> Option<u32> {
+        if self.distant { lods.distant() } else { lods.pick(self.high) }
+    }
+
     /// The body's own pieces, high detail, the suggested wheels.
     pub fn first(garage: &Garage, vehicle: &Vehicle) -> VehicleChoice {
         VehicleChoice {
             high: true,
+            distant: false,
             parts: (0..vehicle.parts.len()).filter(|&p| vehicle.parts[p].is_body()).collect(),
             rim: Garage::suggest(&garage.rims, vehicle, true),
             tyre: Garage::suggest(&garage.tyres, vehicle, false),
@@ -1162,7 +1178,7 @@ pub fn plan_vehicle(
 ) -> (Vec<Placed>, f32) {
     let centred_of = |m: u32| box_of(m).is_some_and(|(low, high)| (low[0] + high[0]).abs() < 0.05);
     let mut out = Vec::new();
-    let Some(body) = vehicle.body.pick(choice.high) else {
+    let Some(body) = choice.model_of(&vehicle.body).or_else(|| vehicle.body.pick(choice.high)) else {
         return (out, 0.0);
     };
     out.push(Placed { model: body, matrix: IDENTITY, role: Role::Body });
@@ -1174,7 +1190,7 @@ pub fn plan_vehicle(
         let Some(part) = vehicle.parts.get(p) else {
             continue;
         };
-        if let Some(model) = part.lods.pick(choice.high) {
+        if let Some(model) = choice.model_of(&part.lods) {
             // A damaged panel is stored in its panel bone's frame.
             let panel = damaged_panel(&part.name).and_then(|name| skeleton.find(name));
             let matrix = match panel {
@@ -1194,7 +1210,7 @@ pub fn plan_vehicle(
     let frames = wheel_frames(&skeleton, 1.0);
     let radius = choice.radius.unwrap_or_else(|| wheel_radius(&frames));
     // The tyre's own reach (a car tyre's 0.79) scaled to the radius.
-    let tyre = choice.tyre.and_then(|k| garage.tyres.get(k)).and_then(|t| t.lods.pick(choice.high));
+    let tyre = choice.tyre.and_then(|k| garage.tyres.get(k)).and_then(|t| choice.model_of(&t.lods).or_else(|| t.lods.pick(false)));
     let reach = tyre.and_then(&box_of).map_or(0.79, |(_, high)| high[1].max(high[2])).max(0.05);
     for (name, frame) in &frames {
         // The front wheels turn with the steering.
@@ -1202,7 +1218,10 @@ pub fn plan_vehicle(
         let frame = if front { crate::rigid::steered(frame, choice.panels.steer) } else { *frame };
         let matrix = mul(&frame, &scale(radius / reach));
         for (list, pick, role) in [(&garage.rims, choice.rim, Role::Wheel), (&garage.tyres, choice.tyre, Role::Tyre)] {
-            if let Some(model) = pick.and_then(|k| list.get(k)).and_then(|w| w.lods.pick(choice.high)) {
+            // Wheels seen from afar fall back on any of their models: few
+            // have a far one, and every kind shares them.
+            let wheel = pick.and_then(|k| list.get(k));
+            if let Some(model) = wheel.and_then(|w| choice.model_of(&w.lods).or_else(|| w.lods.pick(false))) {
                 out.push(Placed { model, matrix, role: role.clone() });
             }
         }

@@ -17,9 +17,9 @@ const BEHAVIOURS: usize = 0x188;
 const TEXTURE_SLOTS: usize = 0x2f0;
 const SHADER_OPTIONS: usize = 0x370;
 const KEYFRAME_TEXTURE: usize = 0x388;
-/// The draw word: low byte uninterpreted (1 to 4 seen), next byte the
-/// draw kind.
-const DRAW: usize = 0x410;
+/// The sort mode byte; the draw kind is the next.
+const SORT_MODE: usize = 0x410;
+const DRAW_KIND: usize = 0x411;
 
 /// Texture slots of a particle rule, 64-bit texture database ids, 8
 /// bytes apart from +0x2f0.
@@ -146,8 +146,13 @@ pub struct ParticleRule {
     /// Texture database ids, 0 where a slot is empty ([`TEXTURE_SLOT_ROLES`]).
     pub textures: [u64; TEXTURE_SLOT_COUNT],
     pub shader_options: Vec<ShaderOption>,
-    /// The byte at +0x410, uninterpreted.
-    pub draw_low: u8,
+    /// How its particles are sorted for drawing (+0x410, 0 to 4 seen;
+    /// read: the title copies it into the GPU emitter record's word at
+    /// 388, from which the GPU draw-batch program makes each particle's
+    /// sort key: 0 its distance from the camera, 1 that negated, 2 its
+    /// age, 3 that negated, 4 a random pick, else none). Not a blend:
+    /// smoke and flames have every value.
+    pub sort_mode: u8,
     pub draw: DrawKind,
     /// The draw-variable texture (+0x388), if it reads; not the
     /// behaviours' curves ([`KeyframeTexture`]).
@@ -176,7 +181,7 @@ impl ParticleRule {
 
 /// The particle rule at `at`, keyed by `name_hash`.
 pub fn read_particle(resource: &Resource, at: usize, name_hash: u32) -> Option<ParticleRule> {
-    let draw = resource.u8(at + DRAW + 1)?;
+    let draw = resource.u8(at + DRAW_KIND)?;
     Some(ParticleRule {
         name_hash,
         name: resource.text(at + PARTICLE_NAME).unwrap_or_default(),
@@ -184,7 +189,7 @@ pub fn read_particle(resource: &Resource, at: usize, name_hash: u32) -> Option<P
         behaviours: resource.pointers(at + BEHAVIOURS).into_iter().map(|b| read_behaviour(resource, b)).collect::<Option<_>>()?,
         textures: texture_slots(resource, at)?,
         shader_options: shader_options(resource, at + SHADER_OPTIONS)?,
-        draw_low: resource.u8(at + DRAW)?,
+        sort_mode: resource.u8(at + SORT_MODE)?,
         draw: DrawKind::of(draw),
         keyframe_texture: resource.pointer(at + KEYFRAME_TEXTURE).and_then(|k| keyframe::read_texture(resource, k)),
         raw: resource.bytes_up_to(at, PARTICLE_RULE_SIZE).map(<[u8]>::to_vec).unwrap_or_default(),

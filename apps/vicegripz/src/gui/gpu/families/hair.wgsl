@@ -57,11 +57,14 @@
 // inferred) read through tables not ported: 0 here, dry.
 const STAND_IN_PROPERTIES: vec3<f32> = vec3<f32>(0.5, 0.9, 1.0);
 // B's fade with the distance from the eye: `sat(1.1111112 - 222.22223 k
-// d)`, `d` the linear distance and `k` a frame constant times a view
-// constant, not read: 0, so no fade.
+// d)`, `d` the view depth and `k` the frame's `tan` of half the vertical
+// field of view (its constant at +4, 0.444391 in the captured frame, one
+// over the projection's 2.25027) times a view constant at +344, 1/2048:
+// a fade by the strand's size on the screen, nothing within about 2.3 m
+// at that view, gone by 23 m.
 const HAIR_FADE_NEAR: f32 = 1.1111112;
 const HAIR_FADE_SLOPE: f32 = 222.22223;
-const HAIR_FADE_SCALE: f32 = 0.0;
+const HAIR_FADE_SCALE: f32 = 1.0 / 2048.0;
 // The title's absorption of a strand of colour `c`: `0.04785 log2(c)^2`
 // per unit of path (`T = 2^(-sigma path)`; the program's logarithm and
 // exponential are base two, with no factor of `ln 2` beside them).
@@ -138,10 +141,13 @@ fn hair_view(t: vec3<f32>, v: vec3<f32>, colour: vec3<f32>, properties: vec3<f32
 }
 
 // The translucency (property B) as the lighting weighs it at `world`:
-// faded out with the distance from the eye (feed 69, port question 3).
+// faded out with the strand's view depth over the field of view's
+// `tan`, as the title fades it (`HAIR_FADE_SCALE`).
 fn hair_round_light(world: vec3<f32>, translucency: f32) -> f32 {
-    let distance = length(world - frame.eye.xyz);
-    return translucency * clamp(HAIR_FADE_NEAR - HAIR_FADE_SLOPE * HAIR_FADE_SCALE * distance, 0.0, 1.0);
+    let c = frame.clip;
+    let depth = abs(c[0][3] * world.x + c[1][3] * world.y + c[2][3] * world.z + c[3][3]);
+    let tan_half = 1.0 / max(length(vec3<f32>(c[0][1], c[1][1], c[2][1])), 1e-6);
+    return translucency * clamp(HAIR_FADE_NEAR - HAIR_FADE_SLOPE * HAIR_FADE_SCALE * tan_half * depth, 0.0, 1.0);
 }
 
 // The share of the light through one strand passed on, from the binormal
@@ -338,15 +344,21 @@ fn hair_light(colour: vec3<f32>, t: vec3<f32>, n: vec3<f32>, v: vec3<f32>, l: ve
 // ---- Strands as drawn: widened to the pixel, covering their share ----
 //
 // As the title's strand program (`VS_HairStrandGeometry`) draws a strand:
-// no narrower than a pixel's footprint at its distance (clamped to 1e-6
-// to 0.01 m), its own width over the drawn width its coverage, times
-// `1 + boost x 720/255 / screen height` (the instance record's byte: not
-// found, so none; inferred). The visibility pass keeps a strand's pixel
+// no narrower than its footprint at its distance (clamped to 1e-6 to
+// 0.01 m), its own width over the drawn width its coverage, times
+// `1 + boost x 720/255 / screen height` (the instance record's byte at
+// +141: 0 for the protagonist's hair in the captured frame, so none).
+// The footprint is two pixels: the program's constant (the high half of
+// `user_data[12]`, over 256) times the distance was 0.001234 m a metre
+// away, twice the pixel's height at the frame's projection (2 / (2.25027
+// x 1440) = 0.000617 m). The visibility pass keeps a strand's pixel
 // where that coverage passes the title's interleaved gradient noise
 // (below, `fs_hair_vis`).
 
 // The narrowest and widest footprint a strand is widened to, metres.
 const STRAND_FOOTPRINT_MIN: f32 = 1e-6;
+// The pixels a strand's footprint spans.
+const STRAND_FOOTPRINT_PIXELS: f32 = 2.0;
 const STRAND_FOOTPRINT_MAX: f32 = 0.01;
 // The coverage boost: its scale, and the record's byte (not found: 0).
 const STRAND_BOOST_SCALE: f32 = 2.8235295;
@@ -364,14 +376,16 @@ fn grown_strand(tangent: vec4<f32>) -> bool {
     return tangent.w > STRAND_MARK - 0.5;
 }
 
-// A pixel's footprint at `world`, metres: the view's clip `w` there times
-// the pixel's height at a unit of `w` (from the clip matrix's second row,
-// whose length is the projection's vertical scale), clamped.
+// A strand's footprint at `world`, metres: the view's clip `w` there
+// times the pixel's height at a unit of `w` (from the clip matrix's
+// second row, whose length is the projection's vertical scale), times
+// `STRAND_FOOTPRINT_PIXELS`, clamped.
 fn strand_footprint(world: vec3<f32>) -> f32 {
     let c = frame.clip;
     let w = c[0][3] * world.x + c[1][3] * world.y + c[2][3] * world.z + c[3][3];
     let vertical = length(vec3<f32>(c[0][1], c[1][1], c[2][1]));
-    return clamp(2.0 * abs(w) / max(vertical * frame.screen.y, 1e-6), STRAND_FOOTPRINT_MIN, STRAND_FOOTPRINT_MAX);
+    let pixel = 2.0 * abs(w) / max(vertical * frame.screen.y, 1e-6);
+    return clamp(STRAND_FOOTPRINT_PIXELS * pixel, STRAND_FOOTPRINT_MIN, STRAND_FOOTPRINT_MAX);
 }
 
 // The signed half width a strand's vertex is moved across it: its own
@@ -411,16 +425,17 @@ fn strand_casts(uv: vec2<f32>, half_width: f32) -> bool {
 @group(2) @binding(1) var hair_depth: texture_depth_2d;
 
 // The title's keep test: interleaved gradient noise at the pixel, its
-// coordinates moved by a step per strand, (strand + 37) mod 64 of them.
-// The title adds the frame number to the strand's and averages the
-// frames in its temporal filter; this renderer has none, so the frame is
-// left out and the picture stands still.
+// coordinates moved by a step per strand and frame, (strand + 37 +
+// frame) mod 64 of them, so each frame keeps other pixels of a strand
+// and the temporal filter averages them into its coverage (here the
+// hair's own average of still frames, `fs_hair_blur`).
 const KEEP_NOISE_X: f32 = 0.06711056;
 const KEEP_NOISE_Y: f32 = 0.00583715;
 const KEEP_NOISE_SCALE: f32 = 52.982918;
 const KEEP_NOISE_STEP: f32 = 5.588238;
 // The instance record's quad mask (+140 byte 3): a bit per pixel of each
-// 2x2 quad a strand may cover. The record is not found: every pixel.
+// 2x2 quad a strand may cover (0xf, every pixel, for the protagonist's
+// hair in the captured frame).
 const STRAND_QUAD_MASK: u32 = 0xfu;
 // The texel's second word: bits 0 to 7 the slot plus one, 8 to 15 the
 // strand's number (`assembled/hair.rs`, `STRAND_NUMBERS`), 16 and 17 its
@@ -432,9 +447,10 @@ const STRAND_BAND_SHIFT: u32 = 16u;
 const STRAND_ALONG_SHIFT: u32 = 20u;
 const STRAND_ALONG_STEPS: f32 = 4095.0;
 
-// The pixel's threshold for strand number `strand`.
-fn strand_keep_threshold(pixel: vec2<f32>, strand: u32) -> f32 {
-    let moved = floor(pixel) + KEEP_NOISE_STEP * f32((strand + 37u) & 63u);
+// The pixel's threshold for strand number `strand` in frame number
+// `frame_number`.
+fn strand_keep_threshold(pixel: vec2<f32>, strand: u32, frame_number: u32) -> f32 {
+    let moved = floor(pixel) + KEEP_NOISE_STEP * f32((strand + 37u + frame_number) & 63u);
     return fract(KEEP_NOISE_SCALE * fract(dot(moved, vec2<f32>(KEEP_NOISE_X, KEEP_NOISE_Y))));
 }
 
@@ -486,11 +502,12 @@ fn strand_texel(in: Varyings, strand: u32) -> vec2<u32> {
 
 // The visibility pass: a strand's fragment is kept where the pixel's
 // threshold falls under its coverage (its own width over the footprint,
-// `strand_coverage`) and leaves its texel, nearest winning by depth.
+// `strand_coverage`) and leaves its texel, nearest winning by depth. The
+// frame's number comes in the part's pass word (`draw/hair.rs`).
 @fragment
 fn fs_hair_vis(in: Varyings) -> @location(0) vec2<u32> {
     let strand = strand_number(in.uv);
-    if !quad_keeps(in.position.xy) || strand_keep_threshold(in.position.xy, strand) >= strand_coverage(in.uv2.y, in.world) {
+    if !quad_keeps(in.position.xy) || strand_keep_threshold(in.position.xy, strand, part.pass_) >= strand_coverage(in.uv2.y, in.world) {
         discard;
     }
     return strand_texel(in, strand);
@@ -618,12 +635,39 @@ fn fs_hair_resolve(r: HairResolveVaryings) -> HairResolved {
 // 2^(-0.7213475 / sigma^2)`, which is `e^(-1 / (2 sigma^2))`), with no
 // depth test; the rest passes through. The title's sigma is two per-draw
 // values lerped by the hair's projected size, not found
-// (`HAIR_BLUR_SIGMA`, inferred). The title's temporal filter resolves the
-// keep noise first, frame to frame; this renderer has none, so the noise
-// stands still and this blur is all that softens it.
+// (`HAIR_BLUR_SIGMA`, inferred).
+//
+// Before it, the title's temporal filter averages the frames, each of
+// which kept other pixels of every strand (`strand_keep_threshold`), so
+// a strand reads as its coverage, not as scattered dots. This renderer
+// has no temporal filter: near the hair, the blur first averages the
+// picture with the frames before it while the view stands still (each
+// pixel `mix(history, picture, weight)`, the weight one over the frames
+// averaged, at least one in 64: the noise's cycle; `draw/hair.rs` starts
+// it again when the view or its strands change), and keeps that average
+// for the next frame. A stand-in for the title's filter, whose own
+// weights are not read: still views only, nothing reprojected.
 
 // The picture before the blur (a copy of the view's resolved picture).
 @group(2) @binding(2) var hair_blur_source: texture_2d<f32>;
+// The average of the frames before, near the hair (`hair_vis.rs`).
+@group(2) @binding(3) var hair_history: texture_2d<f32>;
+// The scene's depth after the colour pass (the blur's group alone): a
+// strand's pixel the scene hides is not the hair's.
+@group(2) @binding(4) var hair_scene_depth: texture_depth_multisampled_2d;
+
+// The share of this frame in the average: x (1 starts it again).
+struct HairAverage {
+    weight: vec4<f32>,
+}
+var<immediate> hair_average: HairAverage;
+
+// The blur's two outputs: the picture, and the average kept for the next
+// frame.
+struct HairBlurred {
+    @location(0) picture: vec4<f32>,
+    @location(1) history: vec4<f32>,
+}
 
 // The blur's exponent over sigma squared, and sigma in pixels (inferred).
 const HAIR_BLUR_EXPONENT: f32 = 0.7213475;
@@ -640,18 +684,44 @@ fn hair_kept(pixel: vec2<i32>) -> bool {
     return (textureLoad(hair_ids, pixel, 0).y & STRAND_SLOT_MASK) != 0u;
 }
 
-@fragment
-fn fs_hair_blur(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(position.xy);
-    let last = vec2<i32>(textureDimensions(hair_blur_source)) - 1;
-    var near_hair = false;
+// The average of the frames at `pixel`: this frame's picture mixed into
+// the history by the frame's weight.
+fn hair_averaged(pixel: vec2<i32>) -> vec4<f32> {
+    let picture = textureLoad(hair_blur_source, pixel, 0);
+    return mix(textureLoad(hair_history, pixel, 0), picture, hair_average.weight.x);
+}
+
+// Whether the hair shows at `pixel`: a part kept it, and the scene's
+// depth there (its first sample, which the resolve wrote where the strand
+// won) is not nearer than the strand's. The visibility pass tests its
+// own depth alone, so strands behind the body are kept in its target;
+// averaged and blurred there, the body's own moves would smear.
+fn hair_shows(pixel: vec2<i32>) -> bool {
+    return hair_kept(pixel) && textureLoad(hair_depth, pixel, 0) >= textureLoad(hair_scene_depth, pixel, 0) - HAIR_SHOWN_DEPTH;
+}
+
+// How much nearer than a strand the scene's depth may be where the
+// strand shows (reversed depth: the resolve writes the strand's own).
+const HAIR_SHOWN_DEPTH: f32 = 1e-7;
+
+// Whether the hair shows at a pixel of the 3x3 about `pixel`.
+fn near_hair(pixel: vec2<i32>, last: vec2<i32>) -> bool {
+    var near = false;
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
-            near_hair = near_hair || hair_kept(clamp(pixel + vec2<i32>(dx, dy), vec2<i32>(0), last));
+            near = near || hair_shows(clamp(pixel + vec2<i32>(dx, dy), vec2<i32>(0), last));
         }
     }
-    if !near_hair {
-        discard;
+    return near;
+}
+
+@fragment
+fn fs_hair_blur(@builtin(position) position: vec4<f32>) -> HairBlurred {
+    let pixel = vec2<i32>(position.xy);
+    let last = vec2<i32>(textureDimensions(hair_blur_source)) - 1;
+    if !near_hair(pixel, last) {
+        let picture = textureLoad(hair_blur_source, pixel, 0);
+        return HairBlurred(picture, picture);
     }
     let edge = exp2(-HAIR_BLUR_EXPONENT / (HAIR_BLUR_SIGMA * HAIR_BLUR_SIGMA));
     var sum = vec4<f32>(0.0);
@@ -659,9 +729,9 @@ fn fs_hair_blur(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
             let weight = pow(edge, f32(abs(dx) + abs(dy)));
-            sum += weight * textureLoad(hair_blur_source, clamp(pixel + vec2<i32>(dx, dy), vec2<i32>(0), last), 0);
+            sum += weight * hair_averaged(clamp(pixel + vec2<i32>(dx, dy), vec2<i32>(0), last));
             total += weight;
         }
     }
-    return sum / total;
+    return HairBlurred(sum / total, hair_averaged(pixel));
 }

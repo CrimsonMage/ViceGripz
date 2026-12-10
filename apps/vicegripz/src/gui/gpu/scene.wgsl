@@ -64,8 +64,8 @@ struct PointLight {
     // What its glow is drawn with (`lamps.rs`, `vs_glow`): rgb the
     // colour, w what is drawn: a distant list's point by its category (0
     // to 2; 4 to 6 when it stands in for a light effect drawn here), a corona (GLOW_CORONA plus its size), a lit window
-    // (GLOW_WINDOW: its place, colour and cone are its middle and half
-    // extents), or nothing (below 0).
+    // (16: drawn by `windows.wgsl`, its place, colour and cone its corner
+    // and edges), or nothing (below 0).
     glow: vec4<f32>,
 }
 
@@ -82,7 +82,8 @@ struct PartUniforms {
     flags: u32,
     // 0 the solid pass, 1 the blended; a shadow pass's cascade.
     pass_: u32,
-    // Bit 0 the wireframe; bits 8 to 15 a garment's layer.
+    // Bit 0 the wireframe; bits 8 to 15 a garment's layer; 16 to 23 a
+    // hair part's slot; 24 to 31 a vehicle part's slot map plus one.
     wire: u32,
     // x the material's emissive multiplier.
     more: vec4<f32>,
@@ -114,6 +115,11 @@ struct PartUniforms {
 // colour as the previous frame's picture holds it (times its exposure),
 // how sure the hit is.
 @group(0) @binding(17) var screen_reflections: texture_2d<f32>;
+// The night's window light (`windows.wgsl`), drawn after the depth pass:
+// layer 0 the title's factor on an interior window's room light (rgb; a
+// 1 where a window's box covers the pixel), layer 1 a far window's glow
+// (cd/m²) on what is not an interior's window.
+@group(0) @binding(18) var window_light: texture_2d_array<f32>;
 @group(1) @binding(0) var t_colour: texture_2d<f32>;
 @group(1) @binding(1) var t_layer: texture_2d<f32>;
 @group(1) @binding(2) var t_dirt: texture_2d<f32>;
@@ -717,6 +723,11 @@ fn cascade_of(world: vec3<f32>) -> u32 {
     return c;
 }
 
+// How far behind the nearest caster a point still counts as lit, in the
+// cascade's texels (with the normal's push of 1.5 texels and the 3 x 3
+// filter, enough against a surface shadowing itself).
+const SHADOW_BIAS_TEXELS: f32 = 3.0;
+
 fn sun_shadow(world: vec3<f32>, n: vec3<f32>) -> f32 {
     if frame.splits.w < 0.5 {
         return 1.0;
@@ -730,12 +741,20 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>) -> f32 {
     if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || p.z > 1.0 || p.z < 0.0 {
         return 1.0;
     }
-    // Reversed depth: lit where the stored depth is not nearer the sun.
+    // Reversed depth: lit where the stored depth is not nearer the sun
+    // by more than the bias, a few of the cascade's texels (`across`,
+    // metres, from the first row's scale) in clip depth (the depth row's
+    // scale is the clip depth per metre). A fixed bias
+    // in clip depth was 40 cm over the cascades' 800 m of depth: a head
+    // never shadowed the hair behind it, nor hair the hair under it.
+    let m = frame.shadow[c];
+    let across = 2.0 / (length(vec3<f32>(m[0][0], m[1][0], m[2][0])) * 2048.0);
+    let bias = SHADOW_BIAS_TEXELS * across * length(vec3<f32>(m[0][2], m[1][2], m[2][2]));
     let step = 1.0 / 2048.0;
     var lit = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
-            lit += textureSampleCompareLevel(shadow_map, shadow_compare, uv + vec2<f32>(f32(x), f32(y)) * step, i32(c), p.z + 0.0005);
+            lit += textureSampleCompareLevel(shadow_map, shadow_compare, uv + vec2<f32>(f32(x), f32(y)) * step, i32(c), p.z + bias);
         }
     }
     return lit / 9.0;
@@ -1027,8 +1046,15 @@ fn fs_main(in: Varyings, @builtin(front_facing) front: bool) -> Covered {
 // How much of the pixel a decal covers: by its colour's and vertices'
 // alpha (`decal_alpha`), or a lettering's by its distance field alone.
 fn decal_coverage(f: u32, colour_alpha: f32, textured: bool, in: Varyings, duv_dx: vec2<f32>, duv_dy: vec2<f32>) -> f32 {
-    let by_alpha = decal_alpha(select(0.0, colour_alpha, textured), in.stream.a, in.uv, in.uv2);
+    let by_alpha = decal_alpha(select(0.0, colour_alpha, textured), vertex_alpha(in), in.uv, in.uv2);
     return select(by_alpha, 1.0, is_lettering(f)) * lettering_coverage(f, in.uv, duv_dx, duv_dy, in.world);
+}
+
+// The first colour stream's alpha as a coverage or dirt weight: 1 on a
+// vehicle's part, whose alpha names the part (its paint slot, feed 77
+// §9.3), not a weight.
+fn vertex_alpha(in: Varyings) -> f32 {
+    return select(in.stream.a, 1.0, has(31u));
 }
 
 fn shade(in: Varyings, front: bool) -> vec4<f32> {
@@ -1135,7 +1161,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     // green, not the first's alpha (traced in
     // `standard_2lyr_retroreflection_decal_blend`, the evaluator's feed 52:
     // by the alpha a highway line took more than twice its dirt).
-    let dirt = dirt_cover(in.uv2, select(in.stream.a, in.second.g, f == DECAL && has(1u)));
+    let dirt = dirt_cover(in.uv2, select(vertex_alpha(in), in.second.g, f == DECAL && has(1u)));
     albedo = dirt_colour(albedo, dirt);
 
     let v = normalize(frame.eye.xyz - in.world);
@@ -1165,6 +1191,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     var wrap = vec3<f32>(0.0);
     var coat = 0.0;
     var coat_roughness = 0.04;
+    var coat_f0 = COAT_F0;
     var sheen = 0.0;
 
     switch f {
@@ -1332,26 +1359,36 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     var vehicle: VehicleSurface;
     vehicle.alpha = -1.0;
     if has(31u) {
-        vehicle = vehicle_surface(t, albedo, tint, tinted, textured, in.world, s.normal, max(length(dp1), length(dp2)));
+        vehicle = vehicle_surface(t, albedo, tint, tinted, textured, in, s.normal, v);
         albedo = vehicle.albedo;
         metal = vehicle.metal;
         roughness = vehicle.roughness;
         coat = vehicle.coat;
         coat_roughness = vehicle.coat_roughness;
+        coat_f0 = vehicle.coat_f0;
         s.normal = vehicle.normal;
         s.emissive = vehicle.emissive;
     }
     roughness = clamp(surface_roughness(roughness, n, v) + dirt_roughness(dirt), 0.02, 1.0);
     s.albedo = albedo * (1.0 - metal);
     s.f0 = mix(dielectric_f0(albedo, part.values.z, part.values.y), albedo, metal);
+    // Under a vehicle's clear coat the base's reflectance is against the
+    // coat, not air (`vehicle_paint.wgsl`).
+    if has(31u) && coat > 0.0 {
+        s.f0 = under_coat_f0(s.f0, coat, coat_f0);
+    }
     s.roughness = roughness;
     // An interior's window: its colour covers the glass by its alpha, the
     // room behind shows through the rest (`families/interior.wgsl`).
+    // By night its room's light is multiplied by its window's box, and
+    // what is not an interior's window takes the far windows' glow.
     if has_room() {
         let window = interior_window(in, select(1.0, colour.a, textured), select(1.0, t.layer.a, has(1u)), s.albedo, t.emissive, geometric, v, dp1, dp2, place_dx, place_dy);
         s.albedo = window.albedo;
-        s.emissive += window.emissive;
+        s.emissive += window.emissive * night_window_factor(in.position.xy);
         s.occlusion = 1.0;
+    } else {
+        s.emissive += far_window_glow(in.position.xy);
     }
     // The special looks' lobes for this pixel (`families/lobes.wgsl`).
     lobes_begin(LobeInput(uv, t.packed.a, s.normal, vec4<f32>(in.tangent.xyz, in.tangent.w * select(-1.0, 1.0, front))));
@@ -1454,7 +1491,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     // A clear coat (paint) or a wet cornea (eyes): a sharp lobe of
     // reflectance 0.02 over what is under it.
     if coat > 0.0 {
-        lit = coat_over(lit, coat, coat_roughness, geometric, v, l, sun * shadow, sky, occlusion);
+        lit = coat_over_f0(lit, coat, coat_f0, coat_roughness, geometric, v, l, sun * shadow, sky, occlusion);
     }
 
     var alpha = 1.0;
@@ -1493,6 +1530,25 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         discard;
     }
     return vec4<f32>(lit * frame.eye.w, alpha);
+}
+
+// The factor of the windows' boxes on an interior window's room light at
+// `pixel` (`windows.wgsl`): 1 where no box covers it, and by day (the
+// title's boxes are drawn at night; by day it draws none).
+fn night_window_factor(pixel: vec2<f32>) -> vec3<f32> {
+    if frame.hour.x <= 0.5 {
+        return vec3<f32>(1.0);
+    }
+    let factor = textureLoad(window_light, vec2<i32>(pixel), 0, 0);
+    return mix(vec3<f32>(1.0), factor.rgb, factor.a);
+}
+
+// The far windows' glow at `pixel` (`windows.wgsl`), cd/m².
+fn far_window_glow(pixel: vec2<f32>) -> vec3<f32> {
+    if frame.hour.x <= 0.5 {
+        return vec3<f32>(0.0);
+    }
+    return textureLoad(window_light, vec2<i32>(pixel), 1, 0).rgb;
 }
 
 // The roughness the screen's reflections are whole up to, and gone by:
@@ -1563,16 +1619,11 @@ const CORONA_SCREEN = 0.0085;
 const CORONA_SIZE_SCALE = 0.35;
 const CORONA_INTENSITY = 2.5 * 150.0;
 const CORONA_FADE = vec2<f32>(200.0, 300.0);
-// A lit window (`lamps.rs`): its quad, from its middle by the half of its
-// width and its height (in the light's colour and cone vectors), set
-// this far toward the eye off the glass it lies on, in its light.
-const GLOW_WINDOW = 16.0;
-const WINDOW_LIFT = 0.05;
 
 struct Glow {
     @builtin(position) clip: vec4<f32>,
     // The corner of the square (-1 to 1), the light's colour, and 1 for
-    // a distant point, 0 for a corona, 2 for a window.
+    // a distant point, 0 for a corona.
     @location(0) corner: vec2<f32>,
     @location(1) colour: vec3<f32>,
     @location(2) @interpolate(flat) point: f32,
@@ -1603,28 +1654,14 @@ fn distant_brightness(light: PointLight, distance: f32, depth: f32) -> f32 {
     return fade * fade * DISTANT_BRIGHTNESS_PER_DEPTH / max(depth, 1e-4) * exp(-DISTANT_EXTINCTION * depth) * DISTANT_HDR_INTENSITY * twinkle;
 }
 
-// A lit window's quad on its glass, lifted toward the eye.
-fn lit_window_quad(light: PointLight, corner: vec2<f32>) -> Glow {
-    var out: Glow;
-    out.corner = corner;
-    out.point = 2.0;
-    let on_glass = light.place.xyz + corner.x * light.colour.xyz + corner.y * light.cone.xyz;
-    let lifted = on_glass + normalize(frame.eye.xyz - on_glass) * WINDOW_LIFT;
-    out.clip = frame.clip * vec4<f32>(lifted, 1.0);
-    out.colour = light.glow.rgb;
-    return out;
-}
-
 // A square about light `index`, facing the eye: a distant point of a
-// fixed share of the view, or a corona; or a lit window's quad.
+// fixed share of the view, or a corona. (The windows after the lights
+// are drawn by `windows.wgsl`.)
 @vertex
 fn vs_glow(@builtin(vertex_index) corner_index: u32, @builtin(instance_index) index: u32) -> Glow {
     let corners = array<vec2<f32>, 6>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
     let light = lights[index];
     let corner = corners[corner_index];
-    if light.glow.w >= GLOW_WINDOW {
-        return lit_window_quad(light, corner);
-    }
     var out: Glow;
     out.corner = corner;
     let centre = frame.clip * vec4<f32>(light.place.xyz, 1.0);
@@ -1655,11 +1692,6 @@ fn vs_glow(@builtin(vertex_index) corner_index: u32, @builtin(instance_index) in
 
 @fragment
 fn fs_glow(in: Glow) -> @location(0) vec4<f32> {
-    // A window: its light over its quad, softened at its frame.
-    if in.point > 1.5 {
-        let edge = 1.0 - smoothstep(0.85, 1.0, max(abs(in.corner.x), abs(in.corner.y)));
-        return vec4<f32>(in.colour * edge * frame.eye.w, 0.0);
-    }
     let r2 = dot(in.corner, in.corner);
     if r2 >= 1.0 {
         discard;

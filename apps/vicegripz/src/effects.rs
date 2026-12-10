@@ -15,6 +15,14 @@ use vg_content::effects::{self, Behaviour, Domain, EffectRule, EmitterRule, FxLi
 use vg_content::map::Mapped;
 use vg_content::textures::{self, TextureFile};
 
+/// Where the emitter rule's bytes past its curves start (+0x2f0: its
+/// flags, printed raw).
+const EMITTER_TAIL: usize = 0x2f0;
+
+/// Where the particle rule's bytes past its draw-variable pointers start
+/// (+0x3e0: its flags, printed raw; +0x410 is the sort mode).
+const PARTICLE_TAIL: usize = 0x3e0;
+
 /// Where the particle texture database lies below the dump's folder.
 const VFX_TEXTURES: &str = "data/ttdb/vfx/ttdb_vfx.ttpf";
 
@@ -65,7 +73,26 @@ fn summary(library: &Library) {
         }
     }
     println!("particle rules by draw kind: {draws:?}");
+    sort_modes(all().flat_map(|l| &l.particles));
     println!("behaviours by kind: {behaviours:?}");
+}
+
+/// Per sort mode of the particle rules (+0x410) its count and the first
+/// few rules' names: smoke and flames have every value, so it is not a
+/// blend.
+fn sort_modes<'a>(particles: impl Iterator<Item = &'a ParticleRule>) {
+    const EXAMPLES: usize = 12;
+    let mut by_mode: BTreeMap<u8, (usize, Vec<&str>)> = BTreeMap::new();
+    for particle in particles {
+        let (count, names) = by_mode.entry(particle.sort_mode).or_default();
+        *count += 1;
+        if names.len() < EXAMPLES {
+            names.push(&particle.name);
+        }
+    }
+    for (mode, (count, names)) in by_mode {
+        println!("particle rules of sort mode {mode}: {count}, among them {}", names.join(", "));
+    }
 }
 
 fn decimals(value: f32) -> String {
@@ -102,7 +129,8 @@ fn domain(out: &mut String, label: &str, domain: Option<&Domain>, indent: &str) 
 }
 
 fn emitter(out: &mut String, rule: &EmitterRule, indent: &str) {
-    let _ = writeln!(out, "{indent}emitter rule \"{}\" ({:08x}), version {}", rule.name, rule.name_hash, decimals(rule.version));
+    let tail = rule.raw.get(EMITTER_TAIL..).map(|b| b.iter().map(|x| format!("{x:02x}")).collect::<String>()).unwrap_or_default();
+    let _ = writeln!(out, "{indent}emitter rule \"{}\" ({:08x}), version {}, bytes from +0x2f0: {tail}", rule.name, rule.name_hash, decimals(rule.version));
     let inner = format!("{indent}  ");
     domain(out, "creation domain", rule.creation.as_ref(), &inner);
     domain(out, "target domain", rule.target.as_ref(), &inner);
@@ -129,8 +157,8 @@ fn particle(out: &mut String, rule: &ParticleRule, library: Option<&textures::Li
     let frames = rule.frame_count().map(|n| format!(", {n} frames")).unwrap_or_default();
     let _ = writeln!(
         out,
-        "{indent}particle rule \"{}\" ({:08x}): {:?} (draw byte {}), start frame {}..{}{frames}",
-        rule.name, rule.name_hash, rule.draw, rule.draw_low, rule.tex_frame_id[0], rule.tex_frame_id[1]
+        "{indent}particle rule \"{}\" ({:08x}): {:?} (sort mode {}), start frame {}..{}{frames}",
+        rule.name, rule.name_hash, rule.draw, rule.sort_mode, rule.tex_frame_id[0], rule.tex_frame_id[1]
     );
     for (slot, id) in rule.textures.iter().enumerate().filter(|(_, id)| **id != 0) {
         let _ = writeln!(out, "{indent}  {}", texture(slot, *id, library));
@@ -138,8 +166,27 @@ fn particle(out: &mut String, rule: &ParticleRule, library: Option<&textures::Li
     let name = |hash: u32, known: Option<&str>| known.map_or_else(|| format!("{hash:08x}"), str::to_owned);
     let options: Vec<String> = rule.shader_options.iter().map(|o| format!("{}={}", name(o.option, o.option_name()), name(o.value, o.value_name()))).collect();
     let _ = writeln!(out, "{indent}  shader options: {}", options.join(", "));
+    if let Some(tail) = rule.raw.get(PARTICLE_TAIL..) {
+        let _ = writeln!(out, "{indent}  bytes from +0x3e0: {}", tail.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    }
     for b in &rule.behaviours {
         behaviour(out, b, &format!("{indent}  "));
+    }
+}
+
+/// The curves an evolution list moves: per property its blend mode and
+/// each evolution's curve, named, with what drives it.
+fn evolutions(out: &mut String, list: Option<&effects::EvolutionList>, indent: &str) {
+    let Some(list) = list.filter(|l| l.moves_anything()) else {
+        return;
+    };
+    let names: Vec<&str> = list.evolutions.iter().map(|e| e.name.as_str()).collect();
+    let _ = writeln!(out, "{indent}evolutions: {}", names.join(", "));
+    for property in &list.properties {
+        for curve in property.curves.iter().filter(|c| !c.curve.is_empty()) {
+            let name = names.get(curve.evolution).copied().unwrap_or("?");
+            let _ = writeln!(out, "{indent}  {:<40} by {name} ({:?}, blend {}): {}", property_name(property.hash), curve.source, property.blend_mode, entries(&curve.curve));
+        }
     }
 }
 
@@ -173,6 +220,7 @@ fn tree(list: &FxList, rule: &EffectRule, library: Option<&textures::Library>) -
         if rule.has_evolutions { "yes" } else { "no" }
     );
     curves(&mut out, &rule.keyframes, "  ");
+    evolutions(&mut out, rule.evolutions.as_ref(), "  ");
     for event in &rule.event_emitters {
         let tint = format!("{:08x}..{:08x}", event.colour_tint[0], event.colour_tint[1]);
         let _ = writeln!(
@@ -185,6 +233,7 @@ fn tree(list: &FxList, rule: &EffectRule, library: Option<&textures::Library>) -
             decimals(event.zoom[0]),
             decimals(event.zoom[1])
         );
+        evolutions(&mut out, event.evolutions.as_ref(), "    ");
         match list.emitter(event.emitter_rule) {
             Some(rule) => emitter(&mut out, rule, "    "),
             None => {
@@ -202,7 +251,10 @@ fn tree(list: &FxList, rule: &EffectRule, library: Option<&textures::Library>) -
 }
 
 /// Plays effect `rule` of `list` at the origin for `seconds` at 60
-/// steps a second: each second its particles, points and batches, and
+/// steps a second: each step over its first fifth of a second (a
+/// one-shot burst lives about that long), each tenth of a second to half
+/// a second, then each second (and at the end), its particles, points
+/// and batches, and
 /// at the end the mean time of a step and of writing the points.
 fn play(list: &FxList, rule: &EffectRule, seconds: f32) {
     use crate::ptx::{DrawList, EffectInstance, EffectRules, Environment, System, Transform};
@@ -221,9 +273,10 @@ fn play(list: &FxList, rule: &EffectRule, seconds: f32) {
         let started = std::time::Instant::now();
         system.draw_list(&environment, &mut out);
         writing += started.elapsed();
-        if step % 60 == 0 {
+        let early = step <= 12 || (step <= 30 && step % 6 == 0);
+        if early || step % 60 == 0 || step == steps {
             let (effects, particles) = system.counts();
-            println!("played: {:>4} s: {effects} effects, {particles} particles, {} points in {} batches{}", step / 60, out.points.len(), out.batches.len(), reach(&out));
+            println!("played: {:>5.2} s: {effects} effects, {particles} particles, {} points in {} batches{}", step as f32 / 60.0, out.points.len(), out.batches.len(), reach(&out));
         }
     }
     let per = |d: std::time::Duration| d.as_secs_f64() * 1e6 / f64::from(steps.max(1));
