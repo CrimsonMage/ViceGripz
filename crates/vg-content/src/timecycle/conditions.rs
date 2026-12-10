@@ -383,6 +383,8 @@ pub struct Conditions {
     pub exposure: Exposure,
     pub tonemap: Tonemap,
     pub clouds: Clouds,
+    /// The wind and the sea (`wind.rs`).
+    pub wind: super::WeatherWind,
 }
 
 /// The variables of one region at one hour, with a modifier's values
@@ -394,11 +396,13 @@ struct At<'a> {
 }
 
 impl At<'_> {
+    /// The variable `name`: the modifier's value, else the cycle's.
+    fn find(&self, name: &str) -> Option<f32> {
+        self.overrides.get(name).copied().or_else(|| self.region.at(name, self.hour))
+    }
+
     fn get(&self, name: &str, default: f32) -> f32 {
-        if let Some(&value) = self.overrides.get(name) {
-            return value;
-        }
-        self.region.at(name, self.hour).unwrap_or(default)
+        self.find(name).unwrap_or(default)
     }
 
     /// The variables `<prefix>_r`, `_g`, `_b`.
@@ -450,6 +454,7 @@ impl Conditions {
             wetness: (cycle.weather.rain * WET_PER_RAIN).clamp(at.get("minimum_wetness", 0.0), at.get("maximum_wetness", 1.0)),
             soak: (cycle.weather.rain * SOAK_PER_RAIN).clamp(at.get("minimum_soak", 0.0), at.get("maximum_soak", 1.0)),
             clouds: clouds(&at, cycle),
+            wind: super::wind::weather_wind(|name| at.find(name), &cycle.weather),
             atmosphere: atmosphere(&at),
             sky: sky_look(&at, settings),
             fog: fog(&at),

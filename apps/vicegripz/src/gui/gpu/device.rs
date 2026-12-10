@@ -17,8 +17,9 @@ pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const SAMPLES: u32 = 4;
 /// Bytes of a drawn part's immediate data (`PartUniforms` in the shader).
 pub const PART_BYTES: u32 = 64;
-/// Bytes of a frame's uniforms (`FrameUniforms`).
-pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 11;
+/// Bytes of a frame's uniforms (`FrameUniforms`): 4 matrices, 10
+/// vectors, the wind table's block and the sea's (`wind.wgsl`).
+pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 10 + 4 * (crate::wind_table::WIND_FLOATS + crate::ocean::SEA_FLOATS) as u64;
 /// Bytes of a light (`PointLight` in the shader), and the lights a view
 /// holds at most (the lights, the nearest first, then the lit windows:
 /// `lamps.rs`).
@@ -33,7 +34,9 @@ pub const SSAO_BYTES: u64 = 64 * 2 + 16;
 pub const SHADOW_SIZE: u32 = 2048;
 pub const CASCADES: u32 = 3;
 /// Bytes a vertex of a full model and of a model of points take.
-const VERTEX_BYTES: u64 = super::VERTEX as u64 * 4;
+/// A shadow caster is pushed away from the sun by its slope.
+pub(super) const SHADOW_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState { constant: -2, slope_scale: -2.0, clamp: 0.0 };
+pub(super) const VERTEX_BYTES: u64 = super::VERTEX as u64 * 4;
 const POINT_BYTES: u64 = 3 * 4;
 /// Bytes an instance takes (`gpu::INSTANCE` floats).
 pub const INSTANCE_BYTES: u64 = super::INSTANCE as u64 * 4;
@@ -167,6 +170,8 @@ pub struct Shared {
     pub timer: Option<super::timer::Timer>,
     /// The hair lighting's tables (`hair_tables.rs`).
     pub hair: super::hair_tables::HairTables,
+    /// The grown strands' visibility pass and resolve (`hair_vis.rs`).
+    pub hair_vis: super::hair_vis::Programs,
     /// The ray-traced shadows' program, where the device traces rays
     /// (`raytrace.rs`).
     pub raytrace: Option<super::raytrace::Programs>,
@@ -218,8 +223,8 @@ pub(super) fn fullscreen(device: &wgpu::Device, programs: &ProgramCache, label: 
     })
 }
 
-const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 15 => Float32x4];
-const FULL_ATTRIBUTES: [wgpu::VertexAttribute; 11] =
+pub(super) const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 15 => Float32x4];
+pub(super) const FULL_ATTRIBUTES: [wgpu::VertexAttribute; 11] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x2, 4 => Float32x2, 9 => Float32x4, 10 => Unorm8x4, 11 => Unorm8x4, 12 => Float16x2, 13 => Float16x2, 14 => Unorm8x4];
 const POINT_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
 
@@ -299,7 +304,7 @@ impl SceneProgram<'_> {
                 stencil: wgpu::StencilState::default(),
                 // A shadow caster is pushed away from the sun by its slope.
                 bias: match pass {
-                    Pass::Shadow => wgpu::DepthBiasState { constant: -2, slope_scale: -2.0, clamp: 0.0 },
+                    Pass::Shadow => SHADOW_BIAS,
                     _ => wgpu::DepthBiasState::default(),
                 },
             }),
@@ -676,6 +681,7 @@ impl Shared {
             timer: super::timer::Timer::new(device, queue),
             raytrace: super::raytrace::Programs::new(device, queue, &programs),
             hair: super::hair_tables::HairTables::new(device, queue, hair),
+            hair_vis: super::hair_vis::Programs::new(device, &programs, &scene, &super::hair_vis::Layouts { scene: &layout, cut: &cut_pipeline_layout, frame: &frame_layout, material: &material_layout }),
             frame_layout,
             material_layout,
             cut_layout,

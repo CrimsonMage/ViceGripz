@@ -6,12 +6,15 @@
 use vg_content::timecycle::Conditions;
 
 use super::shadow::Cascade;
+use crate::ocean::SEA_FLOATS;
+use crate::wind_table::{WIND_FLOATS, WindTable};
 
 /// Bytes of the shared uniforms (`Air`): 17 vectors, 2 matrices, 2
 /// vectors, 3 matrices, 7 vectors, the exposure curve's 4 vectors, the
 /// sky composite's 11, the metering's, the local exposure's and the
-/// exposure curves' 8.
-pub const AIR_BYTES: u64 = (SKY_LOOK_AT + SKY_LOOK_FLOATS + METERING_FLOATS) as u64 * 4;
+/// exposure curves' 8, then the wind table's block and the sea's
+/// (`wind.wgsl`).
+pub const AIR_BYTES: u64 = (SKY_LOOK_AT + SKY_LOOK_FLOATS + METERING_FLOATS + WIND_FLOATS + SEA_FLOATS) as u64 * 4;
 /// Where the sky composite's vectors start among the floats, and their
 /// floats; the metering's after them.
 const SKY_LOOK_AT: usize = (17 * 16 + 2 * 64 + 2 * 16 + 3 * 64 + 7 * 16 + 4 * 16) / 4;
@@ -76,9 +79,9 @@ pub struct View<'a> {
     /// quads are drawn in place of the flat sea.
     pub sea: Option<f32>,
     pub quads: bool,
-    /// The wind's clock (seconds; 0 while the wind is off): what moves
-    /// the water's waves.
-    pub seconds: f32,
+    /// The frame's wind table (its clock moves the water's waves; 0 while
+    /// the wind is off) and the sea's block (`ocean::sea_floats`).
+    pub wind: (&'a WindTable, &'a [f32; SEA_FLOATS]),
 }
 
 /// A matrix given rows first as floats columns first.
@@ -190,7 +193,7 @@ pub fn air_floats(c: &Conditions, view: &View) -> Vec<f32> {
     let direct = direct(c, view.eye[2]);
     let mut out = Vec::with_capacity(AIR_BYTES as usize / 4);
     air_coefficients(&mut out, c, view.eye[2]);
-    air_lights(&mut out, c, &direct, (view.sea, view.quads, view.seconds));
+    air_lights(&mut out, c, &direct, (view.sea, view.quads, view.wind.0.clock));
     out.extend_from_slice(view.unclip);
     out.extend_from_slice(view.clip);
     push(&mut out, view.eye, view.number as f32);
@@ -206,6 +209,8 @@ pub fn air_floats(c: &Conditions, view: &View) -> Vec<f32> {
     air_grading(&mut out, c);
     air_sky(&mut out, c);
     air_metering(&mut out, c);
+    out.extend(view.wind.0.floats());
+    out.extend_from_slice(view.wind.1);
     out
 }
 
@@ -238,7 +243,7 @@ mod tests {
     #[test]
     fn the_uniforms_fill_their_struct() {
         let unclip = [0.0; 16];
-        let view = View { eye: [0.0, 0.0, 50.0], forward: [0.0, 1.0, 0.0], unclip: &unclip, clip: &unclip, size: [640, 480], cascades: &[], number: 3, sea: Some(0.0), quads: false, seconds: 0.0 };
+        let view = View { eye: [0.0, 0.0, 50.0], forward: [0.0, 1.0, 0.0], unclip: &unclip, clip: &unclip, size: [640, 480], cascades: &[], number: 3, sea: Some(0.0), quads: false, wind: (&WindTable::default(), &[0.0; SEA_FLOATS]) };
         let floats = air_floats(&conditions(12.0), &view);
         assert_eq!(floats.len() * 4, AIR_BYTES as usize);
         let mut curved = conditions(12.0);
@@ -256,7 +261,7 @@ mod tests {
     #[test]
     fn the_whole_screen_is_metered_by_default() {
         let unclip = [0.0; 16];
-        let view = View { eye: [0.0, 0.0, 50.0], forward: [0.0, 1.0, 0.0], unclip: &unclip, clip: &unclip, size: [640, 480], cascades: &[], number: 0, sea: None, quads: false, seconds: 0.0 };
+        let view = View { eye: [0.0, 0.0, 50.0], forward: [0.0, 1.0, 0.0], unclip: &unclip, clip: &unclip, size: [640, 480], cascades: &[], number: 0, sea: None, quads: false, wind: (&WindTable::default(), &[0.0; SEA_FLOATS]) };
         let floats = air_floats(&conditions(12.0), &view);
         let spot = &floats[SKY_LOOK_AT + SKY_LOOK_FLOATS..][..4];
         assert_eq!(spot, &[0.0, 0.0, 1.0, 1.0]);

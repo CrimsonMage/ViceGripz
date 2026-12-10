@@ -493,6 +493,10 @@ pub struct Look {
     /// Hair cards made here (`hair.rs`): the program cuts strands out of
     /// each card by its texture coordinates.
     pub strands: bool,
+    /// Strands grown here (`assembled/hair.rs`), a ribbon each: drawn
+    /// through the hair's visibility buffer, shaded once a pixel, not a
+    /// fragment.
+    pub grown: bool,
     /// A four-layer material (`standard_uber_4lyr_*`): its layers'
     /// textures and values (`Uber`).
     pub uber: Option<Uber>,

@@ -1,15 +1,19 @@
 //! The Models view's **Assembled** mode: a vehicle with its wheels and
 //! parts, a weapon with its attachments, a character or an animal from
 //! its parts (`vg_content::assembly` says what joins them and how
-//! firm each rule is). Paint, a garment's colours, a skin's tone and a
-//! weapon's finish are in data not read, so they are colours picked
-//! here; textures are drawn wherever a database holds them.
+//! firm each rule is). Paint, a garment's colours and a weapon's finish
+//! are in data not read, so they are colours picked here; a character's
+//! skin tone and hair colour set come from the outfit worn (`outfit.rs`)
+//! where the catalogue offers one; textures are drawn wherever a
+//! database holds them.
 
 pub(in crate::gui) mod build;
 mod clips;
 mod face;
 mod hair;
 mod layers;
+mod network;
+mod outfit;
 mod smoke;
 mod speech;
 mod vehicle;
@@ -78,6 +82,8 @@ pub struct Catalog {
     /// archives' tables are read (`vg_content::groom::named`): a hair
     /// drawable's own grooms.
     pub named: Arc<HashMap<u64, (u8, u32)>>,
+    /// The outfits the characters are offered (`outfit.rs`).
+    pub outfits: outfit::Outfits,
 }
 
 impl Catalog {
@@ -109,7 +115,9 @@ impl Catalog {
             .filter_map(|&n| Some((n, data.archives.get(usize::from(n))?)))
             .flat_map(|(n, a)| vg_content::groom::named::named_items(cache, &a.path, &a.items).into_iter().map(move |(h, item)| (h, (n, item))))
             .collect();
-        Catalog { garage: assembly::garage(&all), armoury: assembly::armoury(&all), peds: assembly::peds(&people), grooms, named: Arc::new(named) }
+        let peds = assembly::peds(&people);
+        let outfits = outfit::Outfits::read(data, &peds, facts);
+        Catalog { garage: assembly::garage(&all), armoury: assembly::armoury(&all), peds, grooms, named: Arc::new(named), outfits }
     }
 
     fn names(&self, kind: Kind) -> Vec<String> {
@@ -180,10 +188,12 @@ pub struct Assembled {
     /// How a character stands (`vg_content::pose`).
     pub stance: Stance,
     /// The style worn as strands (`hair::StyleChoice`), its layers left
-    /// out (by groom item), and whether the groom's curls are applied.
+    /// out (by groom item), whether the groom's curls are applied, and
+    /// whether the dense counts are grown (`hair::HairRequest::dense`).
     pub style: hair::StyleChoice,
     pub hidden_layers: HashSet<u32>,
     pub curls: bool,
+    pub dense_strands: bool,
     /// The rows of each character slot's tint palette, where picked
     /// (`build::Request::palette_rows`).
     pub palette_rows: HashMap<usize, [u8; 3]>,
@@ -202,6 +212,9 @@ pub struct Assembled {
     families: HashMap<Family, usize>,
     on_gpu: HashSet<u64>,
     cache: Arc<Mutex<build::TextureCache>>,
+    /// The title's hair library and its styles' sets, read once
+    /// (`hair::HairRequest::styles`).
+    hair_styles: Arc<std::sync::OnceLock<vg_content::groom::library::StyleLibrary>>,
     pub bones: bool,
     pub turntable: bool,
     started: std::time::Instant,
@@ -226,6 +239,8 @@ pub struct Assembled {
     pub snap: Option<String>,
     /// The face in motion (`face.rs`).
     face: face::FaceState,
+    /// The outfit worn (`outfit.rs`).
+    outfit: outfit::OutfitState,
 }
 
 fn identity() -> Matrix {
@@ -276,6 +291,7 @@ impl Assembled {
             style: hair::StyleChoice::Default,
             hidden_layers: HashSet::new(),
             curls: true,
+            dense_strands: false,
             palette_rows: HashMap::new(),
             head_styles: Vec::new(),
             strands: None,
@@ -290,6 +306,7 @@ impl Assembled {
             families: HashMap::new(),
             on_gpu: HashSet::new(),
             cache: Arc::new(Mutex::new(build::TextureCache::new())),
+            hair_styles: Arc::default(),
             bones: false,
             turntable: false,
             started: std::time::Instant::now(),
@@ -306,6 +323,7 @@ impl Assembled {
             own_face: true,
             snap: None,
             face: face::FaceState::new(),
+            outfit: outfit::OutfitState::default(),
         }
     }
 
@@ -402,6 +420,7 @@ impl Assembled {
                     for (k, slot) in p.slots.iter().enumerate() {
                         self.shading.tints[usize::from(tint::SLOTS) + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS))] = first_colour(slot.slot, k);
                     }
+                    self.wear_first_outfit();
                 }
             }
         }
@@ -566,6 +585,10 @@ impl Assembled {
             choice: self.style,
             hidden: self.hidden_layers.clone(),
             curls: self.curls,
+            dense: self.dense_strands,
+            styles: Arc::clone(&self.hair_styles),
+            cache: std::path::PathBuf::from(cx.cache),
+            worn_colour: self.outfit.hair_colour_set(),
         };
         let panels = self.vchoice.panels;
         let palette_rows = self.palette_rows.iter().map(|(&k, &rows)| (tint::SLOTS + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS)) as u8, rows)).collect();
@@ -661,6 +684,7 @@ impl Assembled {
         self.poll();
         self.clips_tick(cx, &ctx);
         self.speech_tick(cx, &ctx);
+        self.network_tick(cx, &ctx);
         self.face_tick(&ctx);
         self.smoke_step(cx, state, &ctx);
         self.rebuild(cx, &ctx);
@@ -1061,6 +1085,9 @@ impl Assembled {
                 "A body type's parts (or a named character's, with the body type's for the rest), skinned to one skeleton. Slots by the garment word of the names: a guess."
             },
         );
+        if !ped.animal {
+            kit::section(ui, "asm-outfit", "Outfit", &catalog.outfits.offered(p).len().to_string(), true, |ui| self.outfit_controls(ui));
+        }
         kit::section(ui, "asm-tints", if ped.animal { "Fur" } else { "Skin and hair" }, "", true, |ui| {
             ui.horizontal(|ui| {
                 if !ped.animal {

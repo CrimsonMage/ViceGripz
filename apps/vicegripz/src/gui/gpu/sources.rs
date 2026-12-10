@@ -8,17 +8,42 @@
 //! (`program_cache`). A new program's source goes here and into [`ALL`].
 //! Only `concat!` and `include_str!`: nothing the build script lacks.
 
-/// The scene's program: the models' joins the families (`scene.wgsl`),
+/// The scene's program: the models' joins the wind and the sea
+/// (`wind.wgsl`) and the families (`scene.wgsl`),
 /// the world's (`families/world.wgsl`), the props' (`families/props.wgsl`),
 /// the plants' (`families/flora.wgsl`), the hair's (`families/hair.wgsl`),
 /// the vehicles' and weapons' (`families/vehicle.wgsl`), the interiors'
 /// rooms (`families/interior.wgsl`), the special looks' lobes
 /// (`families/lobes.wgsl`) and the characters' skin and garments
 /// (`families/peds.wgsl`).
-pub const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), include_str!("rooms.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"), include_str!("families/hair.wgsl"), include_str!("families/vehicle.wgsl"), include_str!("families/interior.wgsl"), include_str!("families/lobes.wgsl"), include_str!("families/peds.wgsl"));
+pub const SCENE_WGSL: &str = concat!(
+    include_str!("scene.wgsl"),
+    include_str!("wind.wgsl"),
+    include_str!("rooms.wgsl"),
+    include_str!("families/world.wgsl"),
+    include_str!("families/props.wgsl"),
+    include_str!("families/flora.wgsl"),
+    include_str!("families/hair.wgsl"),
+    include_str!("families/vehicle.wgsl"),
+    include_str!("families/interior.wgsl"),
+    include_str!("families/lobes.wgsl"),
+    include_str!("families/peds.wgsl"));
 /// The scene's program with glass's and liquids' second blend source
 /// (`families/transmit.wgsl`), made where the device blends by two.
-pub const TRANSMIT_WGSL: &str = concat!("enable dual_source_blending;\n", include_str!("scene.wgsl"), include_str!("rooms.wgsl"), include_str!("families/world.wgsl"), include_str!("families/props.wgsl"), include_str!("families/flora.wgsl"), include_str!("families/hair.wgsl"), include_str!("families/vehicle.wgsl"), include_str!("families/interior.wgsl"), include_str!("families/lobes.wgsl"), include_str!("families/peds.wgsl"), include_str!("families/transmit.wgsl"));
+pub const TRANSMIT_WGSL: &str = concat!(
+    "enable dual_source_blending;\n",
+    include_str!("scene.wgsl"),
+    include_str!("wind.wgsl"),
+    include_str!("rooms.wgsl"),
+    include_str!("families/world.wgsl"),
+    include_str!("families/props.wgsl"),
+    include_str!("families/flora.wgsl"),
+    include_str!("families/hair.wgsl"),
+    include_str!("families/vehicle.wgsl"),
+    include_str!("families/interior.wgsl"),
+    include_str!("families/lobes.wgsl"),
+    include_str!("families/peds.wgsl"),
+    include_str!("families/transmit.wgsl"));
 /// The sun's shadows traced by rays (`raytrace.rs`), made where the
 /// device has ray queries.
 pub const RAYTRACE_WGSL: &str = include_str!("raytrace.wgsl");
@@ -31,16 +56,17 @@ pub const REFLECT_WGSL: &str = include_str!("reflect.wgsl");
 /// The tree imposters' atlases (`imposter.rs`).
 pub const IMPOSTER_WGSL: &str = include_str!("imposter.wgsl");
 
-/// The timecycle's programs (`atmosphere.rs`), each after the shared air.
-pub const SKY_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("sky.wgsl"));
-pub const ATMOSPHERE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("atmosphere.wgsl"));
-pub const EXPOSURE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("exposure.wgsl"));
-pub const GRADE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("grade.wgsl"));
-pub const WATER_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("water.wgsl"));
+/// The timecycle's programs (`atmosphere.rs`), each after the shared air
+/// and the wind and the sea it holds (`wind.wgsl`).
+pub const SKY_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("wind.wgsl"), include_str!("sky.wgsl"));
+pub const ATMOSPHERE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("wind.wgsl"), include_str!("atmosphere.wgsl"), include_str!("sea.wgsl"));
+pub const EXPOSURE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("wind.wgsl"), include_str!("exposure.wgsl"));
+pub const GRADE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("wind.wgsl"), include_str!("grade.wgsl"));
+pub const WATER_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("wind.wgsl"), include_str!("water.wgsl"));
 /// The weather's clouds (`clouds.rs`), after the shared air.
-pub const CLOUDS_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("clouds.wgsl"));
+pub const CLOUDS_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("wind.wgsl"), include_str!("clouds.wgsl"));
 /// The particle sprites (`particles.rs`), after the shared air.
-pub const PARTICLES_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("particles.wgsl"));
+pub const PARTICLES_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("wind.wgsl"), include_str!("particles.wgsl"));
 
 /// Every program's source, by a name for messages: what the build script
 /// packs.

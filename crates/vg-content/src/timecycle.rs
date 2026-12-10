@@ -28,11 +28,13 @@ mod conditions;
 pub mod modifiers;
 pub mod settings;
 mod sun;
+mod wind;
 
 pub use conditions::{Atmosphere, Clouds, Conditions, Exposure, ExposureCurve, Fog, LocalExposure, SkyLook, Stars, Tonemap};
 pub use modifiers::Modifiers;
 pub use settings::VisualSettings;
 pub use sun::{LATITUDE, SUMMER_DAY, moon_direction, sun_direction};
+pub use wind::{Composed, RecordWind, WeatherWind};
 
 /// Values a variable has through the day.
 pub const KEYFRAMES: usize = 13;
@@ -66,17 +68,22 @@ pub struct Cycle {
     pub weather: Weather,
 }
 
-/// A weather's record in the weathers' file: its cycle's name
-/// (`TimeCycleName`), how hard it rains (`Rain`, 0 to 1), its clouds'
-/// kind (`CloudType`, 0 to 1) and the two textures its cloud map's five
-/// channels are drawn from (`CloudMapA`: three, `CloudMapB`: two; names
-/// of a shared texture dictionary).
+/// A weather's record in the weathers' file: its name (`Name`), its
+/// cycle's name (`TimeCycleName`), how hard it rains (`Rain`, 0 to 1),
+/// its clouds' kind (`CloudType`, 0 to 1), the two textures its cloud
+/// map's five channels are drawn from (`CloudMapA`: three, `CloudMapB`:
+/// two; names of a shared texture dictionary), its wind (`Wind*`), and
+/// the composed weathers built on it (`WeatherTypes` entries whose
+/// `DataName` is its name, in the file's order).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Weather {
+    pub name: String,
     pub cycle: String,
     pub rain: f32,
     pub cloud_type: f32,
     pub cloud_maps: [String; 2],
+    pub wind: RecordWind,
+    pub composed: Vec<Composed>,
 }
 
 /// Where `hour` falls among the keyframes: the keyframe before it, the
@@ -193,8 +200,8 @@ fn single_values(body: &str) -> HashMap<String, f32> {
 }
 
 /// The weathers' file (`CContentsOfWeatherXmlFile`): each weather's
-/// record ([`Weather`]); those without a cycle's name or a `Rain` are
-/// left out.
+/// record ([`Weather`]) with the composed weathers built on it; those
+/// without a cycle's name or a `Rain` are left out.
 pub fn weathers(bytes: &[u8]) -> Vec<Weather> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Vec::new();
@@ -203,21 +210,71 @@ pub fn weathers(bytes: &[u8]) -> Vec<Weather> {
         return Vec::new();
     }
     let mut out = Vec::new();
+    let mut composed = Vec::new();
     let mut at = 0;
     while let Some((start, end)) = between(text, at, "<Item>", "</Item>") {
         let item = &text[start..end];
-        let value = |tag: &str| between(item, 0, &format!("<{tag} value=\""), "\"").and_then(|(s, e)| item[s..e - 1].parse::<f32>().ok());
-        let text = |tag: &str| {
-            let close = format!("</{tag}>");
-            between(item, 0, &format!("<{tag}>"), &close).map(|(s, e)| item[s..e - close.len()].trim().to_string())
-        };
-        if let (Some(cycle), Some(rain)) = (text("TimeCycleName"), value("Rain")) {
-            let cloud_maps = [text("CloudMapA").unwrap_or_default(), text("CloudMapB").unwrap_or_default()];
-            out.push(Weather { cycle, rain, cloud_type: value("CloudType").unwrap_or(0.0), cloud_maps });
+        if let Some(weather) = weather_record(item) {
+            out.push(weather);
+        } else if let Some(entry) = composed_entry(item) {
+            composed.push(entry);
         }
         at = end;
     }
+    for (data, entry) in composed {
+        if let Some(weather) = out.iter_mut().find(|w| w.name.eq_ignore_ascii_case(&data)) {
+            weather.composed.push(entry);
+        }
+    }
     out
+}
+
+/// The text of element `tag` in `item`, trimmed.
+fn element_text(item: &str, tag: &str) -> Option<String> {
+    let close = format!("</{tag}>");
+    between(item, 0, &format!("<{tag}>"), &close).map(|(s, e)| item[s..e - close.len()].trim().to_string())
+}
+
+/// The number of element `tag` (`<tag value="..." />`) in `item`.
+fn element_value(item: &str, tag: &str) -> Option<f32> {
+    between(item, 0, &format!("<{tag} value=\""), "\"").and_then(|(s, e)| item[s..e - 1].parse::<f32>().ok())
+}
+
+/// A `WeatherTypeDatas` record, if `item` is one (it names a cycle and
+/// its rain).
+fn weather_record(item: &str) -> Option<Weather> {
+    let cycle = element_text(item, "TimeCycleName")?;
+    let rain = element_value(item, "Rain")?;
+    let value = |tag: &str| element_value(item, tag).unwrap_or(0.0);
+    let range = |min: &str, max: &str| [value(min), value(max)];
+    let wind = RecordWind {
+        speed: range("WindMin", "WindMax"),
+        angle: value("WindAngle"),
+        gust_chance: value("WindGustsChance"),
+        gust_speed: range("WindGustsSpeedMin", "WindGustsSpeedMax"),
+        gust_duration: range("WindGustsDurationMin", "WindGustsDurationMax"),
+        gust_fade_in: range("WindGustsFadeInRatioMin", "WindGustsFadeInRatioMax"),
+        gust_fade_out: range("WindGustsFadeOutRatioMin", "WindGustsFadeOutRatioMax"),
+    };
+    Some(Weather {
+        name: element_text(item, "Name").unwrap_or_default(),
+        cycle,
+        rain,
+        cloud_type: value("CloudType"),
+        cloud_maps: [element_text(item, "CloudMapA").unwrap_or_default(), element_text(item, "CloudMapB").unwrap_or_default()],
+        wind,
+        composed: Vec::new(),
+    })
+}
+
+/// A `WeatherTypes` entry that composes a weather with a wind module, if
+/// `item` is one: the name of the record it is built on (`DataName`) and
+/// the entry.
+fn composed_entry(item: &str) -> Option<(String, Composed)> {
+    let wind = element_text(item, "ModWind").filter(|w| !w.is_empty())?;
+    let data = element_text(item, "DataName")?;
+    let name = element_text(item, "Name")?;
+    Some((data, Composed { name, wind, fetch: element_text(item, "ModFetch").unwrap_or_default() }))
 }
 
 /// The bytes of an XML payload read before deciding whether it is a cycle.
@@ -356,10 +413,21 @@ mod tests {
     #[test]
     fn the_weathers_file_gives_each_cycle_its_rain_and_clouds() {
         let xml = "<CContentsOfWeatherXmlFile><WeatherTypeDatas><Item><Name>Rain</Name><Rain value=\"0.600000\" /><CloudType value=\"0.3\" /><TimeCycleName>RAIN</TimeCycleName><CloudMapA>map_A</CloudMapA><CloudMapB>map_B</CloudMapB></Item><Item><Name>SUNNY</Name><Rain value=\"0.0\" /><TimeCycleName>SUNNY</TimeCycleName></Item></WeatherTypeDatas></CContentsOfWeatherXmlFile>";
-        let rain = Weather { cycle: "RAIN".into(), rain: 0.6, cloud_type: 0.3, cloud_maps: ["map_A".into(), "map_B".into()] };
-        let sunny = Weather { cycle: "SUNNY".into(), ..Weather::default() };
+        let rain = Weather { name: "Rain".into(), cycle: "RAIN".into(), rain: 0.6, cloud_type: 0.3, cloud_maps: ["map_A".into(), "map_B".into()],..Weather::default() };
+        let sunny = Weather { name: "SUNNY".into(), cycle: "SUNNY".into(),..Weather::default() };
         assert_eq!(weathers(xml.as_bytes()), vec![rain, sunny]);
         assert!(weathers(b"<other/>").is_empty());
+    }
+
+    #[test]
+    fn the_weathers_file_gives_each_record_its_wind_and_composed_weathers() {
+        let xml = "<CContentsOfWeatherXmlFile><WeatherTypeDatas><Item><Name>CLEAR</Name><WindMin value=\"0.5\" /><WindMax value=\"2.0\" /><WindAngle value=\"140\" /><WindGustsSpeedMin value=\"9\" /><WindGustsSpeedMax value=\"15\" /><Rain value=\"0\" /><TimeCycleName>CLOUDSCAPE_CLEAR</TimeCycleName></Item></WeatherTypeDatas>\
+                   <WeatherTypes><Item><Name>CLEAR</Name><DataName>CLEAR</DataName><ModWind /><ModFetch /></Item><Item><Name>AM_Clear</Name><DataName>clear</DataName><ModWind>W_MOD_wind_mid</ModWind><ModFetch>W_MOD_fetch_High</ModFetch></Item></WeatherTypes></CContentsOfWeatherXmlFile>";
+        let read = weathers(xml.as_bytes());
+        assert_eq!(read.len(), 1);
+        let clear = &read[0];
+        assert_eq!((clear.wind.speed, clear.wind.angle, clear.wind.gust_speed), ([0.5, 2.0], 140.0, [9.0, 15.0]));
+        assert_eq!(clear.composed, vec![Composed { name: "AM_Clear".into(), wind: "W_MOD_wind_mid".into(), fetch: "W_MOD_fetch_High".into() }]);
     }
 
     #[test]

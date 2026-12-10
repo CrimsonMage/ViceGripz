@@ -443,7 +443,7 @@ impl Wind {
             return;
         }
         let influence = rules::range_value(self.influence.at(p.life_ratio), self.influence.pick(p.seed));
-        p.velocity = rules::wind_drag(p.velocity, ctx.wind, influence, dt);
+        p.velocity = rules::wind_drag(p.velocity, ctx.wind.at(p.position), influence, dt);
     }
 }
 
@@ -603,6 +603,9 @@ mod tests {
     use super::super::particle::Scalars;
     use super::*;
 
+    /// No wind.
+    static CALM: std::sync::LazyLock<crate::wind_table::WindTable> = std::sync::LazyLock::new(crate::wind_table::WindTable::default);
+
     fn constant(hash: u32, value: [f32; 4]) -> KeyframeProperty {
         KeyframeProperty { hash, entries: vec![Keyframe { time: 0.0, inverse_step: 0.0, raw: [0; 2], value }] }
     }
@@ -641,7 +644,7 @@ mod tests {
     }
 
     fn context(transform: &Transform) -> Context<'_> {
-        Context { transform, effect_time: 0.0, emitter_time: 0.0, emitter_zoom: 1.0, effect_zoom: 1.0, wind: [0.0; 3], camera_distance: 0.0, tint: [1.0; 4], frame_range: [1, 1], attractor: None }
+        Context { transform, effect_time: 0.0, emitter_time: 0.0, emitter_zoom: 1.0, effect_zoom: 1.0, wind: &CALM, camera_distance: 0.0, tint: [1.0; 4], frame_range: [1, 1], attractor: None }
     }
 
     #[test]

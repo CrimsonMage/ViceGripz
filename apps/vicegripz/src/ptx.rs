@@ -78,8 +78,9 @@ impl Transform {
 /// What the world gives a frame's update.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Environment {
-    /// The wind's velocity (metres a second).
-    pub wind: [f32; 3],
+    /// The frame's wind (`crate::wind_table`): each particle takes its
+    /// velocity at its own place (feed 54: particles read the field).
+    pub wind: crate::wind_table::WindTable,
     /// Where the camera is: effects fade and cull by their distance.
     pub camera: [f32; 3],
 }
@@ -273,7 +274,7 @@ impl EffectInstance {
                 emitter_time,
                 emitter_zoom,
                 effect_zoom: self.zoom,
-                wind: environment.wind,
+                wind: &environment.wind,
                 camera_distance,
                 tint: std::array::from_fn(|k| event_tint[k] * effect_tint[k]),
                 frame_range: [first.max(0) as u32, last.max(first).max(0) as u32],

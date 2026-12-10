@@ -15,6 +15,8 @@ mod gltf;
 mod gui;
 mod items;
 mod names;
+#[cfg(feature = "gui")]
+mod ocean;
 // Parts of its interface (kinematic bodies, impulses, poses) wait for
 // their callers, the vehicles and the dynamic props; the command line
 // without the window uses only the collision report's part.
@@ -28,6 +30,10 @@ mod rpf9;
 mod show;
 mod texture_cache;
 mod types;
+// The window's programs take the table's block; the command line only
+// the wind at a point.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+mod wind_table;
 mod world;
 
 use std::path::PathBuf;

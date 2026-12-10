@@ -15,6 +15,7 @@ use wgpu::util::DeviceExt as _;
 use super::air::{self, AIR_BYTES};
 use super::device::{self, Sky};
 use super::program_cache::ProgramCache;
+use super::stopwatch::Stopwatch;
 
 /// The programs' sources, each after the shared air (`sources.rs`, which
 /// the build script packs as naga IR).
@@ -305,6 +306,18 @@ pub struct Atmosphere {
     /// The title's stars texture, black until it is read.
     stars: wgpu::TextureView,
     clouds: super::clouds::Clouds,
+    /// The GPU's time for the passes after the colour pass.
+    stopwatch: Option<Stopwatch>,
+}
+
+/// The stretches the stopwatch times in [`Atmosphere::after`].
+const STRETCHES: &[&str] = &["water quads", "air", "clouds", "atmosphere and water"];
+
+/// Sets mark `index` of the stopwatch, if there is one.
+fn mark(stopwatch: &mut Option<Stopwatch>, encoder: &mut wgpu::CommandEncoder, index: usize) {
+    if let Some(stopwatch) = stopwatch {
+        stopwatch.mark(encoder, index);
+    }
 }
 
 /// What the passes after the colour pass read from the view.
@@ -349,6 +362,7 @@ impl Atmosphere {
             sized: None,
             stars: upload_levels(device, queue, "no stars", 1, 1, &[vec![0; 4]]),
             clouds: super::clouds::Clouds::new(device, queue),
+            stopwatch: Stopwatch::new(device, queue, "atmosphere", STRETCHES),
         }
     }
 
@@ -604,12 +618,15 @@ impl Atmosphere {
     /// the frame's light (then the particles, and [`Atmosphere::expose`]).
     pub fn after(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, programs: &Programs, targets: &Targets, (water, clouds): (&[[f32; WATER_QUAD]], Option<&vg_content::timecycle::Clouds>)) {
         self.sized(device, programs, targets);
+        mark(&mut self.stopwatch, encoder, 0);
         self.water_pass(device, queue, encoder, programs, water);
+        mark(&mut self.stopwatch, encoder, 1);
         self.clouds.prepare(device, queue, encoder, &programs.clouds, clouds);
         let Some(sized) = &self.sized else {
             return;
         };
         Self::run(encoder, &programs.air, &sized.air, Self::groups(sized.half));
+        mark(&mut self.stopwatch, encoder, 2);
         let march = super::clouds::MarchTargets {
             air: &self.air,
             transmittance: &self.transmittance,
@@ -621,7 +638,9 @@ impl Atmosphere {
             size: sized.quarter,
         };
         self.clouds.march(device, encoder, &programs.clouds, &march);
+        mark(&mut self.stopwatch, encoder, 3);
         Self::run(encoder, &programs.atmosphere, &sized.atmosphere, Self::groups(targets.size));
+        mark(&mut self.stopwatch, encoder, 4);
     }
 
     /// What the particle sprites draw with (after [`Atmosphere::after`]):

@@ -10,12 +10,14 @@
 // surface is before it is lit). Tree imposters' cards are drawn here too
 // (`FLORA_IMPOSTER`), over atlases the viewer makes (`gpu/imposter.rs`).
 //
-// What the title reads at run time and the viewer does not have is
-// stood in for, and said so where it is: the wind's field about the
-// camera (a steady wind, `FrameUniforms::wind`), its noise texture
-// (value noise), the per-model buffer of branches a tree's mesh program
-// bends them by (a sway that grows with the height), and the per-draw
-// distances of the fades.
+// The wind is the frame's wind table (`wind.wgsl`, `wind_at`: the
+// title's global wind and gust fronts, the evaluator's feed 54). What the
+// title reads at run time and the viewer does not have is stood in for,
+// and said so where it is: the wind's volumes about the camera (none),
+// its turbulence texture (value noise), its wind curve (smoothstep), the
+// per-model buffer of branches a tree's mesh program bends them by (a
+// sway that grows with the height), and the per-draw distances of the
+// fades.
 
 // The program of a part (bits 25 to 28 of its flags; 0 none).
 const FLORA_NONE: u32 = 0u;
@@ -44,6 +46,9 @@ const EMISSIVE_PER_MULTIPLIER: f32 = 0.02;
 // The stand-in for a tree's branches bending in the wind: metres of sway
 // per metre of wind speed per square metre of height.
 const BEND_PER_HEIGHT: f32 = 0.0004;
+// A tree's height where its branch records (which hold it) are not read:
+// the measured tree's 7.96 m (feed 60), for where the wind is sampled.
+const TREE_HEIGHT: f32 = 8.0;
 
 fn flora_program() -> u32 {
     return (part.flags >> 25u) & 0xfu;
@@ -56,7 +61,36 @@ fn flora_wind_variant() -> bool {
 
 // Whether the view's wind is on (off: everything stands as modelled).
 fn flora_moving() -> bool {
-    return frame.wind.w > 0.5;
+    return frame.wind.direction.w > 0.5;
+}
+
+// The wind's clock (seconds), and over two pi (the title's phases run by
+// it: feed 60, `tau`).
+fn flora_clock() -> f32 {
+    return frame.wind.noise2.w;
+}
+
+fn flora_tau() -> f32 {
+    return flora_clock() / FLORA_TAU;
+}
+
+// The one wind sample of a tree, in its model's axes (feed 60 3a, read):
+// at 0.8 of its height above its root, the wind that moves things
+// (`wind_at`) put along the instance's axes made unit (its scale left
+// out).
+fn tree_wind(i: Instance) -> vec3<f32> {
+    let up = normalize(vec3<f32>(i.row0.z, i.row1.z, i.row2.z));
+    let e = wind_at(frame.wind, place(i, vec3<f32>(0.0)) + 0.8 * TREE_HEIGHT * up);
+    let x = normalize(vec3<f32>(i.row0.x, i.row1.x, i.row2.x));
+    let y = normalize(vec3<f32>(i.row0.y, i.row1.y, i.row2.y));
+    return vec3<f32>(dot(e, x), dot(e, y), dot(e, up));
+}
+
+// The title's wind curve (a 128-texel ramp, `curveX` for branches and
+// grass's bend, `curveY` for leaves and grass's sway: feed 60) is not
+// read; smoothstep stands in for its rise from calm to windy.
+fn wind_curve(t: f32) -> f32 {
+    return smoothstep(0.0, 1.0, saturate(t));
 }
 
 // Row `k` of the part's program values (`look::flora`'s layout per
@@ -190,18 +224,20 @@ fn model_frame(v: Vertex) -> array<vec3<f32>, 3> {
     return array<vec3<f32>, 3>(t, cross(n, t) * sign, n);
 }
 
-// The leaves' flutter (the wind variant's mesh program, traced): how
+// The leaves' flutter (`trees_standard_wind`, feed 60 item 4, read): how
 // much the wind moves them rises from calm to windy between two wind
-// speeds; two noises scrolling at two speeds, from a place and direction
-// random per leaf, are mixed by it; the leaf moves along its tangent,
+// speeds, by the tree's one wind sample (`tree_wind`, |E_m|) through the
+// wind curve; two noises scrolling at two speeds, from a place and
+// direction random per leaf, by the clock over two pi plus a lag per
+// unit of weight, are mixed by it; the leaf moves along its tangent,
 // bitangent and normal by their amplitudes (calm to windy) times the
 // colour stream's blue in hundredths. In the model, before the instance
 // places it.
 fn leaf_flutter(v: Vertex, i: Instance) -> vec3<f32> {
     let speeds = flora_row(2u);
-    let wind_speed = length(frame.wind.xy);
-    let windy = smoothstep(0.0, 1.0, clamp((wind_speed - speeds.x) / max(speeds.y - speeds.x, 1e-3), 0.0, 1.0));
-    let phase = frame.wind.z + flora_row(3u).x * v.colour.b;
+    let wind_speed = length(tree_wind(i));
+    let windy = wind_curve((wind_speed - speeds.x) / max(speeds.y - speeds.x, 1e-3));
+    let phase = flora_tau() + flora_row(3u).x * v.colour.b;
     let at = flora_hash2(instance_seed(i) * 91.7 + vec2<f32>(v.colour.g * 255.0, 1.3));
     let angle = flora_hash2(at.yx + vec2<f32>(3.1, 7.7)).x * FLORA_TAU;
     let direction = vec2<f32>(cos(angle), sin(angle));
@@ -229,7 +265,7 @@ fn smooth_triangle(x: f32) -> f32 {
 // leaf along its normal by the colour stream's red (across) and blue
 // (up).
 fn leaf_micro_movement(v: Vertex, i: Instance, world: vec3<f32>) -> vec3<f32> {
-    let t = frame.wind.z;
+    let t = flora_clock();
     let phase = v.colour.g + instance_seed(i).x;
     let near = (smooth_triangle(phase + 0.333 * t) + smooth_triangle(phase + 0.289 * t) + smooth_triangle(phase + 0.270 * t)) / 3.0 - 0.5;
     let far = (smooth_triangle(phase + 0.176 * t) + smooth_triangle(phase + 0.496 * t) + smooth_triangle(phase + 0.0628 * t)) / 3.0 - 0.5;
@@ -241,48 +277,69 @@ fn leaf_micro_movement(v: Vertex, i: Instance, world: vec3<f32>) -> vec3<f32> {
 }
 
 // A stand-in for a tree's branches bending in the wind (the title bends
-// each branch about its pivot by a per-model buffer of branches the
-// viewer does not read): the whole tree leans with the wind, more the
-// higher above its root and the stronger the wind, swaying slowly. The
-// same for its leaves and its trunk, so they move together. In the world.
+// each branch about its pivot by a per-model buffer of branches,
+// `vg_content::branches`, not yet bound here): the whole tree leans with
+// its one wind sample (`tree_wind`), more the higher above its root and
+// the stronger the wind, swaying slowly. The same for its leaves and its
+// trunk, so they move together. In the model, as the title adds its
+// branches' bend (feed 60 3e).
 fn stand_in_bend(v: Vertex, i: Instance) -> vec3<f32> {
-    let wind_speed = length(frame.wind.xy);
+    let e = tree_wind(i);
+    let wind_speed = length(e.xy);
     if wind_speed < 1e-4 {
         return vec3<f32>(0.0);
     }
     let height = max(v.position.z, 0.0);
     let seed = instance_seed(i).y;
-    let sway = 0.65 + 0.25 * sin(FLORA_TAU * (0.21 * frame.wind.z + seed)) + 0.1 * sin(FLORA_TAU * (0.53 * frame.wind.z + 2.0 * seed));
+    let t = flora_clock();
+    let sway = 0.65 + 0.25 * sin(FLORA_TAU * (0.21 * t + seed)) + 0.1 * sin(FLORA_TAU * (0.53 * t + 2.0 * seed));
     let lean = BEND_PER_HEIGHT * wind_speed * height * height * sway;
-    let across = frame.wind.xy / wind_speed;
+    let across = e.xy / wind_speed;
     // Bent, a branch's tip comes down a little as it goes over.
     return vec3<f32>(across * lean, -0.5 * lean * lean / max(height, 0.5));
 }
 
-// Grass swaying (the wind variant's mesh program, traced in part: the
-// title adds a second, global layer from its wind field, which is not
-// read): from a place and direction random per instance, two noises
-// scrolling at two speeds are mixed by the distance from the eye
-// (between two distances), and the blade's tip (the colour stream's red,
-// in hundredths) moves along the instance's three axes by amplitudes that
-// go from near to far.
+// Grass swaying (`grass_batch_wind`, feed 54 item 2b, read): the wind
+// that moves things at the instance (`wind_at`) and its speed s.
+// Layer 1, the sway: from a place and direction random per instance, two
+// noises scrolling at two speeds (by the clock over two pi plus a lag per
+// unit of the tip's weight) are mixed by how windy it is (s between two
+// speeds, through the wind curve), and the blade's tip (the colour
+// stream's red, in hundredths) moves along the instance's three axes by
+// amplitudes that go from calm to windy. Layer 2, the bend: the blade
+// leans along the wind, more the higher up it, by two amplitudes mixed by
+// how windy it is (s between two other speeds), each times a noise. The
+// layers' weights and layer 2's values are the material's (`look::flora`,
+// rows 4 and 5; 0 where not given). Layer 3 (the archetype's travelling
+// waves) is not read. In the world.
 fn grass_sway(v: Vertex, i: Instance, world: vec3<f32>) -> vec3<f32> {
-    let distances = flora_row(1u);
+    let speeds = flora_row(1u);
     let amplitudes = flora_row(2u);
     let first = flora_row(3u);
+    let layers = flora_row(4u);
+    let bend = flora_row(5u);
     let tip = 0.01 * v.colour.r;
-    let far = smoothstep(0.0, 1.0, clamp((length(world - frame.eye.xyz) - distances.x) / max(distances.y - distances.x, 1e-3), 0.0, 1.0));
+    let e = wind_at(frame.wind, place(i, vec3<f32>(0.0)));
+    let s = length(e);
+    let windy = wind_curve((s - speeds.x) / max(speeds.y - speeds.x, 1e-3));
     let at = instance_seed(i);
     let angle = flora_hash2(at.yx + vec2<f32>(5.3, 1.9)).x * FLORA_TAU;
     let direction = vec2<f32>(cos(angle), sin(angle));
-    let time = frame.wind.z / FLORA_TAU + first.z * tip;
-    let near_noise = flora_noise3(at + direction * 0.01 * distances.z * time);
-    let far_noise = flora_noise3(at + direction * 0.01 * distances.w * time);
-    let n = mix(near_noise, far_noise, far);
+    let time = flora_tau() + first.z * v.colour.r;
+    let slow = flora_noise3(at + direction * 0.01 * speeds.z * time);
+    let fast = flora_noise3(at + direction * 0.01 * speeds.w * time);
+    let n = mix(slow, fast, windy);
     let axis0 = normalize(vec3<f32>(i.row0.x, i.row1.x, i.row2.x));
     let axis1 = normalize(vec3<f32>(i.row0.y, i.row1.y, i.row2.y));
     let axis2 = normalize(vec3<f32>(i.row0.z, i.row1.z, i.row2.z));
-    return tip * (n.g * mix(first.x, first.y, far) * axis0 + n.r * mix(amplitudes.z, amplitudes.w, far) * axis1 + n.b * mix(amplitudes.x, amplitudes.y, far) * axis2);
+    let sway = tip * (n.x * mix(amplitudes.z, amplitudes.w, windy) * axis0 + n.y * mix(first.x, first.y, windy) * axis1 + n.z * mix(amplitudes.x, amplitudes.y, windy) * axis2);
+    // Layer 2 (its speeds layers.w to bend.x; amplitudes bend.yz; the
+    // height's softening bend.w).
+    let bent = wind_curve((s - layers.w) / max(bend.x - layers.w, 1e-3));
+    let height = max(v.position.z, 0.0);
+    let toward = select(vec3<f32>(0.0), e / s, s > 1e-4);
+    let lean = toward * (bend.w + 1.0) * height * mix(bend.y * slow.z, bend.z * fast.z, bent) / max(bend.w + height, 1e-3);
+    return layers.y * sway + layers.z * lean;
 }
 
 // A cable (`MSNC_VS_Cable`, traced). The mesh is a strip along the
@@ -303,9 +360,12 @@ fn cable_vertex(base: FloraVertex, v: Vertex, shadow: bool) -> FloraVertex {
     let values = flora_row(0u);
     var p = base.world;
     if flora_moving() {
-        let strength = frame.wind.xy * 0.25;
-        let dx = sin(values.z * strength.x * sin(FLORA_TAU * fract(0.31 * frame.wind.z + v.colour.r)));
-        let dy = sin(values.z * strength.y * sin(FLORA_TAU * fract(0.27 * frame.wind.z + v.colour.g)));
+        // The title's cable reads no wind table but a per-frame table of
+        // its own (feed 54 2d, values not obtained): the ground wind here.
+        let strength = wind_global_at(frame.wind, p).xy * frame.wind.speeds.w * 0.25;
+        let t = flora_clock();
+        let dx = sin(values.z * strength.x * sin(FLORA_TAU * fract(0.31 * t + v.colour.r)));
+        let dy = sin(values.z * strength.y * sin(FLORA_TAU * fract(0.27 * t + v.colour.g)));
         p += vec3<f32>(dx, dy, dx * dx + dy * dy) * clamp(v.uv2.y, 0.0, 1.0);
     }
     let along = normalize(base.normal);
@@ -359,13 +419,13 @@ fn flora_vertex(base: FloraVertex, v: Vertex, i: Instance, shadow: bool) -> Flor
         return out;
     }
     if program == FLORA_LEAVES && flora_wind_variant() {
-        out.world += turn(i, leaf_flutter(v, i)) + stand_in_bend(v, i);
+        out.world += turn(i, leaf_flutter(v, i) + stand_in_bend(v, i));
     } else if program == FLORA_LEAVES {
         out.world += turn(i, leaf_micro_movement(v, i, base.world));
     } else if program == FLORA_TRUNK && flora_wind_variant() {
         // A plain `trunk` stands still (its own small deformation is not
         // traced yet).
-        out.world += stand_in_bend(v, i);
+        out.world += turn(i, stand_in_bend(v, i));
     } else if program == FLORA_GRASS && flora_wind_variant() {
         out.world += grass_sway(v, i, base.world);
     }

@@ -9,6 +9,7 @@
 
 pub mod activity;
 pub mod aliases;
+pub mod appearance;
 pub mod anim;
 pub mod assembly;
 pub mod archive;
@@ -28,6 +29,7 @@ pub mod dictionary;
 pub mod effects;
 pub mod dress;
 pub mod face;
+pub mod face_network;
 pub mod fragment;
 pub mod gather;
 pub mod grass;

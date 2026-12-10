@@ -24,8 +24,9 @@
 //! root's palette of body bones), +0x40 of the scalp's
 //! triangles (three 16-bit guide numbers each), +0x44 of the guides'
 //! points (four half floats each: the place, then a number that falls
-//! from root to tip, which the drawing program turns into the strand's
-//! width), +0x48 of a word per triangle, +0x58 the number of guides
+//! from root to tip, kept and not read: the strand's width comes from
+//! the title's width atlas, `atlas.rs`), +0x48 of a word per triangle (byte 2 how readily a strand
+//! rooted on it is kept: [`Groom::accept`]), +0x58 the number of guides
 //! (16 bits) and of triangles (16 bits), +0x5c the points per guide (a
 //! byte). A styled groom also has (as the styling program reads them)
 //! at +0x20 the offset of its curls ([`Curl`]; their number in the byte
@@ -40,12 +41,18 @@
 use crate::image::Image;
 use crate::scan::Item;
 
+pub mod atlas;
+pub mod bands;
 mod grow;
+pub mod library;
 pub mod named;
 mod style;
 
-pub use grow::{Growth, Strand, ribbons, strand_points, strand_skins, strands};
-pub use style::{Style, Wanted, curly, default_style, face_grooms, is_tail, length_class, preferred_styles, scalp_coverage, styles};
+pub use grow::{Growth, Roots, Strand, strand_points, strand_skins, strands};
+pub use style::{
+    Style, Wanted, curly, default_style, face_grooms, is_tail, length_class, preferred_styles,
+    scalp_coverage, styles,
+};
 
 /// The word at +0x1c of a groom's root.
 pub const ROOT_TYPE: u32 = 0x7d8f_3db3;
@@ -94,8 +101,13 @@ pub struct Entry {
     /// The words at +0xc8 and +0xcc of the root.
     pub family: u32,
     pub kind: u32,
-    /// Coarser levels of detail found behind it (not read).
+    /// Coarser levels of detail found behind it.
     pub coarser: u8,
+    /// The items those coarser levels' images start at, the finest first
+    /// (0 past [`Entry::coarser`]): the title keeps four images a groom,
+    /// of 1, 0.61, 0.39 and 0.23 times the guides (the evaluator's feed
+    /// 56, section 4).
+    pub coarser_items: [u32; MOST_COARSER],
     /// Bytes of its buffer: the denser grooms are the larger.
     pub bytes: u64,
     /// Whether it carries curls (looked at only for grooms whose box
@@ -148,7 +160,7 @@ pub fn catalogue(bytes: &[u8], items: &[Item], archive: u8) -> Vec<Entry> {
             continue;
         };
         if let Some((low, high, family, kind)) = root(&system) {
-            let mut entry = Entry { archive, item: at as u32, low, high, family, kind, coarser: 0, bytes: items[at + 1].unpacked, curled: false, reach_low: low, reach_high: high };
+            let mut entry = Entry { archive, item: at as u32, low, high, family, kind, coarser: 0, coarser_items: [0; MOST_COARSER], bytes: items[at + 1].unpacked, curled: false, reach_low: low, reach_high: high };
             if could_be_hair(&entry)
                 && let Ok(image) = crate::image::load(bytes, items, at)
             {
@@ -163,14 +175,22 @@ pub fn catalogue(bytes: &[u8], items: &[Item], archive: u8) -> Vec<Entry> {
     finest(out)
 }
 
+/// The most coarser levels of detail a groom keeps (the title's four
+/// images, the finest first).
+pub const MOST_COARSER: usize = 3;
+
 /// A groom's levels of detail lie one after the other with one box, the
-/// finest first: only the first of each such run is kept.
+/// finest first: only the first of each such run is kept, the others'
+/// items noted on it.
 fn finest(found: Vec<Entry>) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::with_capacity(found.len() / 3);
     for entry in found {
         let coarser = out.last().is_some_and(|last| last.archive == entry.archive && last.low == entry.low && last.high == entry.high && entry.item.saturating_sub(last.item) <= 8);
         if coarser {
             if let Some(last) = out.last_mut() {
+                if let Some(slot) = last.coarser_items.get_mut(usize::from(last.coarser)) {
+                    *slot = entry.item;
+                }
                 last.coarser += 1;
             }
             continue;
@@ -247,10 +267,13 @@ pub struct Groom {
     pub high: [f32; 3],
     pub points_per_guide: usize,
     /// The guides' points, guide by guide from the root: the place and
-    /// the number that falls from root to tip (the width's profile).
+    /// the number that falls from root to tip (as stored, not read).
     pub points: Vec<[f32; 4]>,
     /// The scalp's triangles, as guide numbers.
     pub triangles: Vec<[u32; 3]>,
+    /// The word per triangle at the offset in +0x48, as stored (empty if
+    /// the table does not read).
+    pub triangle_words: Vec<u32>,
     /// How densely strands grow about each guide (0-255).
     pub density: Vec<u8>,
     /// The groom's curls, if it is styled; each strand takes one.
@@ -265,6 +288,52 @@ pub struct Groom {
     /// The hashes of the palette's bones' names in lower case (the body
     /// skeleton's: `BM_Neck1`, `BM_Head`, ...).
     pub palette: Vec<u32>,
+    /// Per guide the strand types' cumulative weights (the offset in
+    /// +0x0c, four bytes, the first three rising, the fourth 255): a
+    /// strand's type is how many of its root's blended thresholds fall
+    /// under a random number (`CS_InterpolateStrands`, the evaluator's
+    /// feed 68, A3); empty if the table does not read.
+    pub type_weights: Vec<[u8; 4]>,
+    /// The two random cuts of a strand's length (+0x64, +0x68).
+    pub length_cuts: [LengthCut; 2],
+    /// The groom's seed (+0x80): times 658,489 it is mixed into every
+    /// strand's random numbers.
+    pub seed: u32,
+    /// The width row the groom's page fills, where its flag says so
+    /// ([`bands::page_width`]); else the instance's row (not found).
+    pub page_width: Option<atlas::WidthRow>,
+}
+
+/// A random cut of a strand's length (a pair of half floats): the strand
+/// keeps `1 - amount (1 - lerp(floor, 1, u))` of its length, `u` a random
+/// number of the strand; no cut where the amount is 0 (most grooms).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LengthCut {
+    pub amount: f32,
+    pub floor: f32,
+}
+
+impl LengthCut {
+    /// The cut at +`at`: the amount the low half, the floor the high.
+    fn read(buffer: &[u8], at: usize) -> LengthCut {
+        let word = |k: usize| u16_at(buffer, at + 2 * k).map_or(0.0, half);
+        LengthCut { amount: word(0), floor: word(1) }
+    }
+
+    /// The share of its length a strand keeps for the random number `u`.
+    pub fn share(&self, u: f32) -> f32 {
+        let kept = self.floor + (1.0 - self.floor) * u;
+        (1.0 - self.amount * (1.0 - kept)).clamp(0.0, 1.0)
+    }
+}
+
+/// The strand types' cumulative weights: four bytes per guide at the
+/// offset in +0x0c.
+fn type_weights(buffer: &[u8], guides: usize) -> Vec<[u8; 4]> {
+    let Some(start) = table(buffer, 0x0c, 4 * guides) else {
+        return Vec::new();
+    };
+    (0..guides).map(|g| std::array::from_fn(|k| buffer[start + 4 * g + k])).collect()
 }
 
 /// The guides' skin: at the offset in +0x10 eight bone numbers per guide,
@@ -326,6 +395,16 @@ fn table(buffer: &[u8], at: usize, len: usize) -> Option<usize> {
     (start >= 0x60 && start != u32::MAX as usize && start.checked_add(len)? <= buffer.len()).then_some(start)
 }
 
+/// The word per triangle at the offset in +0x48.
+fn triangle_words(buffer: &[u8], triangles: usize) -> Vec<u32> {
+    let Some(start) = table(buffer, 0x48, 4 * triangles) else {
+        return Vec::new();
+    };
+    (0..triangles)
+        .filter_map(|t| u32_at(buffer, start + 4 * t))
+        .collect()
+}
+
 /// The guides' turns: four bytes per guide at the offset in +0x24.
 fn twists(buffer: &[u8], guides: usize) -> Vec<[u8; 4]> {
     let Some(start) = table(buffer, 0x24, 4 * guides) else {
@@ -383,12 +462,38 @@ impl Groom {
             }
             triangles.push(tri);
         }
-        let density = (0..head.guides).map(|g| buffer[head.attributes + 4 * g + 2]).collect();
+        let density = (0..head.guides)
+            .map(|g| buffer[head.attributes + 4 * g + 2])
+            .collect();
+        let triangle_words = triangle_words(buffer, head.triangle_count);
         let twists = twists(buffer, head.guides);
         let curls = curls(buffer);
         let skin = guide_skin(buffer, head.guides);
         let palette = palette(&image.system);
-        Some(Groom { low, high, points_per_guide: head.points_per_guide, points, triangles, density, curls, twists, skin, palette })
+        let type_weights = type_weights(buffer, head.guides);
+        // The head's later fields, where the head reaches them (its
+        // tables start after it).
+        let head_end = head.attributes.min(head.triangles).min(head.points);
+        let in_head = |at: usize| at + 4 <= head_end;
+        let length_cuts = [0x64, 0x68].map(|at| if in_head(at) { LengthCut::read(buffer, at) } else { LengthCut::default() });
+        let seed = if in_head(0x80) { u32_at(buffer, 0x80).unwrap_or(0) } else { 0 };
+        Some(Groom {
+            low,
+            high,
+            points_per_guide: head.points_per_guide,
+            points,
+            triangles,
+            triangle_words,
+            density,
+            curls,
+            twists,
+            skin,
+            palette,
+            type_weights,
+            length_cuts,
+            seed,
+            page_width: bands::page_width(&image.system),
+        })
     }
 
     /// The area of its scalp, the triangles between its guides' roots
@@ -404,6 +509,19 @@ impl Groom {
                 0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
             })
             .sum()
+    }
+
+    /// How readily a strand rooted on triangle `triangle` is kept: byte 2
+    /// of its word, at least 1, as the interpolation program takes it
+    /// (`CS_InterpolateStrands`; 1 where the table does not read). The
+    /// bytes of a groom's levels of detail sum alike, coarser triangles
+    /// taking larger ones: a weight by area and density, so roots picked
+    /// at random over the triangles and kept by it spread by area.
+    pub fn accept(&self, triangle: usize) -> u8 {
+        self.triangle_words
+            .get(triangle)
+            .map_or(1, |w| (w >> 16) as u8)
+            .max(1)
     }
 
     /// The points of guide `guide`, root first.
@@ -559,7 +677,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_head_groom_is_told_by_its_box() {
-        let entry = |low: [f32; 3], high: [f32; 3]| Entry { archive: 0, item: 0, low, high, family: 0, kind: 0, coarser: 0, bytes: 0, curled: false, reach_low: low, reach_high: high };
+        let entry = |low: [f32; 3], high: [f32; 3]| Entry { archive: 0, item: 0, low, high, family: 0, kind: 0, coarser: 0, coarser_items: [0; MOST_COARSER], bytes: 0, curled: false, reach_low: low, reach_high: high };
         // A scalp over a head bone at 0.555, a beard, a dog's fur.
         assert!(fits_head(&entry([-0.08, -0.1, 0.56], [0.08, 0.1, 0.71]), 0.555));
         assert!(!fits_head(&entry([-0.09, -0.16, 0.53], [0.09, -0.03, 0.68]), 0.649));
@@ -570,5 +688,6 @@ pub(crate) mod tests {
         let a = Entry { item: 10, ..entry([0.0; 3], [1.0; 3]) };
         let kept = finest(vec![a, Entry { item: 12, ..a }, Entry { item: 14, ..a }, Entry { item: 16, ..entry([0.0; 3], [2.0; 3]) }]);
         assert_eq!(kept.iter().map(|e| (e.item, e.coarser)).collect::<Vec<_>>(), vec![(10, 2), (16, 0)]);
+        assert_eq!(kept[0].coarser_items, [12, 14, 0]);
     }
 }

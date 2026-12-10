@@ -311,6 +311,9 @@ pub struct FacePart {
     pub map: Vec<Option<usize>>,
     pub loaded: Loaded,
     pub looks: Vec<Look>,
+    /// The head with its own skin, where it has a face network
+    /// (`super::network`).
+    pub network: Option<super::network::NetworkHead>,
 }
 
 /// A face groom that follows the face (brows, lashes): its key, its
@@ -323,7 +326,6 @@ pub struct FaceStrands {
     /// The head bone: what a strand none of whose bones the rig has
     /// moves with.
     pub head: Option<usize>,
-    pub width: f32,
     pub look: Look,
 }
 
@@ -337,7 +339,7 @@ impl FaceStrands {
             .map(|(strand, parts)| {
                 let m = pose::weighted(skins, parts).unwrap_or(head);
                 let mut moved = strand.clone();
-                for p in &mut moved.0 {
+                for p in &mut moved.points {
                     *p = vg_content::assembly::apply(&m, *p);
                 }
                 moved
@@ -357,15 +359,23 @@ pub struct FaceAnim {
 }
 
 impl FaceAnim {
-    /// The face parts' models posed by the face rig pose `pose`.
-    pub fn models(&self, pose: &Pose) -> Vec<(u64, CpuModel)> {
+    /// The face parts' models posed by the face rig pose `pose`; the head
+    /// that has a face network moved first by `network` (a move per
+    /// point), on its own skin, where given.
+    pub fn models(&self, pose: &Pose, network: Option<&[[f32; 3]]>) -> Vec<(u64, CpuModel)> {
         let skins = self.rig.skins(&self.rig.reposed(&self.posed, pose));
-        let strands = self.strands.iter().map(|s| (s.key, super::hair::facing_ribbons(&s.posed(&skins), s.width, s.look)));
+        let strands = self
+            .strands
+            .iter()
+            .map(|s| (s.key, super::hair::facing_ribbons(&s.posed(&skins), s.look)));
         self.parts
             .iter()
             .map(|part| {
-                let mut mesh = part.bind.clone();
-                pose::skin_mesh(&mut mesh, &self.rig, &part.map, &skins, None);
+                let (mut mesh, map) = match (&part.network, network) {
+                    (Some(head), Some(moves)) => (head.moved(moves), &head.map),
+                    _ => (part.bind.clone(), &part.map),
+                };
+                pose::skin_mesh(&mut mesh, &self.rig, map, &skins, None);
                 let mut loaded = part.loaded.clone();
                 if let Some(first) = loaded.parts.first_mut() {
                     first.mesh = mesh;
@@ -453,16 +463,18 @@ pub struct FaceState {
     held_for_test: bool,
     /// A spoken line playing on the face (`speech.rs`).
     pub speech: super::speech::Speech,
+    /// The detailed head's face network (`network.rs`).
+    pub network: super::network::NetworkState,
 }
 
 impl FaceState {
     pub fn new() -> FaceState {
-        FaceState { on: true, route: Route::default(), plan: None, plan_for: None, planning: None, anim: None, clock: FaceClock::new(), sent: None, held_for_test: false, speech: super::speech::Speech::new() }
+        FaceState { on: true, route: Route::default(), plan: None, plan_for: None, planning: None, anim: None, clock: FaceClock::new(), sent: None, held_for_test: false, speech: super::speech::Speech::new(), network: super::network::NetworkState::new() }
     }
 
-    /// Whether no plan is being found and no line read.
+    /// Whether no plan is being found, no line read and no face network.
     pub fn settled(&self) -> bool {
-        self.planning.is_none() && self.speech.settled()
+        self.planning.is_none() && self.speech.settled() && self.network.settled()
     }
 
     /// What a build is asked for: the plan at the clock's time now.
@@ -508,14 +520,18 @@ impl super::Assembled {
             super::speech::speech_overrides(&mut controls, &speech, weight);
         }
         let live = self.face.clock.held.is_none() || self.face.speech.live();
-        let print = fingerprint(&controls) ^ u64::from(request.route == Route::Coarse);
+        // A head that has a face network moves by it (`network.rs`).
+        let network = self.face.network.moves(anim, &controls);
+        let print = fingerprint(&controls) ^ u64::from(request.route == Route::Coarse) ^ u64::from(network.is_some()) << 1;
         if self.face.sent.is_some_and(|(_, p)| p == print) {
             if live {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f32(1.0 / RATE));
             }
             return;
         }
-        let models = anim.models(&request.plan.pose(&anim.rig, &controls));
+        let started = Instant::now();
+        let models = anim.models(&request.plan.pose(&anim.rig, &controls), network.as_deref());
+        self.face.network.note_mesh_time(started.elapsed().as_secs_f64() * 1e3);
         if let Ok(mut gpu) = self.view.gpu.lock() {
             for (key, model) in models {
                 gpu.add_model(key, model);
@@ -567,6 +583,11 @@ impl super::Assembled {
         self.face.sent = None;
     }
 
+    /// The face sent again at the next tick (what moves it changed).
+    pub(super) fn face_resend(&mut self) {
+        self.face.sent = None;
+    }
+
     /// The face's row of the Characters panel: moving or still, the
     /// route, and what plays.
     pub(super) fn face_controls(&mut self, ui: &mut egui::Ui) {
@@ -603,6 +624,7 @@ impl super::Assembled {
             None => "no face clip or rig found".into(),
         };
         ui.weak(what);
+        self.network_controls(ui);
         self.speech_controls(ui);
     }
 

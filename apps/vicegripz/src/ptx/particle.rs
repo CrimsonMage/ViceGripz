@@ -80,8 +80,9 @@ pub struct Context<'a> {
     /// effect's.
     pub emitter_zoom: f32,
     pub effect_zoom: f32,
-    /// The wind's velocity (m/s).
-    pub wind: [f32; 3],
+    /// The wind (`crate::wind_table`): its velocity at a particle's place
+    /// is `wind.at(position)`.
+    pub wind: &'a crate::wind_table::WindTable,
     /// The camera's distance from the effect (metres).
     pub camera_distance: f32,
     /// The event's tint times the effect's (multiplied into the colour).

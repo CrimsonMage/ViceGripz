@@ -128,6 +128,9 @@ pub struct Wardrobe {
     /// palette texture's name, which the shared texture dictionaries
     /// know it by), by the albedo's key: its `tintpalette` property.
     pub palettes: HashMap<u64, u32>,
+    /// The characters' outfits and items, read in the same pass
+    /// (`crate::appearance::catalogue`).
+    pub outfits: crate::appearance::Catalogue,
 }
 
 impl Wardrobe {
@@ -159,6 +162,9 @@ impl Wardrobe {
     /// directory's own schema (`schema.rs`).
     pub fn add_directory(&mut self, system: &[u8]) {
         use crate::schema::{self, kind as k};
+        if let Some(directory) = crate::appearance::records::Directory::read(system) {
+            self.outfits.add(&directory);
+        }
         let Some(structs) = schema::structs_in(system) else {
             return;
         };
@@ -244,6 +250,7 @@ impl Wardrobe {
         let Some(pso) = Pso::read(bytes) else {
             return;
         };
+        self.outfits.add(&pso);
         self.add_catalogue(&pso);
         self.add_database(&pso);
     }

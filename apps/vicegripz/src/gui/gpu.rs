@@ -37,6 +37,7 @@ mod rooms;
 pub mod device;
 mod draw;
 mod hair_tables;
+mod hair_vis;
 mod counted;
 mod imposter;
 pub mod phases;
@@ -51,6 +52,7 @@ mod materials;
 /// simulation's points.
 pub mod particles;
 mod shadow;
+mod stopwatch;
 mod stream;
 mod timer;
 /// The title-shader reference path (`vicegripz title-render`), offline
@@ -420,9 +422,9 @@ pub struct Frame {
     /// floats each: the rectangle seen from above, the height, the kind),
     /// shaded under the timecycle in place of the flat sea.
     pub water: Vec<[f32; 8]>,
-    /// The wind (`wind::Wind::uniform`): its direction by its strength,
-    /// the seconds, 1 when on.
-    pub wind: [f32; 4],
+    /// The frame's wind table (`crate::wind_table`; `wind::Wind::table`):
+    /// what sways the plants, drifts the particles and raises the sea.
+    pub wind: crate::wind_table::WindTable,
     /// The rooms of the indoor instances (an instance's palette row says
     /// which: `view3d.rs`), lit through their openings.
     pub rooms: std::sync::Arc<Vec<RoomLight>>,
@@ -699,6 +701,13 @@ impl Gpu {
     /// or one not on the GPU.
     pub fn level_distances(&self, key: u64) -> &[f32] {
         self.models.get(&key).map_or(&[], |model| model.level_distances.as_slice())
+    }
+
+    /// Whether the model `key` keeps its levels of detail in an orbit too:
+    /// grown strands (`Look::grown`), whose levels thin the strands drawn
+    /// with the distance, not a mesh the orbit means to look at up close.
+    pub fn levels_in_orbit(&self, key: u64) -> bool {
+        self.models.get(&key).is_some_and(|model| !model.parts.is_empty() && model.parts.iter().all(|part| part.look.grown))
     }
 
     /// Whether the model `key` is on the GPU or on the way there.

@@ -1,13 +1,16 @@
-//! The wind a 3D view's trees, grass and cables sway in
-//! (`gpu/families/flora.wgsl`): off by default, so a view stands still
-//! and pictures compare; on, the plants move by the clock. The title
-//! takes the wind's direction and strength from its weather (and a
-//! field of it about the camera); here they are a steady breeze of 4 m/s
-//! along the world's x axis.
+//! The wind of a 3D view: its switch and its clock. Off by default, so a
+//! view stands still and pictures compare; on, the plants sway, the
+//! particles drift and the water's waves run by the clock. What blows is
+//! the title's wind table (`crate::wind_table`) made each frame from the
+//! weather (`vg_content::timecycle::WeatherWind`; without the timecycle,
+//! the wind the evaluator measured in the title's frame).
 
 use std::time::Instant;
 
 use eframe::egui;
+use vg_content::timecycle::WeatherWind;
+
+use crate::wind_table::{self, WindTable};
 
 /// The wind of one view.
 #[derive(Debug, Clone, Copy)]
@@ -19,15 +22,11 @@ pub struct Wind {
     /// A fixed moment in seconds instead of the clock (the self-test's
     /// `windat:<seconds>`, so its pictures do not depend on timing).
     frozen: Option<f32>,
-    /// The direction the wind blows toward (across the ground) and its
-    /// speed in metres a second (4: a breeze).
-    pub direction: [f32; 2],
-    pub strength: f32,
 }
 
 impl Default for Wind {
     fn default() -> Wind {
-        Wind { on: false, start: Instant::now(), frozen: None, direction: [1.0, 0.0], strength: 4.0 }
+        Wind { on: false, start: Instant::now(), frozen: None }
     }
 }
 
@@ -55,16 +54,17 @@ impl Wind {
         self.frozen = None;
     }
 
-    /// The values the scene program takes (`FrameUniforms::wind`): the
-    /// direction scaled by the strength, the seconds, and 1 when on (all
-    /// zero when off: the plants stand as modelled).
-    pub fn uniform(&self) -> [f32; 4] {
+    /// The frame's wind table for `weather` (the measured wind where
+    /// `None`) with the camera at `around`: at the clock while on; while
+    /// off, still (the clock at 0, nothing moved by it) but with the
+    /// weather's sea, so the water keeps its waves' shape.
+    pub fn table(&self, weather: Option<&WeatherWind>, around: [f32; 3]) -> WindTable {
+        let fallback = WeatherWind::default();
+        let weather = weather.unwrap_or(&fallback);
         if !self.on {
-            return [0.0; 4];
+            return WindTable { on: false,..wind_table::fill(weather, 0.0, around) };
         }
-        let [x, y] = self.direction;
-        let length = (x * x + y * y).sqrt().max(1e-6);
-        [x / length * self.strength, y / length * self.strength, self.seconds(), 1.0]
+        wind_table::fill(weather, self.seconds(), around)
     }
 
     /// A self-test step about the wind, if `step` is one: `wind` (by the
@@ -82,7 +82,7 @@ impl Wind {
     /// The switch in a view's row of controls.
     pub fn switch(&mut self, ui: &mut egui::Ui) {
         let mut on = self.on;
-        if super::kit::toggle(ui, &mut on, super::kit::glyph::WIND, "Wind", "Wind: trees, grass and cables sway (off: as modelled)") {
+        if super::kit::toggle(ui, &mut on, super::kit::glyph::WIND, "Wind", "Wind: trees, grass and cables sway, the water's waves run (off: as modelled)") {
             if on { self.run() } else { self.on = false }
         }
     }
@@ -93,18 +93,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_calm_view_gives_no_wind() {
-        assert_eq!(Wind::default().uniform(), [0.0; 4]);
+    fn a_calm_view_moves_nothing_but_keeps_its_sea() {
+        let table = Wind::default().table(None, [0.0; 3]);
+        assert!(!table.on && table.clock == 0.0);
+        assert_eq!(table.at([0.0; 3]), [0.0; 3]);
+        assert_eq!(table.sea.beaufort, WeatherWind::default().beaufort);
     }
 
     #[test]
-    fn a_frozen_wind_holds_its_moment_and_direction() {
-        let mut wind = Wind { direction: [0.0, 2.0], strength: 0.5, ..Wind::default() };
+    fn a_frozen_wind_holds_its_moment() {
+        let mut wind = Wind::default();
         assert!(wind.step("windat:12.5"));
-        assert_eq!(wind.uniform(), [0.0, 0.5, 12.5, 1.0]);
+        let weather = WeatherWind { toward: [0.0, 1.0],..WeatherWind::default() };
+        let table = wind.table(Some(&weather), [0.0; 3]);
+        assert!(table.on && table.clock == 12.5);
+        assert!(table.direction[1] > 0.99);
+        assert_eq!(table, wind.table(Some(&weather), [0.0; 3]));
         assert!(!wind.live());
         assert!(wind.step("calm"));
-        assert_eq!(wind.uniform(), [0.0; 4]);
+        assert!(!wind.table(None, [0.0; 3]).on);
         assert!(!wind.step("night"));
     }
 }

@@ -230,7 +230,7 @@ mod tests {
     use super::*;
 
     fn groom(item: u32, family: u32, low: [f32; 3], high: [f32; 3], bytes: u64) -> Entry {
-        Entry { archive: 0, item, low, high, family, kind: 0, coarser: 0, bytes, curled: false, reach_low: low, reach_high: high }
+        Entry { archive: 0, item, low, high, family, kind: 0, coarser: 0, coarser_items: [0; crate::groom::MOST_COARSER], bytes, curled: false, reach_low: low, reach_high: high }
     }
 
     #[test]

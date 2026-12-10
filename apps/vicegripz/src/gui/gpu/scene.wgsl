@@ -38,9 +38,9 @@ struct FrameUniforms {
     // share of the sky's light that reaches what stands indoors (1 under
     // the fixed day and night).
     lights: vec4<f32>,
-    // The wind trees, grass and cables sway in (`families/flora.wgsl`):
-    // xy its direction by its strength, z the seconds, w 1 when on.
-    wind: vec4<f32>,
+    // The frame's wind table (`wind.wgsl`): what sways the plants
+    // (`families/flora.wgsl`) and runs the water's waves.
+    wind: WindBlock,
     // x 1 at night, 0 by day (the emissive layers' night multiplier); y
     // 1 where the sun's shadows were traced by rays (`ray_shadow`); z 1
     // where the screen's reflections were traced (`screen_reflections`).
@@ -48,6 +48,8 @@ struct FrameUniforms {
     // x the rooms the rooms' buffer holds (`rooms`), z how wet the world
     // is and w how soaked (0 to 1: the timecycle's rain).
     indoor: vec4<f32>,
+    // The sea's waves (`wind.wgsl`).
+    sea: SeaState,
 }
 
 // A light near the eye: its place and reach in metres, its colour as
@@ -371,10 +373,10 @@ fn transformed(v: Vertex, i: Instance) -> Varyings {
     out.stream = moved.stream;
     out.second = moved.second;
     if v.shade.x < 0.0 {
-        // A strand keeps its direction for the hair's lighting
-        // (`families/hair.wgsl`).
+        // A strand keeps its direction for the hair's lighting, and is
+        // drawn at least a pixel wide (`families/hair.wgsl`).
         out.tangent = vec4<f32>(normalize(out.normal), STRAND_MARK);
-        let faced = facing_strand(world, out.normal, v.uv2.x, normalize(frame.eye.xyz - world));
+        let faced = facing_strand(world, out.normal, strand_drawn_half(v.uv2.x, world), normalize(frame.eye.xyz - world));
         world = faced[0];
         out.normal = faced[1];
     }
@@ -409,7 +411,9 @@ fn vs_shadow(v: Vertex, i: Instance) -> Varyings {
     out.stream = moved.stream;
     out.second = moved.second;
     if v.shade.x < 0.0 {
-        let faced = facing_strand(world, out.normal, v.uv2.x, normalize(frame.sun.xyz));
+        out.tangent = vec4<f32>(normalize(out.normal), STRAND_MARK);
+        let half_width = select(-1.0, 1.0, v.uv2.x >= 0.0) * max(abs(v.uv2.x), STRAND_SHADOW_HALF_WIDTH);
+        let faced = facing_strand(world, out.normal, half_width, normalize(frame.sun.xyz));
         world = faced[0];
         out.normal = faced[1];
     }
@@ -421,6 +425,11 @@ fn vs_shadow(v: Vertex, i: Instance) -> Varyings {
     out.fade = vec3<f32>(i.colour.yz, length(i.row0.xyz));
     out.tint = i.tint;
     out.position = frame.shadow[min(part.pass_, 2u)] * vec4<f32>(world, 1.0);
+    // Every other grown strand casts (`families/hair.wgsl`,
+    // `strand_casts`); the others' vertices meet off the map.
+    if v.shade.x < 0.0 && !strand_casts(v.uv, v.uv2.x) {
+        out.position = vec4<f32>(-4.0, -4.0, 0.0, 1.0);
+    }
     return out;
 }
 
@@ -811,27 +820,19 @@ fn mapped_normal(n: vec3<f32>, t: vec4<f32>, texel: vec4<f32>, dp1: vec3<f32>, d
     return normalize(bent);
 }
 
-// The sea's normal: a few waves across the flat surface, each faded out
-// where it is finer than the pixel's footprint (`footprint` metres), so
-// the far sea does not shimmer.
+// The sea's normal (the flat sea and the mesh water): the weather's
+// waves (`wind.wgsl`: `sea_wave`, the frame's `SeaState`), each faded
+// out where it is finer than the pixel's footprint (`footprint` metres
+// across the view, longer along it at grazing angles), so the far sea
+// does not shimmer, all running by the wind's clock.
 fn water_normal(world: vec3<f32>, n: vec3<f32>, footprint: f32) -> vec3<f32> {
-    let p = world.xy;
+    let seen = sea_footprint(normalize(world - frame.eye.xyz), footprint);
     var slope = vec2<f32>(0.0);
-    let waves = array<vec4<f32>, 4>(
-        vec4<f32>(0.8, 0.6, 0.35, 0.020),
-        vec4<f32>(-0.4, 0.9, 0.9, 0.012),
-        vec4<f32>(0.95, -0.3, 2.3, 0.006),
-        vec4<f32>(-0.7, -0.7, 5.1, 0.003),
-    );
-    for (var k = 0; k < 4; k++) {
-        let w = waves[k];
-        // Moving at the deep-water speed, omega = sqrt(g k) (the title's
-        // ocean, feed 53), by the wind's clock.
-        let phase = dot(p, w.xy) * w.z - sqrt(9.81 * w.z) * frame.wind.z;
-        let resolved = exp(-4.0 * (w.z * footprint) * (w.z * footprint));
-        slope += w.xy * w.z * w.w * cos(phase) * 6.0 * resolved;
+    let count = min(u32(frame.sea.state.z), 64u);
+    for (var k = 0u; k < count; k++) {
+        slope += sea_wave(frame.sea.waves[k], 1.0, world.xy, frame.wind.noise2.w, seen).xy;
     }
-    return normalize(vec3<f32>(-slope, 1.0) * select(1.0, -1.0, n.z < 0.0));
+    return sea_normal(slope, n.z < 0.0);
 }
 
 // A cheap hash for the paint's flakes.
@@ -974,7 +975,7 @@ fn fs_shadow(in: Varyings) -> @builtin(sample_mask) u32 {
     if has(0u) && f != DECAL && f != GLASS && cut_away(f, c.a, in.uv, in.position.xy) {
         discard;
     }
-    if has(8u) && strand_cover(in.uv).x < 0.3 {
+    if has(8u) && !grown_strand(in.tangent) && strand_cover(in.uv).x < 0.3 {
         discard;
     }
     flora_cut(c.a, in);
@@ -1069,7 +1070,10 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     if f == HAIR && !strands && !textured && part.pass_ == 1u {
         discard;
     }
-    if strands && studio {
+    // A grown strand is shaded by the hair's resolve alone, once a pixel
+    // (`families/hair.wgsl`, `fs_hair_resolve`).
+    let grown = strands && grown_strand(in.tangent);
+    if strands && studio && !grown {
         if (part.pass_ == 0u && cover.x < 0.3) || (part.pass_ == 1u && (cover.x >= 0.3 || cover.x < 0.02)) {
             discard;
         }
@@ -1219,7 +1223,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
                 albedo = tint * (0.35 + 0.9 * luminance(albedo));
             }
             if strands {
-                albedo = hair_strand_colour(albedo, in.uv.y, cover.y);
+                albedo = hair_strand_colour(albedo, in, cover.y);
             } else if !textured {
                 // A shell under the cards: the hair's colour in shadow.
                 albedo *= 0.55;
@@ -1267,7 +1271,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         case 16u: { // water: dark, smooth, waves in its normal
             albedo = vec3<f32>(0.004, 0.018, 0.022);
             roughness = 0.04;
-            s.normal = water_normal(in.world, geometric, max(length(dp1), length(dp2)));
+            s.normal = water_normal(in.world, geometric, min(length(dp1), length(dp2)));
         }
         case 11u: { // jewellery
             albedo = select(vec3<f32>(0.9, 0.75, 0.45), albedo, textured);
@@ -1440,7 +1444,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     // (`families/hair.wgsl`); shells and textured fur as surfaces.
     if f == HAIR && strands {
         let strand = hair_direction(in.tangent, strand_direction(s.normal, dp1, dp2, duv1, duv2));
-        let hair = hair_light(s.albedo, strand, s.normal, v, l, in.world, shadow, occlusion, sky);
+        let hair = hair_light(s.albedo, strand, s.normal, v, l, in.world, shadow, occlusion, sky, hair_properties(in));
         direct = hair.direct;
         ambient = hair.ambient;
     }
@@ -1478,6 +1482,8 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         // Lettering is cut out of its font atlas's distance field alone.
         let a = decal_coverage(f, colour.a, textured, in, duv1, duv2);
         alpha = part.more.y * pow(max(a, 1e-4), part.more.z);
+    } else if f == HAIR && grown {
+        alpha = 1.0;
     } else if f == HAIR && strands {
         alpha = select(cover.x, clamp((cover.x - 0.3) / 0.25 + 0.25, 0.0, 1.0), part.pass_ == 0u);
     } else if f == HAIR {
@@ -1592,7 +1598,7 @@ fn distant_brightness(light: PointLight, distance: f32, depth: f32) -> f32 {
     let ends = DISTANT_FADE_END;
     let fade = clamp((distance - starts[category]) / (ends[category] - starts[category]), 0.0, 1.0);
     let far = clamp((depth - TWINKLE_FROM) / (TWINKLE_TO - TWINKLE_FROM), 0.0, 1.0);
-    let wobble = noise2(light.place.xy / 8.0 + vec2<f32>(frame.wind.z * 0.064)) - 0.5;
+    let wobble = noise2(light.place.xy / 8.0 + vec2<f32>(frame.wind.noise2.w * 0.064)) - 0.5;
     let twinkle = clamp(1.0 + far * wobble * TWINKLE_AMOUNT, TWINKLE_RANGE.x, TWINKLE_RANGE.y);
     return fade * fade * DISTANT_BRIGHTNESS_PER_DEPTH / max(depth, 1e-4) * exp(-DISTANT_EXTINCTION * depth) * DISTANT_HDR_INTENSITY * twinkle;
 }

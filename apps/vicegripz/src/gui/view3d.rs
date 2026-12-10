@@ -168,7 +168,7 @@ pub struct View3d {
     /// The level's visible water quads (`vg_content::water`), shaded under
     /// the timecycle in place of the flat sea.
     pub water: Vec<vg_content::water::Quad>,
-    /// The wind trees, grass and cables sway in (`wind.rs`).
+    /// The wind's switch and clock (`wind.rs`).
     pub wind: super::wind::Wind,
     /// The rooms of the indoor instances (`Instance::room`), lit through
     /// their openings.
@@ -784,6 +784,13 @@ impl View3d {
         self.daylight.conditions()
     }
 
+    /// The frame's wind table (`wind.rs`): the weather's wind where the
+    /// timecycle is there, about the camera.
+    pub fn wind_table(&mut self) -> crate::wind_table::WindTable {
+        let weather = self.daylight.conditions().map(|c| c.wind);
+        self.wind.table(weather.as_ref(), self.camera().eye)
+    }
+
     /// Whether the light has not changed for long enough that the
     /// exposure has adapted to it (a picture of the view waits for it).
     pub fn steady(&self) -> bool {
@@ -805,6 +812,7 @@ impl View3d {
     fn frame(&mut self, layers: &[&[Instance]], aspect: f32) -> Frame {
         let daylight = self.daylight();
         let wetness = daylight.as_ref().map_or([0.0; 2], |c| [c.wetness, c.soak]);
+        let daylight_wind = daylight.as_ref().map(|c| c.wind);
         self.count_steady();
         let camera = self.camera();
         let clip = camera.clip_matrix(aspect);
@@ -830,7 +838,7 @@ impl View3d {
             sea: self.sea.then_some(SEA_LEVEL),
             daylight,
             water: self.water_near(camera.eye),
-            wind: self.wind.uniform(),
+            wind: self.wind.table(daylight_wind.as_ref(), camera.eye),
             particles: self.particles.clone(),
             rooms: Arc::clone(&self.rooms),
             wetness,
@@ -850,8 +858,9 @@ impl View3d {
             }
             let (eye, tan_half) = (frame.eye, frame.tan_half);
             let in_view: Vec<&Instance> = run.iter().filter(|instance| self.draws(instance, &planes, eye, tan_half)).collect();
-            // An orbit looks at its model up close: the finest level.
-            let distances = if orbit { &[][..] } else { gpu.level_distances(run[0].model) };
+            // An orbit looks at its model up close: the finest level (but
+            // grown strands thin with the distance).
+            let distances = if orbit && !gpu.levels_in_orbit(run[0].model) { &[][..] } else { gpu.level_distances(run[0].model) };
             seen += push_by_level(&self.palette, &mut self.seen_by, &mut frame, &in_view, distances);
         }
         self.seen = (seen, layers.iter().map(|layer| layer.len()).sum());

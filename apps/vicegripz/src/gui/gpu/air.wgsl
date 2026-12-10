@@ -49,7 +49,7 @@ struct Air {
     ambient: vec4<f32>,
     // x the sea's height (the shore above it is wet), y whether the
     // water quads are drawn (else the flat sea at `fog_direct.w`), z the
-    // wind's clock (seconds) that moves the waves.
+    // wind's clock (seconds) that moves the waves (`wind.noise2.w`).
     water: vec4<f32>,
     // Reversed clip space to the world, and the world to it.
     unclip: mat4x4<f32>,
@@ -123,6 +123,9 @@ struct Air {
     exposure_curve_a: vec4<f32>,
     exposure_curve_b: vec4<f32>,
     exposure_mode: vec4<f32>,
+    // The frame's wind table and the sea's waves (`wind.wgsl`).
+    wind: WindBlock,
+    sea: SeaState,
 }
 
 @group(0) @binding(0) var<uniform> air: Air;

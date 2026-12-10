@@ -24,6 +24,7 @@ use super::raytrace::{self, Span};
 use super::shadow::{self, Cascade};
 use super::{CpuModel, FLAT_VERTEX, Frame, Gpu, GpuModel, GpuTexture, INSTANCE, Part, Run, STUDIO, UPLOAD_PER_FRAME, UPLOAD_TIME, bytes_of, coverage_mips, cuts_holes};
 
+mod hair;
 mod targets;
 pub use targets::ViewTargets;
 use targets::{instance_buffer, send_lights};
@@ -399,10 +400,16 @@ fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], (size, r
     let lights = frame.lights.len().min(device::MAX_LIGHTS as usize);
     let indoor_sky = if frame.daylight.is_some() { INDOOR_SKY } else { 1.0 };
     floats.extend([frame.lit_by.min(lights as u32) as f32, lights as f32, light_scale(frame), indoor_sky]);
-    floats.extend(frame.wind);
+    floats.extend(frame.wind.floats());
     floats.extend([f32::from(u8::from(frame.night)), f32::from(u8::from(traced)), f32::from(u8::from(reflected)), 0.0]);
     floats.extend([rooms as f32, 0.0, frame.wetness[0], frame.wetness[1]]);
+    floats.extend(sea_of(&frame.wind));
     bytes_of(&floats).to_vec()
+}
+
+/// The sea the frame's wind raises (`SeaState` of `wind.wgsl`).
+fn sea_of(wind: &crate::wind_table::WindTable) -> [f32; crate::ocean::SEA_FLOATS] {
+    crate::ocean::sea_floats(&wind.sea, [wind.direction[0], wind.direction[1]])
 }
 
 /// What the lights' colours (`lamps.rs`: candela) are multiplied by: 1
@@ -429,7 +436,7 @@ fn air_floats(conditions: &vg_content::timecycle::Conditions, frame: &Frame, cas
     let unclip: [f32; 16] = unclip.try_into().unwrap_or([0.0; 16]);
     let clip: Vec<f32> = columns(&reversed(&frame.clip)).collect();
     let clip: [f32; 16] = clip.try_into().unwrap_or([0.0; 16]);
-    let view = super::air::View { eye: frame.eye, forward: frame.axes[2], unclip: &unclip, clip: &clip, size, cascades, number, sea: frame.sea, quads: !frame.water.is_empty(), seconds: frame.wind[2] };
+    let view = super::air::View { eye: frame.eye, forward: frame.axes[2], unclip: &unclip, clip: &clip, size, cascades, number, sea: frame.sea, quads: !frame.water.is_empty(), wind: (&frame.wind, &sea_of(&frame.wind)) };
     super::air::air_floats(conditions, &view)
 }
 
@@ -463,6 +470,15 @@ fn occlusion_bytes(frame: &Frame, size: [u32; 2], number: u32) -> Vec<u8> {
     bytes_of(&floats).to_vec()
 }
 
+/// The pipeline of a draw: `(points, pass, grown shadow)`, grown strands
+/// casting by depth alone (`hair_vis.rs`).
+fn pipeline_for(shared: &Shared, (points, kind, grown_shadow): (bool, Pass, bool)) -> &wgpu::RenderPipeline {
+    if grown_shadow {
+        return &shared.hair_vis.shadow;
+    }
+    if points { shared.points.get(kind) } else { shared.full.get(kind) }
+}
+
 /// The pass a part is drawn in when `kind` is asked, if it is drawn
 /// there: a model of points alone has no normals (always drawn flat) and
 /// no depth or shadow pass, nor has glass a shadow; hair cards write
@@ -476,6 +492,7 @@ fn pass_for(kind: Pass, part: &Part, points: bool, frame: &Frame) -> Option<Pass
         // captured frames: the evaluator's feed 43).
         Pass::Shadow if part.look.flora.is_some_and(|f| f.program == vg_content::look::flora::Program::Grass) => None,
         Pass::Depth if part.look.strands => None,
+        _ if hair::drawn_through_visibility(kind, part.look.grown, frame) => None,
         Pass::Depth | Pass::Shadow => Some(kind),
         _ if frame.wire => Some(Pass::Wire),
         _ if frame.flat || points => Some(Pass::Flat),
@@ -944,7 +961,7 @@ impl Gpu {
     fn record(&self, pass: &mut wgpu::RenderPass, shared: &Shared, frame: &Frame, draws: &[Draw], kind: Pass, cascade: u32) -> u64 {
         let mut triangles = 0;
         let mut bound_model = None;
-        let mut bound_pipeline: Option<(bool, Pass)> = None;
+        let mut bound_pipeline: Option<(bool, Pass, bool)> = None;
         let mut bound_material = None;
         let mut bound_values = None;
         let mut bound_scissor = false;
@@ -957,10 +974,10 @@ impl Gpu {
             let Some(kind) = pass_for(kind, part, points, frame) else {
                 continue;
             };
-            if bound_pipeline != Some((points, kind)) {
-                let pipelines = if points { &shared.points } else { &shared.full };
-                pass.set_pipeline(pipelines.get(kind));
-                bound_pipeline = Some((points, kind));
+            let wanted = (points, kind, kind == Pass::Shadow && part.look.grown);
+            if bound_pipeline != Some(wanted) {
+                pass.set_pipeline(pipeline_for(shared, wanted));
+                bound_pipeline = Some(wanted);
             }
             if bound_model != Some(d.key) {
                 pass.set_vertex_buffer(0, model.vertices.slice(..));
@@ -1113,7 +1130,7 @@ impl Gpu {
     /// blended ones. The triangles drawn.
     /// `keep_depth`: the depth is kept for the passes after (the
     /// atmosphere's).
-    fn colour_pass(&self, encoder: &mut wgpu::CommandEncoder, shared: &Shared, frame: &Frame, view: &ViewTargets, (solid, blended): (&[Draw], &[Draw]), (depth_pass, keep_depth): (bool, bool)) -> u64 {
+    fn colour_pass(&self, encoder: &mut wgpu::CommandEncoder, shared: &Shared, frame: &Frame, view: &ViewTargets, (solid, blended, grown): (&[Draw], &[Draw], &[Draw]), (depth_pass, keep_depth): (bool, bool)) -> u64 {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("view"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1134,7 +1151,10 @@ impl Gpu {
         });
         pass.set_bind_group(0, &view.frame_bind, &[]);
         pass.set_vertex_buffer(1, view.instances.slice(..));
-        let triangles = self.record(&mut pass, shared, frame, solid, Pass::Opaque, 0) + self.record(&mut pass, shared, frame, blended, Pass::Blended, 0);
+        let solid_triangles = self.record(&mut pass, shared, frame, solid, Pass::Opaque, 0);
+        // The grown strands, shaded once a pixel (`draw/hair.rs`).
+        self.resolve_grown(&mut pass, shared, frame, view, grown);
+        let triangles = solid_triangles + self.record(&mut pass, shared, frame, blended, Pass::Blended, 0);
         // The lights' glows over what is drawn (`vs_glow`).
         let glows = frame.lights.len().min(device::MAX_LIGHTS as usize) as u32;
         if glows > 0 && !frame.flat && !frame.wire {
@@ -1241,6 +1261,10 @@ impl Gpu {
         if depth_pass {
             self.depth_and_occlusion(encoder, shared, frame, view, &solid, occlusion);
         }
+        // The grown strands into the hair's visibility target
+        // (`draw/hair.rs`), resolved in the colour pass.
+        let grown = self.grown_draws(&solid, frame);
+        self.visibility_pass(encoder, shared, frame, view, &grown);
         raytrace::stamp(watch, encoder, Span::Trace, false);
         if let (true, Some(programs), Some(mask)) = (traced, rays, &view.ray_mask) {
             self.ray.trace(device, queue, encoder, programs, (&view.depth, mask, view.size), &ray_sun(frame));
@@ -1254,8 +1278,10 @@ impl Gpu {
             Self::trace_reflections(queue, encoder, shared, frame, view);
         }
         laps.lap(super::phases::Phase::Depth);
-        let triangles = self.colour_pass(encoder, shared, frame, view, (&solid, &blended), (depth_pass, air.is_some()));
+        let triangles = self.colour_pass(encoder, shared, frame, view, (&solid, &blended, &grown), (depth_pass, air.is_some()));
         laps.lap(super::phases::Phase::Colour);
+        // The hair blur over the resolved picture (`draw/hair.rs`).
+        Self::blur_grown(encoder, shared, view, &grown);
         self.graded = false;
         if let (Some(_), Some(atmosphere)) = (&air, self.atmosphere.as_mut()) {
             Self::atmosphere_and_particles(atmosphere, &mut self.particles, (device, queue), encoder, shared, frame, view);

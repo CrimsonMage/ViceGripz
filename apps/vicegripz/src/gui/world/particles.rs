@@ -196,8 +196,7 @@ impl WorldParticles {
         let now = Instant::now();
         let dt = self.last_step.map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.1));
         self.last_step = Some(now);
-        let wind = view.wind.uniform();
-        let environment = Environment { wind: [wind[0], wind[1], 0.0], camera: view.camera().eye };
+        let environment = Environment { wind: view.wind_table(), camera: view.camera().eye };
         self.system.update(dt, &environment);
         self.ambient.update(dt, &environment);
         let mut list = DrawList::default();

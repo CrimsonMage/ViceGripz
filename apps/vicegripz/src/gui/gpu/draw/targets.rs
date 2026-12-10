@@ -43,6 +43,8 @@ pub struct ViewTargets {
     /// The ray-traced shadows' mask, where the device traces rays
     /// (`raytrace.rs`).
     pub(super) ray_mask: Option<wgpu::TextureView>,
+    /// The grown strands' visibility target (`hair_vis.rs`).
+    pub(super) hair: super::super::hair_vis::Targets,
     pub(super) frames: u32,
 }
 
@@ -216,6 +218,7 @@ impl ViewTargets {
             occlusion_bind,
             blur_bind,
             instances: instance_buffer(device, 0),
+            hair: super::super::hair_vis::Targets::new(device, &shared.hair_vis, size),
             frames: 0,
         }
     }

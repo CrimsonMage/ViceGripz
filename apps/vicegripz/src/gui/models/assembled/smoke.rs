@@ -9,10 +9,11 @@
 //! `fit:<slot>:<name|#n|none>`; characters:
 //! `slot:<slot>:<#drawable|name|none>[:<#variant|words>]`, `tint:<slot>:<rrggbb>`,
 //! `prow:<slot>:<row>[:<row>:<row>]|none` (the rows of its tint palette),
-//! `skin:<rrggbb>`, `hair:<rrggbb>`; the view: `alod:high|low`, `abones`,
+//! `skin:<rrggbb>`, `hair:<rrggbb>`, `outfit:<#n|none|first>`; the view: `alod:high|low`, `abones`,
 //! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
 //! `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the top of the
-//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed|clip[<n>]` (the n-th idle clip offered), `face:on|off|<seconds>`, `blink:<0..1>|off|live`, `layering:on|off`, `facemesh:detailed|coarse` (`face.rs`), `speak:<bank item>:<#stream|line>[:<seconds>]|off` (`speech.rs`), `style:<n|item<n>|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
+//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed|clip[<n>]` (the n-th idle clip offered), `face:on|off|<seconds>`, `blink:<0..1>|off|live`, `layering:on|off`, `facemesh:detailed|coarse` (`face.rs`), `network:on|off` (`network.rs`), `speak:<bank item>:<#stream|line>[:<seconds>]|off` (`speech.rs`), `style:<n|item<n>|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
+//! `strands:title|dense` (`hair.rs`),
 //! `aexport:<folder>`, `snap:<name>` (a picture, `snap.rs`).
 
 use std::sync::atomic::Ordering;
@@ -118,6 +119,8 @@ impl Assembled {
             "slot" => self.slot_step(first, rest.get(1).copied().unwrap_or("none"), rest.get(2).copied()),
             "tint" => self.tint_step(first, rest.get(1).copied().unwrap_or_default()),
             "prow" => self.palette_step(first, &rest[1.min(rest.len())..]),
+            // `outfit:<#n|none|first>`: the outfit worn (`outfit.rs`).
+            "outfit" => self.outfit_step(first),
             "skin" | "hair" => {
                 if let Some(c) = colour(first) {
                     self.shading.tints[usize::from(if what == "skin" { tint::SKIN } else { tint::HAIR })] = c;
@@ -130,10 +133,12 @@ impl Assembled {
             "abones" => self.bones = true,
             "stance" | "dress" => self.person_step(what, first),
             "face" | "blink" | "facemesh" | "layering" => self.face_step(what, first),
+            "network" => self.network_step(first),
             "speak" => self.speech_step(&rest),
             // `style:<n>` the n-th style that fits the head (from 0), `style:none`
             // none, `style:default` the default; `layer:<k>:off|on` its k-th
-            // layer (from 0); `curls:off|on`.
+            // layer (from 0); `curls:off|on`; `strands:title|dense` the
+            // counts grown.
             "style" => self.style_step(first),
             "layer" => self.layer_step(first, rest.get(1).copied().unwrap_or("off")),
             "snap" => self.snap = Some(first.to_owned()),
@@ -141,7 +146,13 @@ impl Assembled {
                 self.curls = first != "off";
                 self.stale = true;
             }
-            "aflat" | "aturntable" | "abg" | "aturn" | "atilt" | "acloser" | "ahead" => self.view_step(what, first),
+            "strands" => {
+                self.dense_strands = first == "dense";
+                self.stale = true;
+            }
+            "aflat" | "aturntable" | "abg" | "aturn" | "atilt" | "acloser" | "ahead" => {
+                self.view_step(what, first)
+            }
             "simple" => STUDIO.store(false, Ordering::Relaxed),
             "studio" => STUDIO.store(true, Ordering::Relaxed),
             "aexport" => {

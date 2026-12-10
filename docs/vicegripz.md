@@ -1815,19 +1815,97 @@ What the data gives and does not, for the characters:
   one coarse), the largest is taken: an upper body's 13,534 triangles
   against the first image's 5,168.
 - **Skin**: the skin materials (`ped_standard_skin`, `ped_standard_head`)
-  name a colour map, specular maps and a normal map; only the **normal
-  maps** are in a texture database (`ttdb_peds_*`, BC5 or BC7), and they
-  carry the relief: a female upper body's shows the folds under the
-  breasts, the lines of the abdomen and the navel, but no nipples
-  (they are painted in the colour map). The colour and specular maps' ids are in no database's
-  directory, no memory image of `packs.rpf`, `data.rpf`, `common.rpf`,
-  `textures.rpf` or the packs holds them in its system segment but the
-  drawables that name them, and a drawable's material group carries no
-  texture dictionary of its own (its pointer at +0x08 is 0): they are
-  not among the plain payloads (one id is shared by the hands and feet
-  of every body type, as a texture made at run time from a skin tone
-  would be). Skin is drawn in the picked tone with its normal map taken
-  nearly whole; heads name no texture at all.
+  name a colour map, two specular maps and a normal map, looked up in
+  the peds' texture databases (`ttdb_peds_*`, BC5 or BC7; counted over
+  every skin material of `packs.rpf`, references with distinct ids in
+  brackets): a body's colour map is found for 277 of 417 (63 of 79
+  ids), its normal map for 375 of 417, its specular maps for 277 and
+  273; a head's colour map for 18 of 1,736, its normal map for 1,268
+  (39 of 236 ids), its specular maps for all (two ids, shared by every
+  head). The colour maps found are the named characters' own bodies
+  (`cs_*`, `sc_*`; a farmer's caucasian body averages sRGB (0.59, 0.44,
+  0.41)); a body type's hands and feet share ids no database holds, and
+  a head's colour map is one placeholder (`45fecd22c2d1ef69`): maps
+  the title paints per character at run time. A normal map carries the
+  relief: a female upper body's shows the folds under the breasts, the
+  lines of the abdomen and the navel, but no nipples (they are painted
+  in the colour map). Where the colour map is in no database the
+  material came out in the title's white default, which hid the tone
+  (every body type's head was white); it now counts as no colour on
+  skin, so the tone is drawn: the outfit's (*Outfits and appearance*),
+  else the picked one. The specular maps are not read by the skin
+  shading (their channels' meaning on skin is not known; the title's
+  skin lobes are used).
+- **Outfits and appearance** (`vg_content::appearance`, after the
+  evaluator's feed 64). A character's model record (`eb66d086`, 384
+  bytes, in `packs.rpf`'s plain payloads: its asset key, name hash, and
+  at +16 the asset key of its body's skeleton name) lists its choices
+  (`a5ea6310`, each an outfit's hash at +4, a flag byte set on 26,419
+  of 33,688); an outfit (`a9d57751`, 80 bytes) has properties, parts
+  (items or outfits) and a parent, an item (`f795e8ba`, 88 bytes) a
+  category (`hair`, `brows`, `chesthair`, `skintone` by their names'
+  hashes), properties, weights and states (184 bytes: the worn
+  drawable's, albedo's, normal's and material's asset keys at +8 to
+  +32). Most outfits and items are in the page directories of the
+  pages (2,715 of them), not the plain payloads: 36,951 outfits and
+  65,871 items with them, 1,425 and 19,828 without; every one of the
+  33,688 choices names a known outfit. The outfit's **bag** is its
+  properties, then its parts' (an item's chain nearest first, its worn
+  state's merged; inferred order), then its parent's. The bag's
+  properties name records of the **appearance library**, one payload of
+  `data.rpf` (root `aa11a32d`, found by its block table in 0.01 s): 137
+  skin tones (a colour, three floats; and a base tone), 1,656 skin layer
+  presets, 1,198 mask layers, 514 colour layers, 576 beddings (four
+  scalp layers, each four textures and a repeat), 121 hair colours (two
+  ARGB colours), 121 colour sets, 130 eye presets. Properties read:
+  `skin_tone_preset`, `skin_layer_preset` (with weights `ae947435`, the
+  even values over 100: inferred), `eye_left_preset`,
+  `eye_right_preset`, the hair bedding `023e5a2f` and the hair colour
+  set `f7b14eb8` (each hair-like item carries its own: the hair's is
+  taken); `decorationpresets` names records not found. Over the 33,688
+  choices the tone resolves for 85%, every layer preset for 89%, both
+  eyes for 45%, the bedding and the hair colour set for 98%; all at
+  once for 38%. Reading the catalogue costs about 1.1 s in the
+  wardrobe's pass over the archive. Which outfits a character is
+  offered: a named model's own choices (the story players': 272 and
+  232), else those whose items name drawables of the character (their
+  asset keys: every worn drawable of 5,000 outfits is a variant of the
+  wardrobe), most shared first. The one worn at first is the first
+  whose every hop resolves, else the first (inferred: none is marked
+  as the default): the protagonist's choice 166, the male player's
+  choice 0. Offers are found for 331 of the 637 characters (the rest
+  are animals and named characters whose drawables no outfit names);
+  finding them costs about 2.7 s in the window (the catalogue's thread,
+  the wardrobe's pass included; three runs 2.65 to 2.75 s). **Outfit**
+  in the side panel steps through those offered and says what the one
+  worn gives; wearing one sets each slot to the drawable and variant its
+  items name (garments, jewellery, the hair, brows, lashes, beard and
+  body hair, a hands' and feet's variant) and empties the garment slots
+  it names nothing for. The head stays as chosen: an outfit names the
+  body type's base head and a second head (`head 235 cau` on `mr1`,
+  `head 111 lat` on `fr1`) that drew nothing where it was taken. A
+  drawable that is no part of the character (the male player's own
+  cutscene hair) is passed by. It sets the skin tone to its tone's
+  colour (taken as linear light: inferred, a found body colour map's
+  channel ratios match that reading better), and the hair's colour set
+  (the hair item's: the protagonist's `2f94d443`; `fr1`'s first
+  outfit's `25d4fd66`, a light ash row, from 212, 190, 169 to 117, 100,
+  82 along the strand, where the hair colour record of the same name
+  holds a near-black first colour: which the title draws is open). What
+  the data names is worn as it is: the protagonist's choice 166 is a
+  buzz cut, a balcony bra and briefs; the male player's choice 0 a
+  crew-neck tee, canvas shoes and a chain, no trousers. The **head's
+  colour map** is the title's run-time composite of the base tone, the
+  skin layers (masks and colours blended by the weights) and the
+  bedding; how a layer's blend mode and colours are applied is not read
+  (the colours look like coordinates in a palette), so the tone alone
+  stands in, as on the body type's hands and feet. The bedding layer's
+  mask (64 or 128 texels, one rounded blob) is not in the head's
+  texture coordinates: laid on them as a stand-in it covered the face,
+  not the scalp (a hairline's shape seen from above: the title projects
+  it some way not read), so it is not painted and the scalp under the
+  strands is the scalp cap's colour (*Hair*). The skin layers, the
+  eyes' presets and the decorations are listed, not drawn.
 - **Hair**: every `hair*` and `beard*` drawable (`standard_rdp`) is a
   placeholder: one triangle at the crown in an image of under 2 KiB (an
   `fr1` afro's: 3 points, a texture of 16 by 16 texels), so no level of
@@ -1913,13 +1991,24 @@ What the data gives and does not, for the characters:
   curl's samples (up to 96 points): a ponytail's wave is one curl of 182
   samples (hairponytail 013's tail: ±8 mm across, its twists neutral),
   which the 30 points of its guides sampled away.
-  **Each layer's own budget**: a style's layers grow as many strands as
-  their scalps' areas hold (300,000 a square metre: some 30,000 on a
-  head), or 40 about each guide where that is more (a ponytail's tail,
-  rooted in the tie's small ring: thick down the back, as the opening
-  shows it), all cut down alike where the style would pass 1,600,000
-  segments; shared by the buffers' sizes before, a long tail's many
-  points took the budget and left the crown's layer a bare patch.
+  **Each layer's own budget**: the title's counts by default. Its main
+  head groom drew 6,016 strands in a captured frame (the evaluator's
+  feed 56), the median head groom's scalp is 0.036 m² (of 1,965 grooms
+  that fit a head), and the count its interpolation program is
+  dispatched with is a per-draw value not in the data, so a layer is
+  given 170,000 strands a square metre of its scalp, or 22 about each
+  guide where that is more (a ponytail's tail), 200 to 12,000
+  (inferred), rooted as the
+  program roots them (below) and each its row's width. The **dense**
+  counts (the panel's Dense switch, smoke step `strands:dense`): as many
+  strands as their scalps' areas hold (300,000 a square metre: some
+  30,000 on a head), or 40 about each guide where that is more (a
+  ponytail's tail, rooted in the tie's small ring: thick down the back,
+  as the opening shows it), all cut down alike where the style would
+  pass 1,600,000 segments (shared by the buffers' sizes before, a long
+  tail's many points took the budget and left the crown's layer a bare
+  patch), spread by area, each strand's width divided by the share of
+  the title's count drawn, as the title's strand program divides it.
   **The scalp's cap**: the head's triangles whose points all lie within
   1.5 cm of a root of the style's guides are drawn again 1.2 mm out of
   the skin in the hair's colour in shadow: the title's heads carry the
@@ -1979,20 +2068,52 @@ What the data gives and does not, for the characters:
   times the scattering's colour; all weighed by how the strand's round
   faces the light; no cosine of the light's angle. The strands are
   thinner than a pixel, so the azimuthal lobes are averaged over the
-  fibre's offsets (the title knows `h` per pixel). Not traced, stand-ins:
-  the roughness (0.38), `k` (0.7), the share of the light let through to
-  a strand's far side (0.5), the first Fresnel term of the two (the title
-  picks by a G-buffer flag), all per pixel in the title's G-buffer from
-  its strand program and the grooms' values. The sky's light about the
-  strand (the plane
-  square to it) and its reflection along R's cone (the eye's direction
-  mirrored in that plane), at the cuticle's reflectance times how much
-  of the strand shows across the view (a Fresnel term at the facing
-  angle lit strands seen end-on, tips and brow edges, white). The colour runs from 0.72 at the root to
-  1.08 toward the tip, each strand its own brightness. The flat,
+  fibre's offsets (the title knows `h` per pixel). The strand's material
+  is the groom's row of the title's property atlas (64 × 128 RGBA8,
+  picked by the instance record's +132 bits 16-23, per strand type;
+  feed 68, A2), carried per pixel by its resolve; its channels are
+  named as the title's material database names what bakes them (feed
+  72): R the roughness beta (the lobes' width, the wider reads at
+  `0.25 + 0.5 beta` and that step again), G the binormal roughness,
+  entering as `0.5 + 0.4 G` (the scattering table's second coordinate
+  and the share of the light through a strand passed on, `k`), B the
+  translucency, a weight of the light coming round a strand
+  whatever its direction (where the record's +80 bit 10 is set, as on
+  the captured player), faded with the distance from the eye by
+  `sat(1.1111 - 222.22 k d)` (`k` a frame constant times a view
+  constant, not read: 0, no fade) and laid in as `((1 - sB) lit
+  sat(1 + c) + sB) (1.5 - 0.5 sB)` (`c` not read; the azimuth's cosine
+  stands in). R is scaled by `1 - 0.7 a`, `a` a per-character amount
+  (wetness-like, inferred) read through tables not ported: 0, dry.
+  Where a style's rows resolve (below, *where the rows come from*) the
+  grown strands read them; elsewhere (brows, lashes, fur, a style the
+  library does not name, hair cards) R 0.5, G 0.9 and B 1 stand in, the
+  values most of the captured frame's rows hold (inferred), with the
+  first Fresnel term of the two (the title picks by a G-buffer flag). The sky's light about the strand (the plane square to
+  it), in the strand's colour; the title's hair lighting has no sheen of
+  the sky's own (its ambient is a cube map read at a level of
+  `0.65 + 0.35 beta`, not ported), so the old sheen along R's cone is
+  gone. A grown strand whose style's rows resolve takes its colour row's
+  band at its share along; elsewhere the colour runs from 0.72 at the
+  root to 1.08 toward the tip, each strand its own brightness: a
+  stand-in. The title's is its colour atlas's ramp (the style's row, the
+  band of the strand's type, along `t`) times `mix(1, tint, strength ×
+  root.a)` (the tint, below, left out: 1),
+  the tint read off a palette ramp texture at the root map's green and
+  blended across up to three rows by its red and blue, the root map read
+  at the strand's root coordinates (`groom::atlas::palette_tint`,
+  `tinted`); neither atlas, nor the record, nor which root map and ramp
+  a groom takes is found in the dump. Their real source for a character
+  is its appearance bag, per component, not position (the evaluator's
+  feed 64: a hair component names a colour record, two ARGB colours, a
+  translucency and a texture, in `data.rpf`'s root payloads, and a
+  bedding record of four scalp textures); the bag is read now
+  (*Outfits and appearance*): its colour set picks the colour row; its
+  bedding is read but not painted (its mask's projection is not read).
+  The flat,
   radial strands of a crown's whorl seen from behind took the old
-  shading's highlight as a pale disc; as fibres they take a band of
-  sheen across the crown.
+  shading's highlight as a pale disc; as fibres they take a band
+  across the crown.
   **Coverage**: the default style is the first of the preferred ones (the
   rules above, as a ranking: `groom::preferred_styles`) whose grooms'
   guide roots come within 2 cm of 80% of the worn head's scalp points
@@ -2009,36 +2130,183 @@ What the data gives and does not, for the characters:
   1-8) does among those that curl as its name says (`curly`, `wavy`,
   `coily`, an afro; `straight`), the densest in that eighth; without a
   class, the densest of them (a guess). The strands are grown as the title's programs grow
-  them, in the rest pose: roots at random places on the scalp's
-  triangles (by area and the guides' density byte), each strand the
+  them, in the rest pose: roots as the interpolation program places
+  them (`groom::Roots::Title`): per strand up to four tries, each a
+  scalp triangle by a hash and a place on it at weights
+  `(1 - sqrt r1, sqrt r1 (1 - r2), sqrt r1 r2)`, kept where a random
+  number falls under `sat(density × accept / divisor)`, the density the
+  blend of the three guides' density bytes (+0x00 byte 2: the evaluator
+  reads the program's term as a byte of a per-guide word and the data
+  favours this one; inferred), `accept` byte 2 of the triangle's word
+  at +0x48 (at least 1; the bytes of a groom's levels of detail sum
+  alike, coarser triangles taking larger ones, and they follow the
+  triangles' areas, correlation 0.7 to 1.0 on the grooms looked at, some
+  21,000 a square metre in all for most grooms and ten times that for a
+  few: a weight by area), the divisor a per-draw value not in the data, taken as the
+  most a triangle's densest guide times its byte gives (inferred), the
+  density at least 0.4 of the groom's densest guide's wherever it is
+  any (inferred: the title beds the scalp under thin hair in textures
+  of the appearance, not read, and without them a man's front hairline
+  thinned to bare skin); a
+  strand all four of whose tries fail is not grown (the dense counts
+  spread their roots by area times the guides' mean density instead).
+  Each strand the
   blend of its triangle's three guides by the root's barycentric
-  weights (`CS_InterpolateStrands`); then, for a styled groom, the
+  weights (`CS_InterpolateStrands`), and nothing else for a groom
+  without curls: no stray sideways at the tip as before (the title has
+  none), so neighbouring strands run together as the guides do; then,
+  for a styled groom, the
   **styling pass** (`CS_InterpolateStrandStyle`): the groom's curls
   (offset +0x20: each a box across the strand and samples of the place
   across it and the share of the strand's length the point lands at)
   are swept along the strand, one curl per strand (two random bits),
   mirrored or not (one more), in a frame turned about the strand by the
-  dominant guide's four turns (offset +0x24), so a curly strand winds
-  and is shorter than its guides. Not ported: the simulation
-  (`CS_PreSkinSimGuides` and the solver), the curl radius's per-strand
-  scaling (a runtime value). The strands are drawn as the strand drawing
-  program (`VS_HairStrandGeometry`) draws them: two vertices per strand
-  point, both on the strand, moved across it by half its width in the
-  vertex program, square to the strand and to the line to the eye (to
-  the sun into a shadow map), the ribbon's normal toward the eye; v
-  from root to tip, in the hair's family and tint (up to 900,000
-  segments a style, shared by its layers). The vertex layout is the
-  scene's own (`assembled/hair.rs`, `facing_ribbons`; `scene.wgsl`,
-  `facing_strand`): the strand's direction in the normal, the signed
-  half width in the second coordinates' first, -1 in the layer share as
-  the mark. The title's strand program (read in its translation) also
-  draws a strand no narrower than a pixel's footprint at its distance
-  (at most 1 cm), hands its own width over the drawn width to the pixel
-  program, which keeps a pixel where that coverage passes a per-pixel
-  noise resolved over frames, and divides the width by the share of the
-  groom's strands drawn; tried here (pixel-wide strands carrying their
-  coverage, whole ribbons), with this renderer's fewer strands and no
-  temporal filter it made the hair a pale veil, so it is not drawn yet. The strands follow the pose
+  blend of its three guides' turns by the root's weights (offset +0x24,
+  bytes at `2 pi / 255` a step from `-pi`, as the interpolation program
+  blends them), so a curly strand winds and is shorter than its guides.
+  The frame starts from one of 64 fixed directions in the plane square
+  to the root's tangent, picked by the strand's random number, made
+  square to each point's tangent and turned by those angles (feed 69,
+  port question 5; the program's table of 64 is not given, so evenly
+  spaced, inferred). Each offset's radius is pulled toward 0.8 mm by
+  `min(1 - k/3, strength)`: the strength the instance record's +328 byte
+  over 255 (its writer not found; 255 on every captured instance, so 1),
+  `k` a per-point envelope of two bits whose source value is not traced
+  (0, inferred). Not ported: the simulation (`CS_PreSkinSimGuides` and
+  the solver). **Widths** are the title's, in metres
+  (`groom::atlas`): its width atlas (64 × 320 floats: per row four
+  bands, one per strand type, of sixteen widths from root to tip, read
+  between the samples about `15 t`) at the groom's row (the instance
+  record's +132), over the share of the groom's strands drawn. The
+  atlases (width; colour, 64 × 150 sRGB; property, 64 × 128) are built
+  while the title runs: no texture database holds a texture of their
+  sizes and formats, no groom image holds their rows, and the 336-byte
+  instance record that picks a groom's rows is written by variation
+  data not found. A head groom whose style's property row resolves
+  takes that row's widths (below); else a fallback row (inferred):
+  one profile through the medians of the title's head rows in a
+  captured frame, 0.134 mm at the root, 0.200 mm a third of the way
+  down, 0.095 mm at the tip; brows and lashes a constant 0.2 mm, fur
+  0.6 mm (the atlas has constant rows of 0.5, 0.6 and 1 mm, taken to be
+  fur's and whiskers'). The strand's type (two bits, its band) is how
+  many of the blend of its three guides' cumulative type weights (the
+  table at +0x0c, four bytes a guide, the first three rising, the fourth
+  255) fall under a random number of the strand, as the interpolation
+  program picks it (feed 68, A3); by the random number alone where a
+  groom has no table. Each strand's length is cut at random twice
+  (+0x64, +0x68: a pair of half floats each, amount and floor; the
+  strand keeps `1 - amount (1 - lerp(floor, 1, u))`, no cut where the
+  amount is 0, as in most grooms), its points spread over what is left.
+  The groom's seed (+0x80) times 658,489 is mixed into every strand's
+  random numbers. Not ported: the root's lift (byte 1 of a per-scalp-
+  vertex word, millimetres, blended by the root's weights; the +0x90
+  profile's `1 - b/255` scales an offset of the root before its
+  triangle is tested again), the word array's header offset not given.
+  **Where the rows come from** (feeds 69, 71, 72; `groom::bands`,
+  `groom::library`): the atlas rows are byte copies of band objects,
+  four to a row (one per strand type), named by the hair's colour set
+  and property set (a hash and four band hashes), one row per live set;
+  a colour band's sixteen sRGB texels at +0xa4, a property band's at
+  +0x154 (R roughness, G binormal roughness, B translucency, A the
+  width's profile) with its widest width in metres at +0x04. The bands
+  and sets are built when the title starts, from four binary XML files
+  (`RBF0`, `vg_game::rbf`) at the root of `packs.rpf`
+  (`packs/base/secondary_motion/material_databases/hair_color_database`,
+  `…hair_color_presets_database`, `…hair_material_database`,
+  `…hair_material_presets_database`), each a list of items named by a
+  `UniqueName` string and keyed by that name's one-at-a-time hash in
+  lower case. They are ciphered in the archive, so they are read once
+  through the native table (`VG_RPF9_WORKSPACE`) and kept in the cache
+  folder. A colour band holds four RGB keys and a curve, a property band
+  the thickness, roughness, binormal roughness and translucency (each 1
+  where absent) and a curve each; a set four band names. The bake, as
+  measured by rebuilding the live objects: sixteen samples at `t = i /
+  15`, each the curve's y where its x is `t` (a three-segment cubic
+  Bezier of ten points; the first point's y before its x; in the first
+  segment whose x passes `t`, the last crossing); colour, the keys at
+  0, 1/3, 2/3 and 1 blended piecewise under a power of 2.4 (not the sRGB
+  curve), alpha 255; property, each channel its scale times its curve,
+  A the thickness curve alone; to the nearest byte. Measured on the
+  dump against the live objects (the evaluator's memory dump, a local
+  check): 479 of 484 colour bands and 233 of 233 property bands rebuild
+  within 1, the protagonist's colour row exactly and property row
+  within 1; the five colour bands off are curves whose x turns back
+  across a sample (the root rule there is inferred). A style's sets hang
+  on its hair drawable's name (its asset key) in the hair pack's own
+  `#mt` metadata (root struct `1edee47e`, its first map, records of 56
+  bytes whose properties `86a7e2f6` and `3938f375` are the property set
+  and the default colour set); the worn colour set is the hair item's
+  `f7b14eb8` in the outfit worn (*Outfits and appearance*), in place of
+  the default where the library holds it (`Library::rows(name, worn)`):
+  the protagonist's `2f94d443`, the male player's `54ac0d8c`; with no
+  outfit worn, the default. Where both rows
+  resolve the strands carry them to the pixel program in a 16 × 8
+  texture in the material's packed slot (`hair::rows_texture`), the
+  strand's type in its second colour stream and the visibility buffer.
+  The width row's sources, in order: where a groom's page root has
+  +0x25 bit 1 set, its sixteen bytes at +0x110 times the half at +0xf0
+  over 255, clamped to 1e-6 to 0.0255 m, in every band
+  (`bands::page_width`); the property row's thickness times each band's
+  A over 255, clamped alike; the fallback row. The instance
+  record's +144, read before as palette rows, holds a half that varies
+  like a distance each frame: nothing tints by it. The groom points' fourth half
+  float, read before as the width's profile, is kept and not read. The
+  record's reader is there for data that has it (`atlas::Record`, its
+  offsets as named constants, every byte kept). The strands are drawn as
+  the strand drawing program (`VS_HairStrandGeometry`) draws them: two
+  vertices per strand point, both on the strand, moved across it by half
+  its width in the vertex program, square to the strand and to the line
+  to the eye (to the sun into a shadow map), the ribbon's normal toward
+  the eye; v from root to tip, in the hair's family and tint. **The
+  footprint**: a strand is drawn no narrower than a pixel's footprint at
+  its distance (the clip `w` there times the pixel's height at a unit of
+  `w`, clamped to 1e-6 to 0.01 m), and covers the share of that its own
+  width is, `sat(width / footprint) × (1 + boost × 720/255 / screen
+  height)` (the boost is the record's byte: none here). **The
+  visibility buffer** (`gpu/hair_vis.rs`, `draw/hair.rs`, `hair.wgsl`
+  `fs_hair_vis`/`fs_hair_resolve`), as the title draws hair
+  (`PS_HairStrandVBuffer`, `hair_resolve`): the strands are drawn once,
+  single-sampled, with no colour and no sample mask, into a pair of
+  32-bit words and a depth, a pixel kept where its coverage passes
+  interleaved gradient noise, `fract(52.982918 × fract(0.06711056 x +
+  0.00583715 y))`, inside the record's quad mask (+140 byte 3; all four
+  quads here, no record). Then one fullscreen draw per grown part in the
+  colour pass shades each kept pixel once and writes its depth, so the
+  four samples' depth test lays it into the scene. The title's words hold
+  the strand's instance and segment and the program reads its points
+  back; this renderer's points are in the model's vertex buffer, which a
+  pixel program cannot read, so the words hold what shading needs: the
+  direction (octahedral, two 16-bit halves), the part's slot, the
+  strand's number, its type and the share along it (deviation). The title moves
+  the noise every frame and averages the frames in its temporal filter
+  and then blurs its picture where there is hair (`VS_TiledHairBlur`,
+  `PS_SingleDrawBlurLow`, after its temporal filter; the evaluator's
+  feed 68, A4). This renderer has no temporal filter, so the noise
+  stands still (its frame term left out: moved each frame it would
+  shimmer) and the blur is all that softens it: after the colour pass
+  (`draw/hair.rs`, `blur_grown`; `hair.wgsl`, `fs_hair_blur`) each
+  pixel with a hair pixel among its eight neighbours or itself takes a
+  3 × 3 Gaussian of the resolved picture along the screen's axes (1 at
+  the centre, `w` on the edges, `w^2` at the corners, `w =
+  2^(-0.7213475 / sigma^2)`), with no depth test, as the title's; its
+  sigma, two per-draw values lerped by the hair's projected size, is not
+  found: 1 pixel (inferred). Cards and
+  every other strands look go the old way. **Levels**: four images per
+  groom are kept by the title (finest, then 0.61, 0.39 and 0.23 of the
+  guides; `groom::Entry::coarser_items`), drawn by the program's level
+  and the share of strands drawn, which widens the strands kept. Here
+  the coarser images are grown with that share and drawn past 1.5, 3
+  and 6 m (inferred; the title's switch distances are per-draw values
+  not found), in an orbit too. **Shadows**: grown strands cast by
+  depth alone, no fragment program: every other strand (its column's
+  parity) casts, its vertices meeting off the map otherwise, at least
+  1.2 mm wide (the title casts where noise falls under twice a
+  per-groom opacity, not found). The vertex layout is the scene's own (`assembled/hair.rs`,
+  `facing_ribbons`; `scene.wgsl`, `facing_strand`): the strand's
+  direction in the normal, the signed half width in the second
+  coordinates' first and the strand's own width in their second, the
+  strand's number (to 4,096) in the first coordinates, -1 in the layer
+  share as the mark. The strands follow the pose
   by their guides' skin (above). Male body types have hair now.
 - **No texture variations**: a garment's material has no colour texture.
   Its `ped_standard_muv` program (as read from the title's pixel
@@ -2165,8 +2433,9 @@ colours as occlusion (on a head they hold something else).
 rim and tyre (a list with previous and next), the wheel radius, the
 parts by slot. Weapons: the finish, sights lit, per attachment point a
 list (none, its own, the shared that fit) with previous and next.
-Characters: the skin tone and the hair tint, per slot a drawable and a
-variant with previous and next and a colour; an animal's fur. The side
+Characters: the outfit worn (the catalogue's, previous and next), the
+skin tone and the hair tint, per slot a drawable and a variant with
+previous and next and a colour; an animal's fur. The side
 lists the pieces with their shaders and the family each is shaded as.
 Decoded textures are kept between assemblies up to 384 MiB (their
 bases where they are uploaded as stored, else pixels at 1,024 texels a
@@ -2179,7 +2448,8 @@ side), the least recently used dropped first.
 `dirt:<0-1>`; weapons `fit:<slot>:<name|#n|none>`; characters
 `slot:<slot>:<#drawable|name|none>[:<#variant|words>]` (a name: a part
 of the drawable's label, `fullbodyboilersuit 003`), `tint:<slot>:<rrggbb>`,
-`skin:<rrggbb>`, `hair:<rrggbb>`, `stance:relaxed|bind|clip<n>` (the n-th
+`skin:<rrggbb>`, `hair:<rrggbb>`, `outfit:<#n|none|first>` (the n-th
+outfit offered, from 0; none; the one worn at first), `stance:relaxed|bind|clip<n>` (the n-th
 idle offered), `dress:on|off`, `prow:<slot>:<row>[:<row>:<row>]|none` (the rows of the garment's tint palette), `style:<n|item<n>|none|default>` (the n-th style that fits the head, from 0; or the one with a groom at that item), `layer:<k>:off|on`, `curls:off|on`;
 the view `alod:high|low`, `abones`,
 `aflat`, `aturntable`, `abg:<0-3>` (the backdrop), `aturn:<degrees>`,
@@ -2267,10 +2537,9 @@ sets (`vg_content::anim::rig`, the window's side in
   takes two controls from 0.1 to -1 and back in a quarter of a second.
 - **The detailed head is not skinned to the face's bones**: its skin
   is the head's, neck's, ears', chin's and cheeks' and the teeth's
-  bones. Its expressions come from a learned model per head (`.#cg`, a
-  graph of eight groups of small dense layers in half floats with
-  `.#cgc` its weights and indices, whose input and output are a vector
-  of 15,462 numbers that is not the clips' controls: not read).
+  bones. Where it owns a face network, its expressions come from that
+  (`.#cg` and `.#cgc`, fed from the clips' controls through a compute
+  scheme's formula: *Faces by their network*).
 - **The coarser heads are**: the head's second level (and its lowest)
   is skinned to the face rig's `FB_Retargeting_*` bones (jaw, lips,
   cheeks, nose, brows, lids), which the eyes' drawable carries in its
@@ -2421,6 +2690,117 @@ and the layering layers' clip sets (`gm_normal_base_01`'s second and
 third: 1 to 4 s at 0.4 to 1 of weight, 2 to 7 s at 0.3 to 0.5) are
 defined in another `#mt` member of `anim.rpf`, the clip set manager's
 9 MiB payload, whose members' names are not known (not read).
+
+## Faces by their network
+
+The detailed heads that own a face network (518 graphs in `packs.rpf`:
+the named cutscene characters and both story players) move by it, on
+top of the face rig: the title's per-vertex face motion, driven by the
+same face controls the moods, blinks and spoken lines set
+(`vg_content::face_network`, the window's side in
+`gui/models/assembled/network.rs`; the evaluator's feed on facial
+movement, the rig chain's steps 3 to 6). Each step in the title's order:
+
+- **The members**: a head's `.#cg` (the face graph), `.#cgc` (its
+  weights and index tables, from file +0xb0) and `.#fc` (its face
+  set-up) carry its drawable's name, so the native table's 32-bit name
+  hash is the head model's own; its compute schemes (`.#cps`, nested
+  archive 56) and their formula graphs (`.#cg` and `.#cgc`, nested
+  archive 40) the scheme's. They are listed once per archive through the
+  native tables (`VG_RPF9_WORKSPACE`) and kept in the cache
+  (`<archive>.face-members`). The `.#fc`'s structure is not decoded: the
+  scheme taken is the first word of its `PSIN` data that names a scheme
+  whose formula graph writes the face graph's input (inferred; the
+  story players name two such schemes, of one program).
+- **Slots** (`face_network::scheme`): a `.#cps` holds its hash (+0x10),
+  its entries (+0x20, count +0x28: a control's hash and its track
+  kind's), a `u16` slot per input (+0x30, count +0x38), a component
+  count per input (+0x40), and its outputs (count +0x98, entries +0xa0,
+  slots +0xb0, a type byte each +0xc0). The face schemes: 78
+  `facialtranslation` controls in slots 0-77 (a pair feeds its first
+  number), 4 parameters without slots, 75-77 named float parameters
+  (kind `0x833288fb`, the engine's float parameter) in slots 82 on: 157
+  or 159 slots. The parameters come from the ped's move network (not
+  decoded): 0, so the formula's oscillator features stay off.
+- **Formula** (`face_network::formula`): the formula graph's one op
+  (type 0x4e) runs a program held in its `.#cgc`: half-float constants
+  from +0, then a stream of 16-bit units from +0x50 (inputs, constants,
+  sections, a fourth number; section k's start at unit 8 + k). A
+  section is an entry count and entries, a marker each (0 an empty
+  step; else an instruction at the next multiple of 8 units), an
+  instruction byte-packed: opcode, destination, lane count, then each
+  lane's operands. Opcodes: 2 store an output, 3-14 add, sub, mul, div
+  (by the reciprocal), abs, neg, min, max, sin, cos, tan (the argument
+  reduced to turns), sqrt; 1 a no-op. Values are one half-float array:
+  inputs, constants (from the inputs rounded up to 4), temporaries (lane
+  i of an instruction writes destination + 4i). It runs **step-major**:
+  entry j of every section is one step. The story players' program: 87
+  instructions in 12 steps, 437 features from 159 slots. Run in half
+  floats as the title does: single precision would move the vertices by
+  at most 0.002 mm more on the feed's line.
+- **Graph** (`face_network::graph`): the `.#cg`'s system segment points
+  at its op list (+0x18, its length +0x10), records of 32-bit words each
+  headed `stage << 8 | type` (clamp 0x0b, gather 0x3c, slice copy 0x36,
+  product 0x2e with W stored K × N, transposed product 0x2f with W
+  stored N × K, concatenation 0x35, place 0x43, place-add 0x44); tensors
+  are `offset << 7 | tag`, offset in 16-byte units, tag 3 the arena,
+  2 the `.#cgc`'s graphics, 5 the output. 132 records in 23 stages: a
+  clamp of the features to 0..1, a gather by a permutation, eight region
+  slices, an 8 → 4 → 2 → 1 encoder and a 1 → 2 → 4 → 8 decoder into a
+  15,462-wide accumulator, a final gather: 5,154 points of three halves.
+  No bias and no activation, so everything after the clamp is **folded
+  at load** into one matrix of only the points the head's vertices use
+  (437 × 3,861 for the story players: 1,287 points), each of the 437
+  unit inputs run through the records 64 at a time: 0.14 s a head. A
+  frame is the clamp and one matrix-vector product. Against the graph
+  run op by op with every tensor a half float, as the title stores
+  them, the folded single-precision product differs by at most 0.005 mm.
+- **Extract** (`face_network::links`): the links ride in the head's
+  bone stream (slot 8, four words a vertex, the bones in their low 12
+  bits); a network head's records end in 0xB6 and carry in the words'
+  high halves A (graph point + 1, 0xFFFF none), B (welded position + 1)
+  and C (canonical vertex + 1). Each vertex moves by its point's
+  translation, as the title's mapping (`mapping[B - 1] = (A - 1) << 16
+  | i`) and extract programs place it: 2,330 of the 2,958 vertices of a
+  story player's head.
+- **Normals**: rebuilt from the moved points (each stored normal turned
+  by how its faces' normal changed: inferred), the faces summed over
+  each welded position (B) so that the copies of a point along a seam
+  turn alike (each copy on its own faces leaves a pale line along the
+  seams), then the head is skinned
+  to the posed rig on **its own skin** (head, neck, the face rig's
+  bones, the jaw among them) rather than the coarser head's carried
+  skin.
+- **Left out**: the identity offset (the title adds one per vertex from
+  a table read at C - 1; the `.#fid`'s records, from +32 after its
+  header, are in no order found), sticky lips (pairs of lip points
+  pulled together; their table was not found), the stretch bytes
+  (strength 0 as shipped) and the eyes (no rig program or network moves
+  them).
+
+Checked on the dump surveyed (`face_network::tests`, `#[ignore]`d, with
+`VG_DUMP`): the female story player's head speaking the feed's line
+(`drunk_rude_interaction_negative_01`, its 1.41 s voice), the
+parameters 0: the largest move per frame has a median of 7.37 mm and a
+maximum of 9.81 mm at frame 80, at the left corner of the mouth, as the
+evaluator measured (7.4 and 9.8); 54 of the 100 most moved vertices are
+of the lips and mouth, 36 of the cheeks; each control of a left and
+right pair (lips, lids, nose sides) alone at 0.8 moves a place mirrored
+within 4 mm across; the copies of a welded position never part (16
+pairs of vertices that only meet at rest, the lips' edges, do); nothing
+in, nothing moved. The head the Characters panel builds for her is
+another drawable of 8,983 vertices, 7,030 of them linked to all 5,154
+points. A frame's chain (slots,
+formula, product, vertex moves) takes 0.07 ms on the CPU, so it runs
+there; moving, skinning and building the face's models takes longer
+than the network itself, and the GPU only receives the moved head as it
+receives any moving face.
+
+In the window, the face row's **Face network** switch (on at first)
+moves a head that has a network by it when the face moves (*Detailed*;
+*Coarse* draws the coarser head instead), with the panel saying what it
+is made of and what a frame costs; off, the head takes the carried skin
+of *Faces in motion*. Self-test step: `network:on|off`.
 
 ## Shading by families
 
@@ -2816,19 +3196,45 @@ for and said so:
   their sample mask, the depth and colour passes alike), so a canopy
   resolves to the share the filter would give.
 - **Wind** (off by default; the ♒ switch beside Night, smoke steps
-  `wind`, `calm`, `windat:<seconds>`; `FrameUniforms::wind`, a steady wind
-  of 4 m/s along x): the leaves of the wind shaders flutter as their mesh
-  program moves them (two noises scrolling at two speeds from a place and
-  direction random per leaf, mixed as the wind speed rises between two of
-  the material's speeds, along the leaf's tangent, bitangent and normal
-  by calm-to-windy amplitudes times the colour stream's blue); the
+  `wind`, `calm`, `windat:<seconds>`). What blows is the title's wind
+  table (`wind_table.rs`, `gpu/wind.wgsl`; its 680-byte block read in
+  the evaluator's feed 54): a direction, a low and a high speed with a
+  ramp of 0.002 a metre of height between them, a scale of 0.792 on the
+  whole, two noise scrolls (the first displacing the field by up to
+  30 m at 0.00025 cycles a metre), the gust channels' scales and two gust
+  fronts (moving bands 800 m wide of a random life, speed and turn,
+  about the camera's kilometre), and the clock; the wind at a point is
+  one function, `wind_at`, which every consumer calls (the leaves,
+  grass, cables and trees, and each particle at its own place through
+  `ptx::Environment`). It is filled from the weather: a weather composed
+  in the weathers' file (`WeatherTypes`: `AM_Clear`, `AM_Thunder_Storm`,
+  ...) names its record (`DataName`, whose `TimeCycleName` is the cycle)
+  and two timecycle modifiers, its wind and its fetch (`ModWind`,
+  `ModFetch`), whose `wind_speed_min`/`max` (km/h), gust values,
+  `water_ocean_beaufort_scale` and `water_ocean_fetch` are applied
+  before the cycle's own; a cycle chosen by name takes the first weather
+  composed of it (inferred). Where neither gives a speed, the record's
+  `WindMin`/`WindMax` (m/s, inferred) and `WindAngle` (from east toward
+  north, inferred); without the timecycle the measured frame's wind
+  (5.55 and 23.29 m/s toward 130 degrees). The leaves of the wind
+  shaders flutter as their mesh program moves them (the tree's one wind
+  sample at 0.8 of its height, its speed through the wind curve between
+  two of the material's speeds mixing two noises scrolling by the clock
+  over two pi, along the leaf's tangent, bitangent and normal by
+  calm-to-windy amplitudes times the colour stream's blue); the
   shaders without wind move by their micro-movement (smooth triangle
   waves of the program's frequencies by the material's two amplitudes;
   the time's scale is not settled); grass sways by its mesh program's
-  material sway (noises by distance, along the instance's axes, by the
-  tip's weight in the colour stream's red). Stand-ins: the title's noise
-  texture (value noise), its wind field (the steady wind), and the
-  branches' bending, which the title does per branch from a per-model
+  two layers (feed 54 2b): the sway (two noises mixed as the wind at
+  the instance rises between two speeds, along the instance's axes, by
+  the tip's weight in the colour stream's red) and the bend along the
+  wind (more the higher on the blade); the layers' weights and the
+  bend's values are found by their places after the sway's speeds
+  (unnamed). Not read: the wind's volumes, layer 3 of grass (the
+  archetype's travelling waves), the wind curve (smoothstep), the
+  cable's own table (the ground wind stands in), the previous frame's
+  copy (no motion vectors). Stand-ins: the title's noise
+  texture (value noise) and the branches' bending, which the title does per branch from a per-model
   buffer the window does not use yet: here the whole tree, leaves and trunk
   (`trunk*_wind`) alike, leans with the wind by the square of the height.
   That buffer is read (`vg_content::branches`): each tree model has a
@@ -2978,7 +3384,7 @@ The families:
 | foliage | `trees*`, `*grass*` (not `terrain_*`), `*leaves*`, `*foliage*` | leaves and grass by their programs (above), two-sided, the sun through from behind | the leaves' and grass's alpha tests, roughness, wind (traced; the branches' bend a stand-in); the light through (guessed) |
 | coat | `*clearcoat*` | colour under a clear coat | the ray-traced path ignores the coat (guessed) |
 | prop | `prop_batch_slod*` (the batched props' lowest level) | the tint palette's colour, the level's own metalness and roughness | traced in its pixel program's translation (above) |
-| water | the level's water quads (`vg_content::water`); without them or the timecycle the sea; the water shaders' meshes (`water_*`) | under the timecycle each quad's surface, shaded after the colour pass over what lies under it (*Time of day, weather and the atmosphere*); else a plane at sea level under the eye | the title's water is its own system (ocean simulation, tessellation programs) from data not read: a stand-in |
+| water | the level's water quads (`vg_content::water`); without them or the timecycle the sea; the water shaders' meshes (`water_*`) | under the timecycle each quad's surface, shaded after the colour pass over what lies under it, with the weather's waves and the scene reflected (*Time of day, weather and the atmosphere*, *The sea's waves*); else a plane at sea level under the eye | the title's spectrum and dispersion are read; its FFT cascades, tessellation, foam and planar reflection are not: per-pixel waves and a screen-space reflection stand in |
 
 **The characters' skin and garments** (`gpu/families/peds.wgsl`, by
 the family; the hook `peds_light` at the end of the scene's BRDF).
@@ -3481,7 +3887,7 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
   cast from it.
 - *After the colour pass*, one compute program per pixel: the water quads'
   surfaces (drawn into a target of their own where nothing solid is
-  nearer), then the fog and the air between the eye and what the pixel
+  nearer, shaded in `sea.wgsl`: *The sea's waves* below), then the fog and the air between the eye and what the pixel
   shows, marched in 24 steps through the shadow cascades over the first
   400 m (the haze lit by the sun in shafts, by its Henyey-Greenstein
   phase) and 8 beyond, the air's own scattering (aerial perspective) from
@@ -3515,6 +3921,47 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
   (`stars.frequency`, `stars.rotationRate`) are the title's code's; the
   second multiple-scattering sample's shift is half the change in the
   sine of the sun's height.
+- *The sea's waves* (`ocean.rs`, `wind.wgsl`, `sea.wgsl`; feed 53). The
+  weather's Beaufort number and fetch (`water_ocean_beaufort_scale`,
+  `water_ocean_fetch`) raise a sea by the title's spectrum: its
+  fetch-limited JONSWAP term (peak frequency 21.99 g/U (gX/U^2)^-1/3,
+  alpha 0.076 (gX/U^2)^-0.22, peak enhancement 3.3, widths 0.07 and
+  0.09), its directional spreading (all round blended toward a cos^2
+  lobe about the wind, none against it) and deep-water dispersion
+  (omega = sqrt(g k)), all read. The title runs it as an FFT over three
+  256 by 256 cascades; here 64 waves are drawn from it on the CPU (16
+  log-spaced bands from half the peak's wavenumber to 40 radians a
+  metre, four directions each drawn from the spreading, a random phase,
+  the amplitude the band's share of the variance) and summed per pixel.
+  Inferred: the wind speed U = 0.836 B^1.5 m/s, the fetch read as
+  kilometres, the spreading's blend (0.75), the discrete normalisation.
+  A wave finer than the pixel's footprint (longer along the view at a
+  grazing angle) fades out and its slope goes into a variance along and
+  across the view (the title's slope variance roll-off, stood in for):
+  the glint (a Gaussian lobe of facet slopes, Cox and Munk's, inferred)
+  widens by it, and the reflection is gathered along the screen's
+  vertical through the mirrored point under a Gaussian as wide as the
+  spread those facets give the mirrored rays (twice the slope's spread
+  along the view, in pixels; 11 taps, at most 90 pixels a spread), so a
+  far light's reflection draws out into a long vertical streak, broken
+  where the spread is wide. Nothing is random per pixel: the view has no
+  temporal resolve. Toward the shore each wave gets what the depth leaves of its
+  amplitude, the largest first (the title fills its layers so; per wave,
+  and the waves taken together in quadrature, inferred: summed outright
+  a storm's long waves took all of a harbour's depth and left a mirror). The scene is reflected by a march on the screen (40
+  growing steps against the depth buffer from the wavy surface, the
+  colour pass's light at the hit with the air in front of it, fading at
+  the screen's edges), the sky where the ray leaves the screen; the
+  title draws a planar reflection pass instead. The flat sea and the
+  mesh water (`scene.wgsl`) take the same waves. Measured (the
+  atmosphere's stopwatch, `gpu/stopwatch.rs`, means over some 60 frames,
+  run to run within 0.02 ms; 1600 by 900, a harbour at night filling
+  half the picture): the per-pixel program 0.09 ms without waves or
+  reflection, 0.20 ms with the 64 waves, 0.30 to 0.35 ms with the
+  reflection's march too. Not done: the FFT cascades, foam and
+  whitecaps, the shallow-water window, the exposure and shelter maps
+  (so a harbour takes the open sea's storm, whose long waves take its
+  depth and leave it smooth), rivers' flow textures.
 - *The clouds* (`gpu/clouds.rs`, `clouds.wgsl`), as the title's
   volumetric system makes them (`scattering_transmittance_system`). Each
   weather's record in the weathers' file names two textures of a shared

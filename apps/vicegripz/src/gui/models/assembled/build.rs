@@ -343,6 +343,14 @@ fn assembled_look(mut look: Look, material: &model::Material, kind: Kind, role: 
 /// A character's part's look: the body's own slots are skin, teeth
 /// enamel, a hair shell the hair's tint, cloth its slot's tint.
 fn ped_look(mut look: Look, material: &model::Material, role: &Role, slot_tint: u8, held: impl Fn(u64) -> bool) -> Look {
+    // A skin's colour map in no database (a body type's hands and feet, a
+    // head's shared placeholder: maps the title paints per character at
+    // run time) came out as the title's white: on skin it is no colour,
+    // so the tone is drawn.
+    let white = Some(vg_content::sources::TitleDefault::White.key());
+    if look.colour == white && (look.family == Family::Skin || matches!(role, Role::Part(p) if matches!(p.as_str(), "head" | "body" | "hands" | "feet"))) {
+        look.colour = None;
+    }
     let slot = match role {
         Role::Part(p) => p.as_str(),
         _ => "",
@@ -547,7 +555,8 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     };
     ids.sort_unstable();
     ids.dedup();
-    built.textures = textures(data, cache, ids.into_iter().filter(|id| !request.textures_on_gpu.contains(id)));
+    // After any the hair pushed (its style's rows, `hair::rows_texture`).
+    built.textures.extend(textures(data, cache, ids.into_iter().filter(|id| !request.textures_on_gpu.contains(id))));
     built
 }
 
@@ -866,8 +875,8 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
             mesh = r.pose(&mesh, placed);
         }
         let (key, loaded, looks) = push_geometry(shade, &at, geometry, mesh, &mut piece, gpu, ids);
-        if let Some((bind, map)) = face_bind {
-            piece.face_parts.push(super::face::FacePart { key, bind, map, loaded, looks });
+        if let Some((bind, map, network)) = face_bind {
+            piece.face_parts.push(super::face::FacePart { key, bind, map, loaded, looks, network });
         }
     }
     piece
@@ -876,7 +885,8 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
 /// A geometry (and the hair cards over it) skinned to the pose; a worn
 /// head's scalp capped where the hair grows. A geometry that follows the
 /// face rig (`super::face::follow`) gives back its mesh before posing and
-/// its palette on the rig, to move again over time.
+/// its palette on the rig, to move again over time; a head that has a
+/// face network, that too on its own skin (`super::network`).
 #[allow(clippy::too_many_arguments)]
 fn pose_geometry(
     shade: &Shade,
@@ -887,7 +897,7 @@ fn pose_geometry(
     cards: &mut Option<vg_content::mesh::Mesh>,
     piece: &mut Piece,
     gpu: &mut Vec<(u64, CpuModel)>,
-) -> Option<(vg_content::mesh::Mesh, Vec<Option<usize>>)> {
+) -> Option<(vg_content::mesh::Mesh, Vec<Option<usize>>, Option<super::network::NetworkHead>)> {
     // A garment's own bones follow the body's skin beneath where there
     // is a body, else the main bone their name or their points say.
     let under = Some(&p.body).filter(|f| !f.is_empty() && !is_body_section(&at.placed.role));
@@ -896,6 +906,10 @@ fn pose_geometry(
         Role::Part(r) => r.as_str(),
         _ => "",
     };
+    let carried = shade.follow.is_some_and(|f| f.route == super::face::Route::Carried);
+    let ids = (at.placed.model, shade.data.world.index.models.get(at.placed.model as usize).map_or(0, |e| e.name));
+    let network = (role == "head" && carried).then(|| super::network::NetworkHead::of(at.image, geometry, ids, mesh, &palette)).flatten();
+    let network = network.map(|head| head.mapped(&p.rig, piece.skeleton.as_ref(), under.is_none()));
     let follows = shade.follow.is_some_and(|f| super::face::follow(f, role, mesh, &mut palette));
     let mut map = pose::map_palette(&p.rig, &palette, piece.skeleton.as_ref(), under.is_none());
     if under.is_none() {
@@ -911,7 +925,7 @@ fn pose_geometry(
     {
         push_cap(shade, at.placed, at.level, at.k, cap, piece, gpu);
     }
-    follows.then_some((bind, map))
+    follows.then_some((bind, map, network))
 }
 
 /// A geometry's sub, and its model (with its looks' texture ids) for the

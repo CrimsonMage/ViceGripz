@@ -5,8 +5,8 @@
 // followed through the sun's shadow cascades so that the light in the
 // fog falls in shafts; then for each pixel (`cs_atmosphere`) that air
 // taken up to the full size by distance, the water over what lies under
-// it, and the sky with the sun's and the moon's discs where nothing is
-// drawn. What it writes is the frame's light, exposed,
+// it (`sea.wgsl`, after this file), and the sky with the sun's and the
+// moon's discs where nothing is drawn. What it writes is the frame's light, exposed,
 // before its tone curve (`grade.wgsl`); the exposure comes from the last
 // frame's (`exposure.wgsl`).
 
@@ -303,67 +303,6 @@ fn sky_toward(view: vec3<f32>, screen: vec2<f32>) -> vec3<f32> {
     return sky + sun_disc(view, r) + moon_disc(view, r);
 }
 
-// The water's surface normal: a few waves, each faded out where it is
-// finer than the pixel's footprint (`footprint` metres), so the far
-// water does not shimmer, each moving at its deep-water speed
-// (`wave_phase`) by the wind's clock.
-fn water_normal(p: vec2<f32>, footprint: f32) -> vec3<f32> {
-    var slope = vec2<f32>(0.0);
-    let waves = array<vec4<f32>, 4>(
-        vec4<f32>(0.8, 0.6, 0.35, 0.020),
-        vec4<f32>(-0.4, 0.9, 0.9, 0.012),
-        vec4<f32>(0.95, -0.3, 2.3, 0.006),
-        vec4<f32>(-0.7, -0.7, 5.1, 0.003),
-    );
-    for (var k = 0; k < 4; k++) {
-        let w = waves[k];
-        let resolved = exp(-4.0 * (w.z * footprint) * (w.z * footprint));
-        slope += w.xy * w.z * w.w * cos(wave_phase(p, w, air.water.z)) * 6.0 * resolved;
-    }
-    return normalize(vec3<f32>(-slope, 1.0));
-}
-
-// A wave's phase at `p` after `seconds`: its direction `w.xy`, its
-// wavenumber `w.z` (radians a metre), moving at the deep-water
-// dispersion the title's ocean uses, omega = sqrt(g k) (the evaluator's
-// feed 53, read; no depth term).
-fn wave_phase(p: vec2<f32>, w: vec4<f32>, seconds: f32) -> f32 {
-    return dot(p, w.xy) * w.z - sqrt(9.81 * w.z) * seconds;
-}
-
-// The light leaving the water's surface toward the eye (exposed), at
-// `at`: what lies under it (`under`, exposed; seen through `path` metres
-// of water, `depth` metres below the surface) and the sky and the sun
-// reflected, the reflection fading out over the shallows.
-fn water_light(at: vec3<f32>, view: vec3<f32>, under: vec3<f32>, path: f32, depth: f32, footprint: f32) -> vec3<f32> {
-    let exposure = exposure_state.exposure;
-    let n = water_normal(at.xy, footprint);
-    let cos_view = clamp(dot(-view, n), 0.0, 1.0);
-    let fresnel = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - cos_view, 5.0);
-    let p = air_point(at);
-    let direct = direct_light_at(p);
-    let around = textureSampleLevel(irradiance, table_sampler, vec3<f32>(0.0, 0.0, 1.0), 0.0).rgb * PI;
-    // What lies under was lit through the water too: from the light down
-    // to it, then up to the surface along the view.
-    let toward_light = normalize(mix(air.sun.xyz, air.moon.xyz, air.direct_tint.w));
-    let down = exp(-WATER_ABSORPTION * min(depth, 50.0) / max(toward_light.z, 0.2));
-    let through = exp(-WATER_ABSORPTION * path) * down;
-    let lit_below = WATER_SCATTER * (direct * max(air.sun.z, 0.0) + around) / PI;
-    let refracted = under * through + lit_below * exposure * (vec3<f32>(1.0) - through);
-    // The sky in the mirror direction, and the sun's glint (a GGX lobe).
-    let r = reflect(view, n);
-    var reflected = sky_radiance(normalize(vec3<f32>(r.xy, max(r.z, 0.01))));
-    let toward = toward_light;
-    let h = normalize(toward - view);
-    let a = 0.06 * 0.06;
-    let noh = max(dot(n, h), 0.0);
-    let d = noh * noh * (a - 1.0) + 1.0;
-    let glint = a / (PI * d * d) * 0.25 / max(cos_view * max(dot(n, toward), 1e-3), 0.05) * max(dot(n, toward), 0.0);
-    reflected += direct * glint * lit_by_direct(at);
-    let shore = smoothstep(0.0, SHALLOWS, depth);
-    return mix(refracted, min(reflected * exposure, vec3<f32>(60000.0)), fresnel * shore);
-}
-
 // The shore just above the sea, darkened as wet sand is.
 fn wet_shore(colour: vec3<f32>, height: f32) -> vec3<f32> {
     let above = height - air.water.x;
@@ -519,7 +458,7 @@ fn cs_atmosphere(@builtin(global_invocation_id) id: vec3<u32>) {
         let path = select(1e4, seen.solid - seen.water, seen.solid > 0.0);
         let depth = select(1e4, path * -view.z, seen.solid > 0.0);
         let footprint = seen.water * air.screen.w * 2.0;
-        solid = water_light(at, view, solid, path, depth, footprint);
+        solid = water_light(at, view, solid, path, depth, footprint, centre);
         coverage = 1.0;
     }
     let gathered = upsampled(p, seen.distance);

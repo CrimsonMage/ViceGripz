@@ -5,11 +5,20 @@
 //! `timecycle:off` and `timecycle:on` to compare with the fixed light in
 //! one run, `modifier:<name>` to apply one of the timecycle's modifiers
 //! as a script would, `modifier:off`). Without the timecycle a view keeps the fixed day and night.
+//!
+//! A weather is a cycle by its name, or a composed weather of the
+//! weathers' file (`AM_Clear`, `AM_Thunder_Storm`, ...: the cycle it is
+//! built on with its wind and fetch modules applied over it, as
+//! modifiers). A cycle chosen by its own name takes the modules of the
+//! first composed weather built on it (inferred: the title always plays a
+//! composed weather; which one a bare cycle stands for is a guess).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui;
-use vg_content::timecycle::{Conditions, Cycle, LATITUDE, SUMMER_DAY};
+use vg_content::schema::hash_lower;
+use vg_content::timecycle::{Composed, Conditions, Cycle, LATITUDE, SUMMER_DAY};
 
 /// The weather chosen first, if the dump has it.
 const FIRST_WEATHER: &str = "Sunny";
@@ -71,9 +80,16 @@ impl Daylight {
         !self.cycles.is_empty() && !self.off
     }
 
-    fn cycle(&self) -> Option<&Cycle> {
+    /// The cycle and the composed weather chosen (by its name, else the
+    /// first built on the cycle chosen).
+    fn cycle(&self) -> Option<(&Cycle, Option<&Composed>)> {
+        let named_composed = self.cycles.iter().find_map(|c| c.weather.composed.iter().find(|w| w.name.eq_ignore_ascii_case(&self.weather)).map(|w| (c, w)));
+        if let Some((cycle, chosen)) = named_composed {
+            return Some((cycle, Some(chosen)));
+        }
         let named = self.cycles.iter().find(|c| c.name.eq_ignore_ascii_case(&self.weather));
-        named.or_else(|| self.cycles.iter().find(|c| c.name.eq_ignore_ascii_case(FIRST_WEATHER))).or(self.cycles.first())
+        let cycle = named.or_else(|| self.cycles.iter().find(|c| c.name.eq_ignore_ascii_case(FIRST_WEATHER))).or(self.cycles.first())?;
+        Some((cycle, cycle.weather.composed.first()))
     }
 
     /// The weather at the hour, if the timecycle is there.
@@ -90,9 +106,15 @@ impl Daylight {
         {
             return Some(conditions.clone());
         }
-        let mut values = self.modifiers.values(self.modifier);
+        let (cycle, composed) = self.cycle()?;
+        let mut values = HashMap::new();
+        if let Some(composed) = composed {
+            values.extend(self.modifiers.values(hash_lower(&composed.wind)));
+            values.extend(self.modifiers.values(hash_lower(&composed.fetch)));
+        }
+        values.extend(self.modifiers.values(self.modifier));
         values.extend(self.modifiers.values(self.script));
-        let mut conditions = Conditions::modified(self.cycle()?, "GLOBAL", (self.hour, SUMMER_DAY, LATITUDE), &values, &self.settings);
+        let mut conditions = Conditions::modified(cycle, "GLOBAL", (self.hour, SUMMER_DAY, LATITUDE), &values, &self.settings);
         conditions.exposure.curve = self.modifiers.exposure_curve(self.script).or_else(|| self.modifiers.exposure_curve(self.modifier));
         self.made = Some((self.weather.clone(), key, applied, conditions.clone()));
         Some(conditions)
@@ -125,7 +147,7 @@ impl Daylight {
             return true;
         }
         if let Some(name) = step.strip_prefix("modifier:") {
-            self.script = if name == "off" { 0 } else { vg_content::schema::hash_lower(name) };
+            self.script = if name == "off" { 0 } else { hash_lower(name) };
             return true;
         }
         match step {
@@ -151,8 +173,16 @@ impl Daylight {
         ui.add(egui::Slider::new(&mut self.hour, 0.0..=23.99).show_value(false).step_by(0.25))
             .on_hover_text(format!("The time of day: {clock} (the title's timecycle)"));
         ui.label(egui::RichText::new(clock).monospace());
-        let names: Vec<String> = self.cycles.iter().map(|c| c.name.clone()).collect();
-        let shown = self.cycle().map_or_else(String::new, |c| c.name.clone());
+        // The cycles, then the weathers composed of them and their wind.
+        let composed = self.cycles.iter().flat_map(|c| c.weather.composed.iter().map(|w| w.name.clone()));
+        let names: Vec<String> = self.cycles.iter().map(|c| c.name.clone()).chain(composed).collect();
+        let shown = match self.cycle() {
+            Some((_, Some(weather))) if weather.name.eq_ignore_ascii_case(&self.weather) => {
+                weather.name.clone()
+            }
+            Some((cycle, _)) => cycle.name.clone(),
+            None => String::new(),
+        };
         egui::ComboBox::from_id_salt(("weather", ui.scope_id()))
             .selected_text(shown)
             .width(130.0)
@@ -189,11 +219,28 @@ mod tests {
         assert_eq!(daylight.clock(), "13:00");
         let cycle = |name: &str| Cycle { name: name.to_string(), ..Cycle::default() };
         daylight.set_cycles(Arc::new(vec![cycle("Fog"), cycle("Sunny")]));
-        assert_eq!(daylight.cycle().unwrap().name, "Fog");
+        assert_eq!(daylight.cycle().unwrap().0.name, "Fog");
         daylight.weather = "nothing".into();
-        assert_eq!(daylight.cycle().unwrap().name, "Sunny");
+        assert_eq!(daylight.cycle().unwrap().0.name, "Sunny");
         assert!(daylight.conditions().is_some_and(|c| c.sun[2] > 0.9));
         assert!(daylight.step("timecycle:off") && !daylight.ready() && daylight.conditions().is_none());
         assert!(daylight.step("timecycle:on") && daylight.ready());
+    }
+
+    #[test]
+    fn a_composed_weather_picks_its_cycle_and_modules() {
+        let mut daylight = Daylight::default();
+        let calm = Composed { name: "AM_Calm".into(), wind: "W_MOD_wind_a".into(), fetch: "W_MOD_fetch_a".into() };
+        let storm = Composed { name: "AM_Storm".into(), wind: "W_MOD_wind_b".into(), fetch: String::new() };
+        let mut clear = Cycle { name: "CLEAR".into(),..Cycle::default() };
+        clear.weather.composed = vec![calm.clone()];
+        let mut heavy = Cycle { name: "HEAVY".into(),..Cycle::default() };
+        heavy.weather.composed = vec![storm.clone()];
+        daylight.set_cycles(Arc::new(vec![clear, heavy]));
+        daylight.weather = "am_storm".into();
+        let (cycle, composed) = daylight.cycle().unwrap();
+        assert_eq!((cycle.name.as_str(), composed), ("HEAVY", Some(&storm)));
+        daylight.weather = "CLEAR".into();
+        assert_eq!(daylight.cycle().unwrap().1, Some(&calm));
     }
 }

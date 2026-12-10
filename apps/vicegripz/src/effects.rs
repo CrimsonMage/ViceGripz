@@ -210,7 +210,7 @@ fn play(list: &FxList, rule: &EffectRule, seconds: f32) {
     let mut system = System::default();
     system.place(EffectInstance::new(std::sync::Arc::new(EffectRules::resolve(list, rule)), Transform::at([0.0; 3]), 1));
     println!("played: started (run ahead {} s) in {:.3} ms", decimals(rule.pre_update_time), started.elapsed().as_secs_f64() * 1e3);
-    let environment = Environment { wind: [1.0, 0.0, 0.0], camera: [0.0, -5.0, 1.5] };
+    let environment = Environment { wind: crate::wind_table::WindTable::steady([1.0, 0.0, 0.0]), camera: [0.0, -5.0, 1.5] };
     let mut out = DrawList::default();
     let (mut stepping, mut writing) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
     let steps = (seconds.max(0.0) * 60.0).round() as u32;

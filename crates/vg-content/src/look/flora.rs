@@ -46,10 +46,13 @@ pub enum Program {
     Trunk = 2,
     /// Grass (`grass_batch*`; traced in `PS_DeferredTexturedStdNC` and its
     /// mesh program). Rows: 0 the alpha's scale, the roughness's rise at
-    /// grazing angles; 1 the distances the sway's amplitudes go between
-    /// (near, far) and its noise's two speeds; 2 the amplitudes (near,
-    /// far) along the instance's third and second axes; 3 along its first,
-    /// the phase per unit of the tip's weight.
+    /// grazing angles; 1 the wind speeds the sway's amplitudes go between
+    /// (calm, windy) and its noise's two speeds; 2 the amplitudes (calm,
+    /// windy) along the instance's third and second axes; 3 along its
+    /// first, the phase per unit of the tip's weight; 4 the recolour, the
+    /// sway's weight, the bend's weight and its first wind speed; 5 the
+    /// bend's second wind speed, its two amplitudes and its height's
+    /// softening (feed 54 2b).
     Grass = 3,
     /// A cable (`cable`; traced in `MSNC_VS_Cable` and `PS_Cable_Deferred`):
     /// a strip the mesh program widens to the cable's radius (never under
@@ -189,9 +192,10 @@ mod leaves {
 mod grass {
     /// The alpha's scale for the dither.
     pub const ALPHA_SCALE: u32 = 0x6887_a21a;
-    /// The sway: the distances (near, far) its amplitudes go between, the
-    /// noise's speeds, the amplitudes (near, far) along the instance's
-    /// third, second and first axes, the phase per unit of tip weight.
+    /// The sway: the wind speeds (calm, windy) its amplitudes go between
+    /// (read as distances before the evaluator's feed 54), the noise's
+    /// speeds, the amplitudes (calm, windy) along the instance's third,
+    /// second and first axes, the phase per unit of tip weight.
     pub const DISTANCES: u32 = 0x2830_7fe9;
     pub const NOISE: u32 = 0x341b_dabc;
     pub const ALONG_THIRD: u32 = 0xc9ab_ff88;
@@ -366,15 +370,29 @@ fn grass_values(material: &Material) -> [[f32; 4]; FLORA_ROWS] {
     let third = two(material, grass::ALONG_THIRD, [0.0, 0.0]);
     let second = two(material, grass::ALONG_SECOND, [0.0, 0.0]);
     let first = two(material, grass::ALONG_FIRST, [0.0, 0.0]);
+    // The wind's layer 1 weight and layer 2 (the bend along the wind)
+    // have no names read: found by their places after the sway's speeds
+    // (the evaluator's feed 54 2b: M68, M124 to M156 against M80).
+    let base = material.value(grass::DISTANCES).map(|v| i32::from(v.offset));
+    let after = |delta: i32, default: f32| base.and_then(|b| float_at(material, b + delta)).unwrap_or(default);
     [
         [one(material, grass::ALPHA_SCALE, 1.0), one(material, leaves::GRAZING, 0.0), one(material, grass::GROUND_SHARE, 0.0), one(material, grass::NORMAL_SCALE, 1.0)],
         [distances[0], distances[1], noise[0], noise[1]],
         [third[0], third[1], second[0], second[1]],
         [first[0], first[1], one(material, grass::PHASE, 0.0), 0.0],
-        [one(material, grass::RECOLOUR, 0.0), 0.0, 0.0, 0.0],
-        [0.0; 4],
+        [one(material, grass::RECOLOUR, 0.0), after(-12, 1.0), after(44, 0.0), after(48, 0.0)],
+        [after(52, 1.0), after(64, 0.0), after(68, 0.0), after(76, 0.0)],
         [0.0; 4],
     ]
+}
+
+/// The float of the material's constants at `offset` bytes, if a value
+/// holds it.
+fn float_at(material: &Material, offset: i32) -> Option<f32> {
+    material.values.iter().find_map(|v| {
+        let into = offset - i32::from(v.offset);
+        (into >= 0 && into % 4 == 0 && into / 4 < i32::from(v.count)).then(|| v.value[(into / 4) as usize])
+    })
 }
 
 /// A cable's values ([`Program::Cable`]).
@@ -466,6 +484,25 @@ mod tests {
         assert!(plain.wind);
         assert_eq!(plain.floats()[0], [1.0, -1.0, 0.0, 0.0]);
         assert_eq!(plain.floats()[3], [1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn grass_finds_its_wind_layers_by_their_places_after_its_speeds() {
+        let material = Material {
+            values: vec![
+                value(grass::DISTANCES, 0x50, &[0.0, 45.0]),
+                value(hash("layer one"), 0x44, &[0.9]),
+                value(hash("bend"), 0x7c, &[1.0, 0.0, 32.0]),
+                value(hash("bend amounts"), 0x8c, &[15.0, 0.0, 0.6, 0.1]),
+                value(hash("softening"), 0x9c, &[0.1])],..Material::default()
+        };
+        let f = of("grass_batch_wind", &material).unwrap().floats();
+        assert_eq!(f[1][..2], [0.0, 45.0]);
+        assert_eq!(f[4][1..], [0.9, 1.0, 0.0]);
+        assert_eq!(f[5], [32.0, 0.0, 0.6, 0.1]);
+        // Without them: the sway whole, no bend.
+        let plain = of("grass_batch_wind", &Material::default()).unwrap().floats();
+        assert_eq!(plain[4][1..], [1.0, 0.0, 0.0]);
     }
 
     #[test]
