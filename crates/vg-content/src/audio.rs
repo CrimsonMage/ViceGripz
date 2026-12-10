@@ -20,6 +20,8 @@ pub struct Stream {
     /// For a channel of an interleaved stream (listed with no tags of its
     /// own): where it lies.
     pub channel: Option<Channel>,
+    /// A spoken line's face clip (tag 0x5C, `crate::speech`).
+    pub face: Option<Tag>,
 }
 
 /// Where a channel of an interleaved stream lies.
@@ -91,6 +93,7 @@ pub fn streams(bytes: &[u8]) -> Result<Vec<Stream>, Error> {
             data: s.tag(adat::TAG_DATA),
             interleaved: s.tag(adat::TAG_INTERLEAVED).is_some(),
             channel: None,
+            face: s.tag(adat::TAG_FACE_CLIP),
         })
         .collect();
     for s in &bank.streams {

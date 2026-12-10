@@ -39,6 +39,8 @@ pub const GRADE_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("gra
 pub const WATER_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("water.wgsl"));
 /// The weather's clouds (`clouds.rs`), after the shared air.
 pub const CLOUDS_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("clouds.wgsl"));
+/// The particle sprites (`particles.rs`), after the shared air.
+pub const PARTICLES_WGSL: &str = concat!(include_str!("air.wgsl"), include_str!("particles.wgsl"));
 
 /// Every program's source, by a name for messages: what the build script
 /// packs.
@@ -58,4 +60,5 @@ pub const ALL: &[(&str, &str)] = &[
     ("grade", GRADE_WGSL),
     ("water", WATER_WGSL),
     ("clouds", CLOUDS_WGSL),
+    ("particles", PARTICLES_WGSL),
 ];

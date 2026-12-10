@@ -629,7 +629,7 @@ fn posing(whole: &Skeleton, request: &Request, images: &[Option<Loaded3>]) -> Po
     };
     let body_posed = posed.clone();
     let posed = match &request.face_motion {
-        Some(f) => rig.reposed(&posed, &f.plan.pose(&rig, &f.plan.controls(f.time, f.blink))),
+        Some(f) => rig.reposed(&posed, &f.plan.pose(&rig, &f.plan.controls(f.time, f.blink, &f.layers))),
         None => posed,
     };
     let skins = rig.skins(&posed);

@@ -9,7 +9,9 @@ pub(in crate::gui) mod build;
 mod clips;
 mod face;
 mod hair;
+mod layers;
 mod smoke;
+mod speech;
 mod vehicle;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -658,6 +660,7 @@ impl Assembled {
         }
         self.poll();
         self.clips_tick(cx, &ctx);
+        self.speech_tick(cx, &ctx);
         self.face_tick(&ctx);
         self.smoke_step(cx, state, &ctx);
         self.rebuild(cx, &ctx);

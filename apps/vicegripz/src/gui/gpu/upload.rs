@@ -18,14 +18,13 @@ pub enum PlainFormat {
     Bc2,
     /// 16-byte blocks: colour with interpolated alpha.
     Bc3,
-    /// 8-byte blocks: one channel, unsigned or signed. (This viewer reads
-    /// BC4 and BC6H as pixels, `view_textures.rs`; the module is shared.)
-    #[allow(dead_code)]
+    /// 8-byte blocks: one channel, unsigned or signed. (The particle
+    /// sprites upload BC4 and BC6H as they are; the other views read them
+    /// as pixels, `view_textures.rs`.)
     Bc4 { signed: bool },
     /// 16-byte blocks: two channels, unsigned or signed.
     Bc5 { signed: bool },
     /// 16-byte blocks: half-float colour, unsigned or signed.
-    #[allow(dead_code)]
     Bc6h { signed: bool },
     /// 16-byte blocks: colour and alpha in modes.
     Bc7,

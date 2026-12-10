@@ -3,7 +3,8 @@
 //! effect list its rule counts and the totals, or with `--effect` one
 //! effect's tree (event emitters, emitter rules and their domains,
 //! particle rules with their behaviours, curves, textures and shader
-//! options). Prints to the terminal only.
+//! options), and with `--simulate` the effect played on the CPU
+//! (`crate::ptx`). Prints to the terminal only.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -17,8 +18,9 @@ use vg_content::textures::{self, TextureFile};
 /// Where the particle texture database lies below the dump's folder.
 const VFX_TEXTURES: &str = "data/ttdb/vfx/ttdb_vfx.ttpf";
 
-/// Lists the library, or prints the effect `effect` (a name or a hash).
-pub fn run(file: &Path, cache: &Path, effect: Option<&str>, textures: Option<&Path>) -> Result<()> {
+/// Lists the library, or prints the effect `effect` (a name or a hash),
+/// and plays it `simulate` seconds.
+pub fn run(file: &Path, cache: &Path, effect: Option<&str>, textures: Option<&Path>, simulate: Option<f32>) -> Result<()> {
     let index = crate::items::index_of(cache, file)?;
     let mapped = Mapped::open(file)?;
     let library = effects::read_archive(mapped.bytes(), &index.items);
@@ -34,6 +36,9 @@ pub fn run(file: &Path, cache: &Path, effect: Option<&str>, textures: Option<&Pa
     let database = textures.map(Path::to_path_buf).or(default).filter(|p| p.is_file()).and_then(|p| TextureFile::open(&p).ok());
     let texture_library = database.map(|file| textures::Library::of(vec![file]));
     print!("{}", tree(list, rule, texture_library.as_ref()));
+    if let Some(seconds) = simulate {
+        play(list, rule, seconds);
+    }
     Ok(())
 }
 
@@ -194,4 +199,52 @@ fn tree(list: &FxList, rule: &EffectRule, library: Option<&textures::Library>) -
         }
     }
     out
+}
+
+/// Plays effect `rule` of `list` at the origin for `seconds` at 60
+/// steps a second: each second its particles, points and batches, and
+/// at the end the mean time of a step and of writing the points.
+fn play(list: &FxList, rule: &EffectRule, seconds: f32) {
+    use crate::ptx::{DrawList, EffectInstance, EffectRules, Environment, System, Transform};
+    let started = std::time::Instant::now();
+    let mut system = System::default();
+    system.place(EffectInstance::new(std::sync::Arc::new(EffectRules::resolve(list, rule)), Transform::at([0.0; 3]), 1));
+    println!("played: started (run ahead {} s) in {:.3} ms", decimals(rule.pre_update_time), started.elapsed().as_secs_f64() * 1e3);
+    let environment = Environment { wind: [1.0, 0.0, 0.0], camera: [0.0, -5.0, 1.5] };
+    let mut out = DrawList::default();
+    let (mut stepping, mut writing) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+    let steps = (seconds.max(0.0) * 60.0).round() as u32;
+    for step in 1..=steps {
+        let started = std::time::Instant::now();
+        system.update(1.0 / 60.0, &environment);
+        stepping += started.elapsed();
+        let started = std::time::Instant::now();
+        system.draw_list(&environment, &mut out);
+        writing += started.elapsed();
+        if step % 60 == 0 {
+            let (effects, particles) = system.counts();
+            println!("played: {:>4} s: {effects} effects, {particles} particles, {} points in {} batches{}", step / 60, out.points.len(), out.batches.len(), reach(&out));
+        }
+    }
+    let per = |d: std::time::Duration| d.as_secs_f64() * 1e6 / f64::from(steps.max(1));
+    println!("played: {steps} steps, {:.1} us a step, {:.1} us writing the points", per(stepping), per(writing));
+}
+
+/// Where a frame's points lie and how large they are: the box about
+/// their pivots and the least and greatest width.
+fn reach(out: &crate::ptx::DrawList) -> String {
+    let Some(first) = out.points.first() else {
+        return String::new();
+    };
+    let (mut low, mut high) = (first.position, first.position);
+    let (mut narrowest, mut widest) = (f32::MAX, 0.0f32);
+    for point in &out.points {
+        for k in 0..3 {
+            low[k] = low[k].min(point.position[k]);
+            high[k] = high[k].max(point.position[k]);
+        }
+        let width = point.extents[0] + point.extents[1];
+        (narrowest, widest) = (narrowest.min(width), widest.max(width));
+    }
+    format!("; pivots from ({:.2}, {:.2}, {:.2}) to ({:.2}, {:.2}, {:.2}), {narrowest:.2} to {widest:.2} m wide", low[0], low[1], low[2], high[0], high[1], high[2])
 }

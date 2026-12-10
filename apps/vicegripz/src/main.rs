@@ -20,6 +20,10 @@ mod names;
 // without the window uses only the collision report's part.
 #[allow(dead_code)]
 mod physics;
+// The window's sprite renderer reads the points' fields; the command line
+// (`effects --simulate`) only counts them.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+mod ptx;
 mod rpf9;
 mod show;
 mod texture_cache;
@@ -379,6 +383,11 @@ enum Command {
         /// the textures an effect names.
         #[arg(long)]
         textures: Option<PathBuf>,
+        /// With `--effect`: play it this many seconds on the CPU (`ptx`)
+        /// and print its particles and points as it goes, and the time a
+        /// step takes.
+        #[arg(long)]
+        simulate: Option<f32>,
     },
     /// The ambient particle effects a region of the world places: how
     /// many, the distinct effects with their counts, a few with their
@@ -773,7 +782,7 @@ fn main() -> Result<()> {
             let [x, y] = centre[..] else { anyhow::bail!("--center takes x,y") };
             collision::run(&dir, &cache()?, [x, y], radius, balls)
         }
-        Command::Effects { file, effect, textures } => effects::run(&file, &cache()?, effect.as_deref(), textures.as_deref()),
+        Command::Effects { file, effect, textures, simulate } => effects::run(&file, &cache()?, effect.as_deref(), textures.as_deref(), simulate),
         Command::EffectPlacements { file, world, data } => effect_placements::run(&file, &cache()?, region(&world)?, data.as_deref()),
         Command::Clips { file, filter, clip } => clips::run(&file, &cache()?, filter.as_deref(), clip.as_deref()),
         Command::Check { path, every } => check::run(&path, every, &cache()?),

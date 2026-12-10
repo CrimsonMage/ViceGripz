@@ -1050,6 +1050,25 @@ impl Gpu {
 
     /// Keeps the frame's picture for the next frame's reflections where
     /// this one `reflected`, else forgets the one kept.
+    /// After the colour pass: the atmosphere into the frame's light, the
+    /// particle sprites over it, then its exposure.
+    fn atmosphere_and_particles(
+        atmosphere: &mut super::atmosphere::Atmosphere,
+        particles: &mut super::particles::Particles,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        encoder: &mut wgpu::CommandEncoder,
+        shared: &Shared,
+        frame: &Frame,
+        view: &ViewTargets,
+    ) {
+        let targets = super::atmosphere::Targets { size: view.size, resolved: &view.resolved, depth: &view.depth, shadow: &view.shadow_all, compare: &shared.compare };
+        atmosphere.after(device, queue, encoder, &shared.atmosphere, &targets, (&frame.water, frame.daylight.as_ref().map(|c| &c.clouds)));
+        if let Some(sprites) = atmosphere.sprite_targets(&shared.atmosphere, &targets, &shared.blank) {
+            particles.draw(device, queue, encoder, &shared.atmosphere.particles, &sprites, frame);
+        }
+        atmosphere.expose(device, encoder, &shared.atmosphere, &targets);
+    }
+
     fn keep_for_reflections(&mut self, encoder: &mut wgpu::CommandEncoder, frame: &Frame, reflected: bool) {
         let Some(view) = self.view.as_mut() else {
             return;
@@ -1239,8 +1258,7 @@ impl Gpu {
         laps.lap(super::phases::Phase::Colour);
         self.graded = false;
         if let (Some(_), Some(atmosphere)) = (&air, self.atmosphere.as_mut()) {
-            let targets = super::atmosphere::Targets { size: view.size, resolved: &view.resolved, depth: &view.depth, shadow: &view.shadow_all, compare: &shared.compare };
-            atmosphere.after(device, queue, encoder, &shared.atmosphere, &targets, (&frame.water, frame.daylight.as_ref().map(|c| &c.clouds)));
+            Self::atmosphere_and_particles(atmosphere, &mut self.particles, (device, queue), encoder, shared, frame, view);
             self.graded = true;
         }
         self.keep_for_reflections(encoder, frame, reflected);

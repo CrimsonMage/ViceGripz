@@ -183,6 +183,9 @@ pub struct View3d {
     /// is seen through, and the first of the layers drawn that is of that
     /// world (`Frame::outside_clip`); `None` draws every layer whole.
     pub outside_cut: Option<([f32; 4], usize)>,
+    /// The particles to draw this frame (`crate::ptx`), set by the view's
+    /// owner; the view draws again every frame while there are any.
+    pub particles: Option<Arc<crate::ptx::DrawList>>,
 }
 
 /// How the models are drawn: textured, in their materials' plain
@@ -603,6 +606,7 @@ impl View3d {
             room_numbers: Arc::default(),
             indoors: false,
             outside_cut: None,
+            particles: None,
         }
     }
 
@@ -827,6 +831,7 @@ impl View3d {
             daylight,
             water: self.water_near(camera.eye),
             wind: self.wind.uniform(),
+            particles: self.particles.clone(),
             rooms: Arc::clone(&self.rooms),
             wetness,
             sun: self.sun.map(|turn| sun_toward(turn, camera.axes()[2])),
@@ -929,7 +934,7 @@ impl View3d {
         let built = std::time::Instant::now();
         let frame = self.frame(layers, rect.width() / rect.height().max(1.0));
         super::gpu::phases::frame_built(built);
-        if self.wind.live() {
+        if self.wind.live() || self.particles.is_some() {
             ui.ctx().request_repaint();
         }
         let callback = super::gpu::ViewCallback { gpu: Arc::clone(&self.gpu), frame, size: rect.size() };

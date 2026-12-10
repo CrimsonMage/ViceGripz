@@ -12,7 +12,7 @@
 //! `skin:<rrggbb>`, `hair:<rrggbb>`; the view: `alod:high|low`, `abones`,
 //! `aflat`, `aturntable`, `abg:<0-3>`, `aturn:<degrees>`,
 //! `atilt:<degrees>`, `acloser:<share>`, `ahead[:<m>]` (the top of the
-//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed|clip[<n>]` (the n-th idle clip offered), `face:on|off|<seconds>`, `blink:<0..1>|off|live`, `facemesh:detailed|coarse` (`face.rs`), `style:<n|item<n>|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
+//! assembly, a head, from that far), `simple`, `studio`, `dress:on|off`, `stance:bind|relaxed|clip[<n>]` (the n-th idle clip offered), `face:on|off|<seconds>`, `blink:<0..1>|off|live`, `layering:on|off`, `facemesh:detailed|coarse` (`face.rs`), `speak:<bank item>:<#stream|line>[:<seconds>]|off` (`speech.rs`), `style:<n|item<n>|none|default>`, `layer:<k>:off|on`, `curls:off|on`,
 //! `aexport:<folder>`, `snap:<name>` (a picture, `snap.rs`).
 
 use std::sync::atomic::Ordering;
@@ -129,7 +129,8 @@ impl Assembled {
             }
             "abones" => self.bones = true,
             "stance" | "dress" => self.person_step(what, first),
-            "face" | "blink" | "facemesh" => self.face_step(what, first),
+            "face" | "blink" | "facemesh" | "layering" => self.face_step(what, first),
+            "speak" => self.speech_step(&rest),
             // `style:<n>` the n-th style that fits the head (from 0), `style:none`
             // none, `style:default` the default; `layer:<k>:off|on` its k-th
             // layer (from 0); `curls:off|on`.

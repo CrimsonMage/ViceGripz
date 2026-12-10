@@ -65,6 +65,7 @@ pub mod schema;
 pub mod shaders;
 pub mod skeleton;
 pub mod sources;
+pub mod speech;
 pub mod stats;
 #[cfg(any(test, feature = "synthetic"))]
 pub mod synthetic;

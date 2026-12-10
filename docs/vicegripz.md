@@ -171,6 +171,7 @@ from their parts (*Assembled models*).
 | The Models view (`gui/models/`: the list, the pass, the pane, the self-test's steps, the skeleton overlay `bones.rs`); the Assembled mode (`gui/models/assembled/`: the view, its reading `build.rs`, its steps `smoke.rs`) | `apps/vicegripz` |
 | Models put together: grouping by names and bones, the plans of where each stands (`assembly.rs`); the shading families (`look.rs`) | `crates/vg-content` |
 | Animation clips: clip dictionaries, clips, animations and their sequences (`anim/`); posing by a clip (`pose.rs`) | `crates/vg-content` |
+| Lip sync: the face clip a spoken line's stream carries, dialogue banks (`speech.rs`) | `crates/vg-content` |
 | Command line and window; the GPU drawing (`gui/gpu.rs`, `gui/view3d.rs`), the World view (`gui/world.rs`), flying the whole map and the categories (`gui/world/fly.rs`), the inventory of types (`types.rs`) | `apps/vicegripz` |
 | How the views' programs are made: the build's naga IR pack, the pipeline cache on disk, the startup's times (`gui/gpu/program_cache/`, the sources `gui/gpu/sources.rs`, `build.rs`) | `apps/vicegripz` |
 | The window's look (`gui/theme.rs`); the zoomable map, the minimap and the compass (`gui/world/map.rs`) and the map's tiles (`gui/world/tiles.rs`) | `apps/vicegripz` |
@@ -358,7 +359,9 @@ library's usual lead-in and are dropped; the bank does not store that
 number. A few streams are plain samples (16-bit, or 32-bit float) or
 **XMA2** packets, decoded by `vg-formats`' XMA decoder as it is.
 Streams of several channels interleaved in blocks (a tag of their own;
-music) and streams without a format are listed but not decoded.
+music) and streams without a format are listed but not decoded. A
+spoken line's stream also carries its face clip and a loudness
+envelope (*Faces that talk*).
 
 ## What is not readable, and why
 
@@ -2295,7 +2298,8 @@ sets (`vg_content::anim::rig`, the window's side in
   (`MinIntervalTime`, `MaxIntervalTime`, seconds), the rate
   (`randomRateRange`), the weight (`randomWeightRange`) and blend
   times. The first layer of a mood's set is the mood's base clip; the
-  second and third play layering clips from clip sets (not read yet);
+  second and third play layering clips from clip sets defined outside
+  this payload (not read yet; *Faces that talk*);
   the last plays the blink clip set, whose clips are `gm_full_01` and
   `gm_half_01`: 1 to 6 seconds between blinks at 0.8 to 1.2 times their
   speed for the female protagonist's `lu_normal_base_01` (0.75 to 1.1
@@ -2310,8 +2314,9 @@ player's the named set of its sex, one whose name also names a
 through both programs of its sex, and blinks as its mood's layer set
 says: a clip of the blink clip set at random, at a rate in its range,
 after a wait in its range, laid over the mood by how far it moves each
-control from its first frame (the layers' blend times are not applied;
-the layering clips of the second and third layers are not played).
+control from its first frame (the layers' blend times are not applied),
+and plays the layering clips of the second and third layers the same
+way once their clip sets are found (*Faces that talk*).
 The face is skinned and sent again at 30 frames a second when it
 changed. *Coarse* (the title's own) draws the head's coarser level,
 skinned to the face rig as stored, in the detailed head's place;
@@ -2325,6 +2330,97 @@ same way, so lids, lashes and brows move together. Self-test steps:
 `face:on|off|<seconds>` (held that far into the mood; a self-test holds
 the face at 0 and without blinks unless told), `blink:<0..1>|off|live`
 (held that share through the first blink clip), `facemesh:detailed|coarse`.
+
+## Faces that talk
+
+Every spoken line carries its own face clip **inside its audio stream**
+(`vg_content::speech`; the tag in `vg_game::adat`): the stream's tag
+0x5C is a memory image, so lip sync needs no other file.
+
+- **The tag**: `RSC8`, a version word (0x1F41), the bytes after that
+  word, a word 1 (one segment, inferred), then the system segment of a
+  clip dictionary, pointers based at 0x5000_0000. The dictionary (named
+  for the line, its +0x68 the name's hash) holds one clip
+  (`pack:/<line>.clip`) of **kind 1**: its +0x20 is 1, its +0x68 points
+  straight at the animation (not at a list, as the animation archive's
+  clips do), +0x90 and +0x94 the window played and +0x98 the rate (1);
+  its duration at +0x78 is 0, so the clip lasts the window over the rate.
+- **The animation**: as the animation archive's, at 60 frames a second,
+  one sequence, 90 `facialtranslation` tracks (80 numbers and 10 pairs;
+  88 in a few lines): the controls the face clips of the moods and blinks
+  set, so the same rig programs move the face. It is the whole face as
+  performed (lids, brows, eyes, jaw, lips), not visemes.
+- **The join**: a dialogue stream's id is the hash of the line's name in
+  lower case, its low 29 bits; the dictionary keeps the whole hash. The
+  vocal efforts' streams (pain, exertion, laughs) carry clips too, but
+  their ids are not their lines' hashes.
+- **Timing**: the clip starts with the sound and runs on past it: 0.40
+  to 0.42 s longer than the sound in 85% of the streams sampled (a
+  bank in 40 of the 884 that carry clips: 11,994 clips), 0.06, 0.15 or
+  0.43 to 0.57 s in some banks. A dialogue line's tail is not played:
+  its slot blends out when the sound ends (below).
+- **Other tags of a spoken stream**: 0xB2 a loudness envelope, (u32
+  sample, f32 decibels) pairs every 4,800 samples (`adat::loudness`);
+  0xBD two 16-byte markers (a hash and a number each; not read).
+
+Measured on the dump surveyed: 884 of `audio.rpf`'s 7,162 banks carry
+face clips, 414,181 streams in all; of the sample above, 28 of 12,022
+streams with sound carry none, every clip reads, 11,847 join by name,
+449 have `VisemeContinuePostAudio` set (the vocal efforts' and a few
+lines'), 11,769 carry a lead time (`0xaaa6af06`, 0.0833 or 0.1667 s),
+and 225 animate 88 tracks rather than 90.
+
+`vicegripz list <audio.rpf> --streams <bank>` says, per stream, its face
+clip's length, how much longer than its sound it is, its controls and
+frames a second and the line's name.
+
+- **Properties of the clip** (`anim::properties`; read off the clips: the
+  clip's +0x48 points at a list, +0x18 its count, +0x20 the offset of its
+  0x48-byte entries; an entry has two attribute arrays at +0x10 and
+  +0x20, each a count, a capacity and an offset, and its name's hash at
+  +0x40; an attribute is its name's hash, a u16 type (1 float, 2
+  integer, 3 flag, 12 hash), 0xffff and its value): every clip has its
+  frame rate (60) and a time (0.1667 s for dialogue, 0.0833 for efforts)
+  under names not recovered; the vocal efforts' also
+  `VisemeContinuePostAudio` (`Value`, set) and `FacialFilter` (`FilterId`).
+
+How the title lays a line over the face (from its executable, as the
+evaluator read it; `gui/models/assembled/speech.rs`, a function per
+rule): speech plays in a face slot of its own over the mood, its
+layering clips and its blinks, which keep running; it overrides the
+tracks its `FacialFilter` passes, or all its clip's tracks without one
+(the dialogue clips); when the sound ends, a clip whose
+`VisemeContinuePostAudio` is set plays out its tail, any other is
+blended out over 0.33 s (the default blend-out). Not done: the filters
+themselves (not read: a clip with one overrides every track), the face
+parameters' exponential ease back after the slot stops, and mood
+requests by priority (`FaceMood`: the viewer plays one mood).
+
+In the window, the Characters panel's **Speech** section (closed at
+first; opening it reads the banks' headers, a few seconds) picks a
+dialogue bank (by its item in the scan) and one of its lines by name;
+**Say** plays the line on the audio output and moves the face by its
+clip at the sound's own time: the player's position is the clip's
+time, and after the sound ends the clock goes on from there. The slot
+blends in over the clip's lead time (inferred) and out as above.
+Self-test step: `speak:<bank item>:<#stream|line>[:<seconds>]` (held
+that far into the line, sound paused there; without the seconds it
+plays), `speak:off`.
+
+**Layering clips**: the second and third layers of a mood's layer set
+play clips of their clip sets (`face@face_human@<who>@moods@layering`:
+`..._u` the upper face, `..._m` the mouth, ...) as the blinks play
+theirs, each at random after a wait, at a rate and a weight drawn in the
+layer's ranges (`randomWeightRange`), laid over the mood by how far a
+clip moves each control from its first frame, times its weight (that
+blend is inferred; the layers' blend times are not applied;
+`gui/models/assembled/layers.rs`). Self-test step `layering:on|off` (a
+self-test starts with them off). In the dump surveyed they do not play
+yet: the facial layering's own clip set map holds only the blink sets,
+and the layering layers' clip sets (`gm_normal_base_01`'s second and
+third: 1 to 4 s at 0.4 to 1 of weight, 2 to 7 s at 0.3 to 0.5) are
+defined in another `#mt` member of `anim.rpf`, the clip set manager's
+9 MiB payload, whose members' names are not known (not read).
 
 ## Shading by families
 
@@ -2735,6 +2831,17 @@ for and said so:
   branches' bending, which the title does per branch from a per-model
   buffer the window does not use yet: here the whole tree, leaves and trunk
   (`trunk*_wind`) alike, leans with the wind by the square of the height.
+  That buffer is read (`vg_content::branches`): each tree model has a
+  metadata file (`#mt`) in `data.rpf`'s nested archive of them, named by
+  the model's 64-bit name hash, holding the whole tree's entry and one
+  0x70-byte entry per branch (level, ancestor path, length, bend profile,
+  curve and gain halves, axes in the parent's frame, model space to the
+  branch's frame). Converted to the 80-byte records the wind program
+  reads (the branches, then the whole tree; the length's half rounded
+  toward zero, the pivot through a general inverse), they match the
+  title's uploaded buffer on all 30 trees of the memory dump, heads byte
+  for byte and floats within 1e-4 (measured; the evaluator's feeds 60 and
+  62). The vertex's colour red is its branch index.
   A plain `trunk` (6.2 M instanced props, about 14% of what is placed)
   takes the trunk's program standing still: the title's mesh program
   moves it a little by six material values, by height, distance and
@@ -2892,17 +2999,6 @@ Traced in the title's tiled lighting program for skin
   `G = 1 + 4u (2u + sqrt(4u² + 1))`), weighs each by the profile at its
   distance over its density, and divides by the weights per channel.
   The renderer draws forward, so the same samples are laid on a sphere
-  That buffer is read (`vg_content::branches`): each tree model has a
-  metadata file (`#mt`) in `data.rpf`'s nested archive of them, named by
-  the model's 64-bit name hash, holding the whole tree's entry and one
-  0x70-byte entry per branch (level, ancestor path, length, bend profile,
-  curve and gain halves, axes in the parent's frame, model space to the
-  branch's frame). Converted to the 80-byte records the wind program
-  reads (the branches, then the whole tree; the length's half rounded
-  toward zero, the pivot through a general inverse), they match the
-  title's uploaded buffer on all 30 trees of the memory dump, heads byte
-  for byte and floats within 1e-4 (measured; the evaluator's feeds 60 and
-  62). The vertex's colour red is its branch index.
   of the surface's own curvature (the normal's turn across the pixel)
   and each is lit by its own normal: on a flat surface the light is
   unchanged, round a nose or an ear it wraps redder. The title also
@@ -3820,9 +3916,11 @@ lookup takes the first list that has the name.
 
 Not read yet: the GPU's keyframe slot table at the root's +0x20, the
 evolution lists (+0x48 of an effect rule) that scale curves by game
-values, the model particles' drawables, the behaviours' own fields after
-their curves (kept raw); what places effects in the world is the next
-section. Every structure keeps its bytes raw beside what is read.
+values, the model particles' drawables. A behaviour's own fields after
+its curves are kept raw (0x60 bytes, the colour behaviour's reaching
+furthest), with each property's invert byte (+0x38 of the reader's
+0x40-byte block); the simulation names the ones it reads. What places
+effects in the world is the next section. Every structure keeps its bytes raw beside what is read.
 
 ## Particle effects: where the world places them
 
@@ -3892,6 +3990,73 @@ world-wide) where they are placed here once per placed entity (63 and
 places by owner, the distinct effects with their counts and culling
 distances (named by the library), and a few with their places. It
 prints only.
+
+## Particle effects: the CPU simulation and its sprites
+
+Placed effects like steam, fire pits and moths are simulated by the
+title on the CPU; `crate::ptx` (the app crate, no GPU or window types)
+is that simulation, after the title's executable as the evaluator read
+it (feeds 61 and 65, with the address of each function): an effect
+plays at a frame in the world, each event emitter spawns particles in
+its emitter rule's domains, and every frame each particle is aged and
+run through its particle rule's behaviours, behaviour by behaviour in
+the rule's list order (velocity, acceleration, rotation, size,
+dampening, wind, flipbook, colour, noise, attractor), the dead
+dropped, then the frame's new particles spawned (they get no update in
+their birth frame, only their behaviours' births over the part of the
+frame after them). Every formula is one small function in `ptx/rules.rs`,
+each saying whether it is read or inferred.
+
+Read: the random picks (stateless, a hash of the particle's seed and
+the property's seed, its name hash, turned to 1 - r by the property's
+invert byte; a min/max pair is one pick for every lane); the domains'
+sampling (a box's outer size is its half extent, the inner size hollows
+each shape; +0x88 is the outer size and +0xc8 the inner, though the
+title's own name list gives them the other way); the spawn (count =
+floor(amount + carry), the creation point plus an offset along its
+normal, velocity = (target − creation) × speed, not normalised, plus
+the normal's speed; life over the emitter's playback rate); each
+behaviour's update (dampening v *= max(1 − k dt, 0) per axis; the wind
+quadratic in the gap, d |d| influence dt; the flipbook at frames a
+second, or start to last once over the life; sizes (h, h, w, w) × 0.5 ×
+the tblr scalar; the colour blended between up to five curves by
+thresholds; the emitter's size, acceleration and dampening scalars in
+percent). Inferred: the spawn amount (rate a second × dt), the noise
+behaviour's table (a sine stand-in), gravity's value (9.8), the
+attractor's domain (not read, so attractors do nothing), how the draw
+uses a stretch left to it, the effect's zoom in percent. `vicegripz
+effects <data.rpf> --effect <name> --simulate <seconds>` plays an effect
+at 60 steps a second and prints its particles, points, where they lie
+and the cost of a step.
+
+The World view plays the region's ambient effects
+(`effects::ambient_in_region`, the records read on a thread when a
+region is first shown) of placements drawn at their finest level and of
+shown optional sets, each while the camera is within its culling
+distance and the hour within its fade hours (fading in and out over
+them), its probability a fixed pick per placement; and the self-test's
+`fx:<effect>:x:y:z`. The library, the entity effect info and the
+particle textures (`data/ttdb/vfx/ttdb_vfx.ttpf`, side at most 1024,
+BC4 and BC6H uploaded as they are) are read on threads.
+
+The sprites (`gpu/particles.rs`, `particles.wgsl`) are drawn into the
+timecycle's light after the atmosphere and before its exposure is
+metered, so only with the timecycle's sky: per batch (a particle rule)
+sorted back to front, the farthest batch first, quads pulled from a
+storage buffer, one draw per batch, premultiplied (additive batches
+with alpha 0). A batch reads its colour texture, else its shape atlas
+through its colour ramp (fire), else its alpha atlas, else its emissive
+sprite; distortion-only sprites (heat haze) are not drawn. The
+flipbook's grid is not stored: columns the power of two at or above
+√(frames × aspect) (inferred, matching every atlas seen). Lit sprites
+take the sun (through the shadow cascades at the pivot, wrapped about
+the facing) and the sky; steam takes the sun from either side; emissive
+ones their intensity × 4,000 cd/m² (inferred). Sprites fade where they
+meet the scene's depth and near the eye. Fog on particles, the light
+atlas, trails, model particles, refraction and mesh domains are not
+done. Measured on the steam and fire pit together (240 points): the
+CPU simulation 0.02 ms a frame, sorting and packing 0.014 ms, the GPU
+pass 0.01 ms.
 
 ## Scripts
 

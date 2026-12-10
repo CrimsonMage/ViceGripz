@@ -135,7 +135,7 @@ impl WorldView {
     /// read or the exposure adapts.
     fn waiting(&mut self, ctx: &egui::Context) -> bool {
         let names = self.naming.is_some() || (self.gathered.is_none() && !self.naming_failed);
-        let lit = self.lights.settled(self.view.night || self.view.indoors) && self.timecycle.settled() && (self.tab != Tab::Region || self.view.steady());
+        let lit = self.lights.settled(self.view.night || self.view.indoors) && self.timecycle.settled() && self.particles.settled() && (self.tab != Tab::Region || self.view.steady());
         let picture = self.smoke.first().is_some_and(|s| crate::gui::snap::name(s).is_some());
         let rays = self.smoke.first().is_some_and(|s| s == "waitrays") && self.view.gpu.lock().is_ok_and(|gpu| gpu.rays_building());
         let timed = self.timed_wait();
@@ -291,6 +291,7 @@ impl WorldView {
             other if self.traffic_smoke_step(other) => {}
             other if self.smoke_room_step(other) => {}
             other if self.physics_smoke_step(other) => {}
+            other if self.particles.smoke_step(other) => {}
             other if other.starts_with("minimap") || other.starts_with("compass") => self.smoke_overlay_step(ctx, rect, other),
             other => self.smoke_fly_step(ctx, other),
         }

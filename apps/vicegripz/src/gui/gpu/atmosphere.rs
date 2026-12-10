@@ -74,6 +74,8 @@ pub struct Programs {
     /// Trilinear, wrapping (the title's stars texture).
     stars_sampler: wgpu::Sampler,
     clouds: super::clouds::Programs,
+    /// The particle sprites, drawn over the light (`particles.rs`).
+    pub particles: super::particles::Programs,
 }
 
 impl Programs {
@@ -132,6 +134,7 @@ impl Programs {
                 ..Default::default()
             }),
             clouds: super::clouds::Programs::new(device, programs),
+            particles: super::particles::Programs::new(device, programs),
         }
     }
 }
@@ -250,6 +253,8 @@ fn storage(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsa
 /// What one view's frame binds after its colour pass, made for its size.
 struct Sized {
     size: [u32; 2],
+    /// The frame's exposed light (the particles are drawn into it too).
+    lit: wgpu::TextureView,
     water_surface: wgpu::TextureView,
     water_depth: wgpu::TextureView,
     water: wgpu::BindGroup,
@@ -465,7 +470,7 @@ impl Atmosphere {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: device::HDR,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let lit = view_of(&lit_texture);
@@ -557,7 +562,7 @@ impl Atmosphere {
             layout: &programs.water.get_bind_group_layout(0),
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: air() }, wgpu::BindGroupEntry { binding: 5, resource: R::TextureView(targets.depth) }],
         });
-        self.sized = Some(Sized { size: targets.size, water_surface, water_depth, water, air: air_bind, half, air_light, cloud_light, cloud_through, quarter, atmosphere, histogram, grade, grid, grid_fill, grid_cells, cells });
+        self.sized = Some(Sized { size: targets.size, lit: lit.clone(), water_surface, water_depth, water, air: air_bind, half, air_light, cloud_light, cloud_through, quarter, atmosphere, histogram, grade, grid, grid_fill, grid_cells, cells });
     }
 
     /// The water quads' surfaces where nothing solid is nearer.
@@ -595,9 +600,8 @@ impl Atmosphere {
         }
     }
 
-    /// After the colour pass: the water's surfaces, the atmosphere into
-    /// the frame's light, then its histogram, the local exposure's grid
-    /// and the next frame's exposure.
+    /// After the colour pass: the water's surfaces and the atmosphere into
+    /// the frame's light (then the particles, and [`Atmosphere::expose`]).
     pub fn after(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, programs: &Programs, targets: &Targets, (water, clouds): (&[[f32; WATER_QUAD]], Option<&vg_content::timecycle::Clouds>)) {
         self.sized(device, programs, targets);
         self.water_pass(device, queue, encoder, programs, water);
@@ -618,6 +622,33 @@ impl Atmosphere {
         };
         self.clouds.march(device, encoder, &programs.clouds, &march);
         Self::run(encoder, &programs.atmosphere, &sized.atmosphere, Self::groups(targets.size));
+    }
+
+    /// What the particle sprites draw with (after [`Atmosphere::after`]):
+    /// the frame's light as their target, the air, its tables, the light
+    /// on surfaces and the exposure.
+    pub fn sprite_targets<'a>(&'a self, programs: &'a Programs, targets: &Targets<'a>, white: &'a wgpu::TextureView) -> Option<super::particles::Targets<'a>> {
+        let sized = self.sized.as_ref()?;
+        Some(super::particles::Targets {
+            air: &self.air,
+            transmittance: &self.transmittance,
+            table_sampler: &programs.table_sampler,
+            irradiance: &self.sky.irradiance,
+            exposure: &self.exposure,
+            lit: &sized.lit,
+            depth: targets.depth,
+            shadow: targets.shadow,
+            compare: targets.compare,
+            white,
+        })
+    }
+
+    /// After the light is complete: its histogram, the local exposure's
+    /// grid and the next frame's exposure.
+    pub fn expose(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, programs: &Programs, targets: &Targets) {
+        let Some(sized) = &self.sized else {
+            return;
+        };
         encoder.clear_buffer(&self.histogram, HISTOGRAM_RANGE_OFFSET, None);
         encoder.clear_buffer(&sized.grid, 0, None);
         let half = [targets.size[0].div_ceil(2), targets.size[1].div_ceil(2)];
@@ -652,7 +683,7 @@ mod tests {
 
     #[test]
     fn the_atmosphere_programs_are_valid_wgsl() {
-        for source in [SKY_WGSL, ATMOSPHERE_WGSL, EXPOSURE_WGSL, GRADE_WGSL, WATER_WGSL, super::super::sources::CLOUDS_WGSL] {
+        for source in [SKY_WGSL, ATMOSPHERE_WGSL, EXPOSURE_WGSL, GRADE_WGSL, WATER_WGSL, super::super::sources::CLOUDS_WGSL, super::super::sources::PARTICLES_WGSL] {
             let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
                 .validate(&module)

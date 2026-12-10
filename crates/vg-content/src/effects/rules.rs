@@ -198,10 +198,11 @@ pub struct Domain {
     pub shape_value: u32,
     /// The version it states (2.1 mostly; 2.0 and -1 seen).
     pub version: f32,
-    /// Six keyframe properties in order: position, rotation (degrees),
-    /// outer size, inner size and two unnamed ones
-    /// ([`super::properties::DOMAIN_PROPERTIES`]; the order's meaning
-    /// inferred).
+    /// Six keyframe properties in memory order: position, rotation
+    /// (degrees), outer size (+0x88), inner size (+0xc8) and two unnamed
+    /// ones ([`super::properties::DOMAIN_PROPERTIES`]). The title uses
+    /// +0x88 as the outer size and +0xc8 as the inner, though its own
+    /// name list gives them the other way round (feed 61, Q1, read).
     pub keyframes: Vec<KeyframeProperty>,
     /// Its bytes as they are.
     pub raw: Vec<u8>,

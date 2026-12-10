@@ -39,6 +39,7 @@ mod room_light;
 mod timecycle;
 mod named;
 mod panel;
+mod particles;
 mod physics;
 mod props;
 mod shown;
@@ -200,6 +201,8 @@ pub struct WorldView {
     physics: physics::WorldPhysics,
     /// Parked vehicles, traffic, spawn markers (`traffic.rs`).
     traffic: traffic::Traffic,
+    /// The particle effects placed and played (`particles.rs`).
+    particles: particles::WorldParticles,
 }
 
 /// The product of two turns (x, y, z, w).
@@ -298,6 +301,7 @@ impl WorldView {
             velocity: [0.0; 3],
             physics: physics::WorldPhysics::default(),
             traffic: traffic::Traffic::default(),
+            particles: particles::WorldParticles::default(),
         }
     }
 
@@ -424,6 +428,7 @@ impl WorldView {
         let gizmo = self.last_rect.and_then(|rect| self.gizmo(ui, rect));
         if let (Some(data), Some(shown)) = (&self.data, &self.shown) {
             self.timecycle.feed(&mut self.view, (&self.root, &self.cache), &data.world.water, ui.ctx());
+            self.particles.feed(&mut self.view, data, (&self.root, &self.cache), shown.circle, ui.ctx());
             self.view.indoors = self.inside.is_some();
             // The room the eye stands in sets the exposure's curve (its
             // timecycle modifier's).

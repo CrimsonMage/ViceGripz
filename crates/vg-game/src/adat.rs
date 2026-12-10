@@ -13,7 +13,10 @@
 //!
 //! Tag types read here: 0x55 the stream's data, 0x76 its format (32 B:
 //! +0 u32 samples, +8 u16 rate, +28 u8 codec, +29 u8 channels). 0x48 marks
-//! a stream of several interleaved channels (not decoded). Codec 11 is
+//! a stream of several interleaved channels (not decoded). A spoken line
+//! carries its face clip in tag 0x5C ([`FaceClipImage`]) and a loudness
+//! envelope in tag 0xB2 ([`loudness`]); 0xBD holds two 16-byte markers
+//! (not decoded). Codec 11 is
 //! Opus: the data is 2048-byte blocks, each a row of packets with a u16
 //! length before each, a zero length ending the block; packets decode at
 //! 48 kHz whatever the format's rate says, and the sample count is in
@@ -26,6 +29,12 @@ pub const HEADER: usize = 16;
 pub const TAG_DATA: u8 = 0x55;
 pub const TAG_FORMAT: u8 = 0x76;
 pub const TAG_INTERLEAVED: u8 = 0x48;
+/// A spoken line's face clip: a memory image (`RSC8`).
+pub const TAG_FACE_CLIP: u8 = 0x5C;
+/// A loudness envelope: (sample, decibels) pairs.
+pub const TAG_LOUDNESS: u8 = 0xB2;
+/// Two 16-byte markers (a hash and a number each; not decoded).
+pub const TAG_MARKERS: u8 = 0xBD;
 pub const CODEC_OPUS: u8 = 11;
 /// 16-bit samples as they are.
 pub const CODEC_PCM16: u8 = 0;
@@ -332,6 +341,83 @@ impl Layout {
     }
 }
 
+/// The face clip tag (0x5C) begins with this.
+pub const FACE_CLIP_MAGIC: &[u8; 4] = b"RSC8";
+/// Where the face clip tag's version word is (0x1F41 in every stream
+/// surveyed).
+const FACE_CLIP_VERSION_AT: usize = 0x04;
+/// Where its size word is: the bytes after that word (the image and the
+/// word before it).
+const FACE_CLIP_SIZE_AT: usize = 0x08;
+/// Where its count word is (1 in every stream surveyed: one segment,
+/// inferred).
+const FACE_CLIP_COUNT_AT: usize = 0x0C;
+/// Where the memory image starts: its system segment, pointers based at
+/// 0x5000_0000.
+pub const FACE_CLIP_IMAGE_AT: usize = 0x10;
+
+/// A face clip tag (0x5C): an `RSC8` header and a memory image, the
+/// system segment of a clip dictionary of one clip named for the line.
+///
+/// ```text
+/// +0x00 "RSC8"  u32 version (0x1F41)  u32 bytes after this word
+/// +0x0c u32 1 (segments, inferred)
+/// +0x10 the image: a clip dictionary's system segment
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FaceClipImage<'a> {
+    /// The header's words as stored.
+    pub version: u32,
+    pub size: u32,
+    pub count: u32,
+    /// The system segment (offset 0 is pointer 0x5000_0000).
+    pub image: &'a [u8],
+}
+
+impl<'a> FaceClipImage<'a> {
+    /// The header and image of a face clip tag's bytes; `None` if the
+    /// magic is not there or the size word runs past the tag.
+    pub fn parse(tag: &'a [u8]) -> Option<FaceClipImage<'a>> {
+        if tag.get(..4)? != FACE_CLIP_MAGIC {
+            return None;
+        }
+        let size = u32_at(tag, FACE_CLIP_SIZE_AT)?;
+        let end = (FACE_CLIP_SIZE_AT + 4).checked_add(size as usize)?;
+        Some(FaceClipImage {
+            version: u32_at(tag, FACE_CLIP_VERSION_AT)?,
+            size,
+            count: u32_at(tag, FACE_CLIP_COUNT_AT)?,
+            image: tag.get(FACE_CLIP_IMAGE_AT..end)?,
+        })
+    }
+}
+
+/// A point of a loudness envelope (tag 0xB2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoudnessPoint {
+    /// Where it is in the stream, in samples (every 4,800 in the streams
+    /// surveyed: a tenth of a second at 48 kHz).
+    pub sample: u32,
+    /// The loudness there, in decibels (inferred from the values: -60 to
+    /// 0).
+    pub decibels: f32,
+}
+
+/// Bytes of one loudness point: u32 sample, f32 decibels.
+const LOUDNESS_POINT: usize = 8;
+
+/// The points of a loudness tag's bytes, in order.
+pub fn loudness(tag: &[u8]) -> Vec<LoudnessPoint> {
+    tag.chunks_exact(LOUDNESS_POINT)
+        .filter_map(|p| {
+            Some(LoudnessPoint {
+                sample: u32_at(p, 0)?,
+                decibels: f32::from_bits(u32_at(p, 4)?),
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -490,5 +576,35 @@ pub(crate) mod tests {
         // A section header that is not one is refused.
         data[block(4)] = 0;
         assert_eq!(layout.parts(&data), None);
+    }
+
+    #[test]
+    fn a_face_clip_tag_gives_its_header_and_image() {
+        let image = [0u8, 1, 2, 3, 4, 5, 6, 7];
+        let mut tag = FACE_CLIP_MAGIC.to_vec();
+        for word in [0x1f41u32, image.len() as u32 + 4, 1] {
+            tag.extend_from_slice(&word.to_le_bytes());
+        }
+        tag.extend_from_slice(&image);
+        let read = FaceClipImage::parse(&tag).unwrap();
+        assert_eq!((read.version, read.size, read.count), (0x1f41, 12, 1));
+        assert_eq!(read.image, &image);
+        // A size past the tag, and a wrong magic, are refused.
+        assert_eq!(FaceClipImage::parse(&tag[..tag.len() - 1]), None);
+        tag[0] = b'X';
+        assert_eq!(FaceClipImage::parse(&tag), None);
+    }
+
+    #[test]
+    fn a_loudness_tag_gives_its_points() {
+        let mut tag = Vec::new();
+        for (sample, decibels) in [(0u32, -38.5f32), (4800, -12.25)] {
+            tag.extend_from_slice(&sample.to_le_bytes());
+            tag.extend_from_slice(&decibels.to_le_bytes());
+        }
+        tag.push(0);
+        let points = loudness(&tag);
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[1], LoudnessPoint { sample: 4800, decibels: -12.25 });
     }
 }

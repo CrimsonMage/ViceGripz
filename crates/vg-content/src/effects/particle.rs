@@ -88,9 +88,13 @@ impl ShaderOption {
 }
 
 /// Bytes kept raw after a behaviour's keyframe properties: its own
-/// fields follow them, and how far they reach is not known (different
-/// per behaviour), so this much is kept.
-pub const BEHAVIOUR_TAIL: usize = 0x20;
+/// fields follow them. The longest the title reads is the colour
+/// behaviour's, to +0x55 past its six properties (the evaluator's feed
+/// 61, §6), so this much is kept.
+pub const BEHAVIOUR_TAIL: usize = 0x60;
+/// Where a keyframe property's invert byte lies (its random pick taken
+/// as one less it; feed 61, §2, read).
+const INVERT: usize = 0x38;
 /// Keyframe properties a behaviour has at most (the light behaviour has
 /// nine).
 const MAX_BEHAVIOUR_KEYFRAMES: usize = 12;
@@ -106,6 +110,8 @@ const LAST_FRAME_ID: usize = 0xc;
 pub struct Behaviour {
     pub kind: BehaviourKind,
     pub keyframes: Vec<KeyframeProperty>,
+    /// Per keyframe property, whether its invert byte is set.
+    pub inverted: Vec<bool>,
     /// The first [`BEHAVIOUR_TAIL`] bytes after the keyframe properties
     /// (all of the first bytes for one without).
     pub tail: Vec<u8>,
@@ -218,7 +224,8 @@ pub fn read_behaviour(resource: &Resource, at: usize) -> Option<Behaviour> {
         None if keyframes.is_empty() => BehaviourKind::NoKeyframes,
         None => BehaviourKind::Unknown,
     };
+    let inverted = (0..count).map(|k| resource.u8(at + KEYFRAME_PROPERTY_SIZE * k + INVERT).is_some_and(|b| b != 0)).collect();
     let tail_at = at + KEYFRAME_PROPERTY_SIZE * count;
     let tail = resource.bytes_up_to(tail_at, BEHAVIOUR_TAIL)?.to_vec();
-    Some(Behaviour { kind, keyframes, tail })
+    Some(Behaviour { kind, keyframes, inverted, tail })
 }

@@ -22,7 +22,9 @@
 //! for the story players' normal moods) and the rate they play at; a
 //! blink is one of those clips at random, laid over the mood by how far
 //! it moves each control from its first frame. Without that data there
-//! are no blinks.
+//! are no blinks. The set's second and third layers play layering clips
+//! the same way (`layers.rs`), and a spoken line takes the mood's place
+//! while it plays (`speech.rs`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -39,9 +41,10 @@ use vg_content::scene::Loaded;
 use super::super::super::gpu::CpuModel;
 use super::super::super::world::Data;
 use super::clips::Clips;
+use super::layers::{Playing, RandomLayer, Schedule};
 
 /// The face clips' dictionaries begin so; a face set's moods end so.
-const FACES: &str = "face@face_human@";
+pub(super) const FACES: &str = "face@face_human@";
 const MOODS: &str = "@moods@base";
 const BLINKS: &str = "@blinks";
 /// The face rig programs, by the end of their names, for a sex word
@@ -52,31 +55,24 @@ const RATE: f32 = 30.0;
 
 /// A clip as read, with its dictionary's system segment.
 pub struct Played {
-    system: Vec<u8>,
-    clip: Clip,
+    pub(super) system: Vec<u8>,
+    pub(super) clip: Clip,
     /// `dictionary / clip`, shown.
     pub label: String,
 }
 
 impl Played {
-    fn controls(&self, time: f32) -> rig::Controls {
+    pub(super) fn controls(&self, time: f32) -> rig::Controls {
         anim::controls(&self.system, &self.clip, time)
     }
 }
 
-/// The blinks the facial layering gives a mood: its clips, the seconds
-/// to wait between blinks (from, to) and the rates they play at.
-pub struct Blinks {
-    pub clips: Vec<Played>,
-    pub interval: [f32; 2],
-    pub rate: [f32; 2],
-}
-
-/// What moves a character's face: its mood, its blinks and the rig
-/// programs.
+/// What moves a character's face: its mood, its blinks, its layering
+/// clips (`layers.rs`) and the rig programs.
 pub struct FacePlan {
     pub mood: Played,
-    pub blinks: Option<Blinks>,
+    pub blinks: Option<RandomLayer>,
+    pub layers: Vec<RandomLayer>,
     programs: Vec<rig::Program>,
     /// The bones the programs move, by the hashes of their names.
     pub moving: HashSet<u32>,
@@ -84,21 +80,18 @@ pub struct FacePlan {
 
 impl FacePlan {
     /// The controls at `time` seconds into the mood (repeated), with the
-    /// blink `blink` (a clip of the blinks, and the share of the way
-    /// through it) laid over them.
-    pub fn controls(&self, time: f32, blink: Option<(usize, f32)>) -> rig::Controls {
+    /// layering clips playing `layers` (one for each of [`Self::layers`])
+    /// and the blink `blink` laid over them.
+    pub fn controls(&self, time: f32, blink: Option<Playing>, layers: &[Option<Playing>]) -> rig::Controls {
         let length = self.mood.clip.duration.max(1e-3);
         let mut out = self.mood.controls(time.rem_euclid(length));
-        let played = blink.and_then(|(clip, phase)| Some((self.blinks.as_ref()?.clips.get(clip)?, phase)));
-        if let Some((b, phase)) = played {
-            let rest = b.controls(0.0);
-            for (control, value) in b.controls(phase.clamp(0.0, 1.0) * b.clip.duration) {
-                let from = rest.get(&control).copied().unwrap_or(value);
-                let base = out.entry(control).or_default();
-                for k in 0..4 {
-                    base[k] = (base[k] + value[k] - from[k]).clamp(-1.0, 1.0);
-                }
+        for (layer, playing) in self.layers.iter().zip(layers) {
+            if let Some(playing) = playing {
+                layer.lay_over(&mut out, *playing);
             }
+        }
+        if let (Some(blinks), Some(playing)) = (&self.blinks, blink) {
+            blinks.lay_over(&mut out, playing);
         }
         out
     }
@@ -139,39 +132,24 @@ impl Clips {
         let item = |name: String| names.get(name.as_str()).copied();
         let mood_item = item(format!("{FACES}{set}{MOODS}")).or_else(|| item(format!("{FACES}gen_{sex}{MOODS}")))?;
         let mood = self.played(mood_item, |c| relaxed_rank(c.short_name()))?;
-        let blinks = self.blinks(&mood.clip, [set.as_str(), &format!("gen_{sex}")]);
+        let face_sets = [set.as_str(), &format!("gen_{sex}")];
+        let blinks = self.blinks(&mood.clip, face_sets);
+        let layers = self.layering(&mood.clip, face_sets);
         let programs = self.face_programs(if female { "Female" } else { "Male" });
         if programs.is_empty() {
             return None;
         }
         let moving = programs.iter().flat_map(|p| p.outputs.iter().map(|o| o.hash)).collect();
-        Some(FacePlan { mood, blinks, programs, moving })
+        Some(FacePlan { mood, blinks, layers, programs, moving })
     }
 
     /// The blinks of the mood `mood` as the facial layering says: the last
     /// layer of the set whose base is the mood, its clip set's clips found
     /// in the blink dictionaries (`face_sets`' first, then any).
-    fn blinks(&self, mood: &Clip, face_sets: [&str; 2]) -> Option<Blinks> {
+    fn blinks(&self, mood: &Clip, face_sets: [&str; 2]) -> Option<RandomLayer> {
         let facial = self.facial()?;
         let layer = *facial.playing(vg_content::schema::hash_lower(mood.short_name()))?.iter().rev().find(|l| l.clip == 0 && facial.clip_sets.contains_key(&l.clip_set))?;
-        let wanted = &facial.clip_sets[&layer.clip_set];
-        let mut dictionaries: Vec<u32> = face_sets.iter().filter_map(|s| self.dictionaries().iter().find(|(_, n)| *n == format!("{FACES}{s}{BLINKS}")).map(|(i, _)| *i)).collect();
-        dictionaries.extend(self.dictionaries().iter().filter(|(_, n)| n.starts_with(FACES) && n.ends_with(BLINKS)).map(|(i, _)| *i));
-        for item in dictionaries {
-            let Some((system, d)) = self.read(item) else {
-                continue;
-            };
-            let clips: Vec<Played> = d
-                .clips
-                .iter()
-                .filter(|c| wanted.contains(&vg_content::schema::hash_lower(c.short_name())))
-                .map(|c| Played { system: system.clone(), clip: c.clone(), label: format!("{} / {}", d.name.trim_start_matches(FACES), c.short_name()) })
-                .collect();
-            if !clips.is_empty() {
-                return Some(Blinks { clips, interval: layer.interval, rate: layer.rate });
-            }
-        }
-        None
+        self.random_layer(&layer, face_sets, BLINKS)
     }
 
     /// The clip of the dictionary at `item` that ranks first by `rank`
@@ -258,7 +236,9 @@ pub struct Setup {
 pub struct FaceRequest {
     pub plan: Arc<FacePlan>,
     pub time: f32,
-    pub blink: Option<(usize, f32)>,
+    pub blink: Option<Playing>,
+    /// The layering clips playing, one for each of the plan's layers.
+    pub layers: Vec<Option<Playing>>,
     pub route: Route,
 }
 
@@ -397,16 +377,18 @@ impl FaceAnim {
     }
 }
 
-/// When the face is: the mood's time (running, or held) and the blink
+/// When the face is: the mood's time (running, or held), the blink
 /// (off, held at a share of the way through, or as the facial layering
-/// says).
+/// says) and the layering clips (on or off).
 pub struct FaceClock {
     started: Instant,
     pub held: Option<f32>,
     pub blink: Blink,
-    /// The blink due or playing: when it starts, its clip, how long it
-    /// lasts at its rate.
-    next: Option<(f32, usize, f32)>,
+    /// Whether the layering clips play.
+    pub layering: bool,
+    /// When the blinks and each layer's clips play.
+    blinks: Schedule,
+    layers: Vec<Schedule>,
     seed: u64,
 }
 
@@ -424,53 +406,33 @@ pub enum Blink {
 
 impl FaceClock {
     fn new() -> FaceClock {
-        FaceClock { started: Instant::now(), held: None, blink: Blink::Live, next: None, seed: 0x9e37_79b9_7f4a_7c15 }
+        FaceClock { started: Instant::now(), held: None, blink: Blink::Live, layering: true, blinks: Schedule::default(), layers: Vec::new(), seed: 0x9e37_79b9_7f4a_7c15 }
     }
 
-    /// The mood's time and the blink now (its clip and share), for
-    /// `blinks`.
-    fn now(&mut self, blinks: Option<&Blinks>) -> (f32, Option<(usize, f32)>) {
+    /// The mood's time, the blink now and the layering clips now (one for
+    /// each of `layers`), for `blinks`.
+    fn now(&mut self, blinks: Option<&RandomLayer>, layers: &[RandomLayer]) -> (f32, Option<Playing>, Vec<Option<Playing>>) {
         let time = self.held.unwrap_or_else(|| self.started.elapsed().as_secs_f32());
-        let Some(blinks) = blinks.filter(|b| !b.clips.is_empty()) else {
-            return (time, None);
+        self.layers.resize(layers.len(), Schedule::default());
+        let mut seed = self.seed;
+        let mut random = || next_random(&mut seed);
+        let playing = layers.iter().zip(&mut self.layers).map(|(layer, schedule)| if self.layering { schedule.at(time, layer, &mut random) } else { None }).collect();
+        let blink = match (self.blink, blinks.filter(|b| !b.clips.is_empty())) {
+            (_, None) | (Blink::Off, _) => None,
+            (Blink::Held(share), Some(_)) => Some(Playing { clip: 0, share: share.clamp(0.0, 1.0), weight: 1.0 }),
+            (Blink::Live, Some(blinks)) => self.blinks.at(time, blinks, &mut random),
         };
-        let blink = match self.blink {
-            Blink::Off => None,
-            Blink::Held(share) => Some((0, share.clamp(0.0, 1.0))),
-            Blink::Live => self.live(time, blinks),
-        };
-        (time, blink)
+        self.seed = seed;
+        (time, blink, playing)
     }
+}
 
-    /// The blink playing at `time`, the next ones drawn as the last end.
-    fn live(&mut self, time: f32, blinks: &Blinks) -> Option<(usize, f32)> {
-        let between = |clock: &mut FaceClock| blinks.interval[0] + (blinks.interval[1] - blinks.interval[0]).max(0.0) * clock.random();
-        if self.next.is_none_or(|(start, _, _)| start > time + blinks.interval[1].max(0.0) + 1.0) {
-            let wait = between(self);
-            self.next = Some(self.draw(time + wait, blinks));
-        }
-        while let Some((start, _, length)) = self.next.filter(|(start, _, length)| time >= start + length) {
-            let wait = between(self);
-            self.next = Some(self.draw(start + length + wait, blinks));
-        }
-        let (start, clip, length) = self.next?;
-        (time >= start).then(|| (clip, (time - start) / length.max(1e-3)))
-    }
-
-    /// A blink starting at `start`: a clip at random, at a rate in range.
-    fn draw(&mut self, start: f32, blinks: &Blinks) -> (f32, usize, f32) {
-        let clip = ((self.random() * blinks.clips.len() as f32) as usize).min(blinks.clips.len() - 1);
-        let rate = blinks.rate[0] + (blinks.rate[1] - blinks.rate[0]).max(0.0) * self.random();
-        (start, clip, blinks.clips[clip].clip.duration / rate.max(1e-3))
-    }
-
-    /// A number in 0 to 1 (a 64-bit xorshift).
-    fn random(&mut self) -> f32 {
-        self.seed ^= self.seed << 13;
-        self.seed ^= self.seed >> 7;
-        self.seed ^= self.seed << 17;
-        (self.seed >> 40) as f32 / (1u64 << 24) as f32
-    }
+/// The next number in 0 to 1 of the 64-bit xorshift `seed`.
+fn next_random(seed: &mut u64) -> f32 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    (*seed >> 40) as f32 / (1u64 << 24) as f32
 }
 
 /// The face's state in the Characters panel.
@@ -489,23 +451,25 @@ pub struct FaceState {
     /// A self-test holds the face still (at 0, no blink) unless its steps
     /// say otherwise, so the window settles between steps.
     held_for_test: bool,
+    /// A spoken line playing on the face (`speech.rs`).
+    pub speech: super::speech::Speech,
 }
 
 impl FaceState {
     pub fn new() -> FaceState {
-        FaceState { on: true, route: Route::default(), plan: None, plan_for: None, planning: None, anim: None, clock: FaceClock::new(), sent: None, held_for_test: false }
+        FaceState { on: true, route: Route::default(), plan: None, plan_for: None, planning: None, anim: None, clock: FaceClock::new(), sent: None, held_for_test: false, speech: super::speech::Speech::new() }
     }
 
-    /// Whether no plan is being found.
+    /// Whether no plan is being found and no line read.
     pub fn settled(&self) -> bool {
-        self.planning.is_none()
+        self.planning.is_none() && self.speech.settled()
     }
 
     /// What a build is asked for: the plan at the clock's time now.
     pub fn request(&mut self) -> Option<FaceRequest> {
         let plan = self.plan.clone().filter(|_| self.on)?;
-        let (time, blink) = self.clock.now(plan.blinks.as_ref());
-        Some(FaceRequest { plan, time, blink, route: self.route })
+        let (time, blink, layers) = self.clock.now(plan.blinks.as_ref(), &plan.layers);
+        Some(FaceRequest { plan, time, blink, layers, route: self.route })
     }
 }
 
@@ -525,6 +489,7 @@ impl super::Assembled {
             self.face.held_for_test = true;
             self.face.clock.held.get_or_insert(0.0);
             self.face.clock.blink = Blink::Off;
+            self.face.clock.layering = false;
         }
         let Some(request) = self.face.request() else {
             return;
@@ -536,10 +501,16 @@ impl super::Assembled {
             ctx.request_repaint_after(std::time::Duration::from_secs_f32(1.0 / RATE));
             return;
         }
-        let controls = request.plan.controls(request.time, request.blink);
+        // A line playing overrides the face in a slot of its own; the
+        // blinks keep running under it (`speech.rs`).
+        let mut controls = request.plan.controls(request.time, request.blink, &request.layers);
+        if let Some((speech, weight)) = self.face.speech.now() {
+            super::speech::speech_overrides(&mut controls, &speech, weight);
+        }
+        let live = self.face.clock.held.is_none() || self.face.speech.live();
         let print = fingerprint(&controls) ^ u64::from(request.route == Route::Coarse);
         if self.face.sent.is_some_and(|(_, p)| p == print) {
-            if self.face.clock.held.is_none() {
+            if live {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f32(1.0 / RATE));
             }
             return;
@@ -551,7 +522,7 @@ impl super::Assembled {
             }
         }
         self.face.sent = Some((Instant::now(), print));
-        if self.face.clock.held.is_none() {
+        if live {
             ctx.request_repaint_after(std::time::Duration::from_secs_f32(1.0 / RATE));
         }
     }
@@ -615,26 +586,35 @@ impl super::Assembled {
         });
         let what = match &self.face.plan {
             Some(plan) => format!(
-                "{}{}",
+                "{}{}{}",
                 plan.mood.label,
                 plan.blinks.as_ref().map_or("; no blinks in the facial layering read".to_owned(), |b| format!(
-                    "; blinks every {}-{} s: {}",
+                    "; blinks every {}-{} s at {}-{}: {}",
                     b.interval[0],
                     b.interval[1],
+                    b.weight[0],
+                    b.weight[1],
                     b.clips.iter().map(|c| c.clip.short_name()).collect::<Vec<_>>().join(", ")
-                ))
+                )),
+                plan.layers.iter().map(|l| format!("; layering every {}-{} s at {}-{}: {} clips ({}...)", l.interval[0], l.interval[1], l.weight[0], l.weight[1], l.clips.len(), l.clips.iter().take(3).map(|c| c.clip.short_name()).collect::<Vec<_>>().join(", "))).collect::<String>()
             ),
             None if self.clips.is_none() => "the face waits for the animation archive".into(),
             None if !self.face.settled() => "finding the face's clips and rig (the first time, a pass over the animation archive)...".into(),
             None => "no face clip or rig found".into(),
         };
         ui.weak(what);
+        self.speech_controls(ui);
     }
 
     /// The face's self-test steps: `face:on|off|<seconds>` (held at that
-    /// time into the mood), `blink:<0..1>|off|live`,
+    /// time into the mood), `blink:<0..1>|off|live`, `layering:on|off`,
     /// `facemesh:detailed|coarse`.
     pub(super) fn face_step(&mut self, what: &str, value: &str) {
+        if what == "layering" {
+            self.face.clock.layering = value != "off";
+            self.face.sent = None;
+            return;
+        }
         match what {
             "face" => match value {
                 "on" => self.face.on = true,
@@ -694,14 +674,14 @@ mod tests {
 
     #[test]
     fn blinks_wait_as_the_layering_says() {
-        let played = |duration: f32| Played { system: Vec::new(), clip: Clip { name: "pack:/blink.clip".into(), duration, played: Vec::new() }, label: String::new() };
-        let blinks = Blinks { clips: vec![played(0.27), played(0.23)], interval: [1.0, 6.0], rate: [0.8, 1.2] };
+        let played = |duration: f32| Played { system: Vec::new(), clip: Clip { name: "pack:/blink.clip".into(), kind: 0, duration, played: Vec::new() }, label: String::new() };
+        let blinks = RandomLayer { clips: vec![played(0.27), played(0.23)], interval: [1.0, 6.0], rate: [0.8, 1.2], weight: [1.0, 1.0] };
         let mut clock = FaceClock::new();
         let mut starts = Vec::new();
         let mut was = false;
         for step in 0..6000 {
             clock.held = Some(step as f32 * 0.01);
-            let blinking = clock.now(Some(&blinks)).1.is_some();
+            let blinking = clock.now(Some(&blinks), &[]).1.is_some();
             if blinking && !was {
                 starts.push(step as f32 * 0.01);
             }
@@ -714,9 +694,16 @@ mod tests {
             assert!((0.99..=6.36).contains(&gap), "{gap}");
         }
         clock.blink = Blink::Held(0.5);
-        assert_eq!(clock.now(Some(&blinks)).1, Some((0, 0.5)));
+        assert_eq!(clock.now(Some(&blinks), &[]).1, Some(Playing { clip: 0, share: 0.5, weight: 1.0 }));
         clock.blink = Blink::Off;
-        assert_eq!(clock.now(Some(&blinks)).1, None);
-        assert_eq!(FaceClock::new().now(None).1, None);
+        assert_eq!(clock.now(Some(&blinks), &[]).1, None);
+        assert_eq!(FaceClock::new().now(None, &[]).1, None);
+        // The layering clips: one for each layer, none when switched off.
+        let layers = [RandomLayer { clips: vec![played(0.5)], interval: [0.0, 0.0], rate: [1.0, 1.0], weight: [0.5, 0.5] }];
+        let mut clock = FaceClock::new();
+        clock.held = Some(0.25);
+        assert_eq!(clock.now(None, &layers).2.len(), 1);
+        clock.layering = false;
+        assert_eq!(clock.now(None, &layers).2, vec![None]);
     }
 }

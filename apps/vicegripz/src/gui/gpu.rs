@@ -47,6 +47,9 @@ pub mod raytrace;
 mod sources;
 mod light_grid;
 mod materials;
+/// The particle sprites (`particles.wgsl`) drawn from the CPU
+/// simulation's points.
+pub mod particles;
 mod shadow;
 mod stream;
 mod timer;
@@ -434,6 +437,9 @@ pub struct Frame {
     /// bottom: lowest x and y, highest), and the first of `draws` that is
     /// of that world; those draws are cut to it (`rooms::seen_from`).
     pub outside_clip: Option<([f32; 4], usize)>,
+    /// The particles' points and batches (`crate::ptx`), drawn as sprites
+    /// over the timecycle's light (`particles.rs`).
+    pub particles: Option<std::sync::Arc<crate::ptx::DrawList>>,
 }
 
 /// A room's openings onto the world (their corners in the world and a
@@ -512,6 +518,8 @@ pub struct Gpu {
     /// The models' acceleration structures for the ray-traced shadows
     /// (`raytrace.rs`).
     ray: raytrace::Scene,
+    /// The particle sprites' textures and buffers (`particles.rs`).
+    particles: particles::Particles,
 }
 
 /// The title's microdetail atlas (`view_textures::detail_atlas`): layers
@@ -575,6 +583,12 @@ impl Gpu {
     /// Imposter atlases made, and the bytes they take.
     pub fn imposter_atlases(&self) -> (usize, usize) {
         (self.imposters.made(), self.imposters.bytes)
+    }
+
+    /// Has particle texture `id` drawn with from the next frame (`None`:
+    /// it could not be read).
+    pub fn add_sprite_texture(&mut self, id: u64, image: Option<particles::SpriteImage>) {
+        self.particles.add_texture(id, image);
     }
 
     pub fn add_texture(&mut self, id: u64, image: Image) {

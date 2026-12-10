@@ -273,9 +273,42 @@ fn read_named(library: &Library, name: &str) -> Option<super::gpu::SkyTexture> {
     Some(super::gpu::SkyTexture { width, height, levels })
 }
 
+/// The upload format of a particle texture's DXGI format: the formats
+/// sent as they are ([`plain_format`]) and BC4 and BC6H, which the sprite
+/// renderer reads as the GPU gives them (red alone; unclamped floats).
+fn sprite_format(dxgi: u32) -> Option<PlainFormat> {
+    match dxgi {
+        80 => Some(PlainFormat::Bc4 { signed: false }),
+        81 => Some(PlainFormat::Bc4 { signed: true }),
+        95 => Some(PlainFormat::Bc6h { signed: false }),
+        96 => Some(PlainFormat::Bc6h { signed: true }),
+        other => plain_format(other),
+    }
+}
+
+/// A particle texture (`gpu/particles.rs`) read whole up to `side` texels
+/// a side: as plain mips where the device takes them (BC4 and BC6H too),
+/// else as pixels.
+pub fn decode_sprite(library: &Library, id: u64, side: u32) -> Option<Decoded> {
+    if NATIVE.load(Ordering::Relaxed)
+        && let Some(layout) = library.bc_layout(id)
+        && let Some(format) = sprite_format(layout.format)
+        && let Some(plain) = plain_mips(library, id, &layout, format, Reach::Side(side))
+    {
+        return Some(plain);
+    }
+    library.decode(id, side).ok().map(Decoded::Rgba)
+}
+
 fn decode_plain(library: &Library, id: u64, reach: Reach) -> Option<Decoded> {
     let layout = library.bc_layout(id)?;
     let format = plain_format(layout.format)?;
+    plain_mips(library, id, &layout, format, reach)
+}
+
+/// Texture `id`'s mips as `format`, as far as `reach` says (a tint
+/// palette's strip whole).
+fn plain_mips(library: &Library, id: u64, layout: &vg_content::bc::BcLayout, format: PlainFormat, reach: Reach) -> Option<Decoded> {
     let side = format.unit_side();
     if !layout.width.is_multiple_of(side) || !layout.height.is_multiple_of(side) {
         return None;

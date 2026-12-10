@@ -212,8 +212,9 @@ pub fn list_streams(file: &Path, cache: &Path, entry: &str) -> Result<()> {
     let bank = mapped
         .range(item.offset, item.size)
         .ok_or_else(|| anyhow!("the bank lies outside the file"))?;
-    println!("  stream  id        seconds  rate   channels  codec  data bytes");
-    for (n, s) in audio::streams(bank)?.iter().enumerate() {
+    println!("  stream  id        seconds  rate   channels  codec  data bytes  face clip");
+    let streams = audio::streams(bank)?;
+    for (n, s) in streams.iter().enumerate() {
         let format = s.format.map_or_else(
             || "(no format)".to_owned(),
             |f| {
@@ -231,12 +232,37 @@ pub fn list_streams(file: &Path, cache: &Path, entry: &str) -> Result<()> {
             .map(|why| format!("  ({why})"))
             .unwrap_or_default();
         println!(
-            "{n:>8}  {:08x}  {format}  {:>10}{note}",
+            "{n:>8}  {:08x}  {format}  {:>10}  {}{note}",
             s.id,
-            s.data.map_or(0, |d| d.size)
+            s.data.map_or(0, |d| d.size),
+            face_clip_cell(bank, s)
         );
     }
+    let spoken = streams.iter().filter(|s| s.face.is_some()).count();
+    if spoken > 0 {
+        println!("{spoken} of {} streams carry a face clip (`docs/vicegripz.md`, *Faces that talk*)", streams.len());
+    }
     Ok(())
+}
+
+/// What a stream's face clip is, for its line in `list --streams`: its
+/// length, its controls and frames a second, the line's name; `-` for
+/// none.
+fn face_clip_cell(bank: &[u8], stream: &audio::Stream) -> String {
+    if stream.face.is_none() {
+        return "-".into();
+    }
+    match vg_content::speech::face_clip(bank, stream) {
+        Some(clip) => format!(
+            "{:.2} s ({:+.2} s on the sound), {} controls at {:.0}/s, {}",
+            clip.seconds(),
+            f64::from(clip.seconds()) - stream.seconds().unwrap_or(0.0),
+            clip.facial_tracks(),
+            clip.frames_per_second(),
+            clip.line
+        ),
+        None => "(does not read)".into(),
+    }
 }
 
 /// Writes an item's bytes unpacked, or with `stream` one stream of an

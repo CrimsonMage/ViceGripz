@@ -6,7 +6,7 @@
 //! a clip (`ClipSetId`, `ClipId`), how long it plays (`Duration`), how
 //! long to wait between plays (`MinIntervalTime` to `MaxIntervalTime`, in
 //! seconds), the rate it plays at (`randomRateRange`: `fMin`, `fMax`) and
-//! its weight (`randomWeightRange`). The first layer of a mood's set is
+//! its weight (`randomWeightRange`, the same pair). The first layer of a mood's set is
 //! the mood's base clip (`lu_normal_base_01`, played on); the last plays
 //! the blinks: a clip of the blink clip set at random, waiting between
 //! blinks as the layer says (1 to 6 seconds for the story players'
@@ -48,6 +48,9 @@ pub struct Layer {
     pub interval: [f32; 2],
     /// The rate it plays at, from and to.
     pub rate: [f32; 2],
+    /// The weight it plays at, from and to (`randomWeightRange`; 1 where
+    /// the schema has none).
+    pub weight: [f32; 2],
 }
 
 /// The facial layering read.
@@ -69,6 +72,11 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
 
 fn f32_at(b: &[u8], at: usize) -> Option<f32> {
     u32_at(b, at).map(f32::from_bits)
+}
+
+/// A range (`fMin`, `fMax`) at `at`.
+fn pair_at(b: &[u8], at: usize) -> Option<[f32; 2]> {
+    Some([f32_at(b, at)?, f32_at(b, at + 4)?])
 }
 
 /// The bytes a reference leads to: its block from its offset on.
@@ -141,14 +149,20 @@ fn read_sets(pso: &Pso, root: &Struct, record: &[u8]) -> Option<Vec<(u32, Vec<La
     let field = |name: &str, kind: u8| layer.offset(name, kind);
     let (clip_set, clip) = (field("ClipSetId", HASH)?, field("ClipId", HASH)?);
     let (low, high) = (field("MinIntervalTime", F32)?, field("MaxIntervalTime", F32)?);
-    let rate = layer.members.iter().find(|m| m.name == hash("randomRateRange")).map(|m| m.offset as usize)?;
+    let range = |name: &str| layer.members.iter().find(|m| m.name == hash(name)).map(|m| m.offset as usize);
+    let rate = range("randomRateRange")?;
+    let weight = range("randomWeightRange");
     (0..count)
         .map(|i| {
             let p = data.get(i * pair..(i + 1) * pair)?;
             let layers = (0..per)
                 .map(|k| {
                     let l = p.get(value + k * layer.size as usize..)?;
-                    Some(Layer { clip_set: u32_at(l, clip_set)?, clip: u32_at(l, clip)?, interval: [f32_at(l, low)?, f32_at(l, high)?], rate: [f32_at(l, rate)?, f32_at(l, rate + 4)?] })
+                    let weight = match weight {
+                        Some(at) => pair_at(l, at)?,
+                        None => [1.0, 1.0],
+                    };
+                    Some(Layer { clip_set: u32_at(l, clip_set)?, clip: u32_at(l, clip)?, interval: [f32_at(l, low)?, f32_at(l, high)?], rate: pair_at(l, rate)?, weight })
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some((u32_at(p, 0)?, layers))
@@ -207,12 +221,12 @@ mod tests {
     fn payload() -> Vec<u8> {
         let layer = |clip_set: u32, clip: u32, interval: [f32; 2], rate: [f32; 2]| {
             let mut l = words(&[clip_set, clip]);
-            for v in [interval[0], interval[1], rate[0], rate[1]] {
+            for v in [interval[0], interval[1], rate[0], rate[1], 0.25, 0.75] {
                 l.extend(v.to_le_bytes());
             }
             l
         };
-        // Pairs: a key, 4 bytes, then the set's two layers (24 bytes each).
+        // Pairs: a key, 4 bytes, then the set's two layers (32 bytes each).
         let mut sets = Vec::new();
         for (key, base, blink) in [(1u32, hash_lower("mood_a"), [1.0, 6.0]), (2, hash_lower("mood_b"), [0.1, 4.0])] {
             sets.extend(words(&[key, 0]));
@@ -245,8 +259,8 @@ mod tests {
         crate::pso::synthetic(
             &[
                 ("Root", 52, &[("facialBlinkData", 0, MAP), ("clipSets", 16, MAP), ("facialLayerSets", 32, ARRAY)]),
-                ("Set", 48, &[("Layers", 0, 0x50)]),
-                ("Layer", 24, &[("ClipSetId", 0, HASH), ("ClipId", 4, HASH), ("MinIntervalTime", 8, F32), ("MaxIntervalTime", 12, F32), ("randomRateRange", 16, 0x05)]),
+                ("Set", 64, &[("Layers", 0, 0x50)]),
+                ("Layer", 32, &[("ClipSetId", 0, HASH), ("ClipId", 4, HASH), ("MinIntervalTime", 8, F32), ("MaxIntervalTime", 12, F32), ("randomRateRange", 16, 0x05), ("randomWeightRange", 24, 0x05)]),
             ],
             &[("Root", root), ("Pairs", sets), ("Outer", outer), ("Inner", inner)],
         )
@@ -258,7 +272,7 @@ mod tests {
         assert_eq!(facial.sets.len(), 2);
         let layers = facial.playing(hash_lower("mood_a")).unwrap();
         assert_eq!(layers.len(), 2);
-        assert_eq!(layers[1], Layer { clip_set: 77, clip: 0, interval: [1.0, 6.0], rate: [0.8, 1.2] });
+        assert_eq!(layers[1], Layer { clip_set: 77, clip: 0, interval: [1.0, 6.0], rate: [0.8, 1.2], weight: [0.25, 0.75] });
         assert_eq!(facial.playing(hash_lower("mood_b")).unwrap()[1].interval, [0.1, 4.0]);
         assert!(facial.playing(hash_lower("other")).is_none());
         let mut clips = facial.clip_sets[&77].clone();
