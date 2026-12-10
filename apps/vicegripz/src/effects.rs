@@ -1,0 +1,197 @@
+//! `vicegripz effects <data.rpf>`: what the reader of the particle effect
+//! library (`vg_content::effects`) finds in a scanned `data.rpf`: per
+//! effect list its rule counts and the totals, or with `--effect` one
+//! effect's tree (event emitters, emitter rules and their domains,
+//! particle rules with their behaviours, curves, textures and shader
+//! options). Prints to the terminal only.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+
+use anyhow::{Result, anyhow};
+use vg_content::effects::{self, Behaviour, Domain, EffectRule, EmitterRule, FxList, KeyframeProperty, Library, ParticleRule, properties};
+use vg_content::map::Mapped;
+use vg_content::textures::{self, TextureFile};
+
+/// Where the particle texture database lies below the dump's folder.
+const VFX_TEXTURES: &str = "data/ttdb/vfx/ttdb_vfx.ttpf";
+
+/// Lists the library, or prints the effect `effect` (a name or a hash).
+pub fn run(file: &Path, cache: &Path, effect: Option<&str>, textures: Option<&Path>) -> Result<()> {
+    let index = crate::items::index_of(cache, file)?;
+    let mapped = Mapped::open(file)?;
+    let library = effects::read_archive(mapped.bytes(), &index.items);
+    if library.lists.is_empty() {
+        return Err(anyhow!("{}: no effect lists found", file.display()));
+    }
+    let Some(effect) = effect else {
+        summary(&library);
+        return Ok(());
+    };
+    let (list, rule) = library.effect(effects::effect_key(effect)).ok_or_else(|| anyhow!("no effect {effect} in any list"))?;
+    let default = file.parent().map(|dump| dump.join(VFX_TEXTURES));
+    let database = textures.map(Path::to_path_buf).or(default).filter(|p| p.is_file()).and_then(|p| TextureFile::open(&p).ok());
+    let texture_library = database.map(|file| textures::Library::of(vec![file]));
+    print!("{}", tree(list, rule, texture_library.as_ref()));
+    Ok(())
+}
+
+/// Per list its counts, then the totals and what the rules are made of.
+fn summary(library: &Library) {
+    println!("{:>8}  {:<28} {:>8} {:>9} {:>10}", "item", "list", "effects", "emitters", "particles");
+    for found in &library.lists {
+        let list = &found.list;
+        println!("{:>8}  {:<28} {:>8} {:>9} {:>10}", found.item, list.name, list.effects.len(), list.emitters.len(), list.particles.len());
+    }
+    let [effects, emitters, particles] = library.totals();
+    println!("{} lists: {effects} effect rules, {emitters} emitter rules, {particles} particle rules", library.lists.len());
+    let unread: usize = library.lists.iter().map(|f| f.list.unread).sum();
+    println!("rules that did not read: {unread}; images in the library's archive that are no list: {}", library.unread_images);
+    let all = || library.lists.iter().map(|f| &f.list);
+    let events: usize = all().flat_map(|l| &l.effects).map(|e| e.event_emitters.len()).sum();
+    println!("event emitters: {events}");
+    let mut draws: BTreeMap<String, usize> = BTreeMap::new();
+    let mut behaviours: BTreeMap<String, usize> = BTreeMap::new();
+    for particle in all().flat_map(|l| &l.particles) {
+        *draws.entry(format!("{:?}", particle.draw)).or_default() += 1;
+        for behaviour in &particle.behaviours {
+            *behaviours.entry(format!("{:?}", behaviour.kind)).or_default() += 1;
+        }
+    }
+    println!("particle rules by draw kind: {draws:?}");
+    println!("behaviours by kind: {behaviours:?}");
+}
+
+fn decimals(value: f32) -> String {
+    let rounded = (value * 1000.0).round() / 1000.0;
+    format!("{rounded}")
+}
+
+/// A curve's entries: `[(time, (x, y, z, w)), …]`.
+fn entries(property: &KeyframeProperty) -> String {
+    let entry = |e: &effects::Keyframe| format!("({}, ({}))", decimals(e.time), e.value.map(decimals).join(", "));
+    format!("[{}]", property.entries.iter().map(entry).collect::<Vec<_>>().join(", "))
+}
+
+fn property_name(hash: u32) -> String {
+    properties::property(hash).map_or_else(|| format!("{hash:08x}"), |p| p.name.to_owned())
+}
+
+/// The curves of `keyframes` that have entries, one a line.
+fn curves(out: &mut String, keyframes: &[KeyframeProperty], indent: &str) {
+    for property in keyframes.iter().filter(|k| !k.is_empty()) {
+        let _ = writeln!(out, "{indent}{:<40} {}", property_name(property.hash), entries(property));
+    }
+}
+
+fn domain(out: &mut String, label: &str, domain: Option<&Domain>, indent: &str) {
+    let Some(domain) = domain else {
+        let _ = writeln!(out, "{indent}{label}: none");
+        return;
+    };
+    let _ = writeln!(out, "{indent}{label}: {:?} (type {}), version {}", domain.shape, domain.shape_value, decimals(domain.version));
+    for (name, property) in properties::DOMAIN_PROPERTIES.iter().zip(&domain.keyframes).filter(|(_, k)| !k.is_empty()) {
+        let _ = writeln!(out, "{indent}  {name:<12} {}", entries(property));
+    }
+}
+
+fn emitter(out: &mut String, rule: &EmitterRule, indent: &str) {
+    let _ = writeln!(out, "{indent}emitter rule \"{}\" ({:08x}), version {}", rule.name, rule.name_hash, decimals(rule.version));
+    let inner = format!("{indent}  ");
+    domain(out, "creation domain", rule.creation.as_ref(), &inner);
+    domain(out, "target domain", rule.target.as_ref(), &inner);
+    curves(out, &rule.keyframes, &inner);
+}
+
+/// A texture slot's id, and what the texture database says of it.
+fn texture(slot: usize, id: u64, library: Option<&textures::Library>) -> String {
+    let role = effects::particle::TEXTURE_SLOT_ROLES[slot];
+    let held = library.map(|l| match l.find(id) {
+        Some((_, e)) => format!(" {}x{} {}", e.width, e.height, vg_content::pixels::format_name(e.format)),
+        None => " (not in the particle texture database)".to_owned(),
+    });
+    format!("slot {slot} {role}: {id:016x}{}", held.unwrap_or_default())
+}
+
+fn behaviour(out: &mut String, behaviour: &Behaviour, indent: &str) {
+    let last_frame = behaviour.last_frame_id().map(|id| format!(", last frame {id}")).unwrap_or_default();
+    let _ = writeln!(out, "{indent}behaviour {:?}{last_frame}", behaviour.kind);
+    curves(out, &behaviour.keyframes, &format!("{indent}    "));
+}
+
+fn particle(out: &mut String, rule: &ParticleRule, library: Option<&textures::Library>, indent: &str) {
+    let frames = rule.frame_count().map(|n| format!(", {n} frames")).unwrap_or_default();
+    let _ = writeln!(
+        out,
+        "{indent}particle rule \"{}\" ({:08x}): {:?} (draw byte {}), start frame {}..{}{frames}",
+        rule.name, rule.name_hash, rule.draw, rule.draw_low, rule.tex_frame_id[0], rule.tex_frame_id[1]
+    );
+    for (slot, id) in rule.textures.iter().enumerate().filter(|(_, id)| **id != 0) {
+        let _ = writeln!(out, "{indent}  {}", texture(slot, *id, library));
+    }
+    let name = |hash: u32, known: Option<&str>| known.map_or_else(|| format!("{hash:08x}"), str::to_owned);
+    let options: Vec<String> = rule.shader_options.iter().map(|o| format!("{}={}", name(o.option, o.option_name()), name(o.value, o.value_name()))).collect();
+    let _ = writeln!(out, "{indent}  shader options: {}", options.join(", "));
+    for b in &rule.behaviours {
+        behaviour(out, b, &format!("{indent}  "));
+    }
+}
+
+/// The tree of effect `rule` of `list`.
+fn tree(list: &FxList, rule: &EffectRule, library: Option<&textures::Library>) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "effect rule \"{}\" ({:08x}) in list {}, version {}", rule.name, rule.name_hash, list.name, decimals(rule.version));
+    let _ = writeln!(
+        out,
+        "  loops {}, pre-update {} s every {} s, duration {}..{}, playback rate {}..{}, flags {:08x}, culling modes {:08x} {:08x}",
+        rule.num_loops,
+        decimals(rule.pre_update_time),
+        decimals(rule.pre_update_interval),
+        decimals(rule.duration[0]),
+        decimals(rule.duration[1]),
+        decimals(rule.playback_rate[0]),
+        decimals(rule.playback_rate[1]),
+        rule.flags,
+        rule.culling_modes[0],
+        rule.culling_modes[1]
+    );
+    let offset = rule.cull_sphere_offset.map(decimals).join(", ");
+    let _ = writeln!(
+        out,
+        "  cull sphere at ({offset}) radius {}; fade from {} m, culled beyond {} m; LOD evolution {}..{}; evolutions: {}",
+        decimals(rule.cull_sphere_radius),
+        decimals(rule.fade_distance),
+        decimals(rule.cull_distance),
+        decimals(rule.lod_evolution[0]),
+        decimals(rule.lod_evolution[1]),
+        if rule.has_evolutions { "yes" } else { "no" }
+    );
+    curves(&mut out, &rule.keyframes, "  ");
+    for event in &rule.event_emitters {
+        let tint = format!("{:08x}..{:08x}", event.colour_tint[0], event.colour_tint[1]);
+        let _ = writeln!(
+            out,
+            "  event emitter: time {}..{}, playback rate {}..{}, zoom {}..{}, tint {tint}",
+            decimals(event.ratio[0]),
+            decimals(event.ratio[1]),
+            decimals(event.playback_rate[0]),
+            decimals(event.playback_rate[1]),
+            decimals(event.zoom[0]),
+            decimals(event.zoom[1])
+        );
+        match list.emitter(event.emitter_rule) {
+            Some(rule) => emitter(&mut out, rule, "    "),
+            None => {
+                let _ = writeln!(out, "    emitter rule \"{}\": not in the list", event.emitter_rule_name);
+            }
+        }
+        match list.particle(event.particle_rule) {
+            Some(rule) => particle(&mut out, rule, library, "    "),
+            None => {
+                let _ = writeln!(out, "    particle rule \"{}\": not in the list", event.particle_rule_name);
+            }
+        }
+    }
+    out
+}

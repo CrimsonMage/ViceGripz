@@ -25,23 +25,33 @@
 use crate::image::{Image, Segment, pointer};
 
 /// The hash of a name as the files hold it (one-at-a-time, the bytes as
-/// they are: names of types and members keep their case).
-pub fn hash(name: &str) -> u32 {
-    let mut h = 0u32;
-    for &b in name.as_bytes() {
-        h = h.wrapping_add(u32::from(b));
-        h = h.wrapping_add(h << 10);
-        h ^= h >> 6;
-    }
-    h = h.wrapping_add(h << 3);
-    h ^= h >> 11;
-    h.wrapping_add(h << 15)
+/// they are: names of types and members keep their case). A `const fn`,
+/// so a reader can name the hashes it asks for as constants.
+pub const fn hash(name: &str) -> u32 {
+    one_at_a_time(name.as_bytes(), false)
 }
 
 /// The same hash of a name in lower case: what the names of models and
 /// other content are keyed by.
-pub fn hash_lower(name: &str) -> u32 {
-    hash(&name.to_ascii_lowercase())
+pub const fn hash_lower(name: &str) -> u32 {
+    one_at_a_time(name.as_bytes(), true)
+}
+
+/// Jenkins' one-at-a-time hash of `bytes`, each folded to lower case
+/// first when `lower` is set.
+const fn one_at_a_time(bytes: &[u8], lower: bool) -> u32 {
+    let mut h = 0u32;
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = if lower { bytes[i].to_ascii_lowercase() } else { bytes[i] };
+        h = h.wrapping_add(byte as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+        i += 1;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
 }
 
 /// Member types this reader knows (the byte the member record holds).

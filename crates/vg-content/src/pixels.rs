@@ -105,7 +105,8 @@ fn unit(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
-fn half_to_f32(h: u16) -> f32 {
+/// The value of an IEEE half float stored as its 16 bits.
+pub(crate) fn half_to_f32(h: u16) -> f32 {
     let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
     let exponent = i32::from((h >> 10) & 0x1f);
     let fraction = f32::from(h & 0x3ff);

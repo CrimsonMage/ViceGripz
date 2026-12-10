@@ -7,6 +7,7 @@ mod census;
 mod check;
 mod clips;
 mod collision;
+mod effects;
 mod export;
 mod gltf;
 #[cfg(feature = "gui")]
@@ -362,6 +363,21 @@ enum Command {
     Names {
         /// An archive, or the dump's folder.
         path: PathBuf,
+    },
+    /// The particle effect library of a scanned `data.rpf`: per effect
+    /// list its effect, emitter and particle rules, and the totals; or
+    /// one effect's tree. Prints to the terminal only.
+    Effects {
+        /// The dump's `data.rpf`, scanned.
+        file: PathBuf,
+        /// An effect to print: its name, or its hash (8 hex digits).
+        #[arg(long)]
+        effect: Option<String>,
+        /// The particle texture database (default
+        /// `data/ttdb/vfx/ttdb_vfx.ttpf` beside the archive), to describe
+        /// the textures an effect names.
+        #[arg(long)]
+        textures: Option<PathBuf>,
     },
     /// The clip dictionaries of an animation archive (listed once into
     /// the cache folder), and what a clip's animations hold. Prints to
@@ -744,6 +760,7 @@ fn main() -> Result<()> {
             let [x, y] = centre[..] else { anyhow::bail!("--center takes x,y") };
             collision::run(&dir, &cache()?, [x, y], radius, balls)
         }
+        Command::Effects { file, effect, textures } => effects::run(&file, &cache()?, effect.as_deref(), textures.as_deref()),
         Command::Clips { file, filter, clip } => clips::run(&file, &cache()?, filter.as_deref(), clip.as_deref()),
         Command::Check { path, every } => check::run(&path, every, &cache()?),
         #[cfg(feature = "gui")]

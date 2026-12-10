@@ -38,6 +38,7 @@ vicegripz apply-patches <file.rpf> --patches <dir> --out <overlay file>   # neve
 vicegripz materials <file.rpf> <n> --textures <dump dir> [--material k --out sheet.png]
 vicegripz models <file.rpf> [--every N] [--textures <dump dir>]   # what models' structures give
 vicegripz catalogue <dump dir>              # every model by category and archive (counts only)
+vicegripz effects <data.rpf> [--effect <name | hash>] [--textures <ttdb_vfx.ttpf>]   # the particle effect library
 vicegripz census <file.rpf> [--every N]     # what its memory images are made of
 vicegripz footprints <file.rpf> --out x.png # where its meshes' boxes lie, from above
 vicegripz texture-refs <file.rpf> --textures <dir>   # texture ids found in its images
@@ -173,6 +174,7 @@ from their parts (*Assembled models*).
 | Command line and window; the GPU drawing (`gui/gpu.rs`, `gui/view3d.rs`), the World view (`gui/world.rs`), flying the whole map and the categories (`gui/world/fly.rs`), the inventory of types (`types.rs`) | `apps/vicegripz` |
 | How the views' programs are made: the build's naga IR pack, the pipeline cache on disk, the startup's times (`gui/gpu/program_cache/`, the sources `gui/gpu/sources.rs`, `build.rs`) | `apps/vicegripz` |
 | The window's look (`gui/theme.rs`); the zoomable map, the minimap and the compass (`gui/world/map.rs`) and the map's tiles (`gui/world/tiles.rs`) | `apps/vicegripz` |
+| The particle effect library: lists, rules, keyframe properties, behaviours (`effects.rs`, `effects/`) | `crates/vg-content` |
 | Collision bounds (`bounds.rs`) and their index by box (`collision.rs`); fragments' physics (`fragment.rs`); the materials file and the peds' capsules (`physdata.rs`) | `crates/vg-content` |
 | The solver behind a module of our own (`physics/`: bodies, colliders, stepping, the walker, bounds as colliders); the World view's physics (`gui/world/physics.rs`, props `gui/world/physics/dynamic.rs`); `vicegripz collision` (`collision.rs`) | `apps/vicegripz` |
 
@@ -3734,6 +3736,78 @@ over 20 ms in two runs (the frames over are those once most of the
 region is loaded, when the window's work and the GPU's together pass a
 display interval). The flight's GPU times come out in two groups (0.1
 to 0.2 ms and about 1.9 ms) that are not explained yet.
+
+## Particle effects: the effect library
+
+The title's particle effects are described in `data/effects/ptfx/fxlists.rpf`,
+a nested archive of `data.rpf` holding 147 effect lists (`ptxFxList`,
+`.#pt` resources), one per asset (`core`, `ent_core_amb`, ...); the
+engine family is the one of GTA V and RDR2's `ptfx`. The reader
+(`vg_content::effects`) finds them among the payloads the scan found
+(the table of contents is not read): the nested archive whose first
+memory image reads as an effect list is the library, and each image
+after it, up to the next nested archive, that reads as one is a list
+(147 of 148 in the dump; one image there is none). `vicegripz effects
+<data.rpf>` prints per list its effect, emitter and particle rules and
+the totals; `--effect <name or hash>` one effect's tree, its textures
+described from `data/ttdb/vfx/ttdb_vfx.ttpf` beside the archive
+(`--textures` names another). It prints only.
+
+A list's root names it at +0x10 and holds three dictionaries, effect
+rules at +0x28, emitter rules at +0x30, particle rules at +0x38
+(+0x20 a hash array of the rules' names in lower case, +0x30 as many
+pointers). Measured over the dump: **2,821 effect rules, 8,900 emitter
+rules and 8,229 particle rules**, 11,233 event emitters, every rule
+read, which are the evaluator's counts. Names repeat across lists; a
+lookup takes the first list that has the name.
+
+- **Keyframe property** (0x40 bytes): +0x10 its entries, +0x18 their
+  count, +0x30 the hash of the property's name (`ptxu_Size:m_whdMinKFP`
+  in lower case), twice. An entry (0x20 bytes): +0 the time, +4 one over
+  the time since the entry before (measured; 0 on the first), +0x10 a
+  float4. A scalar keeps its least value in x and its greatest in y.
+  How the title reads between entries is not known; the reader blends
+  linearly (inferred from the stored reciprocal) and holds the ends.
+- **Effect rule** (0x240 bytes, version 4.2 read): +0x50 loops (-1 for
+  ever), +0x70 pre-update time and step, +0x78 duration, +0x80 playback
+  rate, +0x90 the cull sphere's offset and +0xa0 its radius, +0xa4 fade
+  and +0xa8 cull distances, +0xac the LOD evolution's range, +0xb8 five
+  keyframe properties (colour tint min and max, zoom, data sphere and
+  capsule), +0x38 its event emitters (0x88 bytes: +0x10 the part of the
+  effect's time, +0x40 and +0x48 the names of an emitter rule and a
+  particle rule of the same list, which its pointers at +0x50 and +0x58
+  lead to on every one, measured).
+- **Emitter rule** (0x300 bytes, version 4.1): +0x30 creation and +0x38
+  target domain, +0x40 ten keyframe properties (spawn rate over time
+  and over distance, life, playback rate, speed, size, acceleration,
+  dampening and matrix weight scalars, inherited velocity). A domain
+  (0x1b0 bytes): six keyframe properties from +0 (taken for position,
+  rotation, outer and inner size and two unnamed), +0x18c its shape
+  (0 box, 1 sphere, 2 cylinder, inferred; 4 on the meshes' drips only,
+  taken for emission from the host model).
+- **Particle rule** (0x430 bytes): +0x170 the first flipbook frame's
+  range, +0x178 its name, +0x188 its behaviours, +0x2f0 eleven 64-bit
+  texture ids, +0x370 shader option pairs (lighting, projection and
+  diffuse mode, soft, refract, alpha threshold, trail), +0x388 a
+  keyframe texture for the GPU, +0x411 how it is drawn: 0 sprite (7,200),
+  1 model (625; these list drawables at +0x3b0, but 24), 2 trail (404;
+  each with a trail behaviour and the `trail` option), measured.
+- **Behaviours** start with their keyframe properties (no header), so
+  their kind is told by the properties' hashes; 20,194 have none (age,
+  draw and others, not told apart). An animate-texture behaviour's last
+  frame number follows its one property (+0x4c): the steam's is 63, 64
+  frames in a 2048×2048 atlas.
+- The keyframe texture is 8 rows of 16 RGBA16F samples; on the steam
+  and fire rules its rows are constant over the life where the size and
+  colour curves are not (measured), so which curves it holds is open;
+  it is kept as stored.
+
+Not read yet: the GPU's keyframe slot table at the root's +0x20, the
+evolution lists (+0x48 of an effect rule) that scale curves by game
+values, the model particles' drawables, the behaviours' own fields after
+their curves (kept raw), and what drives the placement of effects in the
+world (extensions and the vfx tables). Every structure keeps its bytes
+raw beside what is read.
 
 ## Scripts
 

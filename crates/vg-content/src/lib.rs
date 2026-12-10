@@ -24,6 +24,7 @@ pub mod compose;
 pub mod collision;
 pub mod cube;
 pub mod dictionary;
+pub mod effects;
 pub mod dress;
 pub mod face;
 pub mod fragment;
