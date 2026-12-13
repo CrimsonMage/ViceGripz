@@ -23,6 +23,28 @@ pub const MOST_LIGHTS: usize = 8192;
 pub const MOST_ENTRIES: usize = 1 << 20;
 /// Words the grid's buffer holds at most.
 pub const WORDS: usize = 2 * CELLS + MOST_ENTRIES;
+/// A distant list's light lights surfaces only from this far from the
+/// eye to its category's end (small, medium, large), as `lod_share` of
+/// `scene.wgsl` (`LOD_LIGHTS.x`, `LOD_LIGHTS_END`); out of that band it is
+/// left out of the grid, where it would cost every surface it reaches.
+const LOD_NEAREST: f32 = 100.0;
+const LOD_END: [f32; 3] = [500.0, 1500.0, 3500.0];
+/// `PointLight.glow.w` of a distant list's light: its category, plus
+/// this when it stands in for a light effect (`lamps.rs`).
+const STOOD_IN_GLOW: f32 = 4.0;
+
+/// Whether light `light` lights any surface seen from `eye`: all but a
+/// distant list's light out of its band.
+fn lights_surfaces(light: &crate::gui::lamps::GpuLight, eye: [f32; 3]) -> bool {
+    let w = light[15];
+    let distant = (0.0..3.0).contains(&w) || (STOOD_IN_GLOW..STOOD_IN_GLOW + 3.0).contains(&w);
+    if !distant {
+        return true;
+    }
+    let d = ((light[0] - eye[0]).powi(2) + (light[1] - eye[1]).powi(2) + (light[2] - eye[2]).powi(2)).sqrt();
+    let category = ((w % STOOD_IN_GLOW) as usize).min(2);
+    d > LOD_NEAREST && d < LOD_END[category]
+}
 
 /// The camera a grid is made for: its place, right, up and forward, the
 /// tangent of half its vertical angle, width over height, and near plane.
@@ -110,7 +132,7 @@ pub fn grid(lights: &[crate::gui::lamps::GpuLight], view: &View) -> Vec<u32> {
     let perspective = view.tan_half > 0.0;
     for (n, light) in lights.iter().enumerate().take(MOST_LIGHTS).filter(|_| perspective) {
         // A light with a reach and a colour (a lit window has neither).
-        let lit = light[3] > 0.0 && (light[4] > 0.0 || light[5] > 0.0 || light[6] > 0.0);
+        let lit = light[3] > 0.0 && (light[4] > 0.0 || light[5] > 0.0 || light[6] > 0.0) && lights_surfaces(light, view.eye);
         if let Some(ranges) = cells_of(view, [light[0], light[1], light[2]], light[3]).filter(|_| lit) {
             list_in(&mut members, ranges, n as u32);
         }
@@ -139,6 +161,8 @@ mod tests {
         let mut out = [0.0; crate::gui::lamps::LIGHT_FLOATS];
         out[..4].copy_from_slice(&[place[0], place[1], place[2], reach]);
         out[4] = 1.0;
+        // A light effect without a glow, which lights at any distance.
+        out[15] = -1.0;
         out
     }
 
@@ -158,6 +182,21 @@ mod tests {
         assert!(lights_in(&grid, cell(TILES_X / 2, TILES_Y / 2, slice_of(200.0))).is_empty());
         let listed: usize = (0..CELLS).map(|c| grid[2 * c + 1] as usize).sum();
         assert!(listed > 0 && (0..CELLS).all(|c| !lights_in(&grid, c).contains(&1)));
+    }
+
+    #[test]
+    fn a_distant_light_out_of_its_band_is_left_out() {
+        // Small distant lights 50, 200 and 800 m ahead, and a light effect
+        // (glow nothing) 50 m ahead: only the 200 m one and the effect.
+        let distant = |y: f32| {
+            let mut l = light([0.0, y, 0.0], 20.0);
+            l[15] = 0.0;
+            l
+        };
+        let effect = light([0.0, 50.0, 0.0], 20.0);
+        let grid = grid(&[distant(50.0), distant(200.0), distant(800.0), effect], &view());
+        let listed: std::collections::BTreeSet<u32> = (0..CELLS).flat_map(|c| lights_in(&grid, c)).collect();
+        assert_eq!(listed.into_iter().collect::<Vec<_>>(), vec![1, 3]);
     }
 
     #[test]

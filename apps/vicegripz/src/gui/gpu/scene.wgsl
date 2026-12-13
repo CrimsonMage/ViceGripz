@@ -697,12 +697,13 @@ fn point_lights(s: Surface, world: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>, pix
             continue;
         }
         let l = to_light * inverseSqrt(d2);
-        let shape = light_shape(light, world, l);
+        // Its share and shape before its lobes, which cost the most.
+        let shape = light_shape(light, world, l) * lod_share(light);
         if shape <= 0.0 {
             continue;
         }
         let lobes = sun_light(s, l, v, wrap);
-        sum += (s.albedo * lobes.diffuse + lobes.specular) * light.colour.rgb * frame.lights.z * (window * window / d2) * shape * lod_share(light);
+        sum += (s.albedo * lobes.diffuse + lobes.specular) * light.colour.rgb * frame.lights.z * (window * window / d2) * shape;
     }
     return sum;
 }

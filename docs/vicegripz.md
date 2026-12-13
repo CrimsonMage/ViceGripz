@@ -4396,7 +4396,11 @@ title's frames: deferred volumes of the effect `lod_lights` from about
 110 m out, none nearer, where each light on is its own light effect):
 nothing nearer than 100 m to the eye, all from 150 m, out to 500, 1,500
 or 3,500 m by category (small, medium, large), eased out over the last
-tenth; beyond, only its point is drawn. Its colour is its bytes over 255,
+tenth; beyond, only its point is drawn. Out of its band it is left out
+of the grid (`light_grid.rs` `lights_surfaces`), and a surface weighs a
+light's share before its lobes: over the city at night with traffic the
+colour pass took 9.25 ms on the GPU with them in, 7.74 ms without (RTX
+5060 Ti, 1600 by 900), the picture the same. Its colour is its bytes over 255,
 not decoded (the volume's law). Before, one without a light effect found
 lit what was near as it was, at every distance: a red tower beacon of
 15,000 cd flooded the roof under it. A light is multiplied by its clip
