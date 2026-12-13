@@ -1650,11 +1650,13 @@ fn screen_reflection(pixel: vec2<f32>, roughness: f32) -> vec4<f32> {
 // with its constants as the title sets them from `visualsettings.dat`'s
 // `distantlights.*`): a point of a fixed share of the view (8 pixels
 // across at 2560 by 1440), added to what is in front of it, as bright as
-// its colour times its intensity times BRIGHTNESS_PER_DEPTH over its
-// depth, dimmed by the air, times HDR_INTENSITY, fading in with distance
-// by its category, and twinkling far off.
+// its colour times its intensity times BRIGHTNESS_PER_DEPTH times the
+// projection's horizontal scale over its depth (so it follows the zoom:
+// the title's constant read 162.019 at a scale of 1.26578), dimmed by
+// the air, times HDR_INTENSITY, fading in with distance by its category,
+// and twinkling far off.
 const DISTANT_SIZE = vec2<f32>(0.00625, 0.0111111);
-const DISTANT_BRIGHTNESS_PER_DEPTH = 156.0;
+const DISTANT_BRIGHTNESS_PER_DEPTH = 128.0;
 const DISTANT_EXTINCTION = 0.0007;
 const DISTANT_HDR_INTENSITY = 20.0;
 // Where each category's points start and finish fading in (metres).
@@ -1708,7 +1710,9 @@ fn distant_brightness(light: PointLight, distance: f32, depth: f32) -> f32 {
     let far = clamp((depth - TWINKLE_FROM) / (TWINKLE_TO - TWINKLE_FROM), 0.0, 1.0);
     let wobble = noise2(light.place.xy / 8.0 + vec2<f32>(frame.wind.noise2.w * 0.064)) - 0.5;
     let twinkle = clamp(1.0 + far * wobble * TWINKLE_AMOUNT, TWINKLE_RANGE.x, TWINKLE_RANGE.y);
-    return fade * fade * DISTANT_BRIGHTNESS_PER_DEPTH / max(depth, 1e-4) * exp(-DISTANT_EXTINCTION * depth) * DISTANT_HDR_INTENSITY * twinkle;
+    // The projection's horizontal scale: 1 / tan(half the horizontal angle).
+    let x_scale = length(vec3<f32>(frame.clip[0][0], frame.clip[1][0], frame.clip[2][0]));
+    return fade * fade * DISTANT_BRIGHTNESS_PER_DEPTH * x_scale / max(depth, 1e-4) * exp(-DISTANT_EXTINCTION * depth) * DISTANT_HDR_INTENSITY * twinkle;
 }
 
 // A square about light `index`, facing the eye: a distant point of a

@@ -4430,7 +4430,10 @@ a distant light as its program `VS_DistantLights3d`/`PS_DistantLights`
 does, with the constants the title sets from `visualsettings.dat`'s
 `distantlights.*`: a point 0.625% of the view's width across (8 pixels
 at 2560), as bright as its colour (the bytes over 255, not decoded from
-sRGB) times its intensity times 156 over its depth along the view, times
+sRGB) times its intensity times 128 times the projection's horizontal
+scale (1 over the tangent of half the horizontal angle: the title's
+constant read 162.019 at 1.26578, so it follows the zoom; a fixed 156
+before) over its depth along the view, times
 e^(-0.0007 depth), times the street lights' HDR intensity 20, its fade
 in by category (from 30 to 37 m, 37 to 100 m, 70 to 150 m) squared, its
 falloff squared across the point, twinkling beyond 100 m (by a noise over
