@@ -4442,13 +4442,16 @@ e^(-0.0007 depth), times the street lights' HDR intensity 20, its fade
 in by category (from 30 to 37 m, 37 to 100 m, 70 to 150 m) squared, its
 falloff squared across the point, twinkling beyond 100 m (by a noise over
 the world drifting with time, between 0.15 and 1.85 times; the title's
-noise texture is not read), added to what is in front of it. **Not yet
-as the title:** the title draws no point nearer than about 498, 1,171 or
-3,289 m by category (the nearest in the evaluator's frame; nearer, a
-light is its volume and its lamp body, a glowing box per light from
-`DISTANT_QUAD_LOD_LIGHT_EMITTERS`, whose box sizes and brightness are
-not found). Without the bodies the near points stand in for the lamp
-heads, which are otherwise dark on coarse models, so they are kept. A
+noise texture is not read), added to what is in front of it. No point
+is drawn nearer than 498, 1,171 or 3,289 m by category, the nearest the
+evaluator's frame held (where the title's CPU starts the set is not
+found); nearer, a light is its volume and its lamp body. Drawn nearer,
+the points hung in the air between the buildings at night, at lights
+whose lamps were not there to hold them. **Not yet as the title:** the
+lamp body, a glowing box per light from
+`DISTANT_QUAD_LOD_LIGHT_EMITTERS`, is not drawn (its box sizes and
+brightness are not found), so a coarse model's lamp heads are dark
+nearer than the points start. A
 light effect with a corona (`coronaSize` and `coronaIntensity` above 0; most
 have none) is drawn as a corona: a square of 0.85% of the view's height
 per unit of its size, or its size times 0.35 m where that is larger,

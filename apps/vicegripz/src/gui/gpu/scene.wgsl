@@ -1663,6 +1663,14 @@ const DISTANT_HDR_INTENSITY = 20.0;
 // Where each category's points start and finish fading in (metres).
 const DISTANT_FADE_START = vec3<f32>(30.0, 37.0, 70.0);
 const DISTANT_FADE_END = vec3<f32>(37.0, 100.0, 150.0);
+// No point nearer than this, by category: nearer, a list light is its
+// light volume (`lod_share`), not a point too. The title's CPU hands its
+// point pass only lights at about the far end of the volumes' band; the
+// evaluator's frame held none nearer than 498, 1,171 and 3,289 m (a
+// large one at 3,246 m a volume and no point), and where the title
+// starts the set is not found, so these are those nearest ones (the
+// feed on distant lights, §1). The fade-in above never acts beyond them.
+const DISTANT_FROM = vec3<f32>(498.0, 1171.0, 3289.0);
 // The twinkle: none nearer than TWINKLE_FROM, its full amount at
 // TWINKLE_TO, kept between TWINKLE_RANGE's ends.
 const TWINKLE_FROM = 100.0;
@@ -1707,7 +1715,7 @@ fn distant_brightness(light: PointLight, distance: f32, depth: f32) -> f32 {
     let category = u32(clamp(light.glow.w % GLOW_STOOD_IN, 0.0, 2.0));
     let starts = DISTANT_FADE_START;
     let ends = DISTANT_FADE_END;
-    let fade = clamp((distance - starts[category]) / (ends[category] - starts[category]), 0.0, 1.0);
+    let fade = clamp((distance - starts[category]) / (ends[category] - starts[category]), 0.0, 1.0) * step(DISTANT_FROM[category], distance);
     let far = clamp((depth - TWINKLE_FROM) / (TWINKLE_TO - TWINKLE_FROM), 0.0, 1.0);
     let wobble = noise2(light.place.xy / 8.0 + vec2<f32>(frame.wind.noise2.w * 0.064)) - 0.5;
     let twinkle = clamp(1.0 + far * wobble * TWINKLE_AMOUNT, TWINKLE_RANGE.x, TWINKLE_RANGE.y);
