@@ -11,6 +11,11 @@
 //! there (`look_of`): the colour texture, else the shape atlas read
 //! through the colour ramp (fire), else the alpha atlas (smoke whose
 //! colour texture is in no database), else the emissive sprite (embers).
+//! A colour texture with an alpha atlas beside it takes its alpha, and
+//! its flipbook's frames, from the atlas: the exhausts' smoke names the
+//! title's 4 by 4 white stand-in as its colour, and read alone that draws
+//! each puff as an opaque square. An atlas of one channel (BC4) gives its
+//! red, one of four (BC7) its alpha.
 //! Distortion-only sprites (heat haze) are not drawn. The textures come
 //! from the world's feeder ([`super::Gpu::add_sprite_texture`]); a batch
 //! waits until the one it reads is there.
@@ -57,6 +62,8 @@ const LIGHTING_EMISSIVE: u32 = 2;
 const FLAG_ADDITIVE: u32 = 4;
 const FLAG_SOFT: u32 = 8;
 const TEXTURE_SHIFT: u32 = 4;
+const FLAG_ALPHA_ATLAS: u32 = 128;
+const FLAG_ALPHA_RED: u32 = 256;
 
 /// How a batch's texture is read (`particles.wgsl`'s `TEXTURE_`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,11 +100,13 @@ enum Slot {
     Ready,
 }
 
-/// A batch's choice: the texture it reads, its ramp, how.
+/// A batch's choice: the texture it reads, its ramp, the alpha atlas
+/// under its colour, how.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Look {
     texture: u64,
     ramp: Option<u64>,
+    alpha: Option<u64>,
     mode: Mode,
 }
 
@@ -108,25 +117,32 @@ fn look_of(batch: &Batch, slot: impl Fn(u64) -> Slot) -> Option<Look> {
     let ids = &batch.textures;
     let order = [(SLOT_COLOUR, Mode::Colour), (SLOT_SHAPE, Mode::ShapeRamp), (SLOT_ALPHA, Mode::Alpha), (SLOT_EMISSIVE, Mode::Emissive)];
     for (index, mode) in order {
-        match slot(ids[index]) {
+        let texture = ids[index];
+        let partner = match mode {
+            Mode::ShapeRamp => ids[SLOT_RAMP],
+            Mode::Colour => ids[SLOT_ALPHA],
+            Mode::Alpha | Mode::Emissive => 0,
+        };
+        match slot(texture) {
             Slot::Absent => continue,
             Slot::Waiting => return None,
-            Slot::Ready if mode == Mode::ShapeRamp => {
-                let ramp = ids[SLOT_RAMP];
-                return match slot(ramp) {
-                    Slot::Waiting => None,
-                    Slot::Ready => Some(Look { texture: ids[index], ramp: Some(ramp), mode }),
-                    Slot::Absent => Some(Look { texture: ids[index], ramp: None, mode }),
+            Slot::Ready => {
+                let partner = match slot(partner) {
+                    Slot::Waiting => return None,
+                    Slot::Ready => Some(partner),
+                    Slot::Absent => None,
                 };
+                let (ramp, alpha) = if mode == Mode::ShapeRamp { (partner, None) } else { (None, partner) };
+                return Some(Look { texture, ramp, alpha, mode });
             }
-            Slot::Ready => return Some(Look { texture: ids[index], ramp: None, mode }),
         }
     }
     None
 }
 
-/// The flags of a point of `batch` drawn with `look`.
-fn flags(batch: &Batch, mode: Mode) -> u32 {
+/// The flags of a point of `batch` drawn with `look`; `single` says
+/// whether a texture has one channel.
+fn flags(batch: &Batch, look: &Look, single: impl Fn(u64) -> bool) -> u32 {
     let lighting = match batch.lighting {
         Lighting::Lit => 0,
         Lighting::Translucent => LIGHTING_TRANSLUCENT,
@@ -134,7 +150,9 @@ fn flags(batch: &Batch, mode: Mode) -> u32 {
     };
     let additive = if batch.blend == BlendMode::Additive { FLAG_ADDITIVE } else { 0 };
     let soft = if batch.soft { FLAG_SOFT } else { 0 };
-    lighting | additive | soft | ((mode as u32) << TEXTURE_SHIFT)
+    let atlas = if look.alpha.is_some() { FLAG_ALPHA_ATLAS } else { 0 };
+    let red = if single(look.alpha.unwrap_or(look.texture)) { FLAG_ALPHA_RED } else { 0 };
+    lighting | additive | soft | atlas | red | ((look.mode as u32) << TEXTURE_SHIFT)
 }
 
 /// `point` packed as `SpritePoint`, with its grid and flags.
@@ -198,10 +216,12 @@ impl Programs {
     }
 }
 
-/// A particle texture on the GPU: its view (colour through sRGB) and size.
+/// A particle texture on the GPU: its view (colour through sRGB), size
+/// and whether it has one channel.
 struct SpriteTexture {
     view: wgpu::TextureView,
     size: [u32; 2],
+    single: bool,
 }
 
 /// What the sprites draw into and read, from the atmosphere
@@ -238,8 +258,8 @@ pub struct Particles {
     /// Textures waiting to be uploaded (`None`: could not be read).
     waiting: Vec<(u64, Option<SpriteImage>)>,
     known: HashMap<u64, Option<SpriteTexture>>,
-    /// Bind groups by (texture, ramp) ids.
-    groups: HashMap<(u64, u64), wgpu::BindGroup>,
+    /// Bind groups by (texture, ramp, alpha atlas) ids.
+    groups: HashMap<Group, wgpu::BindGroup>,
     points: Option<wgpu::Buffer>,
     view: Option<wgpu::Buffer>,
     bound: Option<Bound>,
@@ -247,11 +267,14 @@ pub struct Particles {
     packed: Vec<u32>,
 }
 
+/// A bind group's texture ids: texture, ramp, alpha atlas (0: none).
+type Group = (u64, u64, u64);
+
 /// One batch's run of the packed points.
 struct Run {
     first: u32,
     count: u32,
-    group: (u64, u64),
+    group: Group,
 }
 
 impl Particles {
@@ -300,20 +323,22 @@ impl Particles {
             let Some(Some(texture)) = self.known.get(&look.texture) else {
                 continue;
             };
-            let grid = crate::ptx::rules::flipbook_grid(batch.frame_count, texture.size[0], texture.size[1]);
+            let frames = look.alpha.and_then(|id| self.known.get(&id)).and_then(Option::as_ref).unwrap_or(texture);
+            let grid = crate::ptx::rules::flipbook_grid(batch.frame_count, frames.size[0], frames.size[1]);
             let first = (self.packed.len() as u64 * 4 / POINT_BYTES) as u32;
-            let flags = flags(batch, look.mode);
+            let flags = flags(batch, &look, |id| self.known.get(&id).and_then(Option::as_ref).is_some_and(|t| t.single));
             for &(_, n) in &by_batch[batch_number] {
                 pack(&list.points[n], grid, flags, &mut self.packed);
             }
             let count = by_batch[batch_number].len() as u32;
-            runs.push(Run { first, count, group: (look.texture, look.ramp.unwrap_or(0)) });
+            runs.push(Run { first, count, group: (look.texture, look.ramp.unwrap_or(0), look.alpha.unwrap_or(0)) });
         }
         runs
     }
 
-    /// The bind group of textures `(texture, ramp)`, made where missing.
-    fn ensure_group(&mut self, device: &wgpu::Device, programs: &Programs, ids: (u64, u64), white: &wgpu::TextureView) {
+    /// The bind group of textures `(texture, ramp, alpha atlas)`, made
+    /// where missing.
+    fn ensure_group(&mut self, device: &wgpu::Device, programs: &Programs, ids: Group, white: &wgpu::TextureView) {
         if self.groups.contains_key(&ids) {
             return;
         }
@@ -325,6 +350,7 @@ impl Particles {
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view(ids.0)) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view(ids.1)) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&programs.sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(view(ids.2)) },
             ],
         });
         self.groups.insert(ids, group);
@@ -449,7 +475,7 @@ fn upload_sprite(device: &wgpu::Device, queue: &wgpu::Queue, image: &SpriteImage
             let uploaded = upload::create(device, queue, plain);
             let top = plain.mips.iter().map(|m| m.level).min().unwrap_or(0);
             let (_, srgb) = upload::views(&uploaded.texture, plain.format, top);
-            Some(SpriteTexture { view: srgb, size: [plain.width, plain.height] })
+            Some(SpriteTexture { view: srgb, size: [plain.width, plain.height], single: matches!(plain.format, upload::PlainFormat::Bc4 { .. }) })
         }
         SpriteImage::Rgba(image) => {
             let plain = upload::PlainTexture {
@@ -460,7 +486,7 @@ fn upload_sprite(device: &wgpu::Device, queue: &wgpu::Queue, image: &SpriteImage
                 mips: vec![upload::PlainMip { level: 0, width: image.width, height: image.height, row_bytes: image.width * 4, rows: image.height, bytes: image.rgba.clone() }],
             };
             let uploaded = upload::create(device, queue, &plain);
-            Some(SpriteTexture { view: uploaded.srgb, size: [image.width, image.height] })
+            Some(SpriteTexture { view: uploaded.srgb, size: [image.width, image.height], single: false })
         }
     }
 }
@@ -482,7 +508,7 @@ mod tests {
     fn a_batch_reads_the_first_texture_it_has_and_waits_for_one_coming() {
         let fire = batch([(SLOT_SHAPE, 6), (SLOT_RAMP, 7)]);
         let ready = |_| Slot::Ready;
-        assert_eq!(look_of(&fire, ready), Some(Look { texture: 6, ramp: Some(7), mode: Mode::ShapeRamp }));
+        assert_eq!(look_of(&fire, ready), Some(Look { texture: 6, ramp: Some(7), alpha: None, mode: Mode::ShapeRamp }));
         assert_eq!(look_of(&fire, |id| if id == 7 { Slot::Waiting } else { Slot::Ready }), None);
         let smoke = batch([(SLOT_COLOUR, 1), (SLOT_ALPHA, 9)]);
         let colour_unread = |id| match id {
@@ -490,10 +516,22 @@ mod tests {
             0 => Slot::Absent,
             _ => Slot::Ready,
         };
-        assert_eq!(look_of(&smoke, colour_unread), Some(Look { texture: 9, ramp: None, mode: Mode::Alpha }));
+        assert_eq!(look_of(&smoke, colour_unread), Some(Look { texture: 9, ramp: None, alpha: None, mode: Mode::Alpha }));
         assert_eq!(look_of(&smoke, |id| if id == 1 { Slot::Waiting } else { Slot::Ready }), None);
+        assert_eq!(look_of(&smoke, ready), Some(Look { texture: 1, ramp: None, alpha: Some(9), mode: Mode::Colour }));
+        assert_eq!(look_of(&smoke, |id| if id == 9 { Slot::Waiting } else { Slot::Ready }), None);
         let haze = batch([(8, 5), (0, 0)]);
         assert_eq!(look_of(&haze, |id| if id == 0 { Slot::Absent } else { Slot::Ready }), None);
+    }
+
+    #[test]
+    fn a_colour_over_an_atlas_takes_the_atlas_alpha_by_its_channels() {
+        let smoke = batch([(SLOT_COLOUR, 1), (SLOT_ALPHA, 9)]);
+        let look = Look { texture: 1, ramp: None, alpha: Some(9), mode: Mode::Colour };
+        assert_eq!(flags(&smoke, &look, |id| id == 9), FLAG_ALPHA_ATLAS | FLAG_ALPHA_RED);
+        assert_eq!(flags(&smoke, &look, |_| false), FLAG_ALPHA_ATLAS);
+        let alone = Look { texture: 9, ramp: None, alpha: None, mode: Mode::Alpha };
+        assert_eq!(flags(&smoke, &alone, |id| id == 9), FLAG_ALPHA_RED | ((Mode::Alpha as u32) << TEXTURE_SHIFT));
     }
 
     #[test]

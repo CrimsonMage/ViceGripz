@@ -4852,7 +4852,14 @@ sorted back to front, the farthest batch first, quads pulled from a
 storage buffer, one draw per batch, premultiplied (additive batches
 with alpha 0). A batch reads its colour texture, else its shape atlas
 through its colour ramp (fire), else its alpha atlas, else its emissive
-sprite; distortion-only sprites (heat haze) are not drawn. Emissive
+sprite; distortion-only sprites (heat haze) are not drawn. A colour
+texture with an alpha atlas beside it takes its alpha and its
+flipbook's frames from the atlas (its red where the atlas has one
+channel, BC4, its alpha where it has four, BC7): the exhausts' and
+misfires' smoke name the title's 4 by 4 white stand-in as their colour,
+which alone draws every puff as an opaque square. (inferred: the
+title's sprite program reads one diffuse texture's alpha; which slot it
+binds for these rules is not traced) Emissive
 rules add their light and the rest blend by their alpha; rules with
 the `refract` option are not drawn (inferred: the title picks additive
 or blended per draw by bit 0 of the flags word at byte 16 of the draw's

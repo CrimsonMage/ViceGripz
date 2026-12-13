@@ -54,13 +54,17 @@ struct SpriteView {
 @group(0) @binding(30) var<storage, read> sprite_points: array<SpritePoint>;
 @group(0) @binding(31) var<uniform> sprite_view: SpriteView;
 // A batch's texture (its colour, shape atlas, alpha atlas or emissive
-// sprite) and its colour ramp (white where it has none).
+// sprite), its colour ramp and the alpha atlas under its colour (white
+// where it has none).
 @group(1) @binding(0) var sprite_texture: texture_2d<f32>;
 @group(1) @binding(1) var ramp_texture: texture_2d<f32>;
 @group(1) @binding(2) var sprite_sampler: sampler;
+@group(1) @binding(3) var alpha_texture: texture_2d<f32>;
 
 // The flags: how it is lit (two bits), whether it adds, whether it is
-// soft, how its texture is read (three bits from bit 4).
+// soft, how its texture is read (three bits from bit 4), whether an
+// alpha atlas lies under its colour, whether its alpha is in red (a
+// one-channel atlas) rather than in alpha.
 const LIGHTING_MASK: u32 = 3u;
 const LIGHTING_TRANSLUCENT: u32 = 1u;
 const LIGHTING_EMISSIVE: u32 = 2u;
@@ -71,6 +75,8 @@ const TEXTURE_COLOUR: u32 = 0u;
 const TEXTURE_SHAPE_RAMP: u32 = 1u;
 const TEXTURE_ALPHA: u32 = 2u;
 const TEXTURE_EMISSIVE: u32 = 3u;
+const FLAG_ALPHA_ATLAS: u32 = 128u;
+const FLAG_ALPHA_RED: u32 = 256u;
 
 // The ramp's row a shape atlas reads (of four). (inferred: which row the
 // title picks is not traced)
@@ -206,6 +212,17 @@ fn frame_sample(cell: vec2<f32>, uv: vec2<f32>, grid: vec2<f32>) -> vec4<f32> {
     return textureSample(sprite_texture, sprite_sampler, (cell + inside) / grid);
 }
 
+// The alpha atlas at frame `cell`, as `frame_sample`.
+fn atlas_sample(cell: vec2<f32>, uv: vec2<f32>, grid: vec2<f32>) -> vec4<f32> {
+    let inside = clamp(uv, vec2<f32>(0.002), vec2<f32>(0.998));
+    return textureSample(alpha_texture, sprite_sampler, (cell + inside) / grid);
+}
+
+// An atlas texel's alpha: its red where it has one channel.
+fn atlas_alpha(texel: vec4<f32>, red: bool) -> f32 {
+    return select(texel.a, texel.r, red);
+}
+
 // The scene's distance along the view at pixel `pixel` (metres); far
 // where nothing is drawn.
 fn scene_view_depth(pixel: vec2<f32>, depth: f32) -> f32 {
@@ -218,14 +235,14 @@ fn scene_view_depth(pixel: vec2<f32>, depth: f32) -> f32 {
 }
 
 // Colour and alpha of the texture as the batch reads it.
-fn texture_look(texel: vec4<f32>, mode: u32) -> vec4<f32> {
+fn texture_look(texel: vec4<f32>, mode: u32, red: bool) -> vec4<f32> {
     switch mode {
         case TEXTURE_SHAPE_RAMP: {
             let ramp = textureSampleLevel(ramp_texture, sprite_sampler, vec2<f32>(texel.r, RAMP_ROW), 0.0).rgb;
             return vec4<f32>(ramp, texel.r);
         }
         case TEXTURE_ALPHA: {
-            return vec4<f32>(1.0, 1.0, 1.0, texel.r);
+            return vec4<f32>(1.0, 1.0, 1.0, atlas_alpha(texel, red));
         }
         case TEXTURE_EMISSIVE: {
             return vec4<f32>(texel.rgb, saturate(max(texel.r, max(texel.g, texel.b))));
@@ -247,8 +264,14 @@ fn fs_sprite(in: SpriteVaryings) -> @location(0) vec4<f32> {
     let grid = in.grid_blend.xy;
     let a = frame_sample(in.cells.xy, in.frame_uv, grid);
     let b = frame_sample(in.cells.zw, in.frame_uv, grid);
-    let look = texture_look(mix(a, b, in.grid_blend.z), (in.flags >> TEXTURE_SHIFT) & 7u);
+    let atlas_a = atlas_sample(in.cells.xy, in.frame_uv, grid);
+    let atlas_b = atlas_sample(in.cells.zw, in.frame_uv, grid);
+    let red = (in.flags & FLAG_ALPHA_RED) != 0u;
+    let look = texture_look(mix(a, b, in.grid_blend.z), (in.flags >> TEXTURE_SHIFT) & 7u, red);
     var alpha = look.a * in.colour.a;
+    if (in.flags & FLAG_ALPHA_ATLAS) != 0u {
+        alpha *= atlas_alpha(mix(atlas_a, atlas_b, in.grid_blend.z), red);
+    }
     if (in.flags & FLAG_SOFT) != 0u {
         // Quadratic in the gap to what is behind (feed 50 §3.4.3, with
         // one range for every sprite: inferred).
