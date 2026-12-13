@@ -4859,7 +4859,13 @@ channel, BC4, its alpha where it has four, BC7): the exhausts' and
 misfires' smoke name the title's 4 by 4 white stand-in as their colour,
 which alone draws every puff as an opaque square. (inferred: the
 title's sprite program reads one diffuse texture's alpha; which slot it
-binds for these rules is not traced) Emissive
+binds for these rules is not traced) A rule whose only texture is a
+colour of 4 by 4 texels is not drawn at all: 110 of the library's 245
+rules with a `ptxu_Light` are such (the nitrous flame's, fires' and
+explosions' glows, each a square metres wide if drawn), and of the
+white stand-in's rules without a light only six name it alone (fog and
+haze); the rest read it under an alpha atlas. (inferred: no recorded
+frame shows these draws; particle lights are not played yet) Emissive
 rules add their light and the rest blend by their alpha; rules with
 the `refract` option are not drawn (inferred: the title picks additive
 or blended per draw by bit 0 of the flags word at byte 16 of the draw's

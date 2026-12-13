@@ -16,7 +16,9 @@
 //! title's 4 by 4 white stand-in as its colour, and read alone that draws
 //! each puff as an opaque square. An atlas of one channel (BC4) gives its
 //! red, one of four (BC7) its alpha.
-//! Distortion-only sprites (heat haze) are not drawn. The textures come
+//! Distortion-only sprites (heat haze) are not drawn, nor are rules whose
+//! only texture is that 4 by 4 stand-in (`draws_a_picture`: the glows
+//! that carry a light). The textures come
 //! from the world's feeder ([`super::Gpu::add_sprite_texture`]); a batch
 //! waits until the one it reads is there.
 
@@ -138,6 +140,23 @@ fn look_of(batch: &Batch, slot: impl Fn(u64) -> Slot) -> Option<Look> {
         }
     }
     None
+}
+
+/// The side, in texels, a colour texture is no picture at or under.
+const STAND_IN_SIDE: u32 = 4;
+
+/// Whether `batch` drawn with `look` (its texture `size` texels) has a
+/// picture to draw. A rule whose only texture is a colour of 4 by 4
+/// texels names the title's white stand-in and nothing else: 110 of the
+/// library's 245 rules with a light are such (the nitrous flame's, fires'
+/// and explosions' glows), and drawn they are bare squares metres wide,
+/// so their sprites are not drawn; what they carry is their light
+/// (`ptxu_Light`, which the simulation does not play yet). (inferred: no
+/// recorded frame shows these draws; the rest of the white stand-in's
+/// rules read it under an alpha atlas)
+fn draws_a_picture(batch: &Batch, look: &Look, size: [u32; 2]) -> bool {
+    let alone = look.mode == Mode::Colour && look.alpha.is_none() && batch.textures.iter().enumerate().all(|(slot, id)| slot == SLOT_COLOUR || *id == 0);
+    !(alone && size[0] <= STAND_IN_SIDE && size[1] <= STAND_IN_SIDE)
 }
 
 /// The flags of a point of `batch` drawn with `look`; `single` says
@@ -323,6 +342,9 @@ impl Particles {
             let Some(Some(texture)) = self.known.get(&look.texture) else {
                 continue;
             };
+            if !draws_a_picture(batch, &look, texture.size) {
+                continue;
+            }
             let frames = look.alpha.and_then(|id| self.known.get(&id)).and_then(Option::as_ref).unwrap_or(texture);
             let grid = crate::ptx::rules::flipbook_grid(batch.frame_count, frames.size[0], frames.size[1]);
             let first = (self.packed.len() as u64 * 4 / POINT_BYTES) as u32;
@@ -532,6 +554,18 @@ mod tests {
         assert_eq!(flags(&smoke, &look, |_| false), FLAG_ALPHA_ATLAS);
         let alone = Look { texture: 9, ramp: None, alpha: None, mode: Mode::Alpha };
         assert_eq!(flags(&smoke, &alone, |id| id == 9), FLAG_ALPHA_RED | ((Mode::Alpha as u32) << TEXTURE_SHIFT));
+    }
+
+    #[test]
+    fn a_tiny_colour_alone_is_no_picture() {
+        let glow = batch([(SLOT_COLOUR, 1), (SLOT_COLOUR, 1)]);
+        let look = Look { texture: 1, ramp: None, alpha: None, mode: Mode::Colour };
+        assert!(!draws_a_picture(&glow, &look, [4, 4]));
+        assert!(draws_a_picture(&glow, &look, [64, 64]));
+        let smoke = batch([(SLOT_COLOUR, 1), (SLOT_ALPHA, 9)]);
+        assert!(draws_a_picture(&smoke, &Look { alpha: Some(9), ..look }, [4, 4]));
+        let normal_beside = batch([(SLOT_COLOUR, 1), (1, 3)]);
+        assert!(draws_a_picture(&normal_beside, &look, [4, 4]));
     }
 
     #[test]
