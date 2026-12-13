@@ -33,8 +33,11 @@ const SOFT_EDGE: f32 = 0.2;
 /// Lights drawn at most, and those that light hair (the first).
 pub const GLOWS: usize = 131_072;
 pub const LIT_BY: u32 = 64;
-/// Distant lists' lights farther than this from the eye are not drawn.
-pub const FARTHEST: f32 = 4000.0;
+/// Distant lists' lights farther than this from the eye are not drawn,
+/// by category (small, medium, large): the title's
+/// `lodlight.distant.<category>.range` (`visualsettings.dat`; the
+/// evaluator measured its sprites out to 3,098, 6,510 and 9,953 m).
+pub const FARTHEST: [f32; 3] = [3000.0, 6500.0, 10000.0];
 /// Light effects with a corona farther than this are not drawn (the
 /// title's car coronas end at 300 m, `car.coronas.CutoffEnd`).
 const CORONA_RANGE: f32 = 300.0;
@@ -157,7 +160,7 @@ fn cone_scale(cone: f32, inner: f32) -> f32 {
 /// How far from the eye a light is drawn at most.
 fn range_of(light: &Light) -> f32 {
     match (light.distant, light.corona[0] > 0.0 && light.corona[1] > 0.0) {
-        (true, _) => FARTHEST,
+        (true, _) => FARTHEST[usize::from((light.category & !STOOD_IN).min(2))],
         (false, true) => CORONA_RANGE,
         (false, false) => EFFECT_RANGE,
     }
@@ -274,6 +277,15 @@ mod tests {
 
     fn light(x: f32, intensity: f32) -> Light {
         Light::distant([x, 0.0, 0.0], [255, 255, 255], intensity, 1)
+    }
+
+    #[test]
+    fn a_distant_light_is_drawn_to_its_categorys_range() {
+        let at = |x: f32, category: u8| Light { category, ..light(x, 10.0) };
+        let lights = [at(5000.0, 0), at(5000.0, 1), at(9000.0, 1), at(9000.0, 2), at(11000.0, 2)];
+        let chosen = near(&lights, ([0.0; 3], 22), |_| true, |_| OUTSIDE);
+        let xs: Vec<f32> = chosen.iter().map(|l| l[0]).collect();
+        assert_eq!(xs, vec![5000.0, 9000.0]);
     }
 
     #[test]

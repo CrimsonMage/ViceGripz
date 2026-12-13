@@ -4368,12 +4368,13 @@ it, (normal / |f|, offset / |f| + 1 where f > 0); a width of 0 is left
 out (its record form was not seen). The struct's array of 32-byte
 records is not the planes: world coordinates per group of lights.
 
-At night the World view hands the view the distant lights within 3 km of
+At night the World view hands the view the distant lights within 10 km of
 the region's circle and the light effects within 500 m, each once (some
 maps place the same model twice at one place: its lights counted four
 and five times); the lit ones in view are chosen (up to 131,072, the brightest to the eye
 first: intensity over distance, as a distant light's point is as bright
-as its intensity over its depth; the distant ones within 4 km, the light
+as its intensity over its depth; the distant ones within 3, 6.5 or 10 km
+by category, the title's `lodlight.distant.<category>.range`, the light
 effects with a corona within 300 m and the others within 150 m), again
 only when the eye or the view moved (by a quarter metre, or a thousandth
 of a view plane) or the hour or the lights changed, and sent to the GPU
@@ -4434,8 +4435,14 @@ e^(-0.0007 depth), times the street lights' HDR intensity 20, its fade
 in by category (from 30 to 37 m, 37 to 100 m, 70 to 150 m) squared, its
 falloff squared across the point, twinkling beyond 100 m (by a noise over
 the world drifting with time, between 0.15 and 1.85 times; the title's
-noise texture is not read), added to what is in front of it. A light
-effect with a corona (`coronaSize` and `coronaIntensity` above 0; most
+noise texture is not read), added to what is in front of it. **Not yet
+as the title:** the title draws no point nearer than about 498, 1,171 or
+3,289 m by category (the nearest in the evaluator's frame; nearer, a
+light is its volume and its lamp body, a glowing box per light from
+`DISTANT_QUAD_LOD_LIGHT_EMITTERS`, whose box sizes and brightness are
+not found). Without the bodies the near points stand in for the lamp
+heads, which are otherwise dark on coarse models, so they are kept. A
+light effect with a corona (`coronaSize` and `coronaIntensity` above 0; most
 have none) is drawn as a corona: a square of 0.85% of the view's height
 per unit of its size, or its size times 0.35 m where that is larger,
 its colour times its intensity times 375 (`misc.coronas`:

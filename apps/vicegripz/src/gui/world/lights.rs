@@ -21,10 +21,10 @@ use crate::gui::view3d::View3d;
 
 /// Light effects this far beyond the region's circle are handed to the
 /// view too (their light and coronas show over the edge), and the
-/// distant lists' lights this far (they are drawn to the horizon, as
-/// the title draws them: `lamps::FARTHEST`).
+/// distant lists' lights as far as the largest are drawn (the title's
+/// distant range of its large category, `lamps::FARTHEST`).
 const BEYOND: f32 = 500.0;
-const DISTANT_BEYOND: f32 = 3000.0;
+const DISTANT_BEYOND: f32 = super::super::lamps::FARTHEST[2];
 /// A distant list's light this near a light effect stands in for it.
 const STANDS_IN: f32 = 1.0;
 /// A light effect of at most this intensity whose distant list's
