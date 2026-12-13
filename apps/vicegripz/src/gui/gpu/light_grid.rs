@@ -136,13 +136,13 @@ fn cell(x: usize, y: usize, slice: usize) -> usize {
     (slice * TILES_Y + y) * TILES_X + x
 }
 
-/// Lists light `n` in the cells of `ranges` (tiles across, tiles down,
+/// Calls `visit` with each cell of `ranges` (tiles across, tiles down,
 /// slices).
-fn list_in(members: &mut [Vec<u32>], [(x0, x1), (y0, y1), (s0, s1)]: [(usize, usize); 3], n: u32) {
+fn each_cell([(x0, x1), (y0, y1), (s0, s1)]: [(usize, usize); 3], mut visit: impl FnMut(usize)) {
     for slice in s0..=s1 {
         for y in y0..=y1 {
             for x in x0..=x1 {
-                members[cell(x, y, slice)].push(n);
+                visit(cell(x, y, slice));
             }
         }
     }
@@ -152,23 +152,43 @@ fn list_in(members: &mut [Vec<u32>], [(x0, x1), (y0, y1), (s0, s1)]: [(usize, us
 /// and reach first) seen by `view`: the cells' first entries and counts,
 /// then the entries.
 pub fn grid(lights: &[crate::gui::lamps::GpuLight], view: &View) -> Vec<u32> {
-    let mut members: Vec<Vec<u32>> = vec![Vec::new(); CELLS];
+    // The lights in view and the cells each meets, in the lights' order.
     let perspective = view.tan_half > 0.0;
-    for (n, light) in lights.iter().enumerate().take(MOST_LIGHTS).filter(|_| perspective) {
-        // A light with a reach and a colour (a lit window has neither).
-        let lit = light[3] > 0.0 && (light[4] > 0.0 || light[5] > 0.0 || light[6] > 0.0) && lights_surfaces(light, view.eye);
-        let (middle, radius) = bounds(light);
-        if let Some(ranges) = cells_of(view, middle, radius).filter(|_| lit) {
-            list_in(&mut members, ranges, n as u32);
-        }
-    }
+    let listed: Vec<(u32, [(usize, usize); 3])> = lights
+        .iter()
+        .enumerate()
+        .take(MOST_LIGHTS)
+        .filter(|_| perspective)
+        .filter_map(|(n, light)| {
+            // A light with a reach and a colour (a lit window has neither).
+            let lit = light[3] > 0.0 && (light[4] > 0.0 || light[5] > 0.0 || light[6] > 0.0) && lights_surfaces(light, view.eye);
+            let (middle, radius) = bounds(light);
+            cells_of(view, middle, radius).filter(|_| lit).map(|ranges| (n as u32, ranges))
+        })
+        .collect();
+    // How many each cell lists, where each cell's list starts (none past
+    // the entries' room), then the lists.
     let mut out = vec![0u32; 2 * CELLS];
-    for (c, list) in members.iter().enumerate() {
-        let room = (2 * CELLS + MOST_ENTRIES).saturating_sub(out.len());
-        let taken = list.len().min(room);
-        out[2 * c] = (out.len() - 2 * CELLS) as u32;
-        out[2 * c + 1] = taken as u32;
-        out.extend_from_slice(&list[..taken]);
+    for &(_, ranges) in &listed {
+        each_cell(ranges, |c| out[2 * c + 1] += 1);
+    }
+    let mut start = 0u32;
+    for c in 0..CELLS {
+        let taken = out[2 * c + 1].min(MOST_ENTRIES as u32 - start);
+        out[2 * c] = start;
+        out[2 * c + 1] = taken;
+        start += taken;
+    }
+    out.resize(2 * CELLS + start as usize, 0);
+    let (cells, entries) = out.split_at_mut(2 * CELLS);
+    let mut filled = vec![0u32; CELLS];
+    for &(n, ranges) in &listed {
+        each_cell(ranges, |c| {
+            if filled[c] < cells[2 * c + 1] {
+                entries[(cells[2 * c] + filled[c]) as usize] = n;
+                filled[c] += 1;
+            }
+        });
     }
     out
 }
@@ -222,6 +242,21 @@ mod tests {
         let grid = grid(&[distant(50.0), distant(200.0), distant(800.0), effect], &view());
         let listed: std::collections::BTreeSet<u32> = (0..CELLS).flat_map(|c| lights_in(&grid, c)).collect();
         assert_eq!(listed.into_iter().collect::<Vec<_>>(), vec![1, 3]);
+    }
+
+    #[test]
+    fn a_cell_lists_its_lights_in_their_order() {
+        // Three alike 50 m ahead: the middle cell lists all three, in order,
+        // and every cell's list follows the one before.
+        let lights = [light([0.0, 50.0, 0.0], 5.0), light([0.5, 50.0, 0.0], 5.0), light([0.0, 50.0, 0.5], 5.0)];
+        let grid = grid(&lights, &view());
+        assert_eq!(lights_in(&grid, cell(TILES_X / 2, TILES_Y / 2, slice_of(50.0))), vec![0, 1, 2]);
+        let mut next = 0;
+        for c in 0..CELLS {
+            assert_eq!(grid[2 * c], next);
+            next += grid[2 * c + 1];
+        }
+        assert_eq!(grid.len(), 2 * CELLS + next as usize);
     }
 
     #[test]
