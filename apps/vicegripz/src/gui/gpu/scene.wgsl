@@ -688,12 +688,20 @@ fn point_lights(s: Surface, world: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>, pix
     let count = light_grid[2u * cell + 1u];
     let listed = 2u * GRID_TILES.x * GRID_TILES.y * GRID_SLICES;
     for (var k = 0u; k < count; k++) {
-        let light = lights[light_grid[listed + first + k]];
-        let to_light = light.place.xyz - world;
+        // Its place and reach alone first: most of a cell's lights do not
+        // reach the surface, and the rest of a light is five times as much
+        // to read.
+        let index = light_grid[listed + first + k];
+        let place = lights[index].place;
+        let to_light = place.xyz - world;
         let d2 = max(dot(to_light, to_light), 0.04);
-        let reach = light.place.w;
+        let reach = place.w;
         let window = clamp(1.0 - (d2 * d2) / (reach * reach * reach * reach), 0.0, 1.0);
-        if window <= 0.0 || !light_reaches(light_room(light), light.place.xyz, room, world) {
+        if window <= 0.0 {
+            continue;
+        }
+        let light = lights[index];
+        if !light_reaches(light_room(light), place.xyz, room, world) {
             continue;
         }
         let l = to_light * inverseSqrt(d2);

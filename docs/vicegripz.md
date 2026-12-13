@@ -4388,7 +4388,9 @@ others even in the logarithm of the depth to 2 km; each cell lists the
 lights whose reach meets it, a spot's only within the sphere about its
 cone (over the city at night the colour pass 7.77 ms before, 7.59 ms
 after), made on the CPU each frame, and a surface
-takes the lights of its cell): inverse square of the distance, eased to
+takes the lights of its cell, reading each one's place and reach before
+the rest of it, as most do not reach it: 7.64 ms before, 7.34 ms
+after): inverse square of the distance, eased to
 nothing at the reach (a light's own, else 3 to 40 m by the fourth root
 of its intensity), spots in their cone, capsules as points. Hair takes
 the first 64. A distant list's light stands in for a light effect while
