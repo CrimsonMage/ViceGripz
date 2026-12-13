@@ -11,8 +11,8 @@
 //! the lights' numbers in the frame's lights.
 
 /// Tiles across and down, and slices along the depth: as `scene.wgsl`.
-pub const TILES_X: usize = 16;
-pub const TILES_Y: usize = 9;
+pub const TILES_X: usize = 64;
+pub const TILES_Y: usize = 36;
 pub const SLICES: usize = 24;
 const NEAR_SLICE: f32 = 2.0;
 const FAR_SLICE: f32 = 2000.0;

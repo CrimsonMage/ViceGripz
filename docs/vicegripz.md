@@ -4383,7 +4383,8 @@ again only then: choosing them from the region's 730,000 lights and
 measured over the motorway at night), which a still view no longer pays
 each frame; the grid below takes about 1 ms a frame. The first 8,192 of
 them light the surfaces, through a grid of the view (`gui/gpu/light_grid.rs`:
-16 by 9 tiles and 24 slices along the depth, the first to 2 m and the
+64 by 36 tiles (16 by 9 before: the night drive's GPU 10.61 ms then,
+7.25 ms now, for 0.2 ms more on the CPU) and 24 slices along the depth, the first to 2 m and the
 others even in the logarithm of the depth to 2 km; each cell lists the
 lights whose reach meets it, a spot's only within the sphere about its
 cone (over the city at night the colour pass 7.77 ms before, 7.59 ms

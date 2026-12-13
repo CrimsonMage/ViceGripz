@@ -618,7 +618,7 @@ fn sun_light(s: Surface, l: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>) -> Lobes {
 // The cells of the lights' grid (`light_grid.rs`): tiles across and
 // down, and slices along the depth, the first to GRID_NEAR metres, the
 // others even in the logarithm of the depth to GRID_FAR.
-const GRID_TILES = vec2<u32>(16u, 9u);
+const GRID_TILES = vec2<u32>(64u, 36u);
 const GRID_SLICES = 24u;
 const GRID_NEAR = 2.0;
 const GRID_FAR = 2000.0;
