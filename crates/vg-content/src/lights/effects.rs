@@ -8,8 +8,8 @@
 //! floats), `colour` (three bytes), `intensity` (1 in most), `falloff`
 //! (its reach in metres, 1 to 2 for most), `timeFlags` (the low 24 bits
 //! the hours it is lit), `direction` and the cone's `coneOuterAngle`
-//! (degrees), `lightType` (1 a point, 2 a spot, 4 a capsule; 1 in the
-//! samples).
+//! and `coneInnerAngle` (degrees), `lightType` (1 a point, 2 a spot, 4
+//! a capsule; 1 in the samples).
 //!
 //! A light may hang on a bone of its model (`boneId`: the hash of the
 //! bone's name in lower case; most of a street lamp's lights hang on its
@@ -62,6 +62,7 @@ struct Layout {
     hours: Option<usize>,
     direction: Option<usize>,
     cone: Option<usize>,
+    inner: Option<usize>,
     bone: Option<usize>,
     corona: Option<(usize, usize)>,
 }
@@ -78,6 +79,7 @@ impl Layout {
             hours: s.member_offset(schema::hash("timeFlags")),
             direction: s.member_offset(schema::hash("direction")),
             cone: s.member_offset(schema::hash("coneOuterAngle")),
+            inner: s.member_offset(schema::hash("coneInnerAngle")),
             bone: s.member_offset(schema::hash("boneId")),
             corona: s.member_offset(schema::hash("coronaSize")).zip(s.member_offset(schema::hash("coronaIntensity"))),
         })
@@ -99,6 +101,14 @@ impl Layout {
         let direction = self.direction.and_then(|d| Some([float(d)?, float(d + 4)?, float(d + 8)?])).unwrap_or([0.0, 0.0, -1.0]);
         // A spot's cone as the cosine of its half angle; others none.
         let cone = self.cone.and_then(float).filter(|_| kind == SPOT).map_or(-1.0, |degrees| degrees.clamp(1.0, 89.0).to_radians().cos());
+        // Its inner cone, where given and inside the outer.
+        let inner = self
+            .inner
+            .and_then(float)
+            .filter(|_| kind == SPOT)
+            .map(|degrees| degrees.clamp(0.0, 89.0).to_radians().cos())
+            .filter(|&c| c > cone)
+            .unwrap_or(-1.0);
         let light = Light {
             position,
             colour,
@@ -108,6 +118,8 @@ impl Layout {
             hours: hours.map_or(crate::marks::ALWAYS, |h| h & crate::marks::ALWAYS),
             direction,
             cone,
+            inner,
+            plane: [0.0; 4],
             bone,
             corona: self.corona.and_then(|(size, intensity)| Some([float(size)?, float(intensity)?])).unwrap_or([0.0; 2]),
             category: 0,

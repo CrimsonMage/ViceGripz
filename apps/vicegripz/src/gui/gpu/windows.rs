@@ -84,7 +84,7 @@ fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 3] {
         wgpu::BindGroupLayoutEntry {
             binding: 1,
             visibility: stages,
-            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(64) },
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(super::device::LIGHT_BYTES) },
             count: None,
         },
         wgpu::BindGroupLayoutEntry {
@@ -228,7 +228,7 @@ impl Targets {
 
 /// Where the windows begin among `lights`: they come last, each tagged
 /// [`lamps::WINDOW`].
-pub fn first_window(lights: &[[f32; 16]]) -> usize {
+pub fn first_window(lights: &[crate::gui::lamps::GpuLight]) -> usize {
     lights.iter().rposition(|light| light[15] != lamps::WINDOW).map_or(0, |last| last + 1)
 }
 
@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn the_windows_are_found_after_the_lights() {
         let light = |tag: f32| {
-            let mut l = [0.0; 16];
+            let mut l = [0.0; crate::gui::lamps::LIGHT_FLOATS];
             l[15] = tag;
             l
         };

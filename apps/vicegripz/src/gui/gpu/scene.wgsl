@@ -70,6 +70,11 @@ struct PointLight {
     // (16: drawn by `windows.wgsl`, its place, colour and cone its corner
     // and edges), or nothing (below 0).
     glow: vec4<f32>,
+    // Its clip plane in the title's record form (`lamps.rs`; all zero
+    // none): `light_shape`.
+    plane: vec4<f32>,
+    // x a spot's cone scale, 1 / (cos inner - cos outer); yzw unused.
+    shape: vec4<f32>,
 }
 
 // What changes per drawn part.
@@ -653,6 +658,25 @@ fn lod_share(light: PointLight) -> f32 {
     return smoothstep(LOD_LIGHTS.x, LOD_LIGHTS.y, distance_to_eye) * (1.0 - smoothstep(0.9 * end, end, distance_to_eye));
 }
 
+// What of a light reaches the point `world` (`l` toward the light), as
+// the title's light volumes take it (the evaluator's feed on distant
+// lights, §2): a spot's cone c = sat((cos to its way - cos outer) x
+// scale), C = c² - c³ + 3c⁵ - 2c⁷; its clip plane P = sat(dot(plane.xyz,
+// world - light) + plane.w)², 1 without one.
+fn light_shape(light: PointLight, world: vec3<f32>, l: vec3<f32>) -> f32 {
+    var shape = 1.0;
+    if light.cone.w > -0.99 {
+        let c = clamp((dot(-l, light.cone.xyz) - light.cone.w) * light.shape.x, 0.0, 1.0);
+        let c2 = c * c;
+        shape = c * (c2 * c2 * (3.0 - 2.0 * c2) + c - c2);
+    }
+    if any(light.plane != vec4<f32>(0.0)) {
+        let p = clamp(dot(light.plane.xyz, world - light.place.xyz) + light.plane.w, 0.0, 1.0);
+        shape *= p * p;
+    }
+    return shape;
+}
+
 // The lights that reach a surface (those its grid cell lists, of its
 // room `room` or seen from it through its portals: `rooms.wgsl`), each
 // through the same lobes as the sun, falling off as the inverse square
@@ -673,10 +697,12 @@ fn point_lights(s: Surface, world: vec3<f32>, v: vec3<f32>, wrap: vec3<f32>, pix
             continue;
         }
         let l = to_light * inverseSqrt(d2);
-        // A spot lights what lies in its cone, softened over its edge.
-        let spot = select(1.0, smoothstep(light.cone.w, mix(light.cone.w, 1.0, 0.2), dot(-l, light.cone.xyz)), light.cone.w > -0.99);
+        let shape = light_shape(light, world, l);
+        if shape <= 0.0 {
+            continue;
+        }
         let lobes = sun_light(s, l, v, wrap);
-        sum += (s.albedo * lobes.diffuse + lobes.specular) * light.colour.rgb * frame.lights.z * (window * window / d2) * spot * lod_share(light);
+        sum += (s.albedo * lobes.diffuse + lobes.specular) * light.colour.rgb * frame.lights.z * (window * window / d2) * shape * lod_share(light);
     }
     return sum;
 }

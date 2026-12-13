@@ -80,6 +80,7 @@ fn about(all: &Read, data: &Data, [x, y]: [f32; 2], radius: f32) -> Vec<Light> {
     let mut seen = std::collections::HashSet::new();
     out.retain(|l| seen.insert((l.position.map(|v| (v * 100.0).round() as i32), l.colour, l.intensity.to_bits())));
     lend_strength(&mut out);
+    lend_shape(&mut out);
     drop_indoor_distant(&mut out, data, ([x, y], radius + BEYOND));
     mark_stood_in(&mut out);
     out
@@ -107,6 +108,53 @@ fn lend_strength(lights: &mut [Light]) {
             .find(|(_, reach, place)| (reach - light.reach).abs() <= SAME_REACH && near(*place, light.position));
         if let Some(&(intensity, _, _)) = lent {
             light.intensity = intensity;
+        }
+    }
+}
+
+/// The distant list's light at the same place as `light` (within
+/// [`SAME_PLACE`]) of the same kind, among `twins` (by their cell of
+/// that size).
+fn twin_of<'a>(twins: &'a HashMap<[i32; 3], Vec<Light>>, light: &Light) -> Option<&'a Light> {
+    let [x, y, z] = light.position.map(|v| (v / SAME_PLACE).floor() as i32);
+    let near = |a: [f32; 3], b: [f32; 3]| {
+        (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>() <= SAME_PLACE * SAME_PLACE
+    };
+    (-1..=1)
+        .flat_map(|i| (-1..=1).flat_map(move |j| (-1..=1).map(move |k| [x + i, y + j, z + k])))
+        .filter_map(|c| twins.get(&c))
+        .flatten()
+        .find(|t| t.kind == light.kind && near(t.position, light.position))
+}
+
+/// Gives the light effects the shape of their distant list's twin (at
+/// the same place, of the same kind; the title's tools write the lists
+/// from the effects): its clip plane, and a spot its way and its cones.
+/// The title lights a list light's volume by them (the evaluator's feed
+/// on distant lights, §2 and §4); its full light's own plane and cone
+/// are not decoded, and the effects' spots read pointing along a street
+/// lamp's arm, the twin straight down.
+fn lend_shape(lights: &mut [Light]) {
+    let mut twins: HashMap<[i32; 3], Vec<Light>> = HashMap::new();
+    for l in lights
+        .iter()
+        .filter(|l| l.distant && (l.plane != [0.0; 4] || l.cone > -0.99))
+    {
+        twins
+            .entry(l.position.map(|v| (v / SAME_PLACE).floor() as i32))
+            .or_default()
+            .push(*l);
+    }
+    if twins.is_empty() {
+        return;
+    }
+    for light in lights.iter_mut().filter(|l| !l.distant) {
+        let Some(twin) = twin_of(&twins, light) else {
+            continue;
+        };
+        light.plane = twin.plane;
+        if twin.cone > -0.99 {
+            (light.direction, light.cone, light.inner) = (twin.direction, twin.cone, twin.inner);
         }
     }
 }
@@ -239,6 +287,40 @@ fn read(data: Arc<Data>, cache: PathBuf, ctx: egui::Context) -> Receiver<Read> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_light_effect_takes_its_twins_plane_and_cone() {
+        let along_the_arm = Light {
+            reach: 15.0,
+            distant: false,
+            direction: [1.0, 0.0, 0.0],
+            cone: 0.2,
+            ..Light::distant([1.0, 2.0, 3.0], [255; 3], 300.0, 2)
+        };
+        let twin = Light {
+            direction: [0.0, 0.0, -1.0],
+            cone: 0.5,
+            inner: 0.9,
+            plane: [0.0, 0.0, -2.0, 0.1],
+            ..Light::distant([1.0, 2.0, 3.005], [255; 3], 300.0, 2)
+        };
+        let point = Light {
+            kind: 1,
+            ..along_the_arm
+        };
+        let mut lights = vec![along_the_arm, twin, point];
+        lend_shape(&mut lights);
+        assert_eq!(
+            (
+                lights[0].direction,
+                lights[0].cone,
+                lights[0].inner,
+                lights[0].plane
+            ),
+            (twin.direction, 0.5, 0.9, twin.plane)
+        );
+        assert_eq!(lights[2], point);
+    }
 
     #[test]
     fn a_unit_light_takes_its_stand_ins_intensity() {

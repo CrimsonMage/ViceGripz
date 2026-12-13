@@ -105,7 +105,7 @@ fn list_in(members: &mut [Vec<u32>], [(x0, x1), (y0, y1), (s0, s1)]: [(usize, us
 /// The grid of `lights` (the frame's, `PointLight` of the shader: place
 /// and reach first) seen by `view`: the cells' first entries and counts,
 /// then the entries.
-pub fn grid(lights: &[[f32; 16]], view: &View) -> Vec<u32> {
+pub fn grid(lights: &[crate::gui::lamps::GpuLight], view: &View) -> Vec<u32> {
     let mut members: Vec<Vec<u32>> = vec![Vec::new(); CELLS];
     let perspective = view.tan_half > 0.0;
     for (n, light) in lights.iter().enumerate().take(MOST_LIGHTS).filter(|_| perspective) {
@@ -135,8 +135,8 @@ mod tests {
         View { eye: [0.0; 3], axes: [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]], tan_half: 0.5, aspect: 16.0 / 9.0, near: 0.1 }
     }
 
-    fn light(place: [f32; 3], reach: f32) -> [f32; 16] {
-        let mut out = [0.0; 16];
+    fn light(place: [f32; 3], reach: f32) -> crate::gui::lamps::GpuLight {
+        let mut out = [0.0; crate::gui::lamps::LIGHT_FLOATS];
         out[..4].copy_from_slice(&[place[0], place[1], place[2], reach]);
         out[4] = 1.0;
         out

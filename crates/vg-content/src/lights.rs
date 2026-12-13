@@ -40,6 +40,13 @@ pub struct Light {
     /// (-1: all round, not a spot).
     pub direction: [f32; 3],
     pub cone: f32,
+    /// A spot's inner cone: the cosine of the half angle within which it
+    /// is whole (-1: not given; the light is then softened over the outer
+    /// fifth of its cone, `lamps.rs`).
+    pub inner: f32,
+    /// Its clip plane in the title's record form (`lod.rs`): the light is
+    /// multiplied by sat(dot(xyz, surface - light) + w)²; all zero none.
+    pub plane: [f32; 4],
     /// The bone of its model it hangs on: the hash of the bone's name in
     /// lower case (0: none; its place is then in the model's space, else
     /// in the bone's until [`on_bones`] moves it).
@@ -62,7 +69,7 @@ impl Light {
     /// A light of the distant lists (lit at every hour all round, its
     /// reach not given until its LOD light gives it: `lod.rs`).
     pub fn distant(position: [f32; 3], colour: [u8; 3], intensity: f32, kind: u8) -> Light {
-        Light { position, colour, intensity, kind, reach: 0.0, hours: crate::marks::ALWAYS, direction: [0.0, 0.0, -1.0], cone: -1.0, bone: 0, corona: [0.0; 2], category: 0, distant: true, room: (0, 0) }
+        Light { position, colour, intensity, kind, reach: 0.0, hours: crate::marks::ALWAYS, direction: [0.0, 0.0, -1.0], cone: -1.0, inner: -1.0, plane: [0.0; 4], bone: 0, corona: [0.0; 2], category: 0, distant: true, room: (0, 0) }
     }
 
     /// The light of a model placed by `placement` (its place and its way
@@ -119,9 +126,10 @@ pub struct Found {
 /// hours, colour and kind, the archetype's name (0 for others), the
 /// direction and the cone, the bone, the corona, the category, whether it
 /// is a distant list's (and two bytes unused), and an interior entity's
-/// number (whose interior's item is kept in the archetype's place).
-const RECORD: usize = 68;
-const MAGIC: &[u8; 8] = b"VGLIGHT8";
+/// number (whose interior's item is kept in the archetype's place), then
+/// the inner cone and the clip plane.
+const RECORD: usize = 88;
+const MAGIC: &[u8; 8] = b"VGLIGHT9";
 const HEADER: usize = 56;
 
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
@@ -168,6 +176,7 @@ fn maps_of(system: &[u8]) -> Vec<MapLights> {
     for holder in &structs {
         let (distant_at, lod_at) = (member(holder, distant_name, soa), member(holder, lod_name, lod_soa));
         let size = holder.size as usize;
+        let plane_list = holder.members.iter().find(|m| m.name == lod::PLANE_LIST && m.kind == kind::STRUCT).map(|m| m.offset as usize);
         if size == 0 || (distant_at.is_none() && lod_at.is_none()) {
             continue;
         }
@@ -175,7 +184,8 @@ fn maps_of(system: &[u8]) -> Vec<MapLights> {
         let starts = blocks.iter().filter(|b| b.kind == holder.name && b.segment == crate::image::Segment::System).flat_map(|b| (0..b.size as usize / size).map(move |i| b.offset + i * size));
         for at in starts {
             let distant = soa.zip(distant_at).map(|(soa, inside)| lights_at(system, soa, at + inside)).unwrap_or_default();
-            let lod = lod_soa.zip(lod_at).map(|(soa, inside)| lod::lods_at(system, soa, at + inside)).unwrap_or_default();
+            let plane_list = plane_list.map(|inside| at + inside);
+            let lod = lod_soa.zip(lod_at).map(|(soa, inside)| lod::lods_at(system, soa, at + inside, plane_list)).unwrap_or_default();
             if !distant.is_empty() || !lod.is_empty() {
                 out.push(MapLights { name: word(at, "name"), parent: word(at, "parent"), distant, lod });
             }
@@ -252,6 +262,9 @@ fn record_bytes(out: &mut Vec<u8>, l: &Light, (archetype, ordinal): (u32, u32)) 
     }
     out.extend_from_slice(&[l.category, u8::from(l.distant), 0, 0]);
     out.extend_from_slice(&ordinal.to_le_bytes());
+    for v in [l.inner].iter().chain(&l.plane) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
 }
 
 fn to_bytes(stamp: (u64, u64), found: &Found) -> Vec<u8> {
@@ -285,6 +298,8 @@ fn record_of(r: &[u8]) -> ((u32, u32), Light) {
         kind: r[27],
         direction: [float(32), float(36), float(40)],
         cone: float(44),
+        inner: float(68),
+        plane: [float(72), float(76), float(80), float(84)],
         bone: word(48),
         corona: [float(52), float(56)],
         category: r[60],
@@ -397,7 +412,19 @@ mod tests {
 
     #[test]
     fn kept_lights_read_back_for_the_same_file_only() {
-        let effect = Light { reach: 2.5, hours: 0x00ff_ff00, direction: [0.0, 1.0, 0.0], cone: 0.5, bone: 0x42a5_3815, corona: [0.35, 2.0], category: 2, distant: false, ..Light::distant([7.0, 8.0, 9.0], [9, 8, 7], 1.0, 2) };
+        let effect = Light {
+            reach: 2.5,
+            hours: 0x00ff_ff00,
+            direction: [0.0, 1.0, 0.0],
+            cone: 0.5,
+            inner: 0.8,
+            plane: [0.0, 0.0, 0.2, 1.0374],
+            bone: 0x42a5_3815,
+            corona: [0.35, 2.0],
+            category: 2,
+            distant: false,
+            ..Light::distant([7.0, 8.0, 9.0], [9, 8, 7], 1.0, 2)
+        };
         let found = Found {
             distant: vec![Light::distant([1.0, -2.0, 3.5], [255, 242, 225], 1050.0, 1), Light::distant([0.0, 0.0, 0.0], [1, 2, 3], 0.0, 4)],
             effects: Effects { placed: vec![effect], archetypes: vec![(0xabcd, effect)], interior: vec![(77, 5, effect)] },

@@ -16,10 +16,20 @@
 use vg_content::lights::Light;
 use vg_content::windows::Window;
 
-/// A spot whose direction lies within this of level is lit as a point:
-/// the street lamps' spots point along their arms in the files' frame
-/// (as read, their pools were cut in half), which is not understood yet.
+/// A spot whose direction lies within this of level is lit as a point
+/// when it has no LOD twin to take its way from (`world/lights.rs`:
+/// `lend_shape`): the street lamps' light effects point along their arms
+/// in the files' frame (as read, their pools were cut in half), their
+/// twins straight down.
 const LEVEL_SPOT: f32 = 0.3;
+/// Floats of a light as the GPU takes it (`PointLight` of the shader:
+/// six vectors of four).
+pub const LIGHT_FLOATS: usize = 24;
+pub type GpuLight = [f32; LIGHT_FLOATS];
+/// A spot without an inner cone is softened over this share of the way
+/// from its outer cone's cosine to 1 (the title's light records always
+/// give one: `cone_scale`).
+const SOFT_EDGE: f32 = 0.2;
 /// Lights drawn at most, and those that light hair (the first).
 pub const GLOWS: usize = 131_072;
 pub const LIT_BY: u32 = 64;
@@ -109,19 +119,39 @@ fn glow_of(light: &Light) -> [f32; 4] {
 /// A light as the GPU takes it (`PointLight`): place and reach, colour
 /// (linear; a distant list's bytes over 255) times candela, kind and the room it stands in (`room`:
 /// [`OUTSIDE`], a room's number, [`UNNUMBERED`]), a spot's direction and
-/// the cosine of its cone's half angle (-1 all round), and its glow
-/// ([`glow_of`]).
-pub fn gpu_light(light: &Light, room: u16) -> [f32; 16] {
+/// the cosine of its cone's half angle (-1 all round), its glow
+/// ([`glow_of`]), its clip plane (the title's record form, all zero
+/// none), and the cone's scale ([`cone_scale`]).
+pub fn gpu_light(light: &Light, room: u16) -> GpuLight {
     let gain = light.intensity.max(0.0);
     let [x, y, z] = light.position;
     let [dx, dy, dz] = light.direction;
-    let cone = if dz.abs() < LEVEL_SPOT { -1.0 } else { light.cone };
+    let level = dz.abs() < LEVEL_SPOT;
+    let cone = if level { -1.0 } else { light.cone };
     // A distant list's light volume takes its bytes over 255 as they are
     // (the evaluator's feed 38), a light effect's colour is decoded.
     let [cr, cg, cb] = light.colour.map(|c| if light.distant { f32::from(c) / 255.0 } else { linear(c) } * gain);
     let [gr, gg, gb, glow] = glow_of(light);
     let kind_and_room = f32::from(light.kind.min(7)) + ROOM_STEP * f32::from(room);
-    [x, y, z, reach_of(light), cr, cg, cb, kind_and_room, dx, dy, dz, cone, gr, gg, gb, glow]
+    let [px, py, pz, pw] = light.plane;
+    #[rustfmt::skip]
+    let out = [
+        x, y, z, reach_of(light), cr, cg, cb, kind_and_room, dx, dy, dz, cone, gr, gg, gb, glow,
+        px, py, pz, pw, cone_scale(cone, light.inner), 0.0, 0.0, 0.0,
+    ];
+    out
+}
+
+/// The title's cone scale: 1 / (cos inner - cos outer), by which the
+/// cosine to the light's way beyond the outer cone's is multiplied
+/// (`scene.wgsl`: `light_shape`); without an inner cone the outer's
+/// edge softened over [`SOFT_EDGE`] of the way to 1; 0 all round.
+fn cone_scale(cone: f32, inner: f32) -> f32 {
+    if cone <= -0.99 {
+        return 0.0;
+    }
+    let inner = if inner > cone { inner } else { cone + SOFT_EDGE * (1.0 - cone) };
+    1.0 / (inner - cone).max(1e-4)
 }
 
 /// How far from the eye a light is drawn at most.
@@ -140,7 +170,7 @@ fn range_of(light: &Light) -> f32 {
 /// is as bright as its intensity over its depth (`vs_glow`), so a far
 /// faint light is left out before a near or a bright one. `room_of`
 /// gives the room each stands in ([`gpu_light`]).
-pub fn near(lights: &[Light], (eye, hour): ([f32; 3], u32), in_view: impl Fn([f32; 3]) -> bool, room_of: impl Fn(&Light) -> u16) -> Vec<[f32; 16]> {
+pub fn near(lights: &[Light], (eye, hour): ([f32; 3], u32), in_view: impl Fn([f32; 3]) -> bool, room_of: impl Fn(&Light) -> u16) -> Vec<GpuLight> {
     let mut chosen: Vec<(f32, &Light)> = lights
         .iter()
         .filter(|l| l.intensity > 0.0 && l.hours & (1 << (hour % 24)) != 0)
@@ -180,7 +210,7 @@ fn is_lit(window: &Window) -> bool {
 /// `WindowRecord`): its corner (no reach), its width and its height as
 /// vectors, and its light's colour (`brightness` times the stand-in's,
 /// black where it is not lit).
-fn window_light(window: &Window, brightness: f32) -> [f32; 16] {
+fn window_light(window: &Window, brightness: f32) -> GpuLight {
     let lit = is_lit(window);
     let colour = ROOM_COLOURS[(hash01(window.corner, 2) * ROOM_COLOURS.len() as f32) as usize % ROOM_COLOURS.len()];
     let light = if lit { WINDOW_LIGHT * brightness * (0.4 + 1.2 * hash01(window.corner, 3)) } else { 0.0 };
@@ -188,14 +218,16 @@ fn window_light(window: &Window, brightness: f32) -> [f32; 16] {
     let [x, y, z] = window.corner;
     let [ax, ay, az] = window.across;
     let [ux, uy, uz] = window.up;
-    [x, y, z, 0.0, ax, ay, az, 0.0, ux, uy, uz, 0.0, r, g, b, WINDOW]
+    let mut out = [0.0; LIGHT_FLOATS];
+    out[..16].copy_from_slice(&[x, y, z, 0.0, ax, ay, az, 0.0, ux, uy, uz, 0.0, r, g, b, WINDOW]);
+    out
 }
 
 /// The windows to draw from `eye`, their light times `brightness` (the
 /// timecycle's): those whose middle is within [`WINDOWS_FARTHEST`] in
 /// front of the view's planes (an unlit one within [`UNLIT_FARTHEST`]),
 /// the nearest first, at most [`WINDOWS`].
-pub fn windows_near(windows: &[Window], (eye, brightness): ([f32; 3], f32), in_view: impl Fn([f32; 3]) -> bool) -> Vec<[f32; 16]> {
+pub fn windows_near(windows: &[Window], (eye, brightness): ([f32; 3], f32), in_view: impl Fn([f32; 3]) -> bool) -> Vec<GpuLight> {
     let far2 = WINDOWS_FARTHEST * WINDOWS_FARTHEST;
     let unlit2 = UNLIT_FARTHEST * UNLIT_FARTHEST;
     let mut chosen: Vec<(f32, &Window)> = windows
@@ -221,13 +253,13 @@ pub fn windows_near(windows: &[Window], (eye, brightness): ([f32; 3], f32), in_v
 #[derive(Default)]
 pub struct Chosen {
     key: Option<Vec<i64>>,
-    lights: std::sync::Arc<Vec<[f32; 16]>>,
+    lights: std::sync::Arc<Vec<GpuLight>>,
 }
 
 impl Chosen {
     /// The lights chosen for `key` (what they depend on, in whole
     /// steps), choosing them with `choose` when it is not the last one.
-    pub fn for_key(&mut self, key: Vec<i64>, choose: impl FnOnce() -> Vec<[f32; 16]>) -> std::sync::Arc<Vec<[f32; 16]>> {
+    pub fn for_key(&mut self, key: Vec<i64>, choose: impl FnOnce() -> Vec<GpuLight>) -> std::sync::Arc<Vec<GpuLight>> {
         if self.key.as_ref() != Some(&key) {
             self.lights = std::sync::Arc::new(choose());
             self.key = Some(key);
@@ -307,5 +339,18 @@ mod tests {
         let chosen = windows_near(&[at(2001.0, z), at(2003.0, z)], ([0.0; 3], 1.0), |_| true);
         assert_eq!(chosen.len(), 1);
         assert_eq!(chosen[0][0], 2001.0);
+    }
+
+    #[test]
+    fn a_spot_takes_its_plane_and_the_titles_cone_scale() {
+        let spot = Light { kind: 2, direction: [0.0, 0.0, -1.0], cone: 0.5, inner: 0.9, plane: [0.0, 0.0, 0.2, 1.04], ..Light::distant([0.0; 3], [255; 3], 100.0, 2) };
+        let g = gpu_light(&spot, OUTSIDE);
+        assert_eq!(&g[16..20], &[0.0, 0.0, 0.2, 1.04]);
+        assert!((g[20] - 2.5).abs() < 1e-4);
+        // No inner cone: the outer's edge softened over a fifth of the way.
+        assert!((gpu_light(&Light { inner: -1.0, ..spot }, OUTSIDE)[20] - 10.0).abs() < 1e-3);
+        // All round: no scale; a level spot (no twin gave it a way) too.
+        assert_eq!(gpu_light(&Light { cone: -1.0, ..spot }, OUTSIDE)[20], 0.0);
+        assert_eq!(gpu_light(&Light { direction: [1.0, 0.0, 0.0], ..spot }, OUTSIDE)[11], -1.0);
     }
 }

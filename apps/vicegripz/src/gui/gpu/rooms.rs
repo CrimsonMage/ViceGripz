@@ -154,7 +154,7 @@ pub fn sunlit(room: &RoomLight, toward: [f32; 3], light: [f32; 3]) -> Sunlit {
 /// room's number from 1 less one: the lights of `lights` (`PointLight`s:
 /// colour times candela, times `scale`; the room in the fourth of the
 /// colour over `room_step`) that reach at least [`LAMP_REACH`].
-pub fn lamp_power(lights: &[[f32; 16]], (scale, room_step): (f32, f32), rooms: usize) -> Vec<[f32; 3]> {
+pub fn lamp_power(lights: &[crate::gui::lamps::GpuLight], (scale, room_step): (f32, f32), rooms: usize) -> Vec<[f32; 3]> {
     let mut out = vec![[0.0; 3]; rooms];
     for light in lights.iter().filter(|l| l[3] >= LAMP_REACH) {
         let room = (light[7] / room_step).floor() as usize;
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_rooms_lamps_light_it_evenly_and_a_glow_does_not() {
-        let mut lamp = [0.0f32; 16];
+        let mut lamp = [0.0f32; crate::gui::lamps::LIGHT_FLOATS];
         lamp[..8].copy_from_slice(&[0.0, 0.0, 2.5, 6.0, 100.0, 100.0, 100.0, 1.0 + 8.0 * 2.0]);
         lamp[11] = -1.0;
         let glow = { let mut g = lamp; g[3] = 0.2; g };

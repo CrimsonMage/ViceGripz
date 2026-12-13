@@ -417,7 +417,7 @@ pub struct Frame {
     /// `lit_by` light the surfaces too.
     /// Shared with the view, which keeps them while it does not move (the
     /// same `Arc` is not sent to the GPU again).
-    pub lights: std::sync::Arc<Vec<[f32; 16]>>,
+    pub lights: std::sync::Arc<Vec<crate::gui::lamps::GpuLight>>,
     pub lit_by: u32,
     /// The timecycle's weather at an hour: the sky, the sun or the moon,
     /// the fog and the exposure are its (`atmosphere.rs`); `None` keeps

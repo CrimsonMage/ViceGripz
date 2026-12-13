@@ -328,7 +328,8 @@ fn hair_light(colour: vec3<f32>, t: vec3<f32>, n: vec3<f32>, v: vec3<f32>, l: ve
         if window <= 0.0 {
             continue;
         }
-        out.direct += hair_bsdf(t, n, to_light * inverseSqrt(d2), v, view) * light.colour.rgb * frame.lights.z * (window * window / d2);
+        let l = to_light * inverseSqrt(d2);
+        out.direct += hair_bsdf(t, n, l, v, view) * light.colour.rgb * frame.lights.z * (window * window / d2) * light_shape(light, world, l);
     }
     // The sky: its light about the strand (the plane square to it, seen
     // from the eye) in the strand's colour. The title's hair lighting has

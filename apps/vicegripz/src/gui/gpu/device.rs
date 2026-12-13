@@ -23,7 +23,7 @@ pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 10 + 4 * (crate::wind_table::WIND_FLO
 /// Bytes of a light (`PointLight` in the shader), and the lights a view
 /// holds at most (the lights, the nearest first, then the windows:
 /// `lamps.rs`'s `GLOWS` and `WINDOWS`).
-pub const LIGHT_BYTES: u64 = 64;
+pub const LIGHT_BYTES: u64 = 4 * crate::gui::lamps::LIGHT_FLOATS as u64;
 pub const MAX_LIGHTS: u64 = 131_072 + 65_536;
 /// Vectors of four floats the rooms' light takes at most (`rooms` of the
 /// shader: two per room, four per opening).

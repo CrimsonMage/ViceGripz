@@ -41,12 +41,14 @@ struct Params {
 // A window as `lamps.rs` hands it among the frame's lights: a corner, its
 // width and its height as vectors (the window lies back from the corner
 // along both), and its light's colour (the title's bytes over 255; black
-// where it is not lit).
+// where it is not lit); the last two vectors are a light's plane and
+// cone scale (`PointLight` of `scene.wgsl`), unused by a window.
 struct WindowRecord {
     corner: vec4<f32>,
     across: vec4<f32>,
     up: vec4<f32>,
     light: vec4<f32>,
+    unused: array<vec4<f32>, 2>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;

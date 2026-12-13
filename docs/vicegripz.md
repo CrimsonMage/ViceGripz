@@ -4338,9 +4338,18 @@ distant light in the same order (68 and 68, 191 and 191 in the
 samples); every one of the 492,298 pairs so (`lights::lod`). A distant
 light takes its LOD light's reach (`falloff`: the middle 1.75 m, one in
 ten 10 m and more, a street lamp's 15 m), direction (a street lamp's
-straight down) and, for a spot, its cone: the outer cone byte taken as
-the half angle in 255ths of half a turn (a street lamp's 99: 70
-degrees; a reading of the samples, not confirmed).
+straight down) and, for a spot, its cones: the outer and inner cone
+bytes taken as half angles in 255ths of half a turn (a street lamp's 99
+and 42: 70 and 30 degrees; the evaluator's feed on distant lights, §4,
+measured the title's light records against them). It takes its clip
+plane too: the LOD map's plane list (a `CMapData` member 592 bytes after
+`LODLightsSOA`, two arrays: unit normal and offset, and a width f per
+plane) and each LOD light's [first, end) pair into it (two u16; 130,761
+of the 492,298 have one, the evaluator's red tower beacon (0, 0, 0.2,
+1.037) as the title holds it), held as the title's light record holds
+it, (normal / |f|, offset / |f| + 1 where f > 0); a width of 0 is left
+out (its record form was not seen). The struct's array of 32-byte
+records is not the planes: world coordinates per group of lights.
 
 At night the World view hands the view the distant lights within 3 km of
 the region's circle and the light effects within 500 m, each once (some
@@ -4372,10 +4381,16 @@ or 3,500 m by category (small, medium, large), eased out over the last
 tenth; beyond, only its point is drawn. Its colour is its bytes over 255,
 not decoded (the volume's law). Before, one without a light effect found
 lit what was near as it was, at every distance: a red tower beacon of
-15,000 cd flooded the roof under it. Not read yet: each light's clip
-plane (42% have one: the map's plane list after `LODLightsSOA`, a [first,
-end) pair per LOD light; it keeps a lamp from lighting what it is
-mounted on) and a per-light gate by hour or state. A distant list's light that stands in a room of a
+15,000 cd flooded the roof under it. A light is multiplied by its clip
+plane's sat(dot(plane.xyz, surface - light) + plane.w)² (it keeps a lamp
+from lighting what it is mounted on: the tower beacon whole at and above
+its height, nothing from 5.2 m below) and a spot by the title's cone
+curve: with c = sat((cos to the surface - cos outer) / (cos inner - cos
+outer)), c(c⁴(3 - 2c²) + c - c²) (`light_shape` of `scene.wgsl`, hair
+too). A light effect takes the plane, and a spot its twin's way and
+cones, from its distant list's twin at the same place of the same kind
+(`world/lights.rs` `lend_shape`: the title's tools write the lists from
+the effects). Not read yet: a per-light gate by hour or state. A distant list's light that stands in a room of a
 placed interior (its point in a room's box, `rooms::Layout::room_at`) is
 left out: the lists stand in for the outside, and a room is lit by its
 own fittings (a prison cell's LOD ceiling light of 2,574 cd, 0.9 m over
@@ -4435,10 +4450,15 @@ Not read yet: the models' own lights (if their drawables hold any), the
 interiors' entities' effects; capsules are lit as points. A light
 effect's `colour` is the third of its three colours (an orange in the
 sample), not the first; a spot (type 2) shines along its `direction`
-within its `coneOuterAngle`, softened over the cone's last fifth; a spot
-whose direction lies within 0.3 of level is lit as a point (the street
-lamps' spots point along their arms as read, their pools cut in half: the
-frame of `direction` is not understood).
+within its `coneOuterAngle`, whole within its `coneInnerAngle` (where
+given and inside the outer; else softened over the last fifth of the way
+from the outer cone's cosine to 1), by the title's cone curve above; a
+spot whose direction lies within 0.3 of level, with no twin to take its
+way from, is lit as a point (the street lamps' spots point along their
+arms as read, their twins straight down: the frame of `direction` is not
+understood). A light goes to the GPU as six vectors of four (96 bytes:
+`lamps.rs` `GpuLight`), the plane and the cone's scale after the sixteen
+floats it had.
 
 **The lit windows** (`vg_content::windows`, `gui/gpu/windows.rs`,
 `windows.wgsl`). The title lights its buildings' windows at night with
@@ -4537,7 +4557,7 @@ room's colour gives way to the facade's albedo by sat(1.244 (a − 0.196))
 kept in each entity's space by the interior's directory and the entity's
 number among the directory's entity records, as an interior's placed
 entity names them (`Placement::item`, `ordinal`, with `archive`), and
-placed with it (cache `VGLIGHT8`); the archetypes' lights of the
+placed with it (cache `VGLIGHT9`); the archetypes' lights of the
 props inside are placed at their placements as outside.
 
 A picture the self-test asks for (`snap:`) waits until the lights and
