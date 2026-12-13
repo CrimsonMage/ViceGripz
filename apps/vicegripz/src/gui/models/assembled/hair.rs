@@ -135,7 +135,6 @@ pub fn grow_style(data: &Data, hair: &HairRequest, rig: &Rig, posing: (Stance, &
         });
         let layers: Vec<(groom::Entry, groom::Groom)> =
             fitting[k].grooms.iter().filter(|g| !hair.hidden.contains(&g.item)).filter_map(|g| Some((*g, read_groom(data, g)?))).collect();
-        built.cap_roots = layers.iter().flat_map(|(_, g)| guide_roots(g)).collect();
         let mut grown = Grown {
             style: k,
             layers: Vec::new(),

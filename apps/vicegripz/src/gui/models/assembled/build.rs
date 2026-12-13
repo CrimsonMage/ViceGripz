@@ -88,9 +88,6 @@ pub struct Built {
     /// what the one drawn as strands came to.
     pub styles: Vec<vg_content::groom::Style>,
     pub strands: Option<super::hair::Grown>,
-    /// The roots of the strands' style's guides, in the bind pose: where
-    /// the head's scalp is capped in the hair's colour.
-    pub cap_roots: Vec<[f32; 3]>,
     /// The face, ready to move (`super::face`), and the face grooms that
     /// follow it (`super::hair::grow_face_hair`).
     pub face: Option<super::face::FaceAnim>,
@@ -577,7 +574,7 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     let images: Vec<Option<Loaded3>> = request.placed.iter().map(|p| load(data, p.model)).collect();
     let materials: Vec<&model::Material> = images.iter().flatten().filter(|_| request.kind == Kind::Vehicle).flat_map(|(_, d, _)| &d.materials).collect();
     let paint = paint_slots(&materials, data);
-    let mut built = Built { pieces: Vec::new(), gpu: Vec::new(), textures: Vec::new(), families: HashMap::new(), skeleton: None, styles: Vec::new(), strands: None, cap_roots: Vec::new(), face: None, face_strands: Vec::new() };
+    let mut built = Built { pieces: Vec::new(), gpu: Vec::new(), textures: Vec::new(), families: HashMap::new(), skeleton: None, styles: Vec::new(), strands: None, face: None, face_strands: Vec::new() };
     let whole = request.skeleton.and_then(|m| skeleton_of(data, m));
     let posing = whole.as_ref().filter(|_| matches!(request.kind, Kind::Ped | Kind::Animal)).map(|s| posing(s, request, &images));
     let rigid = if request.kind == Kind::Vehicle { rigid(request, &images).filter(|r| !r.is_rest()) } else { None };
@@ -592,7 +589,6 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
         super::hair::grow_face_hair(data, &request.hair, &p.rig, (p.stance, &p.skins), follow.as_ref(), &request.on_gpu, &mut built);
     }
     let strands_drawn = built.strands.is_some();
-    let cap_roots = std::mem::take(&mut built.cap_roots);
     let face = face_map(data, cache, request, &images);
     let mut ids = Vec::new();
     for (n, (placed, found)) in request.placed.iter().zip(&images).enumerate() {
@@ -606,7 +602,7 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
         let slot_tint = request.slot_tints.get(n).copied().unwrap_or(tint::NONE);
         let rigid = rigid.as_ref().filter(|_| placed.role == Role::Body || is_damage(&placed.role));
         let palette_rows = request.palette_rows.get(&slot_tint).copied();
-        let shade = Shade { data, request, paint: &paint, slot_tint, palette_rows, posing: posing.as_ref(), rigid, cap_roots: &cap_roots, face, follow: follow.as_ref() };
+        let shade = Shade { data, request, paint: &paint, slot_tint, palette_rows, posing: posing.as_ref(), rigid, face, follow: follow.as_ref() };
         let piece = read_piece(&shade, placed, found, &mut built.gpu, &mut ids);
         for sub in &piece.subs {
             *built.families.entry(sub.family).or_default() += 1;
@@ -633,11 +629,6 @@ pub fn read(data: &Data, cache: &Mutex<TextureCache>, request: &Request) -> Buil
     // After any the hair pushed (its style's rows, `hair::rows_texture`).
     built.textures.extend(textures(data, cache, ids.into_iter().filter(|id| !request.textures_on_gpu.contains(id))));
     built
-}
-
-/// The head bone's place (y, z) in the bind pose.
-fn head_place(rig: &Rig) -> Option<[f32; 2]> {
-    rig.named("SKEL_Head").map(|h| [rig.bind[h][1][3], rig.bind[h][2][3]])
 }
 
 /// The worn head's scalp in the bind pose: its finest points more than
@@ -767,8 +758,6 @@ struct Shade<'a> {
     posing: Option<&'a Posing>,
     /// A vehicle's body or damaged part posed, its hidden panels gone.
     rigid: Option<&'a Rigid>,
-    /// Where the hair grows (`Built::cap_roots`).
-    cap_roots: &'a [[f32; 3]],
     /// The worn head's painted colour map (`face_map`), by its id.
     face: Option<u64>,
     /// What the head and eye cap follow the face rig by, when it moves.
@@ -848,65 +837,6 @@ fn push_cards(shade: &Shade, placed: &Placed, level: usize, k: usize, cards: vg_
     }
 }
 
-/// How near a root a scalp point must lie to be capped.
-const CAP_REACH: f32 = 0.015;
-/// How far out of the skin the cap lies.
-const CAP_LIFT: f32 = 0.0012;
-
-/// The scalp's cap: the head's triangles all of whose points (in the bind
-/// pose, `bind`) lie within [`CAP_REACH`] of a root of the hair or on the
-/// back of the scalp (over and behind the head bone: `head` its y and z),
-/// on the back half of the head only, taken
-/// from the posed head (`posed`) and lifted a little out of the skin. The
-/// title's heads carry their scalp's colour in their colour map, which is
-/// not read; without it the skin showed bare between the strands' roots.
-fn scalp_cap(bind: &vg_content::mesh::Mesh, posed: &vg_content::mesh::Mesh, roots: &[[f32; 3]], head: Option<[f32; 2]>) -> Option<vg_content::mesh::Mesh> {
-    if roots.is_empty() {
-        return None;
-    }
-    // The back of the scalp: strands of a long style pass over it with no
-    // root near (a ponytail's back of head). Toward the face only near a
-    // root, so the cap never shows past the hairline.
-    let scalp = |p: [f32; 3]| head.is_some_and(|[y, z]| p[2] > z + 0.05 && p[1] > y);
-    let cell = |p: [f32; 3]| p.map(|c| (c / CAP_REACH).floor() as i32);
-    let mut grid: HashMap<[i32; 3], Vec<[f32; 3]>> = HashMap::new();
-    for &r in roots {
-        grid.entry(cell(r)).or_default().push(r);
-    }
-    let near = |p: [f32; 3]| {
-        let c = cell(p);
-        (-1..=1).any(|x| (-1..=1).any(|y| (-1..=1).any(|z| grid.get(&[c[0] + x, c[1] + y, c[2] + z]).is_some_and(|l| l.iter().any(|r| (0..3).map(|k| (r[k] - p[k]).powi(2)).sum::<f32>() <= CAP_REACH * CAP_REACH)))))
-    };
-    // Only the back half: toward the face the cap's whole triangles
-    // showed as a dark saw-tooth past the hairline.
-    let behind = |p: [f32; 3]| head.is_some_and(|[y, _]| p[1] > y - 0.03);
-    let capped: Vec<bool> = bind.points.iter().map(|&p| behind(p) && (near(p) || scalp(p))).collect();
-    let triangles: Vec<[u32; 3]> = posed.triangles.iter().copied().filter(|t| t.iter().all(|&i| capped[i as usize])).collect();
-    if triangles.is_empty() {
-        return None;
-    }
-    let normals = vg_content::mesh::face_normals(&posed.points, &posed.triangles);
-    let points = posed.points.iter().zip(&normals).map(|(p, n)| std::array::from_fn(|a| p[a] + n[a] * CAP_LIFT)).collect();
-    let mut cap = vg_content::mesh::Mesh::plain(points, triangles);
-    cap.normals = normals;
-    Some(cap)
-}
-
-/// The scalp's cap as a geometry of its own, in the hair's colour (the
-/// shell of the hair family: its colour in shadow).
-fn push_cap(shade: &Shade, placed: &Placed, level: usize, k: usize, cap: vg_content::mesh::Mesh, piece: &mut Piece, gpu: &mut Vec<(u64, CpuModel)>) {
-    // Another style is another cap: the roots' count in the key.
-    let style = shade.cap_roots.len() & 0x3fff;
-    let key = posed_key(placed.model, level, 0x4_0000 | style << 2 | (k & 3), shade.posing.map(|p| p.stance));
-    let (low, high) = cap.bounds();
-    let loaded = Loaded { parts: vec![Part { mesh: cap, material: 0 }], ..Loaded::default() };
-    let look = Look { family: Family::Hair, tint: tint::HAIR, stack: 0, ..Look::default() };
-    piece.subs.push(Sub { key, material: 0, shader: 0, family: Family::Hair, triangles: loaded.triangles(), low, high });
-    if !shade.request.on_gpu.contains(&key) {
-        gpu.push((key, CpuModel::new(&loaded, &[look])));
-    }
-}
-
 /// Where a geometry stands: its placed model, image and drawable, the
 /// level read and its number in it.
 struct At<'a> {
@@ -947,7 +877,7 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
         if shell && let Some(p) = shade.posing {
             mesh = hair_over_shell(shade, p, mesh, piece.name.as_deref().unwrap_or_default(), &mut cards);
         }
-        let face_bind = shade.posing.and_then(|p| pose_geometry(shade, p, &at, geometry, &mut mesh, &mut cards, &mut piece, gpu));
+        let face_bind = shade.posing.and_then(|p| pose_geometry(shade, p, &at, geometry, &mut mesh, &mut cards, &piece));
         if let Some(cards) = cards {
             push_cards(shade, placed, level, k, cards, &mut piece, gpu);
         }
@@ -962,12 +892,11 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
     piece
 }
 
-/// A geometry (and the hair cards over it) skinned to the pose; a worn
-/// head's scalp capped where the hair grows. A geometry that follows the
-/// face rig (`super::face::follow`) gives back its mesh before posing and
-/// its palette on the rig, to move again over time; a head that has a
-/// face network, that too on its own skin (`super::network`).
-#[allow(clippy::too_many_arguments)]
+/// A geometry (and the hair cards over it) skinned to the pose. A
+/// geometry that follows the face rig (`super::face::follow`) gives back
+/// its mesh before posing and its palette on the rig, to move again over
+/// time; a head that has a face network, that too on its own skin
+/// (`super::network`).
 fn pose_geometry(
     shade: &Shade,
     p: &Posing,
@@ -975,8 +904,7 @@ fn pose_geometry(
     geometry: &model::Geometry,
     mesh: &mut vg_content::mesh::Mesh,
     cards: &mut Option<vg_content::mesh::Mesh>,
-    piece: &mut Piece,
-    gpu: &mut Vec<(u64, CpuModel)>,
+    piece: &Piece,
 ) -> Option<(vg_content::mesh::Mesh, Vec<Option<usize>>, Option<super::network::NetworkHead>)> {
     // A garment's own bones follow the body's skin beneath where there
     // is a body, else the main bone their name or their points say.
@@ -1000,11 +928,6 @@ fn pose_geometry(
     }
     let bind = mesh.clone();
     pose::skin_mesh(mesh, &p.rig, &map, &p.skins, under);
-    if at.placed.role == Role::Part("head".into())
-        && let Some(cap) = scalp_cap(&bind, mesh, shade.cap_roots, head_place(&p.rig))
-    {
-        push_cap(shade, at.placed, at.level, at.k, cap, piece, gpu);
-    }
     follows.then_some((bind, map, network))
 }
 
