@@ -37,16 +37,16 @@ const ROOM_GLOW_PER_MULTIPLIER: f32 = 0.003;
 // glass's scale on the room's light (below 0: off); the glow's exponent
 // (rgb).
 fn room_terms() -> vec4<f32> {
-    return uber.contrast;
+    return record.uber.contrast;
 }
 fn room_absorption() -> vec4<f32> {
-    return uber.threshold;
+    return record.uber.threshold;
 }
 fn room_glass() -> vec4<f32> {
-    return uber.tint_amount;
+    return record.uber.tint_amount;
 }
 fn room_glow_exponent() -> vec3<f32> {
-    return uber.switches.xyz;
+    return record.uber.switches.xyz;
 }
 
 // The translated program a part runs (bit 30, `draw.rs`): its number in
@@ -58,7 +58,7 @@ fn xlate_program() -> u32 {
     if !has(30u) || flora_program() != FLORA_NONE {
         return XLATE_NONE;
     }
-    return u32(round(uber.switches.w));
+    return u32(round(record.uber.switches.w));
 }
 
 // Whether the part is an interior's window.
@@ -146,7 +146,7 @@ fn room_frame(n: vec3<f32>, tangent: vec4<f32>, dp1: vec3<f32>, dp2: vec3<f32>, 
 // it before `exit`.
 fn room_card(b: RoomBox, ray: vec3<f32>, exit: f32, card: f32, footprint: vec2<f32>) -> vec4<f32> {
     let code = u32(round(card * 255.0));
-    if code == 255u || textureDimensions(t_colour0).x <= 1u || ray.z <= 1e-4 {
+    if code == 255u || textureDimensions(material_textures[record.maps.colour0]).x <= 1u || ray.z <= 1e-4 {
         return vec4<f32>(0.0);
     }
     let along = room_terms().x * b.depth / ray.z;
@@ -166,7 +166,7 @@ fn room_card(b: RoomBox, ray: vec3<f32>, exit: f32, card: f32, footprint: vec2<f
     let x = select(at.x, 1.0 - at.x, (step & 1u) == 1u);
     let offset = vec2<f32>(select(0.0, 0.5, quadrant == 2u || quadrant > 3u), select(0.0, 0.5, quadrant >= 3u));
     let uv = vec2<f32>(x, at.y) * 0.5 + offset;
-    let texel = textureSampleGrad(t_colour0, linear_clamp, uv, vec2<f32>(footprint.x * 0.5, 0.0), vec2<f32>(0.0, footprint.y * 0.5));
+    let texel = textureSampleGrad(material_textures[record.maps.colour0], linear_clamp, uv, vec2<f32>(footprint.x * 0.5, 0.0), vec2<f32>(0.0, footprint.y * 0.5));
     return vec4<f32>(texel.rgb, clamp(texel.a * 2.0, 0.0, 1.0));
 }
 
@@ -244,7 +244,7 @@ fn interior_window(in: Varyings, alpha: f32, layer_alpha: f32, facade: vec3<f32>
     out.albedo = facade * clamp((alpha - 0.15686) * 1.18605, 0.0, 1.0);
     let nov = clamp(dot(n, v), 1e-4, 1.0);
     out.emissive = window_glow(emissive, nov);
-    if textureDimensions(t_room).x <= 1u {
+    if textureDimensions(material_cubes[record.cubes.x]).x <= 1u {
         return out;
     }
     let axes = room_frame(n, in.tangent, dp1, dp2, place_dx, place_dy);
@@ -263,9 +263,9 @@ fn interior_window(in: Varyings, alpha: f32, layer_alpha: f32, facade: vec3<f32>
     let across = max(1.0, round(20.0 * in.room_codes.a));
     let footprint = vec2<f32>(max(length(place_dx), length(place_dy)) * across, max(length(place_dx), length(place_dy)));
     let behind = 1.0 + exit / max(length(frame.eye.xyz - in.world), 0.1);
-    let side = f32(textureDimensions(t_room).x);
+    let side = f32(textureDimensions(material_cubes[record.cubes.x]).x);
     let level = log2(max(max(footprint.x, footprint.y) * side * behind, 1.0));
-    var colour = textureSampleLevel(t_room, linear_clamp, direction, level).rgb;
+    var colour = textureSampleLevel(material_cubes[record.cubes.x], linear_clamp, direction, level).rgb;
     let card = room_card(b, ray, exit, in.room_codes.b, footprint * (1.0 + room_terms().x * b.depth / max(length(frame.eye.xyz - in.world), 0.1)));
     colour = mix(mix(colour, card.rgb, card.a), facade, frame_share(alpha));
     let refracted_cos = ray.z / max(length(ray), 1e-4);
@@ -284,8 +284,8 @@ fn interior_window(in: Varyings, alpha: f32, layer_alpha: f32, facade: vec3<f32>
     // evaluator's feed, A1.1): which windows are lit at night is its
     // window boxes' doing, multiplying this light (`windows.wgsl`;
     // `scene.wgsl`'s `night_window_factor`).
-    let has_light = textureDimensions(t_room_light).x > 1u;
-    let lamp = select(vec3<f32>(1.0), textureSampleLevel(t_room_light, linear_clamp, direction, level).rgb, has_light);
+    let has_light = textureDimensions(material_cubes[record.cubes.y]).x > 1u;
+    let lamp = select(vec3<f32>(1.0), textureSampleLevel(material_cubes[record.cubes.y], linear_clamp, direction, level).rgb, has_light);
     let lamps = lamp * room_glow_multiplier() * ROOM_GLOW_PER_MULTIPLIER * frame.switches.y;
     out.emissive += colour * lamps * room_gates(alpha) * glass_through(nov, refracted_cos);
     return out;

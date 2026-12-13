@@ -630,14 +630,12 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
         // Ray queries for the ray-traced shadows, where the adapter has
         // them (`gpu/raytrace.rs`).
         let rays = gpu::raytrace::wanted_features(adapter);
-        let limits = wgpu::Limits {
-            max_texture_dimension_2d: gpu::LARGEST_SIDE,
-            max_immediate_size: if features.contains(wgpu::Features::IMMEDIATES) { 128 } else { 0 },
-            // A part binds the frame's textures and its material's (up to
-            // a four-layer material's thirteen more).
-            max_sampled_textures_per_shader_stage: gpu::device::STAGE_TEXTURES.min(adapter.limits().max_sampled_textures_per_shader_stage).max(base.max_sampled_textures_per_shader_stage),
-            ..base
-        };
+        // A part reads the frame's textures and the texture table of
+        // every material's (`gpu/materials.rs`).
+        let limits = gpu::device::with_table_limits(
+            wgpu::Limits { max_texture_dimension_2d: gpu::LARGEST_SIDE, max_immediate_size: if features.contains(wgpu::Features::IMMEDIATES) { 128 } else { 0 }, ..base },
+            &adapter.limits(),
+        );
         wgpu::DeviceDescriptor {
             label: Some("vicegripz"),
             required_features: features | rays,

@@ -186,7 +186,7 @@ fn hair_band(in: Varyings) -> u32 {
 fn hair_row(in: Varyings, row: u32) -> vec4<f32> {
     let along = clamp(in.uv.y, 0.0, 1.0) * (HAIR_ROW_SAMPLES - 1.0) + 0.5;
     let at = vec2<f32>(along / HAIR_ROW_SAMPLES, (f32(row) + 0.5) / HAIR_ROWS);
-    return textureSampleLevel(t_packed, linear_clamp, at, 0.0);
+    return textureSampleLevel(material_textures[record.maps.packed], linear_clamp, at, 0.0);
 }
 
 // The strand's material (roughness, binormal roughness, translucency):

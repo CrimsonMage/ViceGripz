@@ -97,13 +97,13 @@ fn wind_curve(t: f32) -> f32 {
 // program), where a four-layer material keeps its values.
 fn flora_row(k: u32) -> vec4<f32> {
     switch k {
-        case 0u: { return uber.transform_a; }
-        case 1u: { return uber.transform_b; }
-        case 2u: { return uber.uv_set; }
-        case 3u: { return uber.bumpiness; }
-        case 4u: { return uber.contrast; }
-        case 5u: { return uber.threshold; }
-        default: { return uber.softness; }
+        case 0u: { return record.uber.transform_a; }
+        case 1u: { return record.uber.transform_b; }
+        case 2u: { return record.uber.uv_set; }
+        case 3u: { return record.uber.bumpiness; }
+        case 4u: { return record.uber.contrast; }
+        case 5u: { return record.uber.threshold; }
+        default: { return record.uber.softness; }
     }
 }
 
@@ -449,14 +449,14 @@ fn emissive_uv(uv: vec2<f32>, uv2: vec2<f32>) -> vec2<f32> {
 fn flora_sample(t: Sampled, in: Varyings) -> Sampled {
     var out = t;
     if flora_program() == FLORA_EMISSIVE {
-        out.emissive = textureSample(t_emissive, linear_repeat, emissive_uv(in.uv, in.uv2));
+        out.emissive = textureSample(material_textures[record.maps.emissive], linear_repeat, emissive_uv(in.uv, in.uv2));
     }
     if flora_program() == FLORA_IMPOSTER {
         // The atlases hold their values times the coverage.
-        let colour = imposter_texels(t_colour, in);
+        let colour = imposter_colour(in);
         let coverage = max(colour.a, 1e-4);
         out.colour = vec4<f32>(colour.rgb / coverage, colour.a);
-        out.packed = imposter_texels(t_packed, in) / coverage;
+        out.packed = imposter_packed(in) / coverage;
     }
     return out;
 }
@@ -465,7 +465,7 @@ fn flora_sample(t: Sampled, in: Varyings) -> Sampled {
 
 // The level of detail the colour texture is read at.
 fn colour_level(uv: vec2<f32>) -> f32 {
-    let texels = uv * vec2<f32>(textureDimensions(t_colour));
+    let texels = uv * vec2<f32>(textureDimensions(material_textures[record.maps.colour]));
     let dx = dpdx(texels);
     let dy = dpdy(texels);
     return 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8));
@@ -563,7 +563,7 @@ fn flora_cut(alpha: f32, in: Varyings) {
             if !has(0u) {
                 discard;
             }
-            cover_share(imposter_texels(t_colour, in).a, in);
+            cover_share(imposter_colour(in).a, in);
         }
         default: {}
     }
@@ -1001,22 +1001,44 @@ fn imposter_weights(in: Varyings) -> vec3<f32> {
     return vec3<f32>(in.stream.w, in.second.w, max(1.0 - in.stream.w - in.second.w, 0.0));
 }
 
-// View `view`'s texel of `atlas` at `uv` across its tile (nothing
-// outside the tile; the filter kept inside it).
-fn imposter_view_texel(atlas: texture_2d<f32>, uv: vec2<f32>, view: u32) -> vec4<f32> {
-    let edge = 0.5 * f32(IMPOSTER_FRAMES) / f32(textureDimensions(atlas).x);
+// Where view `view`'s texel at `uv` is in an atlas `size` texels wide,
+// the filter kept inside its tile (xy), and 1 where `uv` is on the tile
+// at all, 0 outside it (z).
+fn imposter_place(size: u32, uv: vec2<f32>, view: u32) -> vec3<f32> {
+    let edge = 0.5 * f32(IMPOSTER_FRAMES) / f32(size);
     let inside = clamp(uv, vec2<f32>(edge), vec2<f32>(1.0 - edge));
     let tile = vec2<f32>(f32(view % IMPOSTER_FRAMES), f32(view / IMPOSTER_FRAMES));
-    let texel = textureSample(atlas, linear_clamp, (tile + inside) / f32(IMPOSTER_FRAMES));
     let within = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
-    return select(vec4<f32>(0.0), texel, within);
+    return vec3<f32>((tile + inside) / f32(IMPOSTER_FRAMES), select(0.0, 1.0, within));
 }
 
-// `atlas`'s three views blended (values times the coverage).
-fn imposter_texels(atlas: texture_2d<f32>, in: Varyings) -> vec4<f32> {
+// The colour atlas's three views blended (values times the coverage).
+// The colour and packed atlases are read by functions of their own so
+// that each names its map: a map passed in would be an index the shader
+// cannot prove is the same over a draw.
+fn imposter_colour(in: Varyings) -> vec4<f32> {
     let frames = imposter_frames(in);
     let w = imposter_weights(in);
-    return imposter_view_texel(atlas, in.uv, frames.x) * w.x + imposter_view_texel(atlas, in.uv2, frames.y) * w.y + imposter_view_texel(atlas, in.tangent.xy, frames.z) * w.z;
+    let size = textureDimensions(material_textures[record.maps.colour]).x;
+    let a = imposter_place(size, in.uv, frames.x);
+    let b = imposter_place(size, in.uv2, frames.y);
+    let c = imposter_place(size, in.tangent.xy, frames.z);
+    return textureSample(material_textures[record.maps.colour], linear_clamp, a.xy) * (a.z * w.x)
+        + textureSample(material_textures[record.maps.colour], linear_clamp, b.xy) * (b.z * w.y)
+        + textureSample(material_textures[record.maps.colour], linear_clamp, c.xy) * (c.z * w.z);
+}
+
+// The packed atlas's three views blended, as `imposter_colour`.
+fn imposter_packed(in: Varyings) -> vec4<f32> {
+    let frames = imposter_frames(in);
+    let w = imposter_weights(in);
+    let size = textureDimensions(material_textures[record.maps.packed]).x;
+    let a = imposter_place(size, in.uv, frames.x);
+    let b = imposter_place(size, in.uv2, frames.y);
+    let c = imposter_place(size, in.tangent.xy, frames.z);
+    return textureSample(material_textures[record.maps.packed], linear_clamp, a.xy) * (a.z * w.x)
+        + textureSample(material_textures[record.maps.packed], linear_clamp, b.xy) * (b.z * w.y)
+        + textureSample(material_textures[record.maps.packed], linear_clamp, c.xy) * (c.z * w.z);
 }
 
 // The card's surface: the atlas's colour tinted as the leaves are

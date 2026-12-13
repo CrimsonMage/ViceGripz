@@ -12,10 +12,10 @@
 // the roughness blend by these weights and go on as the plain path's
 // colour, normal map and specular map (no metal).
 fn uber_layer_uv(k: u32, uv: vec2<f32>, uv2: vec2<f32>) -> vec2<f32> {
-    if uber.uv_set[k] == 1.0 {
-        return uv * uber.transform_a.xy + uber.transform_a.zw;
+    if record.uber.uv_set[k] == 1.0 {
+        return uv * record.uber.transform_a.xy + record.uber.transform_a.zw;
     }
-    return uv2 * uber.transform_b.xy + uber.transform_b.zw;
+    return uv2 * record.uber.transform_b.xy + record.uber.transform_b.zw;
 }
 
 // A layer's colour tinted by the first colour stream and with the overlay
@@ -28,16 +28,16 @@ fn uber_layer_uv(k: u32, uv: vec2<f32>, uv2: vec2<f32>) -> vec2<f32> {
 // where asked); the stream's alpha takes the overlay away, back to the
 // tinted colour.
 fn uber_layer_colour(k: u32, albedo: vec3<f32>, surface_alpha: f32, first: vec4<f32>, overlay: vec3<f32>) -> vec3<f32> {
-    let tint = uber.tint_scale[k] * to_linear(first.rgb);
-    let target_tint = select(tint * luminance(albedo), clamp(albedo * tint, vec3<f32>(0.0), vec3<f32>(1.0)), uber.tint_mode[k] == 1.0);
-    let by_luminance = uber.overlay_mode[k] != 1.0 && uber.overlay_amount[k] > 0.0;
+    let tint = record.uber.tint_scale[k] * to_linear(first.rgb);
+    let target_tint = select(tint * luminance(albedo), clamp(albedo * tint, vec3<f32>(0.0), vec3<f32>(1.0)), record.uber.tint_mode[k] == 1.0);
+    let by_luminance = record.uber.overlay_mode[k] != 1.0 && record.uber.overlay_amount[k] > 0.0;
     let tint_mask = select(surface_alpha, 1.0 - surface_alpha, by_luminance);
-    let amount = select(uber.tint_amount[k], clamp(tint_mask * uber.tint_amount[k], 0.0, 1.0), uber.switches.z != 0.0);
+    let amount = select(record.uber.tint_amount[k], clamp(tint_mask * record.uber.tint_amount[k], 0.0, 1.0), record.uber.switches.z != 0.0);
     let tinted = mix(albedo, target_tint, amount);
-    let base = select(albedo, tinted, uber.switches.x != 0.0);
-    let d = uber.overlay_intensity[k] * overlay;
-    let laid = select(luminance(base) * d, clamp(base * d, vec3<f32>(0.0), vec3<f32>(1.0)), uber.overlay_mode[k] == 1.0);
-    let cover = select(uber.overlay_amount[k], clamp(surface_alpha * uber.overlay_amount[k], 0.0, 1.0), uber.switches.y != 0.0);
+    let base = select(albedo, tinted, record.uber.switches.x != 0.0);
+    let d = record.uber.overlay_intensity[k] * overlay;
+    let laid = select(luminance(base) * d, clamp(base * d, vec3<f32>(0.0), vec3<f32>(1.0)), record.uber.overlay_mode[k] == 1.0);
+    let cover = select(record.uber.overlay_amount[k], clamp(surface_alpha * record.uber.overlay_amount[k], 0.0, 1.0), record.uber.switches.y != 0.0);
     return mix(mix(base, laid, cover), tinted, first.a);
 }
 
@@ -52,25 +52,25 @@ fn uber_sample(t: Sampled, base: vec2<f32>, base2: vec2<f32>, second: vec4<f32>,
     let uv2_ = uber_layer_uv(2u, uv, uv2) + shift;
     let uv3 = uber_layer_uv(3u, uv, uv2) + shift;
     let surface = array<vec4<f32>, 4>(
-        textureSample(t_surface0, linear_repeat, uv0),
-        textureSample(t_surface1, linear_repeat, uv1),
-        textureSample(t_surface2, linear_repeat, uv2_),
-        textureSample(t_surface3, linear_repeat, uv3),
+        textureSample(material_textures[record.maps.surface0], linear_repeat, uv0),
+        textureSample(material_textures[record.maps.surface1], linear_repeat, uv1),
+        textureSample(material_textures[record.maps.surface2], linear_repeat, uv2_),
+        textureSample(material_textures[record.maps.surface3], linear_repeat, uv3),
     );
     let colour = array<vec4<f32>, 4>(
-        textureSample(t_colour0, linear_repeat, uv0),
-        textureSample(t_colour1, linear_repeat, uv1),
-        textureSample(t_colour2, linear_repeat, uv2_),
-        textureSample(t_colour3, linear_repeat, uv3),
+        textureSample(material_textures[record.maps.colour0], linear_repeat, uv0),
+        textureSample(material_textures[record.maps.colour1], linear_repeat, uv1),
+        textureSample(material_textures[record.maps.colour2], linear_repeat, uv2_),
+        textureSample(material_textures[record.maps.colour3], linear_repeat, uv3),
     );
     let normal = array<vec4<f32>, 4>(
-        textureSample(t_normal0, linear_repeat, uv0),
-        textureSample(t_normal1, linear_repeat, uv1),
-        textureSample(t_normal2, linear_repeat, uv2_),
-        textureSample(t_normal3, linear_repeat, uv3),
+        textureSample(material_textures[record.maps.normal0], linear_repeat, uv0),
+        textureSample(material_textures[record.maps.normal1], linear_repeat, uv1),
+        textureSample(material_textures[record.maps.normal2], linear_repeat, uv2_),
+        textureSample(material_textures[record.maps.normal3], linear_repeat, uv3),
     );
-    let weights = uber_weights(vec4<f32>(surface[0].b, surface[1].b, surface[2].b, surface[3].b), textureSample(t_mask, linear_repeat, uv).rgb, second);
-    let overlay = textureSample(t_overlay, linear_repeat, select(uv2, uv, uber.switches.w == 1.0)).rgb;
+    let weights = uber_weights(vec4<f32>(surface[0].b, surface[1].b, surface[2].b, surface[3].b), textureSample(material_textures[record.maps.mask], linear_repeat, uv).rgb, second);
+    let overlay = textureSample(material_textures[record.maps.overlay], linear_repeat, select(uv2, uv, record.uber.switches.w == 1.0)).rgb;
     var out = t;
     out.puddle = uber_puddle(vec4<f32>(surface[0].b, surface[1].b, surface[2].b, surface[3].b), weights, second);
     var albedo = vec3<f32>(0.0);
@@ -79,7 +79,7 @@ fn uber_sample(t: Sampled, base: vec2<f32>, base2: vec2<f32>, second: vec4<f32>,
     for (var k = 0u; k < 4u; k++) {
         albedo += uber_layer_colour(k, colour[k].rgb, surface[k].a, first, overlay) * weights[k];
         // Each layer's slope scaled by its own bumpiness.
-        slope += (normal[k].rg * 2.0 - 1.0) * select(1.0, uber.bumpiness[k], uber.bumpiness[k] > 0.0) * weights[k];
+        slope += (normal[k].rg * 2.0 - 1.0) * select(1.0, record.uber.bumpiness[k], record.uber.bumpiness[k] > 0.0) * weights[k];
         roughness += surface[k].g * weights[k];
     }
     out.colour = vec4<f32>(albedo, 1.0);
@@ -109,7 +109,7 @@ fn parallax_uv(uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>, tangent: vec4
     let along = vec3<f32>(dot(v, t), dot(v, b), dot(v, n));
     let steps = floor(15.0 - 14.0 * clamp(abs(along.z), 0.0, 1.0));
     // v grows down the texture, against the bitangent.
-    let shift = vec2<f32>(along.x, -along.y) / max(along.z, 0.1) * uber.bumpiness.x * fade;
+    let shift = vec2<f32>(along.x, -along.y) / max(along.z, 0.1) * record.uber.bumpiness.x * fade;
     let dx = dpdx(uv);
     let dy = dpdy(uv);
     var height = 1.0;
@@ -118,7 +118,7 @@ fn parallax_uv(uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>, tangent: vec4
         if f32(k) >= steps || fade <= 0.0 {
             break;
         }
-        if textureSampleGrad(t_packed, linear_repeat, at, dx, dy).b >= height {
+        if textureSampleGrad(material_textures[record.maps.packed], linear_repeat, at, dx, dy).b >= height {
             break;
         }
         height -= 1.0 / steps;
@@ -126,7 +126,7 @@ fn parallax_uv(uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>, tangent: vec4
     }
     // The bias as further depth along the view (the trace leaves its
     // exact use open).
-    return at - shift * uber.bumpiness.y;
+    return at - shift * record.uber.bumpiness.y;
 }
 
 // A two-layer material's second layer's share (traced in standard_2lyr's
@@ -138,17 +138,17 @@ fn parallax_uv(uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>, tangent: vec4
 // (in the third surface map's slot, `look::LAYER_MATERIAL_SLOT`): the
 // blend's row's fourth value is 1 (bits are all taken).
 fn layer_has_material() -> bool {
-    return !has(11u) && !has(31u) && uber.uv_set.w == 1.0;
+    return !has(11u) && !has(31u) && record.uber.uv_set.w == 1.0;
 }
 
 fn layer_share(red: f32) -> f32 {
     if !has(14u) {
         return red;
     }
-    let softness = uber.uv_set.x;
+    let softness = record.uber.uv_set.x;
     let k = 1.0 / max(softness * softness, 0.001);
     let hardened = clamp(red / max(0.01, k + (1.0 - k) * red), 0.0, 1.0);
-    return clamp(hardened * min(uber.uv_set.y, 3.0) + uber.uv_set.z, 0.0, 1.0);
+    return clamp(hardened * min(record.uber.uv_set.y, 3.0) + record.uber.uv_set.z, 0.0, 1.0);
 }
 
 // A two-layer decal's coverage and colour share, as
@@ -180,15 +180,15 @@ fn dirt_cover(uv2: vec2<f32>, vertex_alpha: f32) -> vec4<f32> {
     // A two-layer material's grime: its own scale against the layer's
     // (`look::LAYERED_DIRT_SCALE_ROW`, z 1 where stated).
     var at = uv2;
-    if has(1u) && !has(18u) && uber.overlay_mode.z == 1.0 {
-        let r = uber.overlay_mode.xy;
+    if has(1u) && !has(18u) && record.uber.overlay_mode.z == 1.0 {
+        let r = record.uber.overlay_mode.xy;
         at = vec2<f32>(r.x * uv2.x, 1.0 - r.y * (1.0 - uv2.y));
     }
-    let d = textureSample(t_dirt, linear_repeat, at + uber.transform_a.xy);
-    let level = uber.transform_a.z;
+    let d = textureSample(material_textures[record.maps.dirt], linear_repeat, at + record.uber.transform_a.xy);
+    let level = record.uber.transform_a.z;
     let m = d.a * vertex_alpha;
     var amount = m * level;
-    if uber.transform_b.z != 0.0 {
+    if record.uber.transform_b.z != 0.0 {
         amount = clamp(m - 1.0 + level, 0.0, 1.0);
     }
     return vec4<f32>(d.rgb, amount);
@@ -198,9 +198,9 @@ fn dirt_colour(albedo: vec3<f32>, dirt: vec4<f32>) -> vec3<f32> {
     if !has(12u) {
         return albedo;
     }
-    let w = clamp(uber.transform_a.w * dirt.a, 0.0, 1.0);
+    let w = clamp(record.uber.transform_a.w * dirt.a, 0.0, 1.0);
     var toward = dirt.rgb;
-    if uber.transform_b.y != 0.0 {
+    if record.uber.transform_b.y != 0.0 {
         let base = mix(albedo, vec3<f32>(luminance(albedo)), w);
         toward = select(1.0 - 2.0 * (1.0 - toward) * (1.0 - base), 2.0 * toward * base, toward < vec3<f32>(0.5));
     }
@@ -208,7 +208,7 @@ fn dirt_colour(albedo: vec3<f32>, dirt: vec4<f32>) -> vec3<f32> {
 }
 
 fn dirt_roughness(dirt: vec4<f32>) -> f32 {
-    return select(0.0, uber.transform_b.x * dirt.a, has(12u));
+    return select(0.0, record.uber.transform_b.x * dirt.a, has(12u));
 }
 
 // The cut a texture's alpha makes: hair and decals keep their soft
@@ -232,7 +232,7 @@ fn cut_away(f: u32, alpha: f32, uv: vec2<f32>, pixel: vec2<f32>) -> bool {
     var a = alpha;
     let hard = part.values.w;
     if hard > 0.0 {
-        let texels = uv * vec2<f32>(textureDimensions(t_colour));
+        let texels = uv * vec2<f32>(textureDimensions(material_textures[record.maps.colour]));
         let dx = dpdx(texels);
         let dy = dpdy(texels);
         let level = max(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8)), 0.0);
@@ -250,10 +250,10 @@ fn cut_away(f: u32, alpha: f32, uv: vec2<f32>, pixel: vec2<f32>) -> bool {
 // blended in by the texture's red, the third's by its blue. Point
 // samples (whole texels), linear colour.
 fn palette_texel(column: f32, row: f32) -> vec3<f32> {
-    let size = vec2<i32>(textureDimensions(t_palette));
+    let size = vec2<i32>(textureDimensions(material_textures[record.maps.palette]));
     let x = clamp(i32(column * f32(size.x)), 0, size.x - 1);
     let y = clamp(i32(row), 0, size.y - 1);
-    return textureLoad(t_palette, vec2<i32>(x, y), 0).rgb;
+    return textureLoad(material_textures[record.maps.palette], vec2<i32>(x, y), 0).rgb;
 }
 
 fn garment_palette(coordinates: vec3<f32>) -> vec3<f32> {
@@ -279,8 +279,8 @@ fn decal_alpha(colour_alpha: f32, vertex_alpha: f32, uv: vec2<f32>, uv2: vec2<f3
     if !has(16u) {
         return colour_alpha * vertex_alpha;
     }
-    let r = uber.contrast;
-    let raw = dot(textureSample(t_mask, linear_repeat, select(uv2, uv, r.w == 1.0)), uber.threshold);
+    let r = record.uber.contrast;
+    let raw = dot(textureSample(material_textures[record.maps.mask], linear_repeat, select(uv2, uv, r.w == 1.0)), record.uber.threshold);
     let h = clamp((raw - r.x) / max(r.y - r.x, 1e-4), 0.0, 0.9999);
     let k = 1.0 + 19.0 * r.z;
     let sides = vec2<f32>(h * vertex_alpha, (1.0 - h) * (1.0 - vertex_alpha));
@@ -299,31 +299,31 @@ fn decal_alpha(colour_alpha: f32, vertex_alpha: f32, uv: vec2<f32>, uv2: vec2<f3
 // smooths the edge at 0.5 over twenty times the coordinates' largest
 // step across a pixel. Any other part is covered whole.
 fn lettering_coverage(f: u32, uv: vec2<f32>, duv_dx: vec2<f32>, duv_dy: vec2<f32>, world: vec3<f32>) -> f32 {
-    if f != DECAL || uber.masks.x <= 0.0 {
+    if f != DECAL || record.uber.masks.x <= 0.0 {
         return 1.0;
     }
-    let distance = textureSampleLevel(t_normal1, linear_clamp, uv, 0.0).r;
-    if uber.masks.y > 0.0 {
+    let distance = textureSampleLevel(material_textures[record.maps.normal1], linear_clamp, uv, 0.0).r;
+    if record.uber.masks.y > 0.0 {
         let step = max(max(abs(duv_dx.x), abs(duv_dx.y)), max(abs(duv_dy.x), abs(duv_dy.y)));
         let width = max(10.0 * step, 1e-4);
         return smoothstep(0.5 - width, 0.5 + width, distance);
     }
     let far = length(frame.eye.xyz - world);
     let bolder = min(1.0, smoothstep(15.0, 25.0, far) * 0.01 * far * saturate(0.01 * far));
-    let threshold = max(0.02, uber.masks.z - min(uber.masks.w, bolder));
+    let threshold = max(0.02, record.uber.masks.z - min(record.uber.masks.w, bolder));
     return select(0.0, 1.0, distance >= threshold);
 }
 
 // Whether a decal is lettering (`look::lettering`): its coverage is its
 // field's alone, neither its colour's alpha nor its vertices'.
 fn is_lettering(f: u32) -> bool {
-    return f == DECAL && uber.masks.x > 0.0;
+    return f == DECAL && record.uber.masks.x > 0.0;
 }
 
 // Whether a lettering decal takes its colour from the tint palette alone
 // (`distance_map`, the far level: `masks.y`).
 fn lettering_from_palette(f: u32) -> bool {
-    return f == DECAL && uber.masks.x > 0.0 && uber.masks.y > 0.0;
+    return f == DECAL && record.uber.masks.x > 0.0 && record.uber.masks.y > 0.0;
 }
 
 // A two-layer material's layers mixed by the second layer's share, each
@@ -339,7 +339,7 @@ fn layer_mix(first: vec3<f32>, second: vec3<f32>, share: f32, by_first: vec3<f32
     if !has(17u) {
         return mix(first, second, share);
     }
-    let tints = vec4<f32>(layer_tint_amounts(uber.softness.xy, uv, uv2), uber.softness.zw);
+    let tints = vec4<f32>(layer_tint_amounts(record.uber.softness.xy, uv, uv2), record.uber.softness.zw);
     let t0 = select(by_first, by_second, tints.z >= 1.1);
     let t1 = select(by_first, by_second, tints.w >= 1.1);
     return mix(first * mix(vec3<f32>(1.0), t0, tints.x), second * mix(vec3<f32>(1.0), t1, tints.y), share);
@@ -348,7 +348,7 @@ fn layer_mix(first: vec3<f32>, second: vec3<f32>, share: f32, by_first: vec3<f32
 // An emissive material's glow colour (bit 18, `look::emissive_colour`:
 // its `emissivecolormultiplier`), white for others.
 fn emissive_colour() -> vec3<f32> {
-    return select(vec3<f32>(1.0), uber.overlay_mode.xyz, has(18u));
+    return select(vec3<f32>(1.0), record.uber.overlay_mode.xyz, has(18u));
 }
 
 // A material's microdetail (bit 19, `look::detail_values`, traced in
@@ -363,9 +363,9 @@ fn emissive_colour() -> vec3<f32> {
 // colour's amount, the roughness's amount down; `tint_mode.x` its amount
 // up; `tint_scale.x` the anti-tiling switch (`detail_texel`).
 fn with_detail(t: Sampled, uv: vec2<f32>, scale: f32) -> Sampled {
-    let a = uber.overlay_intensity;
-    let b = uber.overlay_amount;
-    let c = uber.tint_mode;
+    let a = record.uber.overlay_intensity;
+    let b = record.uber.overlay_amount;
+    let c = record.uber.tint_mode;
     let mask = select(a.w, t.packed.r, a.w < 0.0);
     var layer = b.x;
     if b.x < 0.0 {
@@ -375,7 +375,7 @@ fn with_detail(t: Sampled, uv: vec2<f32>, scale: f32) -> Sampled {
     }
     let turn = fract(b.y / 360.0) * 6.2831853;
     let turned = vec2<f32>(cos(turn) * uv.x - sin(turn) * uv.y, sin(turn) * uv.x + cos(turn) * uv.y);
-    let d = detail_texel(turned * a.yz * scale, i32(round(layer)), uber.tint_scale.x != 0.0);
+    let d = detail_texel(turned * a.yz * scale, i32(round(layer)), record.uber.tint_scale.x != 0.0);
     let e = (d.xy * 2.0 - 1.0) * a.x * mask;
     let z = clamp(0.5 + (d.z - 0.5) * mask, 0.0, 1.0);
     var out = t;
@@ -421,7 +421,7 @@ fn detail_texel(uv: vec2<f32>, layer: i32, against_tiling: bool) -> vec3<f32> {
 fn decal_target_normal(n: vec3<f32>, geometric: vec3<f32>, a: f32) -> vec3<f32> {
     let p = max(a, 1e-4);
     let colour = part.more.y * pow(p, part.more.z);
-    let normal = uber.tint_amount.x * pow(p, uber.tint_amount.y);
+    let normal = record.uber.tint_amount.x * pow(p, record.uber.tint_amount.y);
     return normalize(mix(geometric, n, clamp(normal / max(colour, 1e-4), 0.0, 1.0)));
 }
 
@@ -432,8 +432,8 @@ fn layer_tint_amounts(amounts: vec2<f32>, uv: vec2<f32>, uv2: vec2<f32>) -> vec2
     if !has(21u) {
         return amounts;
     }
-    let alpha = vec2<f32>(textureSample(t_surface0, linear_repeat, uv).a, textureSample(t_surface1, linear_repeat, uv2).a);
-    return amounts * (1.0 - uber.mask_switches.z * (1.0 - alpha));
+    let alpha = vec2<f32>(textureSample(material_textures[record.maps.surface0], linear_repeat, uv).a, textureSample(material_textures[record.maps.surface1], linear_repeat, uv2).a);
+    return amounts * (1.0 - record.uber.mask_switches.z * (1.0 - alpha));
 }
 
 // The second layer's share before its hardening (`layer_share`): the
@@ -441,11 +441,11 @@ fn layer_tint_amounts(amounts: vec2<f32>, uv: vec2<f32>, uv2: vec2<f32>) -> vec2
 // weighed (`masks`; inverted, read by the first set or the second, as
 // `mask_switches` says) where the material has the mask (bit 21).
 fn layer_input(red: f32, uv: vec2<f32>, uv2: vec2<f32>) -> f32 {
-    if !has(21u) || uber.mask_switches.w == 0.0 {
+    if !has(21u) || record.uber.mask_switches.w == 0.0 {
         return red;
     }
-    let m = dot(textureSample(t_mask, linear_repeat, select(uv2, uv, uber.mask_switches.y == 1.0)), uber.masks);
-    return clamp(red * (1.0 + select(m, 1.0 - m, uber.mask_switches.x != 0.0)), 0.0, 1.0);
+    let m = dot(textureSample(material_textures[record.maps.mask], linear_repeat, select(uv2, uv, record.uber.mask_switches.y == 1.0)), record.uber.masks);
+    return clamp(red * (1.0 + select(m, 1.0 - m, record.uber.mask_switches.x != 0.0)), 0.0, 1.0);
 }
 
 // A standard-like material's tint (bit 22, `look::standard_surface`,
@@ -459,12 +459,12 @@ fn surface_tint(palette: vec3<f32>, packed_alpha: f32) -> vec3<f32> {
     if !has(22u) {
         return palette;
     }
-    let lack = (1.0 - packed_alpha) * uber.surface_tint.w;
+    let lack = (1.0 - packed_alpha) * record.uber.surface_tint.w;
     let m = 1.0 - lack;
-    let hardening = uber.surface_terms.x;
+    let hardening = record.uber.surface_terms.x;
     let a = m + hardening * (smoothstep(0.0, 1.0, clamp(2.0 * m, 0.0, 1.0)) - m);
     let b = hardening * smoothstep(0.0, 1.0, clamp((0.5 - lack) * 2.0, 0.0, 1.0));
-    return mix(mix(vec3<f32>(1.0), palette, a), to_linear(uber.surface_tint.rgb), b);
+    return mix(mix(vec3<f32>(1.0), palette, a), to_linear(record.uber.surface_tint.rgb), b);
 }
 
 // A standard-like material's roughness (bit 22): raised at grazing angles
@@ -477,8 +477,8 @@ fn surface_roughness(roughness: f32, n: vec3<f32>, v: vec3<f32>) -> f32 {
     if !has(22u) {
         return roughness;
     }
-    let grazing = roughness * (1.0 + uber.surface_terms.z * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 10.0));
-    return grazing + sqrt(min(0.18, uber.surface_terms.y * 0.15915494 * variance));
+    let grazing = roughness * (1.0 + record.uber.surface_terms.z * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 10.0));
+    return grazing + sqrt(min(0.18, record.uber.surface_terms.y * 0.15915494 * variance));
 }
 
 // The four layers' parallax (bit 23, the `pxm` and `spx` shaders; traced
@@ -507,7 +507,7 @@ fn uber_parallax(uv: vec2<f32>, uv2: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, dx
     for (var k = 0u; k < 4u; k++) {
         heights[k] = uber_height(k, uber_layer_uv(k, uv, uv2), vec2<f32>(0.0), vec2<f32>(0.0), false);
     }
-    let w = uber_weights(heights, textureSampleLevel(t_mask, linear_repeat, uv, 0.0).rgb, second);
+    let w = uber_weights(heights, textureSampleLevel(material_textures[record.maps.mask], linear_repeat, uv, 0.0).rgb, second);
     var d = 0u;
     for (var k = 1u; k < 4u; k++) {
         if w[k] > w[d] {
@@ -521,14 +521,14 @@ fn uber_parallax(uv: vec2<f32>, uv2: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, dx
     let along = vec3<f32>(dot(v, t), dot(v, b), dot(v, n));
     let slant = clamp(0.2 * (1.0 - abs(along.z)) + 0.8 * far, 0.0, 1.0);
     let steps = max(1.0, floor(UBER_PARALLAX_STEPS.x - UBER_PARALLAX_STEPS.y * slant));
-    let reach = uber.masks[d] * UBER_PARALLAX_SCALE * w[d] * clamp(w[d] * w[d] * w[d], 0.0, 1.0) * (1.0 - far);
+    let reach = record.uber.masks[d] * UBER_PARALLAX_SCALE * w[d] * clamp(w[d] * w[d] * w[d], 0.0, 1.0) * (1.0 - far);
     let shift = vec2<f32>(along.x, -along.y) / max(along.z, 0.5) * reach;
     // The layer's gradients through its (affine) transform.
     let here = uber_layer_uv(d, uv, uv2);
     let gx = uber_layer_uv(d, uv + dx, uv2 + dx2) - here;
     let gy = uber_layer_uv(d, uv + dy, uv2 + dy2) - here;
     var height = 1.0;
-    var at = shift * uber.mask_switches[d];
+    var at = shift * record.uber.mask_switches[d];
     for (var k = 0; k < 8; k++) {
         if f32(k) >= steps {
             break;
@@ -547,10 +547,10 @@ fn uber_parallax(uv: vec2<f32>, uv2: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, dx
 fn uber_height(k: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, grad: bool) -> f32 {
     var texel = vec4<f32>(0.0);
     switch k {
-        case 0u: { texel = select(textureSampleLevel(t_surface0, linear_repeat, uv, 0.0), textureSampleGrad(t_surface0, linear_repeat, uv, dx, dy), grad); }
-        case 1u: { texel = select(textureSampleLevel(t_surface1, linear_repeat, uv, 0.0), textureSampleGrad(t_surface1, linear_repeat, uv, dx, dy), grad); }
-        case 2u: { texel = select(textureSampleLevel(t_surface2, linear_repeat, uv, 0.0), textureSampleGrad(t_surface2, linear_repeat, uv, dx, dy), grad); }
-        default: { texel = select(textureSampleLevel(t_surface3, linear_repeat, uv, 0.0), textureSampleGrad(t_surface3, linear_repeat, uv, dx, dy), grad); }
+        case 0u: { texel = select(textureSampleLevel(material_textures[record.maps.surface0], linear_repeat, uv, 0.0), textureSampleGrad(material_textures[record.maps.surface0], linear_repeat, uv, dx, dy), grad); }
+        case 1u: { texel = select(textureSampleLevel(material_textures[record.maps.surface1], linear_repeat, uv, 0.0), textureSampleGrad(material_textures[record.maps.surface1], linear_repeat, uv, dx, dy), grad); }
+        case 2u: { texel = select(textureSampleLevel(material_textures[record.maps.surface2], linear_repeat, uv, 0.0), textureSampleGrad(material_textures[record.maps.surface2], linear_repeat, uv, dx, dy), grad); }
+        default: { texel = select(textureSampleLevel(material_textures[record.maps.surface3], linear_repeat, uv, 0.0), textureSampleGrad(material_textures[record.maps.surface3], linear_repeat, uv, dx, dy), grad); }
     }
     return texel.b;
 }
@@ -564,12 +564,12 @@ fn uber_weights(heights: vec4<f32>, m: vec3<f32>, second: vec4<f32>) -> vec4<f32
     let mask = mix(from_mask, from_vertices, second.a);
     var sharpened = vec4<f32>(0.0);
     for (var k = 0u; k < 4u; k++) {
-        sharpened[k] = clamp(max(0.01, (heights[k] - uber.threshold[k]) * uber.contrast[k]) * mask[k], 0.0, 1.0);
+        sharpened[k] = clamp(max(0.01, (heights[k] - record.uber.threshold[k]) * record.uber.contrast[k]) * mask[k], 0.0, 1.0);
     }
     let most = max(max(max(sharpened.x, sharpened.y), max(sharpened.z, sharpened.w)), 1e-4);
     var weights = vec4<f32>(0.0);
     for (var k = 0u; k < 4u; k++) {
-        let power = 20.0 - 19.0 * clamp((uber.softness[k] - 0.2) * 1.7544, 0.0, 1.0);
+        let power = 20.0 - 19.0 * clamp((record.uber.softness[k] - 0.2) * 1.7544, 0.0, 1.0);
         weights[k] = max(pow(sharpened[k] / most, power) - 0.001, 0.0);
     }
     return weights / max(dot(weights, vec4<f32>(1.0)), 1e-4);
@@ -580,7 +580,7 @@ fn uber_weights(heights: vec4<f32>, m: vec3<f32>, second: vec4<f32>) -> vec4<f32
 // heights against their depth and offset (`surface_tint`, `surface_terms`
 // here: the uber rows the standard-like surface does not use), weighed.
 fn uber_puddle(heights: vec4<f32>, weights: vec4<f32>, second: vec4<f32>) -> f32 {
-    let each = 0.8 * uber.surface_tint * weights * (heights + uber.surface_terms - 1.0);
+    let each = 0.8 * record.uber.surface_tint * weights * (heights + record.uber.surface_terms - 1.0);
     return (1.0 - second.r) * dot(each, vec4<f32>(1.0));
 }
 
@@ -592,5 +592,5 @@ fn surface_porosity(packed_alpha: f32) -> f32 {
     if !has(22u) {
         return 0.0;
     }
-    return clamp(part.more.w + clamp((1.0 - packed_alpha) - uber.surface_tint.w, 0.0, 1.0), 0.0, 1.0);
+    return clamp(part.more.w + clamp((1.0 - packed_alpha) - record.uber.surface_tint.w, 0.0, 1.0), 0.0, 1.0);
 }

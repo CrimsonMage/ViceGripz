@@ -28,7 +28,7 @@ fn prop_lowest(textured: bool, palette: vec3<f32>) -> PropLowest {
     var out: PropLowest;
     out.drawn = !textured && has(24u) && has(9u);
     out.albedo = palette;
-    out.metal = clamp(uber.switches.x, 0.0, 1.0);
-    out.roughness = clamp(uber.switches.y, 0.02, 1.0);
+    out.metal = clamp(record.uber.switches.x, 0.0, 1.0);
+    out.roughness = clamp(record.uber.switches.y, 0.02, 1.0);
     return out;
 }

@@ -40,28 +40,65 @@ pub(super) const VERTEX_BYTES: u64 = super::VERTEX as u64 * 4;
 const POINT_BYTES: u64 = 3 * 4;
 /// Bytes an instance takes (`gpu::INSTANCE` floats).
 pub const INSTANCE_BYTES: u64 = super::INSTANCE as u64 * 4;
-/// Textures a part binds: colour, second layer, grime, normal,
-/// specular, emissive, packed, detail, tint palette, then a four-layer
-/// material's colours, normal maps, surface maps and mask
-/// (`look::Uber`); the colours, the grime, the emissive and the palette
-/// read through sRGB views. The layers' values are a uniform after them.
-pub const MATERIAL_TEXTURES: u32 = vg_content::look::TEXTURE_SLOTS as u32;
+/// The maps a material names (`MaterialRecord`'s `maps`): colour, second
+/// layer, grime, normal, specular, emissive, packed, detail, tint palette,
+/// then a four-layer material's colours, normal maps, surface maps and
+/// mask, and the overlay (`look::Uber`); the colours, the grime, the
+/// emissive, the palette and the overlay read through sRGB views.
 pub const SRGB_SLOTS: [bool; vg_content::look::TEXTURE_SLOTS] = [
     true, true, true, false, false, true, false, false, true, // the nine of every material
     true, true, true, true, false, false, false, false, false, false, false, false, false, true, // four layers, the overlay
 ];
 /// Bytes of a four-layer material's values (`UberValues` in the shader).
-/// The material group's binding of the detail atlas (a 2D array).
-pub const DETAIL_BINDING: u32 = MATERIAL_TEXTURES + 1;
-/// A material's tint palette (`t_palette`, slot 8).
-const PALETTE_BINDING: u32 = 8;
-/// The material group's two cube maps (`cubes.rs`): an interior's room
-/// colour (read as sRGB) and its light.
-pub const CUBE_BINDINGS: [u32; 2] = [DETAIL_BINDING + 1, DETAIL_BINDING + 2];
 pub const UBER_BYTES: u64 = 16 * vg_content::look::MATERIAL_ROWS as u64;
-/// Textures the views sample in one stage at most: the frame's and a
-/// material's, with room.
+/// Textures the frame's table holds at most (`material_textures`, the
+/// size `scene.wgsl` declares; a device with less room gets a smaller
+/// table, `table_room`).
+pub const TABLE_TEXTURES: u32 = 4096;
+/// Cube maps the table holds (`material_cubes`).
+pub const TABLE_CUBES: u32 = 64;
+/// Textures the views sample in one stage besides the table: the frame's
+/// and the detail atlas, with room.
 pub const STAGE_TEXTURES: u32 = 48;
+
+/// Textures the table can hold on a device of `limits`: what its binding
+/// arrays and its stage's sampled textures leave beside the frame's own
+/// and the cube maps, at most [`TABLE_TEXTURES`].
+pub fn table_room(limits: &wgpu::Limits) -> u32 {
+    let arrays = limits.max_binding_array_elements_per_shader_stage.saturating_sub(TABLE_CUBES);
+    let sampled = limits.max_sampled_textures_per_shader_stage.saturating_sub(STAGE_TEXTURES + TABLE_CUBES);
+    TABLE_TEXTURES.min(arrays).min(sampled)
+}
+
+/// The limits to ask for the table (`table_room`) on an adapter of
+/// `adapter`'s, over `base`.
+pub fn with_table_limits(base: wgpu::Limits, adapter: &wgpu::Limits) -> wgpu::Limits {
+    let wanted = TABLE_TEXTURES + TABLE_CUBES;
+    wgpu::Limits {
+        max_binding_array_elements_per_shader_stage: wanted.min(adapter.max_binding_array_elements_per_shader_stage),
+        max_sampled_textures_per_shader_stage: (wanted + STAGE_TEXTURES).min(adapter.max_sampled_textures_per_shader_stage).max(base.max_sampled_textures_per_shader_stage),
+        ..base
+    }
+}
+
+/// Cuts the scene program's texture table (`material_textures`) to the
+/// `room` the device gives it: the declared size stands for the backends
+/// that cannot write an unsized array, and a pipeline's array may not be
+/// larger than its layout's.
+pub fn fit_table(module: &mut wgpu::naga::Module, room: u32) {
+    use wgpu::naga::{ArraySize, ImageDimension, TypeInner};
+    let handles: Vec<_> = module.global_variables.iter().map(|(h, _)| h).collect();
+    for handle in handles {
+        let ty = module.global_variables[handle].ty;
+        let TypeInner::BindingArray { base, size: ArraySize::Constant(n) } = module.types[ty].inner else { continue };
+        let flat = matches!(module.types[base].inner, TypeInner::Image { dim: ImageDimension::D2, arrayed: false, .. });
+        let Some(size) = std::num::NonZeroU32::new(room).filter(|&r| flat && r < n) else { continue };
+        let shorter = wgpu::naga::Type { name: module.types[ty].name.clone(), inner: TypeInner::BindingArray { base, size: ArraySize::Constant(size) } };
+        let span = module.types.get_span(ty);
+        module.global_variables[handle].ty = module.types.insert(shorter, span);
+    }
+}
+
 /// The sky's cubes and the environment table.
 const IRRADIANCE_SIZE: u32 = 32;
 const PREFILTER_SIZE: u32 = 128;
@@ -130,10 +167,16 @@ pub struct Sky {
 
 pub struct Shared {
     pub frame_layout: wgpu::BindGroupLayout,
-    pub material_layout: wgpu::BindGroupLayout,
-    /// A material's cut group: its colour and layer values
-    /// (`materials.rs`).
-    pub cut_layout: wgpu::BindGroupLayout,
+    /// The frame's texture table (group 1) and the materials' records
+    /// (group 3, at a dynamic offset): `materials.rs`.
+    pub table_layout: wgpu::BindGroupLayout,
+    pub record_layout: wgpu::BindGroupLayout,
+    /// Textures the table holds on this device (`table_room`), whether it
+    /// may leave the places past those used unbound, and the records'
+    /// stride (a record rounded up to the device's offset alignment).
+    pub table_room: u32,
+    pub partial_table: bool,
+    pub record_stride: u64,
     pub composite_layout: wgpu::BindGroupLayout,
     mip_layout: wgpu::BindGroupLayout,
     pub repeat: wgpu::Sampler,
@@ -181,15 +224,31 @@ pub struct Shared {
     pub programs: ProgramCache,
 }
 
-/// A material's layer values. The vertex stage reads them too: the
-/// plants' wind and a cable's radius (`families/flora.wgsl`).
-fn layer_values_entry() -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding: MATERIAL_TEXTURES,
+/// The texture table's layout (`material_textures`, the detail atlas,
+/// `material_cubes`) for a table of `room` textures. The vertex stage
+/// reads the tint palette through it (`Varyings::palette_first`).
+fn table_layout(device: &wgpu::Device, room: u32) -> wgpu::BindGroupLayout {
+    let float = wgpu::TextureSampleType::Float { filterable: true };
+    let mut textures = texture_entry(0, wgpu::TextureViewDimension::D2, float);
+    textures.visibility = wgpu::ShaderStages::VERTEX_FRAGMENT;
+    textures.count = std::num::NonZeroU32::new(room.max(1));
+    let mut cubes = texture_entry(2, wgpu::TextureViewDimension::Cube, float);
+    cubes.count = std::num::NonZeroU32::new(TABLE_CUBES);
+    let entries = [textures, texture_entry(1, wgpu::TextureViewDimension::D2Array, float), cubes];
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("texture table"), entries: &entries })
+}
+
+/// A material's record (`materials.rs`), at a dynamic offset. The vertex
+/// stage reads it too: the plants' wind, a cable's radius and the maps'
+/// places (`families/flora.wgsl`).
+fn record_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let entry = wgpu::BindGroupLayoutEntry {
+        binding: 0,
         visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(UBER_BYTES) },
+        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(super::materials::RECORD_BYTES) },
         count: None,
-    }
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("material record"), entries: &[entry] })
 }
 
 fn texture_entry(binding: u32, dimension: wgpu::TextureViewDimension, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
@@ -253,8 +312,6 @@ struct SceneProgram<'a> {
     /// the device blends by two sources.
     transmit: Option<&'a wgpu::ShaderModule>,
     layout: &'a wgpu::PipelineLayout,
-    /// The depth and shadow programs' layout: a material's cut group.
-    cut_layout: &'a wgpu::PipelineLayout,
     lines: bool,
 }
 
@@ -291,7 +348,7 @@ impl SceneProgram<'_> {
         let shadow = pass == Pass::Shadow;
         self.programs.render(self.device, &wgpu::RenderPipelineDescriptor {
             label: Some("scene"),
-            layout: Some(if colour { self.layout } else { self.cut_layout }),
+            layout: Some(self.layout),
             vertex: wgpu::VertexState { module, entry_point: Some(vertex_entry), compilation_options: Default::default(), buffers: &buffers },
             primitive: wgpu::PrimitiveState {
                 polygon_mode: if pass == Pass::Wire && self.lines { wgpu::PolygonMode::Line } else { wgpu::PolygonMode::Fill },
@@ -368,11 +425,14 @@ pub use super::sources::{COMPOSITE_WGSL, IBL_WGSL, IMPOSTER_WGSL, MIPS_WGSL, REF
 /// data for each part's few values, lines for the wireframe, timestamps
 /// for the GPU's time, block-compressed textures (BC1 to BC7) to
 /// upload the title's textures as they are, blending by two sources
-/// (glass's per-channel transmission), and the driver's pipeline cache
-/// (`program_cache`, Vulkan).
+/// (glass's per-channel transmission), the driver's pipeline cache
+/// (`program_cache`, Vulkan), and the materials' texture table as a
+/// binding array, partly bound where the device allows (`materials.rs`).
 pub fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     adapter.features()
         & (wgpu::Features::IMMEDIATES
+            | wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY
             | wgpu::Features::POLYGON_MODE_LINE
             | wgpu::Features::TEXTURE_COMPRESSION_BC
             | wgpu::Features::DUAL_SOURCE_BLENDING
@@ -604,19 +664,11 @@ impl Shared {
     /// makes the modules and pipelines.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target: wgpu::TextureFormat, hair: Option<&vg_content::hair_lighting::HairTables>, programs: ProgramCache) -> Shared {
         let frame_layout = frame_layout(device);
-        let mut entries: Vec<_> = (0..MATERIAL_TEXTURES).map(plain_texture).collect();
-        // The tint palette is read at the vertices (`scene.wgsl`'s
-        // `Varyings::palette_first`).
-        entries[PALETTE_BINDING as usize].visibility = wgpu::ShaderStages::VERTEX_FRAGMENT;
-        entries.push(layer_values_entry());
-        entries.push(texture_entry(DETAIL_BINDING, wgpu::TextureViewDimension::D2Array, wgpu::TextureSampleType::Float { filterable: true }));
-        for binding in CUBE_BINDINGS {
-            entries.push(texture_entry(binding, wgpu::TextureViewDimension::Cube, wgpu::TextureSampleType::Float { filterable: true }));
-        }
-        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("material"), entries: &entries });
-        // What the depth and shadow programs read of a material
-        // (`materials.rs`).
-        let cut_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("cut"), entries: &[plain_texture(0), layer_values_entry()] });
+        let table_room = table_room(&device.limits());
+        let table_layout = table_layout(device, table_room);
+        let record_layout = record_layout(device);
+        let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment);
+        let record_stride = super::materials::RECORD_BYTES.div_ceil(alignment) * alignment;
         let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("composite"), entries: &[plain_texture(0)] });
         let mip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mips"),
@@ -655,19 +707,16 @@ impl Shared {
             })
             .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let no_occlusion = one_texel(device, queue, wgpu::TextureFormat::R32Float, &1.0f32.to_le_bytes(), wgpu::TextureViewDimension::D2, &[]).create_view(&wgpu::TextureViewDescriptor::default());
-        let scene = programs.module(device, "scene", SCENE_WGSL);
+        let fit = |module: &mut wgpu::naga::Module| fit_table(module, table_room);
+        let scene = programs.module_with(device, "scene", SCENE_WGSL, fit);
+        // Group 2 is the strand programs' own (`hair_vis.rs`).
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene"),
-            bind_group_layouts: &[Some(&frame_layout), Some(&material_layout)],
+            bind_group_layouts: &[Some(&frame_layout), Some(&table_layout), None, Some(&record_layout)],
             immediate_size: PART_BYTES,
         });
-        let cut_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("scene depth"),
-            bind_group_layouts: &[Some(&frame_layout), Some(&cut_layout)],
-            immediate_size: PART_BYTES,
-        });
-        let transmit = device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING).then(|| programs.module(device, "transmit", TRANSMIT_WGSL));
-        let program = SceneProgram { device, programs: &programs, module: &scene, transmit: transmit.as_ref(), layout: &layout, cut_layout: &cut_pipeline_layout, lines: device.features().contains(wgpu::Features::POLYGON_MODE_LINE) };
+        let transmit = device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING).then(|| programs.module_with(device, "transmit", TRANSMIT_WGSL, fit));
+        let program = SceneProgram { device, programs: &programs, module: &scene, transmit: transmit.as_ref(), layout: &layout, lines: device.features().contains(wgpu::Features::POLYGON_MODE_LINE) };
         let composite_module = programs.module(device, "composite", COMPOSITE_WGSL);
         let composite = fullscreen(device, &programs, "composite", &composite_module, &composite_layout, wgpu::ColorTargetState {
             format: target,
@@ -693,10 +742,13 @@ impl Shared {
             timer: super::timer::Timer::new(device, queue),
             raytrace: super::raytrace::Programs::new(device, queue, &programs),
             hair: super::hair_tables::HairTables::new(device, queue, hair),
-            hair_vis: super::hair_vis::Programs::new((device, queue), &programs, &scene, &super::hair_vis::Layouts { scene: &layout, cut: &cut_pipeline_layout, frame: &frame_layout, material: &material_layout }),
+            hair_vis: super::hair_vis::Programs::new((device, queue), &programs, &scene, &super::hair_vis::Layouts { scene: &layout, frame: &frame_layout, table: &table_layout, record: &record_layout }),
             frame_layout,
-            material_layout,
-            cut_layout,
+            table_layout,
+            record_layout,
+            table_room,
+            partial_table: device.features().contains(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY),
+            record_stride,
             composite_layout,
             mip_layout,
             repeat,
@@ -776,7 +828,7 @@ mod tests {
 
     fn validate(source: &str) {
         let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::IMMEDIATES | naga::valid::Capabilities::DUAL_SOURCE_BLENDING)
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::IMMEDIATES | naga::valid::Capabilities::DUAL_SOURCE_BLENDING | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY)
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
     }
@@ -786,6 +838,30 @@ mod tests {
         for source in [SCENE_WGSL, TRANSMIT_WGSL, COMPOSITE_WGSL, MIPS_WGSL, IBL_WGSL, SSAO_WGSL, IMPOSTER_WGSL] {
             validate(source);
         }
+    }
+
+    #[test]
+    fn the_texture_table_is_cut_to_the_room_the_device_gives_and_the_cubes_kept() {
+        let mut module = naga::front::wgsl::parse_str(SCENE_WGSL).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SCENE_WGSL)));
+        fit_table(&mut module, 500);
+        let mut sizes: Vec<u32> = module
+            .global_variables
+            .iter()
+            .filter_map(|(_, g)| match module.types[g.ty].inner {
+                naga::TypeInner::BindingArray { size: naga::ArraySize::Constant(n), .. } => Some(n.get()),
+                _ => None,
+            })
+            .collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, [TABLE_CUBES, 500]);
+    }
+
+    #[test]
+    fn the_table_room_is_what_the_limits_leave() {
+        let limits = wgpu::Limits { max_binding_array_elements_per_shader_stage: 1000, max_sampled_textures_per_shader_stage: 100_000, ..wgpu::Limits::default() };
+        assert_eq!(table_room(&limits), 1000 - TABLE_CUBES);
+        let roomy = wgpu::Limits { max_binding_array_elements_per_shader_stage: u32::MAX, ..limits };
+        assert_eq!(table_room(&roomy), TABLE_TEXTURES);
     }
 
     #[test]

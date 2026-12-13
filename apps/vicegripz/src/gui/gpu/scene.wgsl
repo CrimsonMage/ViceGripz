@@ -10,6 +10,8 @@
 // is put on the window (`composite.wgsl`). Depth is reversed (1 at the
 // near plane, 0 at the far) in a 32-bit float buffer.
 
+enable wgpu_binding_array;
+
 struct FrameUniforms {
     // The camera to clip space, columns first, depth reversed.
     clip: mat4x4<f32>,
@@ -120,36 +122,17 @@ struct PartUniforms {
 // 1 where a window's box covers the pixel), layer 1 a far window's glow
 // (cd/m²) on what is not an interior's window.
 @group(0) @binding(18) var window_light: texture_2d_array<f32>;
-@group(1) @binding(0) var t_colour: texture_2d<f32>;
-@group(1) @binding(1) var t_layer: texture_2d<f32>;
-@group(1) @binding(2) var t_dirt: texture_2d<f32>;
-@group(1) @binding(3) var t_normal: texture_2d<f32>;
-@group(1) @binding(4) var t_specular: texture_2d<f32>;
-@group(1) @binding(5) var t_emissive: texture_2d<f32>;
-@group(1) @binding(6) var t_packed: texture_2d<f32>;
-@group(1) @binding(7) var t_detail: texture_2d<f32>;
-@group(1) @binding(8) var t_palette: texture_2d<f32>;
-// A four-layer material's (`look::Uber`): colours, normal maps, surface
-// maps (green the roughness, blue the height) of layers 0 to 3, the mask.
-@group(1) @binding(9) var t_colour0: texture_2d<f32>;
-@group(1) @binding(10) var t_colour1: texture_2d<f32>;
-@group(1) @binding(11) var t_colour2: texture_2d<f32>;
-@group(1) @binding(12) var t_colour3: texture_2d<f32>;
-@group(1) @binding(13) var t_normal0: texture_2d<f32>;
-@group(1) @binding(14) var t_normal1: texture_2d<f32>;
-@group(1) @binding(15) var t_normal2: texture_2d<f32>;
-@group(1) @binding(16) var t_normal3: texture_2d<f32>;
-@group(1) @binding(17) var t_surface0: texture_2d<f32>;
-@group(1) @binding(18) var t_surface1: texture_2d<f32>;
-@group(1) @binding(19) var t_surface2: texture_2d<f32>;
-@group(1) @binding(20) var t_surface3: texture_2d<f32>;
-@group(1) @binding(21) var t_mask: texture_2d<f32>;
-@group(1) @binding(22) var t_overlay: texture_2d<f32>;
-@group(1) @binding(24) var t_atlas: texture_2d_array<f32>;
-// A material's cube maps (`cubes.rs`; a grey texel where it has none):
-// an interior's room colour (sRGB) and its light.
-@group(1) @binding(25) var t_room: texture_cube<f32>;
-@group(1) @binding(26) var t_room_light: texture_cube<f32>;
+// Every texture the frame's materials sample, bound once for the frame
+// (`materials.rs`): a material's record names its maps by their place here
+// (`MapSlots`), place 0 a white texel. Sized for the backends that cannot
+// write an unsized array (DX12); the device's table may hold fewer, and
+// no place past it is named.
+@group(1) @binding(0) var material_textures: binding_array<texture_2d<f32>, 4096>;
+// The detail atlas (a 2D array, the frame's), and the materials' cube maps
+// (`cubes.rs`) by their place in the record's `cubes`: x an interior's
+// room colour (sRGB), y its light; place 0 a one-texel grey cube.
+@group(1) @binding(1) var t_atlas: texture_2d_array<f32>;
+@group(1) @binding(2) var material_cubes: binding_array<texture_cube<f32>, 64>;
 
 // A four-layer material's values (one component per layer where not
 // said): two coordinate transforms (scale xy, offset zw), which a layer
@@ -185,7 +168,54 @@ struct UberValues {
     surface_tint: vec4<f32>,
     surface_terms: vec4<f32>,
 }
-@group(1) @binding(23) var<uniform> uber: UberValues;
+
+// The draw's material: its record among the frame's, a uniform reached by
+// the draw's dynamic offset (`materials.rs`). The last group, so changing
+// it per draw rebinds nothing else (group 2 is the strand programs' own).
+// A material's maps' places in `material_textures` (`look::Uber`'s
+// slots, in this order): colour, second layer, grime, normal, specular,
+// emissive, packed, detail, tint palette, then a four-layer material's
+// colours, normal maps, surface maps and mask, and the overlay. Colour
+// maps come through sRGB views (linear when sampled). Named fields, not
+// an array indexed by a constant passed to a function: an index read
+// straight from the record is one the shader can prove is the same over
+// the draw, so no device needs indexing that varies per pixel.
+struct MapSlots {
+    colour: u32,
+    layer: u32,
+    dirt: u32,
+    normal: u32,
+    specular: u32,
+    emissive: u32,
+    packed: u32,
+    detail: u32,
+    palette: u32,
+    colour0: u32,
+    colour1: u32,
+    colour2: u32,
+    colour3: u32,
+    normal0: u32,
+    normal1: u32,
+    normal2: u32,
+    normal3: u32,
+    surface0: u32,
+    surface1: u32,
+    surface2: u32,
+    surface3: u32,
+    mask: u32,
+    overlay: u32,
+    unused: u32,
+}
+
+struct MaterialRecord {
+    uber: UberValues,
+    maps: MapSlots,
+    // Its cube maps' places in `material_cubes`: x the room colour, y
+    // its light.
+    cubes: vec4<u32>,
+}
+@group(3) @binding(0) var<uniform> record: MaterialRecord;
+
 var<immediate> part: PartUniforms;
 
 const PLAIN: u32 = 0u;
@@ -797,14 +827,14 @@ struct Sampled {
 
 fn sample_all(uv: vec2<f32>, uv2: vec2<f32>) -> Sampled {
     var s: Sampled;
-    s.colour = textureSample(t_colour, linear_repeat, uv);
-    s.layer = textureSample(t_layer, linear_repeat, uv2);
-    s.dirt = textureSample(t_dirt, linear_repeat, uv);
-    s.normal = textureSample(t_normal, linear_repeat, uv);
-    s.specular = textureSample(t_specular, linear_repeat, uv);
-    s.emissive = textureSample(t_emissive, linear_repeat, uv);
-    s.packed = textureSample(t_packed, linear_repeat, uv);
-    s.detail = textureSample(t_detail, linear_repeat, uv);
+    s.colour = textureSample(material_textures[record.maps.colour], linear_repeat, uv);
+    s.layer = textureSample(material_textures[record.maps.layer], linear_repeat, uv2);
+    s.dirt = textureSample(material_textures[record.maps.dirt], linear_repeat, uv);
+    s.normal = textureSample(material_textures[record.maps.normal], linear_repeat, uv);
+    s.specular = textureSample(material_textures[record.maps.specular], linear_repeat, uv);
+    s.emissive = textureSample(material_textures[record.maps.emissive], linear_repeat, uv);
+    s.packed = textureSample(material_textures[record.maps.packed], linear_repeat, uv);
+    s.detail = textureSample(material_textures[record.maps.detail], linear_repeat, uv);
     return s;
 }
 
@@ -916,7 +946,7 @@ fn strand_direction(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32
 // rows of 256 >> k entries, the rows the width over that), the row is
 // clamped to the last, the column is the blue in 255ths rounded.
 fn palette_tint(blue: f32, row: f32) -> vec3<f32> {
-    let size = textureDimensions(t_palette);
+    let size = textureDimensions(material_textures[record.maps.palette]);
     let width = size.x;
     let k = width & 7u;
     // A strip too wide for the device comes folded into a grid, a row of
@@ -934,7 +964,7 @@ fn palette_tint(blue: f32, row: f32) -> vec3<f32> {
     if at >= select(width, rows * entries, folded) {
         return vec3<f32>(1.0);
     }
-    return textureLoad(t_palette, select(vec2<u32>(at, 0u), vec2<u32>(at % entries, at / entries), folded), 0).rgb;
+    return textureLoad(material_textures[record.maps.palette], select(vec2<u32>(at, 0u), vec2<u32>(at % entries, at / entries), folded), 0).rgb;
 }
 
 // The strands cut out of a hair card (`hair.rs`): across it (its first
@@ -955,7 +985,7 @@ fn strand_cover(uv: vec2<f32>) -> vec2<f32> {
 // Depth only (the depth pass and the shadows): holes are cut.
 @fragment
 fn fs_depth(in: Varyings) -> @builtin(sample_mask) u32 {
-    let c = textureSample(t_colour, linear_repeat, in.uv);
+    let c = textureSample(material_textures[record.maps.colour], linear_repeat, in.uv);
     let f = part.family;
     if has(0u) && f != DECAL && f != GLASS && cut_away(f, c.a, in.uv, in.position.xy) {
         discard;
@@ -982,7 +1012,7 @@ const LEAF_THROUGH: f32 = 0.35;
 
 @fragment
 fn fs_shadow(in: Varyings) -> @builtin(sample_mask) u32 {
-    let c = textureSample(t_colour, linear_repeat, in.uv);
+    let c = textureSample(material_textures[record.maps.colour], linear_repeat, in.uv);
     let f = part.family;
     if flora_program() == FLORA_LEAVES {
         if 2.0 * select(1.0, c.a, has(0u)) < LEAF_SHADOW_CUT {
@@ -1350,7 +1380,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     // alpha; the roughness is the second layer's alone wherever that
     // alpha is not 0 (a window's glass, its blinds), not blended.
     if has(1u) && has(4u) && layer_has_material() {
-        let second = textureSample(t_surface2, linear_repeat, in.uv2);
+        let second = textureSample(material_textures[record.maps.surface2], linear_repeat, in.uv2);
         let share = layer_share(layer_input(in.shade.x, in.uv, in.uv2)) * t.layer.a;
         metal = mix(metal, second.r, share);
         roughness = select(roughness, clamp(second.g, 0.02, 1.0), t.layer.a > 0.0);

@@ -101,8 +101,15 @@ impl ProgramCache {
     /// for it (`sources.rs` lists every source; one missing from it is a
     /// mistake in the build, not something to parse here).
     pub fn module(&self, device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
+        self.module_with(device, label, source, |_| {})
+    }
+
+    /// The module of `source`, its IR changed by `edit` first (the scene's
+    /// texture table cut to the device's room, `device::fit_table`).
+    pub fn module_with(&self, device: &wgpu::Device, label: &str, source: &str, edit: impl FnOnce(&mut naga::Module)) -> wgpu::ShaderModule {
         let started = Instant::now();
-        let ir = self.ir(label, source);
+        let mut ir = self.ir(label, source);
+        edit(&mut ir);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Naga(Cow::Owned(ir)) });
         self.times.modules.add(started.elapsed());
         module

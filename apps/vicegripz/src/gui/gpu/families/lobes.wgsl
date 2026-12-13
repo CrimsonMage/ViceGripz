@@ -55,11 +55,11 @@ fn retroreflection_mask(mask: vec4<f32>, packed_alpha: f32) -> f32 {
     if xlate_program() != XLATE_RETROREFLECTION {
         return 0.0;
     }
-    let terms = uber.contrast;
+    let terms = record.uber.contrast;
     if terms.z > 0.5 {
         return 1.0;
     }
-    if terms.w > 0.5 && textureDimensions(t_normal0).x > 1u {
+    if terms.w > 0.5 && textureDimensions(material_textures[record.maps.normal0]).x > 1u {
         return mask.r;
     }
     return clamp(terms.x + clamp(1.0 - packed_alpha - terms.y, 0.0, 1.0), 0.0, 1.0);
@@ -70,9 +70,9 @@ fn lobes_begin(input: LobeInput) {
     // The lobe's texture, read where the flow is uniform (a four-layer
     // slot: these materials have no layers), at the coordinates scaled by
     // the anisotropy's tiling (1 for the others).
-    let terms = uber.contrast;
+    let terms = record.uber.contrast;
     let scale = select(vec2<f32>(1.0), terms.yz, xlate_program() == XLATE_ANISOTROPY);
-    let texel = textureSample(t_normal0, linear_repeat, input.uv * scale);
+    let texel = textureSample(material_textures[record.maps.normal0], linear_repeat, input.uv * scale);
     lobe_state.retroreflection = retroreflection_mask(texel, input.packed_alpha);
     iridescence_begin(texel);
     anisotropy_begin(texel, input.normal, input.tangent);
@@ -88,7 +88,7 @@ fn anisotropy_begin(texel: vec4<f32>, n: vec3<f32>, tangent: vec4<f32>) {
     if xlate_program() != XLATE_ANISOTROPY {
         return;
     }
-    let terms = uber.contrast;
+    let terms = record.uber.contrast;
     var t = tangent.xyz - n * dot(n, tangent.xyz);
     if dot(t, t) < 1e-10 {
         t = cross(vec3<f32>(0.0, 0.0, 1.0), n) + vec3<f32>(1e-3, 0.0, 0.0);
@@ -98,7 +98,7 @@ fn anisotropy_begin(texel: vec4<f32>, n: vec3<f32>, tangent: vec4<f32>) {
     let turn = terms.x * PI;
     lobe_state.along = normalize(t * cos(turn) + b * sin(turn));
     lobe_state.across = cross(n, lobe_state.along);
-    let named = terms.w > 0.5 && textureDimensions(t_normal0).x > 1u;
+    let named = terms.w > 0.5 && textureDimensions(material_textures[record.maps.normal0]).x > 1u;
     lobe_state.anisotropy = select(0.5, texel.b, named);
 }
 
@@ -184,8 +184,8 @@ fn iridescence_begin(texel: vec4<f32>) {
     if xlate_program() != XLATE_IRIDESCENCE {
         return;
     }
-    let terms = uber.contrast;
-    let named = terms.w > 0.5 && textureDimensions(t_normal0).x > 1u;
+    let terms = record.uber.contrast;
+    let named = terms.w > 0.5 && textureDimensions(material_textures[record.maps.normal0]).x > 1u;
     let map = select(1.0, pow(max(texel.r, 1e-4), terms.y), named);
     lobe_state.film = max(terms.x * map * 100.0, 0.0);
     lobe_state.film_index = max(terms.z, 1.0);

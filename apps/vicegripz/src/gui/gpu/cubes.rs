@@ -1,9 +1,9 @@
 //! Cube maps on the GPU (an interior's room, `vg_content::cube`): taken
 //! whole as pixels (`view_textures::CUBE_SIDE` a side at most, every mip
 //! below it), uploaded under the same per-frame budget as flat textures
-//! and counted in the textures' bytes, and bound in a material's two cube
-//! bindings (`device::CUBE_BINDINGS`), a one-texel cube where a part has
-//! none. They are kept with the flat textures by id but never bound in a
+//! and counted in the textures' bytes, and named by a material's record
+//! among the texture table's cube maps (`materials.rs`), a one-texel cube
+//! where a part has none. They are kept with the flat textures by id but never bound in a
 //! flat slot.
 
 use eframe::egui_wgpu::wgpu;

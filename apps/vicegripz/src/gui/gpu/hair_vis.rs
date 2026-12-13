@@ -59,14 +59,14 @@ pub struct Programs {
     watch: Mutex<Option<Stopwatch>>,
 }
 
-/// The layouts the pipelines are made with: the scene's (its frame and
-/// material groups and the part's immediates), its depth passes' (a
-/// material's cut group) and the frame's and material's groups.
+/// The layouts the pipelines are made with: the scene's (its frame group,
+/// texture table, material records and the part's immediates) and those
+/// groups' own (`materials.rs`).
 pub struct Layouts<'a> {
     pub scene: &'a wgpu::PipelineLayout,
-    pub cut: &'a wgpu::PipelineLayout,
     pub frame: &'a wgpu::BindGroupLayout,
-    pub material: &'a wgpu::BindGroupLayout,
+    pub table: &'a wgpu::BindGroupLayout,
+    pub record: &'a wgpu::BindGroupLayout,
 }
 
 impl Programs {
@@ -90,7 +90,7 @@ impl Programs {
         let blur_group = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("hair blur"), entries: &blur_entries });
         let resolve_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("hair resolve"),
-            bind_group_layouts: &[Some(layouts.frame), Some(layouts.material), Some(&layout)],
+            bind_group_layouts: &[Some(layouts.frame), Some(layouts.table), Some(&layout), Some(layouts.record)],
             immediate_size: device::PART_BYTES,
         });
         let blur_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -102,7 +102,7 @@ impl Programs {
             blur: blur_pipeline(device, programs, module, &blur_layout),
             vis: vis_pipeline(device, programs, module, layouts.scene),
             resolve: resolve_pipeline(device, programs, module, &resolve_layout),
-            shadow: shadow_pipeline(device, programs, module, layouts.cut),
+            shadow: shadow_pipeline(device, programs, module, layouts.scene),
             layout,
             blur_group,
             watch: Mutex::new(Stopwatch::new(device, queue, "hair", STRETCHES)),

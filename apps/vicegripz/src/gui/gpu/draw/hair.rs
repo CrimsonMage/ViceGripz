@@ -68,6 +68,9 @@ impl Gpu {
         });
         pass.set_pipeline(&shared.hair_vis.vis);
         pass.set_bind_group(0, &view.frame_bare, &[]);
+        if let Some(table) = self.materials.table() {
+            pass.set_bind_group(1, table, &[]);
+        }
         pass.set_vertex_buffer(1, view.instances.slice(..));
         // The frame's number for the keep noise, in the pass word.
         let frame_number = view.hair.next_frame();
@@ -78,7 +81,7 @@ impl Gpu {
             let part = &model.parts[d.part];
             pass.set_vertex_buffer(0, model.vertices.slice(..));
             pass.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint32);
-            self.bind_grown(&mut pass, frame, d, slot, frame_number);
+            self.bind_grown(&mut pass, shared, frame, (d, slot), frame_number);
             pass.draw_indexed(part.first..part.first + part.count, 0, d.first..d.first + d.count);
         }
     }
@@ -93,7 +96,7 @@ impl Gpu {
         pass.set_pipeline(&shared.hair_vis.resolve);
         pass.set_bind_group(2, &view.hair.bind, &[]);
         for (slot, d) in grown.iter().enumerate() {
-            self.bind_grown(pass, frame, d, slot, 0);
+            self.bind_grown(pass, shared, frame, (d, slot), 0);
             pass.draw(0..3, d.first..d.first + 1);
         }
     }
@@ -137,13 +140,11 @@ impl Gpu {
     /// Binds a grown part's material and values, its `slot` in bits 16
     /// to 23 of the wire word (`hair.wgsl`, `hair_slot`), `pass_word` in
     /// the pass word (the visibility pass's frame number).
-    fn bind_grown(&self, pass: &mut wgpu::RenderPass, frame: &Frame, d: &Draw, slot: usize, pass_word: u32) {
+    fn bind_grown(&self, pass: &mut wgpu::RenderPass, shared: &Shared, frame: &Frame, (d, slot): (&Draw, usize), pass_word: u32) {
         let Some(part) = self.models.get(&d.key).map(|model| &model.parts[d.part]) else {
             return;
         };
-        if let Some(bind) = self.materials.bind(d.material) {
-            pass.set_bind_group(1, bind, &[]);
-        }
+        self.bind_material(pass, shared, d.material, &mut None);
         let words = [part.look.family as u32, d.flags, pass_word, u32::from(part.look.stack) << 8 | (slot as u32) << 16];
         pass.set_immediates(0, &part_bytes(self.tint(part, frame), part.look.values.floats(), words, lamp_switched(more_values(part), part, self.shading.lamps)));
     }

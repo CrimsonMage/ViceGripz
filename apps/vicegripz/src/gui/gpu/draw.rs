@@ -69,23 +69,9 @@ pub struct MaterialKey {
 }
 
 impl MaterialKey {
-    /// Whether it binds the texture `id`.
-    pub fn binds(&self, id: u64) -> bool {
-        self.ids.contains(&id) || self.cubes.contains(&id)
-    }
-
-    /// What the depth and shadow passes read of it (`materials.rs`): the
-    /// colour, for its alpha, and the layer values; the rest left out.
-    pub fn cut(&self) -> MaterialKey {
-        let mut ids = [0; vg_content::look::TEXTURE_SLOTS];
-        ids[0] = self.ids[0];
-        MaterialKey { ids, uber: self.uber, cubes: [0; 2] }
-    }
-
-    /// A key of the textures `ids` alone (for tests).
-    #[cfg(test)]
-    pub fn with_ids(ids: [u64; vg_content::look::TEXTURE_SLOTS]) -> MaterialKey {
-        MaterialKey { ids, ..MaterialKey::default() }
+    /// The textures it reads: its maps' and its cube maps' ids (0 none).
+    pub fn ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.ids.iter().chain(&self.cubes).copied()
     }
 }
 
@@ -523,12 +509,6 @@ fn pass_for(kind: Pass, part: &Part, points: bool, frame: &Frame) -> Option<Pass
     }
 }
 
-/// The uniform buffer of a material's layer values.
-fn uber_buffer(device: &wgpu::Device, key: &MaterialKey) -> wgpu::Buffer {
-    let values: Vec<u8> = key.uber.as_flattened().iter().flat_map(|v| v.to_le_bytes()).collect();
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("layers"), contents: &values, usage: wgpu::BufferUsages::UNIFORM })
-}
-
 /// The sun's shadow cascades over what `frame` sees.
 fn frame_cascades(frame: &Frame) -> Vec<Cascade> {
     let view = shadow::View {
@@ -811,7 +791,7 @@ impl Gpu {
         }
         let (cards, ids) = self.imposters.trim();
         if !cards.is_empty() {
-            self.materials.retain(|bound| !ids.iter().any(|&id| bound.binds(id)));
+            self.materials.forget(|id| ids.contains(&id));
             self.evicted.extend(cards);
         }
     }
@@ -822,35 +802,25 @@ impl Gpu {
         self.textures.get(&id).is_some_and(|t| !t.cube) || self.imposters.has(id)
     }
 
-    /// Makes the bind groups of the material in slot `slot`, the whole one
-    /// and its cut group (`materials.rs`), where they are not made yet.
-    fn material(&mut self, device: &wgpu::Device, shared: &Shared, slot: u32) {
-        if let Some((cut, key)) = self.materials.unmade_cut(slot) {
-            let uber = uber_buffer(device, &key);
-            let entries = [
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(self.texture_view(shared, key.ids[0], device::SRGB_SLOTS[0])) },
-                wgpu::BindGroupEntry { binding: device::MATERIAL_TEXTURES, resource: uber.as_entire_binding() },
-            ];
-            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("cut"), layout: &shared.cut_layout, entries: &entries });
-            self.materials.set_cut(cut, bind);
-        }
+    /// Writes the record of the material in slot `slot` (`materials.rs`)
+    /// where it is not written yet: its values and its maps' places in
+    /// the texture table, each given a place there where it has none.
+    fn material(&mut self, queue: &wgpu::Queue, shared: &Shared, slot: u32) {
         let Some(key) = self.materials.unmade(slot) else {
             return;
         };
-        let views: Vec<&wgpu::TextureView> = key.ids.iter().zip(device::SRGB_SLOTS).map(|(&id, srgb)| self.texture_view(shared, id, srgb)).collect();
-        let uber = uber_buffer(device, &key);
-        let mut entries: Vec<wgpu::BindGroupEntry> =
-            views.iter().enumerate().map(|(k, view)| wgpu::BindGroupEntry { binding: k as u32, resource: wgpu::BindingResource::TextureView(view) }).collect();
-        entries.push(wgpu::BindGroupEntry { binding: device::MATERIAL_TEXTURES, resource: uber.as_entire_binding() });
-        let detail = self.detail.as_ref().unwrap_or(&shared.blank_array);
-        entries.push(wgpu::BindGroupEntry { binding: device::DETAIL_BINDING, resource: wgpu::BindingResource::TextureView(detail) });
+        let mut materials = std::mem::take(&mut self.materials);
+        let maps: Vec<u32> = key.ids.iter().zip(device::SRGB_SLOTS).map(|(&id, srgb)| materials.texture(shared, (id, srgb), || self.texture_view(shared, id, srgb).clone())).collect();
         // The cube maps: a colour one read as sRGB, a light one as it is.
-        for (k, (&id, binding)) in key.cubes.iter().zip(device::CUBE_BINDINGS).enumerate() {
-            let view = self.textures.get(&id).filter(|t| t.cube).map_or(&shared.blank_cube, |t| if k == 0 { &t.srgb } else { &t.view });
-            entries.push(wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) });
-        }
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("material"), layout: &shared.material_layout, entries: &entries });
-        self.materials.set(slot, bind);
+        let cubes = [0, 1].map(|k| {
+            let id = key.cubes[k];
+            match self.textures.get(&id).filter(|t| t.cube) {
+                Some(t) => materials.cube(shared, (id, k == 0), || if k == 0 { t.srgb.clone() } else { t.view.clone() }),
+                None => 0,
+            }
+        });
+        materials.write((queue, shared), slot, &key.uber, &maps, cubes);
+        self.materials = materials;
     }
 
     /// What the parts' materials are worked out under (`materials.rs`).
@@ -861,12 +831,12 @@ impl Gpu {
         }
     }
 
-    /// `draws` in the order of their cut groups (`materials.rs`), for a
-    /// pass whose result does not hang on the order (depth, shadows):
-    /// each group is then set once.
-    fn by_cut(&self, draws: &[Draw]) -> Vec<Draw> {
+    /// `draws` in the order of their materials, for a pass whose result
+    /// does not hang on the order (depth, shadows): each record's offset
+    /// is then set once.
+    fn by_material(draws: &[Draw]) -> Vec<Draw> {
         let mut sorted = draws.to_vec();
-        sorted.sort_by_key(|d| (self.materials.cut(d.material), d.key));
+        sorted.sort_by_key(|d| (d.material, d.key));
         sorted
     }
 
@@ -948,8 +918,8 @@ impl Gpu {
         let mut materials = std::mem::take(&mut self.materials);
         let draws = self.shadow_draws_with(lists, frame, studio, &mut materials);
         self.materials = materials;
-        // In the order of their cut groups: each is then set once.
-        draws.iter().map(|list| self.by_cut(list)).collect()
+        // In the order of their materials: each record is then set once.
+        draws.iter().map(|list| Self::by_material(list)).collect()
     }
 
     fn shadow_draws_with(&self, lists: &[Vec<Run>], frame: &Frame, studio: bool, materials: &mut super::materials::Materials) -> Vec<Vec<Draw>> {
@@ -984,6 +954,9 @@ impl Gpu {
         let mut bound_material = None;
         let mut bound_values = None;
         let mut bound_scissor = false;
+        if let Some(table) = self.materials.table() {
+            pass.set_bind_group(1, table, &[]);
+        }
         for d in draws {
             let Some(model) = self.models.get(&d.key) else {
                 continue;
@@ -1003,7 +976,7 @@ impl Gpu {
                 pass.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint32);
                 bound_model = Some(d.key);
             }
-            self.bind_material(pass, d.material, kind, &mut bound_material);
+            self.bind_material(pass, shared, d.material, &mut bound_material);
             let number = match kind {
                 Pass::Blended | Pass::Transmit => 1,
                 Pass::Shadow => cascade,
@@ -1031,19 +1004,16 @@ impl Gpu {
         triangles
     }
 
-    /// Sets the material of slot `slot` for a draw of `kind` in `pass`,
-    /// unless it is `bound` already: the depth and shadow passes bind its
-    /// cut group (`materials.rs`), the others the whole one.
-    fn bind_material(&self, pass: &mut wgpu::RenderPass, slot: u32, kind: Pass, bound: &mut Option<u32>) {
-        let cut = matches!(kind, Pass::Depth | Pass::Shadow);
-        let wanted = if cut { self.materials.cut(slot) } else { slot };
-        if *bound == Some(wanted) {
+    /// Sets the record of the material in slot `slot` for a draw in
+    /// `pass` (`materials.rs`: its offset in the records' group), unless
+    /// it is `bound` already.
+    pub(super) fn bind_material(&self, pass: &mut wgpu::RenderPass, shared: &Shared, slot: u32, bound: &mut Option<u32>) {
+        if *bound == Some(slot) {
             return;
         }
-        let bind = if cut { self.materials.cut_bind(slot) } else { self.materials.bind(slot) };
-        if let Some(bind) = bind {
-            pass.set_bind_group(1, bind, &[]);
-            *bound = Some(wanted);
+        if let Some((records, offset)) = self.materials.record(slot, shared.record_stride) {
+            pass.set_bind_group(3, records, &[offset]);
+            *bound = Some(slot);
         }
     }
 
@@ -1133,7 +1103,7 @@ impl Gpu {
             });
             pass.set_bind_group(0, &view.frame_bare, &[]);
             pass.set_vertex_buffer(1, view.instances.slice(..));
-            self.record(&mut pass, shared, frame, &self.by_cut(solid), Pass::Depth, 0);
+            self.record(&mut pass, shared, frame, &Self::by_material(solid), Pass::Depth, 0);
         }
         if occlusion {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("occlusion"), timestamp_writes: None });
@@ -1259,9 +1229,11 @@ impl Gpu {
             let material = self.materials.slot(MaterialKey::default());
             blended.insert(0, Draw { key: SEA, part: 0, first: sea.first, count: 1, material, flags: 0, clipped: false });
         }
+        self.materials.reserve(device, shared);
         for d in solid.iter().chain(&blended).chain(shadow_draws.iter().flatten()) {
-            self.material(device, shared, d.material);
+            self.material(queue, shared, d.material);
         }
+        self.materials.finish(device, shared, self.detail.as_ref().unwrap_or(&shared.blank_array));
         laps.lap(super::phases::Phase::Materials);
         // The ray-traced shadows: the structures built before the passes,
         // the trace after the depth pass (`raytrace.rs`).
@@ -1366,7 +1338,7 @@ impl Gpu {
         if self.imposters.waiting() {
             let queued: std::collections::HashSet<u64> = self.waiting_textures.iter().map(|(id, _)| *id).chain(self.streaming.waiting_ids()).collect();
             let again = self.imposters.make(device, encoder, shared, &self.textures, &queued);
-            self.materials.retain(|bound| !again.iter().any(|&id| bound.binds(id)));
+            self.materials.forget(|id| again.contains(&id));
         }
         self.note_imposters(frame);
         crate::gui::frames::note(crate::gui::frames::Part::Upload, started);
