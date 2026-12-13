@@ -46,6 +46,30 @@ fn lights_surfaces(light: &crate::gui::lamps::GpuLight, eye: [f32; 3]) -> bool {
     d > LOD_NEAREST && d < LOD_END[category]
 }
 
+/// The smallest sphere about what light `light` lights: its reach about
+/// its place, or for a spot whose cone (outer cosine `light[11]`, way
+/// `light[8..11]`) is narrower than a half turn, the sphere about the
+/// part of that ball within the cone (`light_shape` of `scene.wgsl` gives
+/// nothing beyond it): from 45° out, centred where the cone's axis meets
+/// the rim's plane, reaching the rim; nearer, centred on the axis half
+/// the reach over the cosine from the light, through the light and the
+/// rim.
+fn bounds(light: &crate::gui::lamps::GpuLight) -> ([f32; 3], f32) {
+    let place = [light[0], light[1], light[2]];
+    let (reach, cosine) = (light[3], light[11]);
+    let way = [light[8], light[9], light[10]];
+    let length = (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]).sqrt();
+    if cosine <= 0.0 || cosine >= 1.0 || length < 1e-3 {
+        return (place, reach);
+    }
+    let (along, radius) = if cosine <= std::f32::consts::FRAC_1_SQRT_2 {
+        (reach * cosine, reach * (1.0 - cosine * cosine).sqrt())
+    } else {
+        (reach / (2.0 * cosine), reach / (2.0 * cosine))
+    };
+    (std::array::from_fn(|i| place[i] + way[i] / length * along), radius)
+}
+
 /// The camera a grid is made for: its place, right, up and forward, the
 /// tangent of half its vertical angle, width over height, and near plane.
 pub struct View {
@@ -133,7 +157,8 @@ pub fn grid(lights: &[crate::gui::lamps::GpuLight], view: &View) -> Vec<u32> {
     for (n, light) in lights.iter().enumerate().take(MOST_LIGHTS).filter(|_| perspective) {
         // A light with a reach and a colour (a lit window has neither).
         let lit = light[3] > 0.0 && (light[4] > 0.0 || light[5] > 0.0 || light[6] > 0.0) && lights_surfaces(light, view.eye);
-        if let Some(ranges) = cells_of(view, [light[0], light[1], light[2]], light[3]).filter(|_| lit) {
+        let (middle, radius) = bounds(light);
+        if let Some(ranges) = cells_of(view, middle, radius).filter(|_| lit) {
             list_in(&mut members, ranges, n as u32);
         }
     }
@@ -197,6 +222,29 @@ mod tests {
         let grid = grid(&[distant(50.0), distant(200.0), distant(800.0), effect], &view());
         let listed: std::collections::BTreeSet<u32> = (0..CELLS).flat_map(|c| lights_in(&grid, c)).collect();
         assert_eq!(listed.into_iter().collect::<Vec<_>>(), vec![1, 3]);
+    }
+
+    #[test]
+    fn a_spot_is_bounded_by_its_cone() {
+        let spot = |cosine: f32| {
+            let mut l = light([0.0, 0.0, 0.0], 10.0);
+            l[8..12].copy_from_slice(&[0.0, 0.0, -2.0, cosine]);
+            l
+        };
+        // All round, and a half turn or wider: the whole reach.
+        assert_eq!(bounds(&light([1.0, 2.0, 3.0], 10.0)), ([1.0, 2.0, 3.0], 10.0));
+        assert_eq!(bounds(&spot(-1.0)).1, 10.0);
+        assert_eq!(bounds(&spot(0.0)).1, 10.0);
+        // 60° out (cosine 0.5): about the rim's plane 5 m down.
+        let (middle, radius) = bounds(&spot(0.5));
+        assert!((middle[2] + 5.0).abs() < 1e-4 && (radius - 10.0 * 0.75f32.sqrt()).abs() < 1e-4);
+        // 30° out: through the light and the rim, the cap within.
+        let c = 0.75f32.sqrt();
+        let (middle, radius) = bounds(&spot(c));
+        let rim = [10.0 * 0.5, 0.0, -10.0 * c];
+        let from = |p: [f32; 3]| ((p[0] - middle[0]).powi(2) + (p[1] - middle[1]).powi(2) + (p[2] - middle[2]).powi(2)).sqrt();
+        assert!((from([0.0; 3]) - radius).abs() < 1e-4 && (from(rim) - radius).abs() < 1e-3);
+        assert!(from([0.0, 0.0, -10.0]) <= radius && radius < 10.0);
     }
 
     #[test]

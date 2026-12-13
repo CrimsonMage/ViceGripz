@@ -4385,7 +4385,9 @@ each frame; the grid below takes about 1 ms a frame. The first 8,192 of
 them light the surfaces, through a grid of the view (`gui/gpu/light_grid.rs`:
 16 by 9 tiles and 24 slices along the depth, the first to 2 m and the
 others even in the logarithm of the depth to 2 km; each cell lists the
-lights whose reach meets it, made on the CPU each frame, and a surface
+lights whose reach meets it, a spot's only within the sphere about its
+cone (over the city at night the colour pass 7.77 ms before, 7.59 ms
+after), made on the CPU each frame, and a surface
 takes the lights of its cell): inverse square of the distance, eased to
 nothing at the reach (a light's own, else 3 to 40 m by the fourth root
 of its intensity), spots in their cone, capsules as points. Hair takes
