@@ -926,10 +926,11 @@ impl View3d {
         }
     }
 
-    /// At night, the lights near the eye and in view (`lamps.rs`), chosen
-    /// again only when the eye, the view or what is chosen from changed.
+    /// The lights near the eye and in view (`lamps.rs`), chosen again
+    /// only when the eye, the view or what is chosen from changed: by
+    /// day too, as a light effect is lit by its own hours.
     fn light_frame(&mut self, frame: &mut Frame, planes: &[[f32; 4]; 6]) {
-        if !(self.night || self.indoors) || self.lights.is_empty() {
+        if self.lights.is_empty() {
             return;
         }
         let hour = self.daylight.hour as u32;
@@ -948,12 +949,15 @@ impl View3d {
                     (0, _) | (_, 0) => super::lamps::OUTSIDE,
                     key => numbers.get(&key).copied().unwrap_or(super::lamps::UNNUMBERED),
                 };
-                // By day only the rooms' lights (the eye stands indoors).
+                // By day the light effects by their own hours and the
+                // rooms' lights; the distant lists' only at night (what
+                // gates them in the title by day is not found: they are
+                // lit at every hour as read).
                 let mut chosen = if night {
                     super::lamps::near(lights, (eye, hour), near_view, room_of)
                 } else {
-                    let indoor: Vec<vg_content::lights::Light> = lights.iter().filter(|l| room_of(l) != super::lamps::OUTSIDE).copied().collect();
-                    super::lamps::near(&indoor, (eye, hour), near_view, room_of)
+                    let by_day: Vec<vg_content::lights::Light> = lights.iter().filter(|l| !l.distant || room_of(l) != super::lamps::OUTSIDE).copied().collect();
+                    super::lamps::near(&by_day, (eye, hour), near_view, room_of)
                 };
                 if night {
                     chosen.extend(super::lamps::windows_near(windows, (eye, brightness), near_view));

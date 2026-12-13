@@ -206,12 +206,12 @@ fn mark_stood_in(lights: &mut [Light]) {
 }
 
 impl WorldLights {
-    /// At night or with the eye indoors, starts reading the lights once and hands the view those
-    /// about `circle` (middle and radius, seen from above) once read.
+    /// Starts reading the lights once and hands the view those about
+    /// `circle` (middle and radius, seen from above) once read: at every
+    /// hour, as a light effect is lit by its own hours (the title by day
+    /// lights the effects whose hours hold it: the evaluator's feed on
+    /// distant lights, §5).
     pub(super) fn feed(&mut self, view: &mut View3d, data: &Arc<Data>, cache: &Path, circle: ([f32; 2], f32), ctx: &egui::Context) {
-        if !view.night && !view.indoors {
-            return;
-        }
         if self.all.is_none() && self.reading.is_none() {
             self.reading = Some(read(Arc::clone(data), cache.to_path_buf(), ctx.clone()));
         }
@@ -238,10 +238,9 @@ impl WorldLights {
         self.chosen_for = Some(circle);
     }
 
-    /// Whether no lights are being read, nor wanted (at night) and not
-    /// read yet: a picture of the night waits for them.
-    pub(super) fn settled(&self, night: bool) -> bool {
-        self.reading.is_none() && (!night || self.all.is_some())
+    /// Whether the lights are read: a picture waits for them.
+    pub(super) fn settled(&self) -> bool {
+        self.reading.is_none() && self.all.is_some()
     }
 }
 
