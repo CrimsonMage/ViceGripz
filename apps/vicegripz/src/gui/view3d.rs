@@ -134,6 +134,8 @@ pub struct View3d {
     pub only_kind: Option<u32>,
     /// Models not shown, by key (the self-test's `hidename`).
     pub hidden_models: std::collections::HashSet<u64>,
+    /// Each layer's runs of a model, kept while its key stands.
+    pub kept_runs: Vec<KeptRuns>,
     /// Instances in view at the last frame by category.
     pub seen_by: Vec<usize>,
     /// Metres a second a flight moves; 0 follows the orbit's distance.
@@ -339,6 +341,44 @@ fn too_small(instance: &Instance, eye: [f32; 3], tan_half: f32) -> bool {
     let [x, y, z, radius_squared] = sphere_squared(instance);
     let far_squared = (x - eye[0]).powi(2) + (y - eye[1]).powi(2) + (z - eye[2]).powi(2);
     radius_squared < far_squared * (tan_half * LEAST_SCATTERED).powi(2)
+}
+
+/// A number no layer has been kept under before ([`View3d::show_layers_kept`]).
+pub fn layer_key() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Where each model's run of a layer starts and ends, kept from frame
+/// to frame while the layer's key, place and length stand.
+///
+/// Most of a city region's placements are of models not yet on the GPU
+/// (some 130,000 of 150,000 in a busy view): finding their runs again
+/// read all of them (over 16 MB) every frame, more than a millisecond of
+/// the window's thread waiting on memory; kept, a run of a model not
+/// there is passed over without reading its placements.
+#[derive(Default)]
+pub struct KeptRuns {
+    key: Option<(u64, usize, usize)>,
+    runs: Vec<(u32, u32)>,
+}
+
+impl KeptRuns {
+    /// The runs of `layer` (from and to), found again unless `key` (with
+    /// the layer's place and length) is the one they were found under.
+    fn of(&mut self, layer: &[Instance], key: Option<u64>) -> &[(u32, u32)] {
+        let key = key.map(|k| (k, layer.as_ptr() as usize, layer.len()));
+        if key.is_none() || key != self.key {
+            self.runs.clear();
+            let mut start = 0;
+            for run in layer.chunk_by(|a, b| a.model == b.model) {
+                self.runs.push((start as u32, (start + run.len()) as u32));
+                start += run.len();
+            }
+            self.key = key;
+        }
+        &self.runs
+    }
 }
 
 /// Adds the placements `in_view` of one model to `frame`, one run of
@@ -587,6 +627,7 @@ impl View3d {
             hidden: 0,
             only_kind: None,
             hidden_models: std::collections::HashSet::new(),
+            kept_runs: Vec::new(),
             hour: None,
             seen_by: Vec::new(),
             speed: 0.0,
@@ -809,7 +850,7 @@ impl View3d {
         }
     }
 
-    fn frame(&mut self, layers: &[&[Instance]], aspect: f32) -> Frame {
+    fn frame(&mut self, layers: &[&[Instance]], keys: &[Option<u64>], aspect: f32) -> Frame {
         let daylight = self.daylight();
         let wetness = daylight.as_ref().map_or([0.0; 2], |c| [c.wetness, c.soak]);
         let daylight_wind = daylight.as_ref().map(|c| c.wind);
@@ -850,19 +891,24 @@ impl View3d {
             return frame;
         };
         let mut seen = 0;
-        let runs = layers.iter().enumerate().flat_map(|(n, layer)| layer.chunk_by(|a, b| a.model == b.model).map(move |run| (n, run)));
-        for (layer, run) in runs {
-            self.mark_outside(&mut frame, layer);
-            if !gpu.has_model(run[0].model) {
-                continue;
+        let mut kept = std::mem::take(&mut self.kept_runs);
+        kept.resize_with(layers.len(), KeptRuns::default);
+        for (layer, (instances, kept)) in layers.iter().zip(kept.iter_mut()).enumerate() {
+            for &(start, end) in kept.of(instances, keys.get(layer).copied().flatten()) {
+                let run = &instances[start as usize..end as usize];
+                self.mark_outside(&mut frame, layer);
+                if !gpu.has_model(run[0].model) {
+                    continue;
+                }
+                let (eye, tan_half) = (frame.eye, frame.tan_half);
+                let in_view: Vec<&Instance> = run.iter().filter(|instance| self.draws(instance, &planes, eye, tan_half)).collect();
+                // An orbit looks at its model up close: the finest level
+                // (but grown strands thin with the distance).
+                let distances = if orbit && !gpu.levels_in_orbit(run[0].model) { &[][..] } else { gpu.level_distances(run[0].model) };
+                seen += push_by_level(&self.palette, &mut self.seen_by, &mut frame, &in_view, distances);
             }
-            let (eye, tan_half) = (frame.eye, frame.tan_half);
-            let in_view: Vec<&Instance> = run.iter().filter(|instance| self.draws(instance, &planes, eye, tan_half)).collect();
-            // An orbit looks at its model up close: the finest level (but
-            // grown strands thin with the distance).
-            let distances = if orbit && !gpu.levels_in_orbit(run[0].model) { &[][..] } else { gpu.level_distances(run[0].model) };
-            seen += push_by_level(&self.palette, &mut self.seen_by, &mut frame, &in_view, distances);
         }
+        self.kept_runs = kept;
         self.seen = (seen, layers.iter().map(|layer| layer.len()).sum());
         drop(gpu);
         self.light_frame(&mut frame, &planes);
@@ -926,6 +972,14 @@ impl View3d {
     /// As [`View3d::show`], the instances in layers (each in the order of
     /// its models), drawn together without being copied into one list.
     pub fn show_layers(&mut self, ui: &mut egui::Ui, layers: &[&[Instance]]) -> egui::Response {
+        self.show_layers_kept(ui, layers, &[])
+    }
+
+    /// As [`View3d::show_layers`], with a key for each layer whose models
+    /// stay as they are while its key does ([`layer_key`]; `None` for one
+    /// that may change any frame): the runs of such a layer's models are
+    /// found once ([`KeptRuns`]), not every frame.
+    pub fn show_layers_kept(&mut self, ui: &mut egui::Ui, layers: &[&[Instance]], keys: &[Option<u64>]) -> egui::Response {
         let size = ui.available_size().max(egui::vec2(64.0, 64.0));
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
         match self.mode {
@@ -941,7 +995,7 @@ impl View3d {
             streamer.pump(&mut gpu);
         }
         let built = std::time::Instant::now();
-        let frame = self.frame(layers, rect.width() / rect.height().max(1.0));
+        let frame = self.frame(layers, keys, rect.width() / rect.height().max(1.0));
         super::gpu::phases::frame_built(built);
         if self.wind.live() || self.particles.is_some() {
             ui.ctx().request_repaint();
@@ -1219,7 +1273,7 @@ mod tests {
         let mut view = View3d::new();
         view.look_at([0.0; 3], 20.0);
         let instance = Instance::plain(4, IDENTITY, [-1.0; 3], [1.0; 3]);
-        let frame = view.frame(&[&[instance, instance]], 1.5);
+        let frame = view.frame(&[&[instance, instance]], &[], 1.5);
         assert!(frame.draws.is_empty() && frame.instances.is_empty());
         assert_eq!(view.seen, (0, 2));
     }
@@ -1252,6 +1306,25 @@ mod tests {
         assert!(!too_small(&at(20.0), [0.0; 3], tan_half));
         assert!(too_small(&at(2000.0), [0.0; 3], tan_half));
         assert!(!too_small(&at(2000.0), [0.0; 3], 0.0), "nothing is too small without perspective");
+    }
+
+    #[test]
+    fn runs_of_a_model_are_kept_while_the_key_stands() {
+        let of = |model: u64| Instance::plain(model, [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], [-0.5; 3], [0.5; 3]);
+        let mut layer = vec![of(1), of(1), of(2), of(3), of(3), of(3)];
+        let mut kept = KeptRuns::default();
+        let key = layer_key();
+        assert_eq!(kept.of(&layer, Some(key)), &[(0, 2), (2, 3), (3, 6)]);
+        // Kept: not read again while the key stands.
+        layer[1].model = 2;
+        assert_eq!(kept.of(&layer, Some(key)), &[(0, 2), (2, 3), (3, 6)]);
+        // A new key, or none, finds them again.
+        assert_eq!(kept.of(&layer, Some(layer_key())), &[(0, 1), (1, 3), (3, 6)]);
+        layer[0].model = 2;
+        assert_eq!(kept.of(&layer, None), &[(0, 3), (3, 6)]);
+        // So does another layer under the same key.
+        let other = vec![of(4)];
+        assert_eq!(kept.of(&other, Some(key)), &[(0, 1)]);
     }
 
 }

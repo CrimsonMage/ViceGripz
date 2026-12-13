@@ -184,7 +184,13 @@ impl WorldView {
             }
             None => {
                 let started = std::time::Instant::now();
-                let response = self.view.show_layers(ui, &[&shown.drawn(), &shown.props, self.traffic.instances()]);
+                // The region's own instances keep their runs of a model
+                // while they stand (not while the plan before is drawn
+                // on with them); the traffic's change every frame.
+                let drawn = shown.drawn();
+                let world_key = matches!(drawn, std::borrow::Cow::Borrowed(_)).then_some(shown.models_key);
+                let keys = [world_key, Some(shown.models_key), None];
+                let response = self.view.show_layers_kept(ui, &[&drawn, &shown.props, self.traffic.instances()], &keys);
                 crate::gui::gpu::phases::ui_part(crate::gui::gpu::phases::UiPart::View, started);
                 response
             }

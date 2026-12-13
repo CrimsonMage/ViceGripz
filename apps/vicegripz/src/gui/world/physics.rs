@@ -475,6 +475,9 @@ impl WorldView {
         let gpu = &self.view.gpu;
         let on_gpu = |key: u64| gpu.lock().is_ok_and(|g| g.has_or_waits(key));
         let (posed, evict) = dynamic.draw_moved(&self.physics.physics, &shown.placements, &mut shown.instances, &on_gpu);
+        if dynamic.take_models_changed() {
+            shown.models_key = crate::gui::view3d::layer_key();
+        }
         if posed.is_empty() && evict.is_empty() {
             return;
         }

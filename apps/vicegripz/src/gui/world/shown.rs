@@ -31,6 +31,11 @@ pub(super) struct Shown {
     pub(super) props: Vec<Instance>,
     /// The ground's underlay: drawn while the plan's models load.
     pub(super) underlay: Vec<Instance>,
+    /// Stands while the models of `instances` and `props` do: renewed
+    /// whenever one is changed in place (a prop posed by the physics),
+    /// so the view keeps their runs of a model between frames
+    /// (`View3d::show_layers_kept`).
+    pub(super) models_key: u64,
 }
 
 impl Shown {

@@ -361,6 +361,7 @@ impl WorldView {
             outgoing,
             props,
             underlay,
+            models_key: crate::gui::view3d::layer_key(),
         });
     }
 

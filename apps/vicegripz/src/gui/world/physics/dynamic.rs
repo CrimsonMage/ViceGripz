@@ -102,6 +102,9 @@ pub(super) struct Dynamic {
     /// Placements whose model has no physics to read.
     without: HashSet<u32>,
     props: HashMap<u32, Prop>,
+    /// An instance's model was changed (to its posed model) since
+    /// [`Dynamic::take_models_changed`] last asked.
+    models_changed: bool,
 }
 
 /// The centre of mass of the pieces (by their masses).
@@ -161,7 +164,7 @@ impl Dynamic {
                 }
             }
         });
-        Dynamic { requests, evict: Vec::new(), made, pending: HashSet::new(), without: HashSet::new(), props: HashMap::new() }
+        Dynamic { requests, evict: Vec::new(), made, pending: HashSet::new(), without: HashSet::new(), props: HashMap::new(), models_changed: false }
     }
 
     /// Asks for the fragments placed within [`NEAR`] of `eye` (of
@@ -283,10 +286,20 @@ impl Dynamic {
             };
             instance.matrix = matrix_of(&pose, prop.scale);
             if let Some((low, high)) = prop.posed_box {
+                if instance.model != posed_key(*n) {
+                    self.models_changed = true;
+                }
                 (instance.model, instance.low, instance.high) = (posed_key(*n), low, high);
             }
         }
         (posed, evict)
+    }
+
+    /// Whether [`Dynamic::draw_moved`] changed an instance's model since
+    /// this was last asked (the view then finds the runs of the region's
+    /// models again: `View3d::show_layers_kept`).
+    pub(super) fn take_models_changed(&mut self) -> bool {
+        std::mem::take(&mut self.models_changed)
     }
 
     /// The prop a body is (or is a part of).
