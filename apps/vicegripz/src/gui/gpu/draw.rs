@@ -40,12 +40,16 @@ struct Daylight {
 
 const DAY: Daylight = Daylight { sun: 3.2, colour: [1.0, 0.95, 0.88], sky: 1.0, exposure: 0.9 };
 const NIGHT: Daylight = Daylight { sun: 0.12, colour: [0.55, 0.65, 1.0], sky: 0.035, exposure: 3.0 };
-/// What the lights' colours (`lamps.rs`: candela) are multiplied by
-/// under the fixed day and night, whose light is not in physical units;
-/// and under the timecycle cd/m² per unit of an emissive material's
-/// colour (`light_scale`, `emissive_scale`).
+/// What the lights' colours (`lamps.rs`: candela) and the emissive
+/// materials' glow are multiplied by under the fixed day and night,
+/// whose light is not in physical units (`light_scale`,
+/// `emissive_scale`).
 const FIXED_LIGHT_SCALE: f32 = 0.02;
-const EMISSIVE_NITS: f32 = 25.0;
+/// Under the timecycle, cd/m² per unit of an emissive material's colour
+/// times its multiplier: 1, as the title writes an emissive in the
+/// scene's own units with no factor of its own (the evaluator's feed on
+/// interior emissives, §1), and as the particles take it.
+const EMISSIVE_NITS: f32 = 1.0;
 /// Under the timecycle, the share of the sky's light that reaches what
 /// stands indoors (the rest is cut off by the walls the title's probes
 /// see; here a constant).
@@ -426,14 +430,15 @@ fn light_scale(frame: &Frame) -> f32 {
     if frame.daylight.is_some() { 1.0 } else { FIXED_LIGHT_SCALE }
 }
 
-/// The emissive materials' scale: lit or not under the fixed day and
-/// night, under the timecycle candela per square metre per unit of the
-/// material's emissive colour times its multiplier, always on (the sun
-/// outshines them by day), times the timecycle's emissive scale.
+/// The emissive materials' scale, one for every family: under the
+/// timecycle candela per square metre per unit of the material's
+/// emissive colour times its multiplier, always on (the sun outshines
+/// them by day), times the timecycle's emissive scale; under the fixed
+/// day and night the lights' own scale where lamps are lit, else 0.
 fn emissive_scale(frame: &Frame, lamps: bool) -> f32 {
     match &frame.daylight {
         Some(conditions) => EMISSIVE_NITS * conditions.emissive,
-        None => f32::from(u8::from(lamps)),
+        None => FIXED_LIGHT_SCALE * f32::from(u8::from(lamps)),
     }
 }
 

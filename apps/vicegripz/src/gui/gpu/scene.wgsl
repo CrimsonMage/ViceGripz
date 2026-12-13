@@ -25,9 +25,10 @@ struct FrameUniforms {
     sun_colour: vec4<f32>,
     // The far end of each cascade along the view, w their count.
     splits: vec4<f32>,
-    // x the families' shading on, y the emissive materials' scale (0
-    // unlit; 1 lit under the fixed day and night, cd/m² per unit under
-    // the timecycle), z grime level, w flat.
+    // x the families' shading on, y the emissive materials' scale, one
+    // unit for every family (0 unlit; the lights' scale lit under the
+    // fixed day and night, cd/m² per unit under the timecycle), z grime
+    // level, w flat.
     switches: vec4<f32>,
     // The target's width and height and their inverses.
     screen: vec4<f32>,
@@ -1253,7 +1254,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
             roughness = 0.2;
             if frame.switches.y > 0.0 {
                 let glow = select(albedo, to_linear(t.emissive.rgb), has(5u));
-                s.emissive = glow * emissive_colour() * 12.0 * max(part.more.x, 0.05) * frame.switches.y;
+                s.emissive = glow * emissive_colour() * max(part.more.x, 0.05) * frame.switches.y;
             }
         }
         case 5u: { // rubber

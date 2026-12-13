@@ -25,11 +25,6 @@
 // across the cell. The material's values (`look::room::Room::rows`) in
 // the rows of `UberValues` named here.
 
-// The room's glow per unit of its multiplier, in the scene's emissive
-// scale (a seventh of the emissive layers', `families/flora.wgsl`: a
-// room's lamps lighting its walls, not a sign's tubes seen bare).
-const ROOM_GLOW_PER_MULTIPLIER: f32 = 0.003;
-
 // The values: the card's depth (a share of the room's), the glass's
 // refractive index, the glow's multipliers by day and by night (below 0:
 // the day's); the absorption per metre (rgb) and the share that passes
@@ -229,7 +224,7 @@ fn window_glow(emissive: vec4<f32>, nov: f32) -> vec3<f32> {
     if falloff > 0.0 {
         glow *= pow(nov, falloff);
     }
-    return glow * ROOM_GLOW_PER_MULTIPLIER * frame.switches.y;
+    return glow * frame.switches.y;
 }
 
 // The window at a pixel: `place_dx`, `place_dy` the room place's slopes
@@ -286,7 +281,7 @@ fn interior_window(in: Varyings, alpha: f32, layer_alpha: f32, facade: vec3<f32>
     // `scene.wgsl`'s `night_window_factor`).
     let has_light = textureDimensions(material_cubes[record.cubes.y]).x > 1u;
     let lamp = select(vec3<f32>(1.0), textureSampleLevel(material_cubes[record.cubes.y], linear_clamp, direction, level).rgb, has_light);
-    let lamps = lamp * room_glow_multiplier() * ROOM_GLOW_PER_MULTIPLIER * frame.switches.y;
+    let lamps = lamp * room_glow_multiplier() * frame.switches.y;
     out.emissive += colour * lamps * room_gates(alpha) * glass_through(nov, refracted_cos);
     return out;
 }

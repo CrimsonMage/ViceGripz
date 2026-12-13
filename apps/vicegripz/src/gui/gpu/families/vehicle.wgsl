@@ -51,6 +51,13 @@ const VEHICLE_LENS: f32 = 7.0;
 const WEAPON_REGIONS: f32 = 8.0;
 const WEAPON_STANDARD: f32 = 9.0;
 
+// A lamp bowl's glow per unit of its (held) multiplier, in the scene's
+// emissive unit. Not traced: the bowl's program writes a flat colour per
+// part and its brightness comes from the title's lighting of the bowl,
+// so this keeps the bowls as bright as before the families shared one
+// unit (25 cd/m² a unit) until that is read.
+const LAMP_BOWL_UNITS: f32 = 25.0;
+
 // What a vehicle's or weapon's material gives the lighting: the plain
 // path's quantities, a clear coat's reflectance at normal incidence (the
 // base's reflectance re-expressed under it, `under_coat_f0`), and an
@@ -129,7 +136,7 @@ fn lamp_emissive_layer(t: Sampled, in: Varyings, lit: f32) -> vec3<f32> {
         glow *= pow(clamp(dot(normalize(frame.eye.xyz - in.world), normalize(in.normal)), 0.0, 1.0), values.w);
     }
     glow *= mix(vec3<f32>(1.0), select(vec3<f32>(1.0), t.colour.rgb, has(0u)), values.z);
-    return glow * lit * EMISSIVE_PER_MULTIPLIER * frame.switches.y;
+    return glow * lit * frame.switches.y;
 }
 
 // The defaults of a part's surface before its kind says more.
@@ -199,7 +206,7 @@ fn vehicle_lamp(t: Sampled, in: Varyings, base: vec3<f32>, textured: bool, n: ve
         // lighting by its light is not traced; this stands in for it).
         let facing = clamp(dot(n, normalize(frame.eye.xyz - in.world)), 0.0, 1.0);
         let facets = select(1.0, 0.3 + 0.7 * facing * facing, has(3u));
-        out.emissive = glow * facets * clamp(part.more.x, 0.0, 4.0) * frame.switches.y;
+        out.emissive = glow * facets * clamp(part.more.x, 0.0, 4.0) * LAMP_BOWL_UNITS * frame.switches.y;
     }
     return out;
 }
@@ -248,7 +255,7 @@ fn vehicle_surface(t: Sampled, base: vec3<f32>, tint: vec3<f32>, tinted: bool, t
             out.roughness = 0.15;
         }
         if record.uber.transform_a.z > 0.5 && has_vehicle_paint() {
-            out.emissive = disc_glow(in, part.more.y) * EMISSIVE_PER_MULTIPLIER * frame.switches.y;
+            out.emissive = disc_glow(in, part.more.y) * frame.switches.y;
         }
     } else if kind == VEHICLE_GLASS || kind == VEHICLE_LENS {
         // Glass without the absorbing glass's values (a body material

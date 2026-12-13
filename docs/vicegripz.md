@@ -781,8 +781,8 @@ with what would trace it:
 - the alpha test's noise: an interleaved gradient noise that stays put,
   where the title's moves each frame (the `AlphaClip` programs' noise and
   its frame input);
-- an interior room's glow scale (0.003), ours (`standard_interior`'s
-  probe and ambient inputs, the emissive exposure); which rooms are lit
+- `standard_interior`'s probe and ambient inputs and its emissive
+  exposure (the room's glow takes the scene's one emissive unit); which rooms are lit
   the window boxes decide (below), from a stand-in schedule;
 - the dirt's per-instance colour ramp and level (`t147`/`t148`, `t4`
   bits 16 to 23 in the dirt programs): not among a placement's members
@@ -3429,9 +3429,8 @@ for and said so:
   power per channel, times `emissivemultiplier` (by night a second
   multiplier where one is stated), faded as the surface turns from the eye
   (a power), tinted by the albedo by a share. The title then multiplies
-  per-instance colours made at run time (taken as 1). Calibrated to the
-  scene so a multiplier of 150 (a neon sign's) glows at 3, its colour kept
-  through the tone curve (at 12 a red sign went white).
+  per-instance colours made at run time (taken as 1). In the scene's one
+  emissive unit, with no scale of its own (below).
 - **Water on meshes** (`water_micro_geom`, `water_fountain`, `_bath`,
   `_bucket`, ...): their own programs only place the mesh; the title
   shades them with its water surface (its resolve), so they take the
@@ -4300,9 +4299,17 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
   (the title's curve is a table made from these parameters and not read;
   0.7 puts a sunlit scene's mean at a middle grey).
 
-Lamps and signs are emissive at 25 cd/m² per unit of their emissive
-colour times multiplier, always on (the sun outshines them by day); the
-world's lights light the surfaces at their intensity taken as candela.
+Every emissive family (the emissive layers, `standard_emissive` and the
+signs, the interiors' rooms, the vehicles' emissive layers, the
+particles) glows at 1 cd/m² per unit of its emissive colour times its
+multiplier, times the timecycle's `global_emissive_scale`, always on (the
+sun outshines them by day): the title writes an emissive in the scene's
+own units with no factor of its own (the evaluator's feed on interior
+emissives, §1). Until 2026-12-13 each family had a hand-set scale (0.5,
+300 and 0.075 cd/m² a unit). The vehicles' lamp bowls keep 25 a unit
+until their brightness is traced. Under the fixed day and night an
+emissive takes the lights' own scale (0.02). The world's lights light
+the surfaces at their intensity taken as candela.
 The timecycle's weather also says how wet the world is: the weathers'
 file's `Rain` (`CContentsOfWeatherXmlFile`: drizzle 0.4, rain 0.6) as
 the wetness it settles at (2.5 times the rain) and the soak (1.6 times),
