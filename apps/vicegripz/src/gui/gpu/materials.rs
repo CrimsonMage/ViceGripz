@@ -29,6 +29,11 @@ use super::draw::MaterialKey;
 /// (the keys of what is no longer drawn are not kept for ever).
 const MOST_SLOTS: usize = 8192;
 
+/// Frames to wait before looking again for places to give up, once a
+/// look found none (the frame's own materials then need more room than
+/// the table has).
+const EVICT_WAIT: u64 = 30;
+
 /// Places a record names its maps by (`MapSlots` in `scene.wgsl`): the
 /// 23 slots of `look::Uber`, and one spare.
 const MAP_SLOTS: usize = 24;
@@ -44,6 +49,16 @@ pub struct Materials {
     keys: Vec<MaterialKey>,
     /// Whether each slot's record is written for the table as it stands.
     made: Vec<bool>,
+    /// The frame each slot was last drawn in.
+    drawn: Vec<u64>,
+    /// Frames begun.
+    frame: u64,
+    /// Slots written while the table was full (a map of theirs reads the
+    /// stand-in), to be written again once places are given up.
+    short: Vec<u32>,
+    /// The first frame the table may next be searched for places to give
+    /// up.
+    next_evict: u64,
     /// Each drawn part's (model, part number) slot and flags.
     parts: HashMap<(u64, usize), (u32, u32), BuildHasherDefault<WordHasher>>,
     /// What `parts` were worked out under.
@@ -74,7 +89,7 @@ struct Places {
     views: Vec<wgpu::TextureView>,
     free: Vec<u32>,
     /// A place was asked for past the table's room (the material then
-    /// reads the stand-in; the table starts again at the next frame).
+    /// reads the stand-in until places no longer drawn are given up).
     full: bool,
 }
 
@@ -150,18 +165,43 @@ struct Records {
 
 impl Materials {
     /// At a frame's beginning, before any draw is given a slot: starts
-    /// the slots again once there are too many, and the table once a
-    /// material went without room in it.
+    /// the slots again once there are too many, and, once a material went
+    /// without room in the table, gives up the places of the textures the
+    /// last frame did not draw (`evict`). Starting the whole table again
+    /// instead wrote every record and remade the table every frame where
+    /// the drawn materials alone need more room than it has.
     pub fn begin_frame(&mut self) {
+        self.frame += 1;
         if self.keys.len() > MOST_SLOTS {
             self.slots.clear();
             self.keys.clear();
             self.made.clear();
+            self.drawn.clear();
+            self.short.clear();
             self.parts.clear();
         }
-        if self.textures.full || self.cubes.full {
-            self.clear();
+        if (self.textures.full || self.cubes.full) && self.frame >= self.next_evict {
+            let freed = self.evict();
+            self.next_evict = if freed { self.frame } else { self.frame + EVICT_WAIT };
         }
+    }
+
+    /// Gives up the places of the textures and cubes no material drawn in
+    /// the last frame reads, and marks the records written short to be
+    /// written again; whether any place was given up.
+    fn evict(&mut self) -> bool {
+        let last = self.frame - 1;
+        let live: std::collections::HashSet<u64, BuildHasherDefault<WordHasher>> =
+            self.keys.iter().zip(&self.drawn).filter(|&(_, &drawn)| drawn >= last).flat_map(|(key, _)| key.ids()).collect();
+        let freed = self.forget(|id| id != 0 && !live.contains(&id));
+        self.textures.full = false;
+        self.cubes.full = false;
+        if freed {
+            for slot in self.short.drain(..) {
+                self.made[slot as usize] = false;
+            }
+        }
+        freed
     }
 
     /// The slot and flags of part `part` of model `model`, kept from an
@@ -190,7 +230,15 @@ impl Materials {
         self.slots.insert(key, slot);
         self.keys.push(key);
         self.made.push(false);
+        self.drawn.push(0);
         slot
+    }
+
+    /// Notes that slot `slot` is drawn this frame.
+    pub fn drawn(&mut self, slot: u32) {
+        if let Some(drawn) = self.drawn.get_mut(slot as usize) {
+            *drawn = self.frame;
+        }
     }
 
     /// The key of slot `slot`, if its record is still to be written.
@@ -254,6 +302,9 @@ impl Materials {
         }
         queue.write_buffer(buffer, u64::from(slot) * shared.record_stride, &record_bytes(values, maps, cubes));
         self.made[slot as usize] = true;
+        if self.textures.full || self.cubes.full {
+            self.short.push(slot);
+        }
     }
 
     /// Makes the table's bind group where a place changed since it was
@@ -299,14 +350,15 @@ impl Materials {
     /// the slots stay, so the draws of a frame keep theirs.
     pub fn clear(&mut self) {
         self.made.iter_mut().for_each(|made| *made = false);
+        self.short.clear();
         self.textures.clear();
         self.cubes.clear();
         self.table = None;
     }
 
     /// Drops the records that read a texture `gone` says is gone, and
-    /// gives up its places in the table.
-    pub fn forget(&mut self, gone: impl Fn(u64) -> bool) {
+    /// gives up its places in the table; whether any place was given up.
+    pub fn forget(&mut self, gone: impl Fn(u64) -> bool) -> bool {
         for (key, made) in self.keys.iter().zip(&mut self.made) {
             if *made && key.ids().any(&gone) {
                 *made = false;
@@ -317,6 +369,7 @@ impl Materials {
         if textures || cubes {
             self.table = None;
         }
+        textures || cubes
     }
 }
 

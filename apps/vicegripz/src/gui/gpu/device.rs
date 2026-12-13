@@ -56,7 +56,7 @@ pub const UBER_BYTES: u64 = 16 * vg_content::look::MATERIAL_ROWS as u64;
 /// table, `table_room`).
 pub const TABLE_TEXTURES: u32 = 4096;
 /// Cube maps the table holds (`material_cubes`).
-pub const TABLE_CUBES: u32 = 64;
+pub const TABLE_CUBES: u32 = 256;
 /// Textures the views sample in one stage besides the table: the frame's
 /// and the detail atlas, with room.
 pub const STAGE_TEXTURES: u32 = 48;

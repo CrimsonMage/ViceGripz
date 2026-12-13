@@ -1375,15 +1375,33 @@ and most of it was work done again every frame though nothing had
 changed (`perf` on the window thread, and the phase times of
 `VG_FRAMES`). Two parts, fixed:
 - wgpu tracks every resource of a bind group each time one is set, and
-  a material's group holds 27, set on 95 % of draws. The depth and
-  shadow passes read only the colour (for its alpha) and the layer
-  values, so they take a cut group of those two, shared by every
-  material with the same pair (613 colours for the depth pass's 2,062
-  draws, 1,591 materials), their draws sorted by it (their result does
-  not hang on the order; the opaque pass's does, coplanar parts drawn
-  last winning, so it keeps its order) (`gpu/materials.rs`). eframe's
-  own part of the frame (where wgpu turns the passes into Vulkan's)
-  went from 11.5 to 7.6 ms.
+  a material's group held 27, set on 95 % of draws. Materials are bound
+  now as 6SW binds its world (`gpu/materials.rs`): group 1 is the
+  frame's texture table, one binding array of every texture the drawn
+  materials sample (4,096 places, fewer where the device has less room;
+  place 0 a white stand-in), the detail atlas and one array of their
+  cube maps (256); group 3 is one uniform buffer of material records
+  (the layer values, the 24 places of the maps and the two cubes', 400
+  bytes), reached at the draw's dynamic offset, so switching materials
+  sets one offset. The programs read a map's place from the record by
+  its name (`MapSlots` in `scene.wgsl`), never from a function's
+  argument: naga takes every argument as varying, and indexing a
+  binding array with a varying value needs non-uniform indexing, which
+  not every device has. A record is written once, when its material is
+  first drawn; the table's group is made again only when a place is
+  given or given up. Where the drawn materials need more places than
+  the table has, the places of the textures the last frame did not
+  draw are given up and the records written short of a place written
+  again (starting the table again instead rewrote every record and
+  remade the table every frame on this view: 4.7 ms). The depth and
+  shadow passes' draws are sorted by material (their result does not
+  hang on the order; the opaque pass's does, coplanar parts drawn last
+  winning, so it keeps its order). eframe's own part of the frame
+  (where wgpu turns the passes into Vulkan's) went from 11.5 to 7.6 ms
+  with the cut groups this replaced; the table is as fast (2026-12-13,
+  this view: frame p50 13.9 ms both, the window thread's CPU 6.95
+  against 7.11 ms, the GPU 5.10 against 5.17 ms). A device without
+  binding arrays of textures (GL) cannot make the scene program.
 - each part's material (its 23 textures looked up, a key of some 450
   bytes hashed) was worked out in every pass every frame; it is kept
   now until the models, textures or imposter atlases on the GPU change

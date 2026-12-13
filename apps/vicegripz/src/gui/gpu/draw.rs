@@ -806,6 +806,7 @@ impl Gpu {
     /// where it is not written yet: its values and its maps' places in
     /// the texture table, each given a place there where it has none.
     fn material(&mut self, queue: &wgpu::Queue, shared: &Shared, slot: u32) {
+        self.materials.drawn(slot);
         let Some(key) = self.materials.unmade(slot) else {
             return;
         };

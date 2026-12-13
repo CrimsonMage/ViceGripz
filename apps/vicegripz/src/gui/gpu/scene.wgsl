@@ -132,7 +132,7 @@ struct PartUniforms {
 // (`cubes.rs`) by their place in the record's `cubes`: x an interior's
 // room colour (sRGB), y its light; place 0 a one-texel grey cube.
 @group(1) @binding(1) var t_atlas: texture_2d_array<f32>;
-@group(1) @binding(2) var material_cubes: binding_array<texture_cube<f32>, 64>;
+@group(1) @binding(2) var material_cubes: binding_array<texture_cube<f32>, 256>;
 
 // A four-layer material's values (one component per layer where not
 // said): two coordinate transforms (scale xy, offset zw), which a layer
