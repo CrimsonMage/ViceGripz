@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
+# Crates from elsewhere with local changes, used through `[patch.crates-io]`.
+exclude = ["third_party/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -46,6 +48,11 @@ manual_clamp = "allow"
 implicit_saturating_sub = "allow"
 min_max = "allow"
 undocumented_unsafe_blocks = "allow"
+
+[patch.crates-io]
+# egui-wgpu with its wait for the compositor's frame callback made a
+# setting (third_party/egui-wgpu/PATCHES.md).
+egui-wgpu = { path = "third_party/egui-wgpu" }
 
 [profile.dev.package."*"]
 # Optimise the dependencies even in debug builds: hashing and parsing them

@@ -169,10 +169,19 @@ fn read(root: &Path, source: &Source, path: &str) -> Result<Option<Vec<u8>>> {
     }
 }
 
+/// Crates from elsewhere kept with local changes (`third_party/`), which
+/// are not ours to measure.
+const THIRD_PARTY: &str = "third_party/";
+
+/// Whether `path` is Rust the project wrote, and so measured.
+fn is_ours(path: &str) -> bool {
+    path.ends_with(".rs") && !path.starts_with(THIRD_PARTY)
+}
+
 fn measure(root: &Path, source: &Source) -> Result<Vec<FileStats>> {
     let paths = list_paths(root, source)?;
     let mut files = Vec::new();
-    for path in paths.into_iter().filter(|p| p.ends_with(".rs")) {
+    for path in paths.into_iter().filter(|p| is_ours(p)) {
         let Some(content) = read(root, source, &path)? else {
             continue; // deleted
         };
@@ -698,5 +707,12 @@ mod tests {
         assert!(!fns.contains_key("g") && !fns.contains_key("h"));
         let parsed: Baseline = toml::from_str(&render_baseline(&new)).unwrap();
         assert_eq!(parsed.functions, new.functions);
+    }
+
+    #[test]
+    fn measures_only_our_rust() {
+        assert!(is_ours("apps/vicegripz/src/gui/mod.rs"));
+        assert!(!is_ours("third_party/egui-wgpu/src/winit.rs"));
+        assert!(!is_ours("docs/vicegripz.md"));
     }
 }

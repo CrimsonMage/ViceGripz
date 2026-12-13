@@ -584,6 +584,7 @@ impl eframe::App for Window {
         self.frames.begin();
         self.app.frames = self.frames.readout();
         self.app.show(ui);
+        pace_present(ui.ctx());
         self.shoot(ui.ctx());
         if let Some(capture) = &mut self.capture {
             capture.tick(ui.ctx(), frame.wgpu_render_state().map(|s| &s.device));
@@ -645,6 +646,23 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
         }
     });
     eframe::egui_wgpu::WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() }
+}
+
+/// Sets whether this frame's present waits for the compositor's next
+/// frame (`third_party/egui-wgpu/PATCHES.md`). Waiting, as egui does on
+/// every present, holds each frame for the compositor's next cycle after
+/// its own work, which on Wayland adds most of a refresh to every frame.
+/// So the window with focus does not wait, and one without focus waits on
+/// every present: a minimised window has lost focus and gets no frame
+/// callbacks, so it stops drawing until it is shown again, and a window
+/// that is shown but not focused still draws at egui's own pace.
+/// `VG_COMPOSITOR_WAIT=1` waits with focus too. Waiting only matters on
+/// Wayland; elsewhere it costs nothing.
+fn pace_present(ctx: &egui::Context) {
+    static FOCUSED_EVERY: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let focused_every = *FOCUSED_EVERY.get_or_init(|| std::env::var("VG_COMPOSITOR_WAIT").ok().and_then(|n| n.parse().ok()).unwrap_or(0));
+    let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+    eframe::egui_wgpu::winit::set_compositor_wait_every(if focused { focused_every } else { 1 });
 }
 
 pub fn run(options: Options) -> Result<()> {

@@ -1368,6 +1368,23 @@ measured work on the window's thread is under 4 ms; the time goes to
 the GPU, around new textures). Not done: keeping a coarse stand-in until
 its finer models are loaded, and loading ahead of the movement.
 
+On Wayland, egui-wgpu asked the compositor for a frame callback before
+every present, and winit holds the next redraw until it comes, so each
+frame cost its own work plus a wait for the compositor's next cycle.
+The viewer now uses a copy of egui-wgpu where that wait is a setting
+(`third_party/egui-wgpu/PATCHES.md`, which says how to carry the change
+to a new egui), and waits only while its window lacks focus: a
+minimised window has lost focus and gets no callbacks, so it draws
+nothing until it is shown, and a window shown without focus draws at
+egui's old pace. `VG_COMPOSITOR_WAIT=1` waits with focus too. Measured
+on the noon city drive (`cruise:0:15`, 16 cars, KWin at 144 Hz): with
+the wait p50 13.8 / p95 19.4 / max 73 ms, 50 of 1,090 frames over
+20 ms, the window thread's CPU 6.96 ms a frame; without it p50 6.94 /
+p95 7.42 / max 18.7 ms, none of 2,160 over 20 ms, 4.13 ms of CPU. The
+GPU's passes are the same (5.2 ms). With no wait at all, a minimised
+window kept drawing at about 29 frames a second; waiting on one present
+in eight stopped it, but held one frame in about nine for 25 ms.
+
 The window thread's work for a still view of a full city region (the
 median at -747,190; 1600x900, `cruise:0:15`, 13:00 clear; about 7,500
 draws a frame) was 21 ms of CPU a frame against 5.5 ms of the GPU's,
