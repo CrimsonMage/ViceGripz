@@ -52,6 +52,8 @@ const SEA: u64 = u64::MAX - 2;
 /// Half the sea's side, in metres.
 const SEA_REACH: f32 = 8000.0;
 
+static PROBE_FRAME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// What a material's bind group binds: the textures' ids (0 for none)
 /// and a four-layer material's values (`look::Uber`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -796,11 +798,56 @@ impl Gpu {
             let model = Self::upload_model(device, &model);
             self.model_bytes += model.bytes;
             if let Some(old) = self.models.insert(key, model) {
+                self.materials.touch();
                 self.model_bytes -= old.bytes;
                 let unused = self.uses.remove(super::uses::looks(&old.parts));
                 self.drop_textures(&unused);
             }
         }
+    }
+
+    /// What a part's binding (`bound`) depends on besides the part: the
+    /// textures and models there and the modes (a change to what is bound
+    /// is counted by the materials themselves).
+    fn binding_state(&self, frame: &Frame, studio: bool) -> u64 {
+        let words = [
+            self.textures.len() as u64,
+            self.texture_bytes as u64,
+            self.models.len() as u64,
+            self.model_bytes as u64,
+            u64::from(self.detail.is_some()) | u64::from(frame.textured) << 1 | u64::from(frame.wire) << 2 | u64::from(studio) << 3,
+        ];
+        let mut hasher = super::materials::WordHasher::default();
+        words.iter().for_each(|&w| std::hash::Hasher::write_u64(&mut hasher, w));
+        std::hash::Hasher::finish(&hasher)
+    }
+
+    /// A part's material slot and flags: kept from an earlier frame while
+    /// nothing they depend on changed, else worked out (`bound`).
+    fn bound_slot(&self, materials: &mut super::materials::Materials, key: u64, n: usize, part: &Part, frame: &Frame, studio: bool) -> (u32, u32) {
+        if let Some(kept) = materials.part(key, n) {
+            if std::env::var_os("VG_PARTCHECK").is_some() {
+                let (fresh_key, fresh_flags) = self.bound(part, frame, studio);
+                let cached_key = materials.key_of(kept.0);
+                if fresh_key != cached_key || fresh_flags != kept.1 {
+                    static SHOWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                    if SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 40 {
+                        let ids: Vec<(usize, u64, u64)> = (0..fresh_key.ids.len()).filter(|&k| fresh_key.ids[k] != cached_key.ids[k]).map(|k| (k, cached_key.ids[k], fresh_key.ids[k])).collect();
+                        let rows: Vec<(usize, [u32; 4], [u32; 4])> = (0..fresh_key.uber.len()).filter(|&k| fresh_key.uber[k] != cached_key.uber[k]).map(|k| (k, cached_key.uber[k], fresh_key.uber[k])).collect();
+                        eprintln!(
+                            "PARTCHECK frame {} model {key:016x} part {n} family {:?} flags {:#x} -> {:#x} ids {ids:x?} rows {rows:?} cubes {:x?} -> {:x?} bindable {:?}",
+                            PROBE_FRAME.load(std::sync::atomic::Ordering::Relaxed), part.look.family, kept.1, fresh_flags, cached_key.cubes, fresh_key.cubes,
+                            ids.iter().map(|&(_, a, b)| (self.textures.get(&a).map(|t| t.cube), self.textures.get(&b).map(|t| t.cube), self.imposters.has(b))).collect::<Vec<_>>()
+                        );
+                    }
+                }
+            }
+            return kept;
+        }
+        let (ids, flags) = self.bound(part, frame, studio);
+        let kept = (materials.slot(ids), flags);
+        materials.remember(key, n, kept);
+        kept
     }
 
     /// The textures a part is drawn with, by the ids of those on the GPU
@@ -942,7 +989,10 @@ impl Gpu {
     /// What `frame` draws, part by part: the solid parts (and hair's solid
     /// pass), and the blended ones farthest first.
     fn plan(&mut self, frame: &Frame, studio: bool) -> (Vec<Draw>, Vec<Draw>) {
+        PROBE_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.materials.begin_frame();
+        let state = self.binding_state(frame, studio);
+        self.materials.parts_in(state);
         let mut materials = std::mem::take(&mut self.materials);
         let planned = self.plan_with(frame, studio, &mut materials);
         self.materials = materials;
@@ -958,8 +1008,8 @@ impl Gpu {
                 continue;
             };
             for (n, part) in model.parts.iter().enumerate() {
-                let (ids, flags) = self.bound(part, frame, studio);
-                let draw = Draw { key, part: n, first, count, material: materials.slot(ids), flags, clipped: d >= clipped_from };
+                let (material, flags) = self.bound_slot(materials, key, n, part, frame, studio);
+                let draw = Draw { key, part: n, first, count, material, flags, clipped: d >= clipped_from };
                 if studio && part.look.family.blended() {
                     let row = |r: usize| &frame.instances[first as usize * INSTANCE + r * 4..][..4];
                     let at: [f32; 3] = std::array::from_fn(|r| {
@@ -1000,8 +1050,8 @@ impl Gpu {
                         continue;
                     };
                     for (n, part) in model.parts.iter().enumerate() {
-                        let (ids, flags) = self.bound(part, frame, studio);
-                        out.push(Draw { key, part: n, first, count, material: materials.slot(ids), flags, clipped: false });
+                        let (material, flags) = self.bound_slot(materials, key, n, part, frame, studio);
+                        out.push(Draw { key, part: n, first, count, material, flags, clipped: false });
                     }
                 }
                 out
