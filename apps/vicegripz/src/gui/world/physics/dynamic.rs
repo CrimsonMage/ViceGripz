@@ -136,7 +136,7 @@ impl Dynamic {
             if self.props.contains_key(&n) || self.pending.contains(&n) || self.without.contains(&n) {
                 continue;
             }
-            let p = &data.world.index.placements[n as usize];
+            let Some(p) = data.world.index.placements.get(n as usize) else { continue }; // LOCAL SHOT GUARD (not committed)
             let near = (p.position[0] - eye[0]).hypot(p.position[1] - eye[1]) < NEAR;
             let Some(entry) = data.world.model(p.model).filter(|e| near && e.root == Root::Fragment) else {
                 continue;
