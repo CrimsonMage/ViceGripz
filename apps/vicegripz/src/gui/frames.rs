@@ -72,6 +72,9 @@ pub struct Record {
     /// rest of `cpu_us` is eframe's: laying out and painting the frame,
     /// the views' paint callbacks, submitting and presenting.
     pub ui_cpu_us: u64,
+    /// eframe's measure of the frame before: from the start of its work
+    /// to the end of its paint, less the wait for the surface's texture.
+    pub busy_us: u64,
 }
 
 /// The calling thread's CPU time, in microseconds (0 where the system
@@ -99,6 +102,8 @@ pub struct Frames {
     /// one before.
     cpu_started: u64,
     cpu_last: Option<u64>,
+    /// eframe's measure of the frame before ([`Record::busy_us`]).
+    pub busy_us: u64,
     recent: std::collections::VecDeque<Record>,
     /// Every frame, if a log was asked for.
     all: Option<Vec<Record>>,
@@ -132,6 +137,7 @@ impl Frames {
             cruising: CRUISING.load(Ordering::Relaxed),
             cpu_us: self.cpu_started.saturating_sub(self.cpu_last.unwrap_or(self.cpu_started)),
             ui_cpu_us: thread_cpu_us().saturating_sub(self.cpu_started),
+            busy_us: self.busy_us,
         };
         self.last_start = Some(start);
         self.cpu_last = Some(self.cpu_started);
@@ -234,9 +240,9 @@ pub fn report(all: &[Record]) -> String {
             r.uploaded
         );
     }
-    out += "all: interval ui choose upload draw take gpu uploaded cruising cpu\n";
+    out += "all: interval ui choose upload draw take gpu uploaded cruising cpu busy\n";
     for r in all {
-        out += &format!("{} {} {} {} {} {} {} {} {} {}\n", r.interval_us, r.ui_us, r.parts[0], r.parts[1], r.parts[2], r.parts[3], r.gpu_us, r.uploaded, u8::from(r.cruising), r.cpu_us);
+        out += &format!("{} {} {} {} {} {} {} {} {} {} {}\n", r.interval_us, r.ui_us, r.parts[0], r.parts[1], r.parts[2], r.parts[3], r.gpu_us, r.uploaded, u8::from(r.cruising), r.cpu_us, r.busy_us);
     }
     out
 }

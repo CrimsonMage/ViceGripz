@@ -582,6 +582,7 @@ impl Window {
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.frames.begin();
+        self.frames.busy_us = frame.info().cpu_usage.map_or(0, |s| (s * 1e6) as u64);
         self.app.frames = self.frames.readout();
         self.app.show(ui);
         pace_present(ui.ctx());
@@ -645,7 +646,27 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
             ..Default::default()
         }
     });
-    eframe::egui_wgpu::WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() }
+    let mut config = eframe::egui_wgpu::WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() };
+    if let Some(mode) = std::env::var("VG_PRESENT").ok().and_then(|name| present_mode(&name)) {
+        config.surface.present_mode = mode;
+    }
+    if let Some(latency) = std::env::var("VG_LATENCY").ok().and_then(|n| n.parse().ok()) {
+        config.surface.desired_maximum_frame_latency = Some(latency);
+    }
+    config
+}
+
+/// The present mode `VG_PRESENT` names, for measuring a frame's cost
+/// without the display's refresh (`immediate`) or without waiting on it
+/// (`mailbox`); else egui's own.
+fn present_mode(name: &str) -> Option<eframe::egui_wgpu::wgpu::PresentMode> {
+    use eframe::egui_wgpu::wgpu::PresentMode;
+    match name {
+        "immediate" => Some(PresentMode::AutoNoVsync),
+        "mailbox" => Some(PresentMode::Mailbox),
+        "fifo" => Some(PresentMode::Fifo),
+        _ => None,
+    }
 }
 
 /// Sets whether this frame's present waits for the compositor's next
