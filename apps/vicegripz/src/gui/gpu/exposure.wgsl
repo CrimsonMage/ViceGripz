@@ -57,6 +57,16 @@ const GRID_LEVELS: u32 = 32u;
 const GRID_SCALE: f32 = 512.0;
 // The luminance weights the title's exposure programs use.
 const LUMINANCE: vec3<f32> = vec3<f32>(0.2125, 0.7154, 0.0721);
+// The brightest a half float holds: a brighter or non-finite pixel is held
+// to it (one bad pixel would otherwise spoil the range and its cells).
+const HALF_MAX: f32 = 65504.0;
+
+// A pixel's exposed luminance, held to what the target can hold (0 for
+// a pixel that is not a number).
+fn exposed_luminance(c: vec3<f32>) -> f32 {
+    let l = dot(c, LUMINANCE);
+    return select(clamp(l, 0.0, HALF_MAX), 0.0, l != l);
+}
 
 var<workgroup> local_bins: array<atomic<u32>, 64>;
 var<workgroup> local_weighted: array<atomic<u32>, 64>;
@@ -110,7 +120,7 @@ fn cs_histogram(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
     let size = textureDimensions(lit);
     let p = id.xy * 2u;
     if p.x < size.x && p.y < size.y {
-        let exposed = dot(textureLoad(lit, p, 0).rgb, LUMINANCE);
+        let exposed = exposed_luminance(textureLoad(lit, p, 0).rgb);
         let luminance = exposed / max(state.exposure, 1e-12);
         if exposed > 0.0 {
             atomicMax(&histogram.brightest, bitcast<u32>(exposed));
@@ -277,7 +287,7 @@ fn cs_grid(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let range = exposed_range();
-    let log_luminance = log2(dot(textureLoad(lit, p, 0).rgb, LUMINANCE) + 1e-8);
+    let log_luminance = log2(exposed_luminance(textureLoad(lit, p, 0).rgb) + 1e-8);
     let t = clamp((log_luminance - range.x) / max(range.y - range.x, 1e-8), 0.0, 1.0);
     let level = t * f32(GRID_LEVELS - 1u);
     let below = u32(floor(level));

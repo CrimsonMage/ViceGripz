@@ -111,7 +111,8 @@ fn local_exposure(light: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
     let darkest = bitcast<f32>(~histogram.darkest_inverted);
     let low = log2(max(darkest, 0.0) + 1e-8);
     let high = log2(max(brightest, 0.0) + 1e-8);
-    let pixel = log2(1e-8 + dot(light, LUMINANCE));
+    let luminance = dot(light, LUMINANCE);
+    let pixel = log2(1e-8 + select(clamp(luminance, 0.0, 65504.0), 0.0, luminance != luminance));
     let t = clamp((pixel - low) / max(high - low, 1e-8), 0.0, 1.0);
     let cell = p / GRID_CELL - 0.5;
     let g = grid_read(cell, t * f32(GRID_LEVELS - 1u));
