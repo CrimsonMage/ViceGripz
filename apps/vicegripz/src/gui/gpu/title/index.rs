@@ -159,6 +159,21 @@ pub struct Program {
     pub dump_locations: Option<Vec<u32>>,
     #[serde(default)]
     pub mesh_max: Option<[u32; 2]>,
+    /// The line's format (the lab's `meta_version`; absent: 1).
+    #[serde(default)]
+    pub meta_version: Option<u32>,
+    /// What each binding is, from version 2 (`roles.rs`).
+    #[serde(default)]
+    pub roles: Option<Vec<super::roles::Role>>,
+}
+
+/// How a program's bindings are told apart: by register, in packs whose
+/// lines carry no roles, or by the role of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Labels<'a> {
+    Registers,
+    /// The binding's role (`None`: the lab lists none for it).
+    Role(Option<&'a super::roles::Role>),
 }
 
 /// Where a compute form's dump buffer is bound.
@@ -197,6 +212,14 @@ impl Program {
     /// lists by number alone).
     pub fn binding(&self, binding: u32) -> Option<&Binding> {
         self.bindings.iter().find(|b| b.binding == binding && b.group != Some(1))
+    }
+
+    /// How binding `binding` of `group` is told apart (`Labels`).
+    pub fn labels(&self, group: u32, binding: u32) -> Labels<'_> {
+        match &self.roles {
+            Some(roles) if self.meta_version.is_some_and(|v| v >= super::roles::ROLES_VERSION) => Labels::Role(roles.iter().find(|r| r.group == group && r.binding == binding)),
+            _ => Labels::Registers,
+        }
     }
 
     /// The binding numbered `binding` of group 1, where the lab lists one
@@ -299,6 +322,16 @@ mod tests {
         let text = r#"{"source":{"ud":8,"offset":1600},"descriptor":"V#","word":3,"query_bits":"0x00000000","query_fields":[],"table_bits":"0x00511000","table_fields":["format"],"served":"desc_table"}"#;
         let read: DescRead = serde_json::from_str(text).unwrap();
         assert_eq!((read.descriptor.as_str(), read.word, read.table_mask(), read.served.as_str()), ("V#", 3, 0x0051_1000, "desc_table"));
+    }
+
+    #[test]
+    fn roles_label_bindings_only_from_their_version() {
+        let line = r#"{"key":"00000000000000ab","program":0,"name":"MS_x","stage":"Ms","ok":true,"meta_version":2,"roles":[{"group":0,"binding":9,"role":"records_current","stride":64,"layout":"turn_columns_translation_w"}]}"#;
+        let program: Program = serde_json::from_str(line).unwrap();
+        assert!(matches!(program.labels(0, 9), Labels::Role(Some(r)) if r.role == super::super::roles::Kind::RecordsCurrent));
+        assert_eq!(program.labels(0, 3), Labels::Role(None));
+        let older: Program = serde_json::from_str(&line.replace(r#""meta_version":2,"#, "")).unwrap();
+        assert_eq!(older.labels(0, 9), Labels::Registers);
     }
 
     #[test]

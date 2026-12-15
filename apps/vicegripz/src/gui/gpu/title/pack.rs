@@ -9,6 +9,11 @@
 //! program's key is the FNV-1a 64 of its shader container
 //! (`vg_content::shaders::fnv1a64`); `program` numbers the native programs
 //! of one container (0 for nearly all).
+//!
+//! From the lab's `meta_version` 3, the programs that read constant tables
+//! of their own take them from a buffer (`code_words`, `roles.rs`) whose
+//! words are in `code.pack` beside the IR pack: the same layout, each blob
+//! the program's little-endian u32 words.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -52,11 +57,15 @@ struct Entry {
     length: usize,
 }
 
-/// An IR pack, mapped.
+/// An IR pack, mapped, with the code words beside it where there are any.
 pub struct Pack {
     map: Mapped,
     entries: HashMap<(u64, u32), Entry>,
+    code: Option<(Mapped, HashMap<(u64, u32), Entry>)>,
 }
+
+/// The file of code words beside an IR pack.
+const CODE_PACK: &str = "code.pack";
 
 impl Pack {
     /// Maps the pack at `path` and reads its index (the blobs are left on
@@ -64,7 +73,24 @@ impl Pack {
     pub fn open(path: &Path) -> Result<Pack, String> {
         let map = Mapped::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let entries = index(map.bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(Pack { map, entries })
+        let code_path = path.with_file_name(CODE_PACK);
+        let code = match Mapped::open(&code_path) {
+            Ok(code_map) => {
+                let code_entries = index(code_map.bytes()).map_err(|e| format!("{}: {e}", code_path.display()))?;
+                Some((code_map, code_entries))
+            }
+            Err(_) => None,
+        };
+        Ok(Pack { map, entries, code })
+    }
+
+    /// The code words of program `program` of the container `key`, where
+    /// `code.pack` holds them.
+    pub fn code_words(&self, key: u64, program: u32) -> Option<Vec<u32>> {
+        let (map, entries) = self.code.as_ref()?;
+        let entry = entries.get(&(key, program))?;
+        let blob = map.bytes().get(entry.offset..entry.offset + entry.length)?;
+        Some(blob.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect())
     }
 
     /// Programs the pack holds.
@@ -155,6 +181,19 @@ mod tests {
         assert_eq!((mesh.stage, &bytes[mesh.offset..mesh.offset + mesh.length]), (Stage::Mesh, &b"mesh"[..]));
         let pixel = entries[&(0xdef, 1)];
         assert_eq!((pixel.stage, &bytes[pixel.offset..pixel.offset + pixel.length]), (Stage::Pixel, &b"pixel!"[..]));
+    }
+
+    #[test]
+    fn code_words_are_read_beside_the_pack() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ir.pack"), pack(&[(0xabc, 0, 1, b"pixel")])).unwrap();
+        let words: Vec<u8> = [7u32, 0xdead_beef].iter().flat_map(|w| w.to_le_bytes()).collect();
+        let without = Pack::open(&dir.path().join("ir.pack")).unwrap();
+        assert_eq!(without.code_words(0xabc, 0), None);
+        std::fs::write(dir.path().join(CODE_PACK), pack(&[(0xabc, 0, 1, &words)])).unwrap();
+        let with = Pack::open(&dir.path().join("ir.pack")).unwrap();
+        assert_eq!(with.code_words(0xabc, 0), Some(vec![7, 0xdead_beef]));
+        assert_eq!(with.code_words(0xabc, 1), None);
     }
 
     #[test]

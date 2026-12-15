@@ -229,7 +229,7 @@ fn fragment_outputs(module: &naga::Module) -> Vec<u32> {
 }
 
 /// The bindings of one program with their feeds.
-fn bound_of(stage: Stage, module: &naga::Module, record: &index::Program, moved: u32) -> Result<Vec<Bound>, String> {
+fn bound_of(stage: Stage, module: &naga::Module, record: &index::Program, moved: u32, code_words: Option<&[u32]>) -> Result<Vec<Bound>, String> {
     let heads = if stage == Stage::Mesh { emulate::masked_heads(module) } else { Vec::new() };
     let mut out = Vec::new();
     for slot in bindings::slots(module)? {
@@ -243,8 +243,12 @@ fn bound_of(stage: Stage, module: &naga::Module, record: &index::Program, moved:
             _ => None,
         };
         // A compute form's dump, moved to a group of its own.
-        let feed = if slot.group == super::computeform::DUMP_GROUP { Feed::Dump } else { emulate::feed(stage, &Slot { binding: own_binding, ..slot }, recorded, &heads) };
-        let words = if feed == Feed::ChoiceViewInfo { record.choice_strides() } else { Vec::new() };
+        let feed = if slot.group == super::computeform::DUMP_GROUP { Feed::Dump } else { emulate::feed(stage, &Slot { binding: own_binding, ..slot }, recorded, record.labels(slot.group, own_binding), &heads) };
+        let words = match feed {
+            Feed::ChoiceViewInfo => record.choice_strides(),
+            Feed::CodeWords => code_words.ok_or("its code words (the lab's code.pack) are not in the pack")?.to_vec(),
+            _ => Vec::new(),
+        };
         out.push(Bound { stage, slot, feed, stride: recorded.map_or(0, |b| b.stride), own_binding, arrives: recorded.map_or(Arrives::Elsewhere, Arrives::of), words });
     }
     Ok(out)
@@ -624,8 +628,11 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
     if outputs.iter().any(|&l| l as usize >= GBUFFER.len()) {
         return Err(Refused::error(format!("the pixel program writes location {:?}, past the G-buffer's targets", outputs.last())));
     }
-    let mut bound = bound_of(Stage::Mesh, compute.as_ref().map_or(&mesh, |c| &c.compute), mesh_record, 0)?;
-    let pixel_bound = bound_of(Stage::Pixel, &pixel, pixel_record, PIXEL_BINDINGS)?;
+    // A compute form is a pack entry of its own, its code words with it.
+    let mesh_program = mesh_record.compute_program.filter(|_| compute.is_some()).unwrap_or(pair.mesh.1);
+    let (mesh_code, pixel_code) = (pack.code_words(pair.mesh.0, mesh_program), pack.code_words(pair.pixel.0, pair.pixel.1));
+    let mut bound = bound_of(Stage::Mesh, compute.as_ref().map_or(&mesh, |c| &c.compute), mesh_record, 0, mesh_code.as_deref())?;
+    let pixel_bound = bound_of(Stage::Pixel, &pixel, pixel_record, PIXEL_BINDINGS, pixel_code.as_deref())?;
     // The lab's own record of the bits each program observes where it has
     // one; else a scan of the module's reads (conservative: later shifts
     // are not followed).
@@ -707,7 +714,7 @@ pub fn make(device: &wgpu::Device, programs: &ProgramCache, pack: &Pack, records
         // The title's rasteriser state is not read: no culling (a face is
         // drawn whichever way it turns).
         primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-        depth_stencil: Some(depth_state()),
+        depth_stencil: Some(pair_depth_state(blend.is_some())),
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState { module: &pixel_module, entry_point: Some("main"), compilation_options: Default::default(), targets: &targets }),
         multiview: None,
@@ -726,9 +733,21 @@ pub fn gbuffer_targets(outputs: &[u32]) -> Vec<Option<wgpu::ColorTargetState>> {
     (0..GBUFFER.len() as u32).map(|l| Some(wgpu::ColorTargetState { format: GBUFFER[l as usize], blend: None, write_mask: if outputs.contains(&l) { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() } })).collect()
 }
 
-/// The depth test every pair draws with: reversed depth, written.
+/// The depth test every opaque pair draws with: reversed depth, written.
 pub fn depth_state() -> wgpu::DepthStencilState {
     wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Greater), stencil: Default::default(), bias: Default::default() }
+}
+
+/// The depth test of a pair: a decal's (`blended`) or an opaque part's.
+fn pair_depth_state(blended: bool) -> wgpu::DepthStencilState {
+    if blended { decal_depth_state() } else { depth_state() }
+}
+
+/// The depth test of a decal's pass, as the title's code sets it: drawn
+/// where it is as near as the surface under it or nearer, not written, no
+/// bias (a decal lies on the surface it marks).
+fn decal_depth_state() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState { depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::GreaterEqual), ..depth_state() }
 }
 
 /// The pair's bind group layouts, groups 0 to 2 (and a compute form's

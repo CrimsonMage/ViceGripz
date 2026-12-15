@@ -68,6 +68,14 @@ pub fn gbuffer_pair(shader: &ShaderPrograms, cut_out: bool) -> Option<(Vec<&List
     by_technique(shader, cut_out).or_else(|| inferred_pair(shader, cut_out))
 }
 
+/// The blend state `shader`'s plain G-buffer pass names, where its
+/// techniques are read and it has that pass: `Some(None)` where the pass
+/// names none (the title's code then sets it).
+pub fn gbuffer_blend(shader: &ShaderPrograms) -> Option<Option<vg_game::shader_states::BlendState>> {
+    let technique = shader.techniques.iter().find(|t| t.name == DEFERRED)?;
+    Some(technique.passes.first()?.blend)
+}
+
 /// The pair `shader`'s G-buffer technique names: the alpha-tested one's
 /// where `cut_out` and it has one, else the plain one's.
 fn by_technique(shader: &ShaderPrograms, cut_out: bool) -> Option<(Vec<&Listed>, &Listed)> {
@@ -132,7 +140,7 @@ mod tests {
 
     #[test]
     fn a_technique_names_the_pair() {
-        let technique = |name: &str, vertex, pixel| Technique { name: name.into(), passes: vec![Pass { vertex: Some(vertex), pixel: Some(pixel) }] };
+        let technique = |name: &str, vertex, pixel| Technique { name: name.into(), passes: vec![Pass { vertex: Some(vertex), pixel: Some(pixel), blend: None }] };
         // A batched prop's: the forward pass's mesh program meets the
         // G-buffer pixel program too, but the technique names another.
         let batched = ShaderPrograms {

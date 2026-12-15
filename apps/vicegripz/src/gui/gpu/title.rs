@@ -56,5 +56,6 @@ mod pullvs;
 mod programs;
 mod prune;
 mod resources;
+mod roles;
 mod room;
 mod upload;

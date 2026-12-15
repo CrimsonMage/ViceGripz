@@ -16,8 +16,11 @@
 //! | a mesh program's buffer whose word 0 it masks with `0x1ffff` | [`Feed::MeshletGroup`]: the archive's meshlet group (its head counts the meshlets in those bits, `mesh.rs`) |
 //! | `b0` space 1 | [`Feed::Camera`]: the 480-byte camera (6StarWarrant, `camera.md`) |
 //! | `b4` space 2 | [`Feed::Material`]: the material's constants, rebuilt from its value parameters by offset |
-//! | `t244` or `t245` space 1, 64-byte records (a batched prop's placements, this frame's and the last's) | [`Feed::Placements`]: the placement's record as the archive's instance lists hold it (`camera::placement_record`, read off `MS_VS_TransformD`'s batched form) |
-//! | `t246` space 1, 4-byte words (a batch's instance list) | [`Feed::InstanceList`]: every word `0xFFFF0000`, record 0 at full cross-fade and distance fade (6StarWarrant: the culling writes `record \| crossfade << 16 \| distance fade << 24`; this path draws one placement a draw) |
+//! | a view of 288-byte records in space 1 in the draw's table (`ud` 9, at an offset each root signature puts elsewhere) | [`Feed::Material`]: the same constants read as a structured buffer (6StarWarrant: the decal programs take their alpha's scale and power from it) |
+//! | a binding the lab's roles (`roles.rs`, packs from `meta_version` 2) name placement records: this frame's, 64 bytes laid out as turn columns; the last frame's, 64 bytes (the same array a frame older, whatever layout the lab states) | [`Feed::Placements`]: the placement's record as the archive's instance lists hold it (`camera::placement_record`, read off `MS_VS_TransformD`'s batched form); this frame's records laid out otherwise: [`Feed::Zero`] |
+//! | a binding the roles name an instance list (whatever size of record it indexes) | [`Feed::InstanceList`]: every word `0xFFFF0000`, record 0 at full cross-fade and distance fade (6StarWarrant: the culling writes `record \| crossfade << 16 \| distance fade << 24`; this path draws one placement a draw) |
+//! | a binding the roles name one placement's pair of matrices | [`Feed::Transforms`] (below) |
+//! | in packs without roles: `t244` or `t245` space 1, 64-byte records; `t246` space 1, 4-byte words | [`Feed::Placements`]; [`Feed::InstanceList`] (the registers of `prop_batch`'s batched program, where they were read; other batched programs put them elsewhere) |
 //! | a view of 64-byte records in space 1 | [`Feed::Transforms`]: two row-vector matrices, this frame's and the last, model to camera-relative world (read off `MS_VS_TransformD`) |
 //! | the raw view at `Table { ud: 8, offset: 2752 }` (the shared table's slot 86) | [`Feed::MaterialRecord`]: the title's material pool, here the draw's material's record alone: a heap index a table place (low 27 bits), ended by a zero word (6StarWarrant, from its captures) |
 //! | the 96-byte records at `Table { ud: 8, offset: 1536 }` | [`Feed::UvTransforms`]: identity coordinate transforms (**inferred**) |
@@ -31,12 +34,14 @@
 //! | the heap remap table (`HeapRemap`, the lab's contract 11) | [`Feed::HeapRemap`]: each title heap slot this path fills its own element (the material's heap indices are already this path's elements), 0 at every other slot |
 //! | the heap buffers' strides (`HeapViewInfo`, contract 11 from 0a0a63e) | [`Feed::HeapViewInfo`]: 0 for every compact slot (each heap buffer element bound is the zero buffer, not structured) |
 //! | the choice arrays' option strides (`ChoiceViewInfo`, group 1) | [`Feed::ChoiceViewInfo`]: per option the stride of the table view it names, as the program records that view (0 where it does not) |
+//! | a binding the roles name the program's code words (`meta_version` 3) | [`Feed::CodeWords`]: the program's own constant tables, out of `code.pack` (a pair whose words the pack lacks is refused) |
 //! | a descriptor table's words (the lab's contract 9) | [`Feed::DescriptorTable`]: the T#, V# and S# words of what is bound at each table offset and heap element (`descriptors.rs`) |
 
 use naga::{BinaryOperator, Expression, Literal, Module};
 
 use super::bindings::{Shape, Slot};
-use super::index::{Binding, Source};
+use super::index::{Binding, Labels, Source};
+use super::roles::{Kind, RECORD_BYTES};
 
 /// Bytes of the zeros fed to an untraced buffer: past the largest
 /// constant index the translated programs read (a robust read past a
@@ -86,6 +91,9 @@ pub enum Feed {
     /// from 0a0a63e, `choice_view_info`, group 1):
     /// `index::Program::choice_strides`, in the bound's `words`.
     ChoiceViewInfo,
+    /// The program's own constant tables, out of the pack's `code.pack`
+    /// (`roles.rs`, `Kind::CodeWords`), in the bound's `words`.
+    CodeWords,
     /// A compute form's dump (`computeform.rs`), in a group of its own
     /// (`computeform::DUMP_GROUP`): the draw's region of the dump buffer,
     /// written by the compute program and read by the pull vertex program.
@@ -112,11 +120,15 @@ const MATERIAL_POOL: Source = Source::Table { ud: 8, offset: 2752 };
 /// Where the coordinate transforms' table arrives.
 const UV_TRANSFORMS: Source = Source::Table { ud: 8, offset: 1536 };
 /// The registers of a batched prop's placements (this frame's, the
-/// last's) and its instance list (6StarWarrant's ground placement trace;
-/// the same in every batched program read).
+/// last's) and its instance list in `prop_batch`'s batched program
+/// (6StarWarrant's ground placement trace), for packs without roles.
 const BATCH_PLACEMENTS: u32 = 244;
 const BATCH_PLACEMENTS_LAST: u32 = 245;
 const BATCH_INSTANCES: u32 = 246;
+/// The user-data register of the draw's own table.
+const DRAW_TABLE: u32 = 9;
+/// The stride of a view of the material's constants.
+const MATERIAL_STRIDE: u32 = super::resources::MATERIAL_BYTES as u32;
 /// Where a mesh program's palette records arrive.
 const TINT_ROWS: Source = Source::Table { ud: 8, offset: 2336 };
 
@@ -176,9 +188,10 @@ fn word_zero_of(module: &Module, expressions: &naga::Arena<Expression>, expressi
 }
 
 /// What the binding `slot` of a program of `stage` is fed, given the
-/// lab's record of it (`None` where the lab lists none: `view_info`) and
-/// the bindings that hold a meshlet group's head.
-pub fn feed(stage: Stage, slot: &Slot, recorded: Option<&Binding>, meshlet_heads: &[u32]) -> Feed {
+/// lab's record of it (`None` where the lab lists none: `view_info`), how
+/// its bindings are told apart and the bindings that hold a meshlet
+/// group's head.
+pub fn feed(stage: Stage, slot: &Slot, recorded: Option<&Binding>, labels: Labels, meshlet_heads: &[u32]) -> Feed {
     if slot.count.is_some() {
         // A heap is indexed by the material's words; any other array is
         // the lab's choice between two table views met at a merge.
@@ -189,6 +202,9 @@ pub fn feed(stage: Stage, slot: &Slot, recorded: Option<&Binding>, meshlet_heads
             Shape::Sampler { .. } => Feed::DefaultSamplers,
             Shape::Buffer { .. } => Feed::Zero,
         };
+    }
+    if matches!(labels, Labels::Role(Some(role)) if role.role == Kind::CodeWords) {
+        return Feed::CodeWords;
     }
     let Some(binding) = recorded else {
         return match (slot.group, slot.binding, slot.shape) {
@@ -203,7 +219,7 @@ pub fn feed(stage: Stage, slot: &Slot, recorded: Option<&Binding>, meshlet_heads
         return Feed::DescriptorTable;
     }
     match slot.shape {
-        Shape::Buffer { .. } => buffer_feed(stage, slot, binding, meshlet_heads),
+        Shape::Buffer { .. } => placement_feed(labels).unwrap_or_else(|| buffer_feed(stage, slot, binding, labels, meshlet_heads)),
         Shape::Sampler { .. } => match binding.source() {
             Source::Sampler { words } => Feed::Sampler { words },
             _ => Feed::DefaultSamplers,
@@ -212,8 +228,27 @@ pub fn feed(stage: Stage, slot: &Slot, recorded: Option<&Binding>, meshlet_heads
     }
 }
 
-fn buffer_feed(stage: Stage, slot: &Slot, binding: &Binding, meshlet_heads: &[u32]) -> Feed {
+/// The feed of a binding the lab's roles name a placement buffer.
+fn placement_feed(labels: Labels) -> Option<Feed> {
+    let Labels::Role(Some(role)) = labels else { return None };
+    match role.role {
+        Kind::RecordsCurrent if role.records_as_written() => Some(Feed::Placements),
+        // The last frame's records are the same array a frame older (the
+        // title copies it whole), so laid out as this frame's even where
+        // the program only differences them (the lab's layout `unknown`).
+        Kind::RecordsPrevious if role.stride == Some(RECORD_BYTES) => Some(Feed::Placements),
+        // Records this path does not write as the program reads them.
+        Kind::RecordsCurrent | Kind::RecordsPrevious => Some(Feed::Zero),
+        // Record 0 at full fade, whatever size of record the list indexes.
+        Kind::InstanceList => Some(Feed::InstanceList),
+        Kind::SinglePlacementPair => Some(Feed::Transforms),
+        _ => None,
+    }
+}
+
+fn buffer_feed(stage: Stage, slot: &Slot, binding: &Binding, labels: Labels, meshlet_heads: &[u32]) -> Feed {
     let space = binding.space.unwrap_or(u32::MAX);
+    let by_register = labels == Labels::Registers;
     match (binding.class.as_str(), binding.register, space, binding.stride) {
         // The lab's loop report, named by its key in packs that list it.
         _ if binding.key_text == "LoopReport" => Feed::LoopReport,
@@ -225,8 +260,9 @@ fn buffer_feed(stage: Stage, slot: &Slot, binding: &Binding, meshlet_heads: &[u3
         _ if stage == Stage::Mesh && meshlet_heads.contains(&slot.binding) => Feed::MeshletGroup,
         ("b", Some(0), 1, _) => Feed::Camera,
         ("b", Some(4), 2, _) => Feed::Material,
-        ("t", Some(BATCH_PLACEMENTS | BATCH_PLACEMENTS_LAST), 1, 64) => Feed::Placements,
-        ("t", Some(BATCH_INSTANCES), 1, 4) => Feed::InstanceList,
+        ("t", _, 1, MATERIAL_STRIDE) if matches!(binding.source(), Source::Table { ud: DRAW_TABLE, .. }) => Feed::Material,
+        ("t", Some(BATCH_PLACEMENTS | BATCH_PLACEMENTS_LAST), 1, 64) if by_register => Feed::Placements,
+        ("t", Some(BATCH_INSTANCES), 1, 4) if by_register => Feed::InstanceList,
         ("t", _, 1, 64) => Feed::Transforms,
         ("t", _, 0, 1) if binding.source() == MATERIAL_POOL => Feed::MaterialRecord,
         ("t", _, 0, 96) if binding.source() == UV_TRANSFORMS => Feed::UvTransforms,
@@ -289,12 +325,14 @@ mod tests {
 
     #[test]
     fn bindings_are_fed_by_what_they_are() {
-        let feed_of = |stage, b: &Binding, heads: &[u32]| feed(stage, &buffer(3), Some(b), heads);
+        let feed_of = |stage, b: &Binding, heads: &[u32]| feed(stage, &buffer(3), Some(b), Labels::Registers, heads);
         assert_eq!(feed_of(Stage::Mesh, &recorded("c", None, None, 0, "UserData"), &[]), Feed::UserData);
         assert_eq!(feed_of(Stage::Mesh, &recorded("r", None, None, 0, "Root { ud: 11 }"), &[]), Feed::VertexBlock);
         assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(73), Some(1), 1, "Table { ud: 9, offset: 64 }"), &[3]), Feed::MeshletGroup);
         assert_eq!(feed_of(Stage::Pixel, &recorded("b", Some(0), Some(1), 0, "Table { ud: 9, offset: 160 }"), &[]), Feed::Camera);
         assert_eq!(feed_of(Stage::Pixel, &recorded("b", Some(4), Some(2), 0, "Table { ud: 10, offset: 0 }"), &[]), Feed::Material);
+        assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(22), Some(1), 288, "Table { ud: 9, offset: 96 }"), &[]), Feed::Material);
+        assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(22), Some(1), 288, "Table { ud: 5, offset: 320 }"), &[]), Feed::Zero);
         assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(7), Some(1), 64, "Table { ud: 9, offset: 128 }"), &[]), Feed::Transforms);
         assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(244), Some(1), 64, "Table { ud: 9, offset: 96 }"), &[]), Feed::Placements);
         assert_eq!(feed_of(Stage::Mesh, &recorded("t", Some(245), Some(1), 64, "Table { ud: 9, offset: 32 }"), &[]), Feed::Placements);
@@ -309,12 +347,35 @@ mod tests {
         // The pixel program's views are never the mesh's geometry.
         assert_eq!(feed_of(Stage::Pixel, &recorded("t", Some(73), Some(1), 1, "Table { ud: 9, offset: 64 }"), &[3]), Feed::Zero);
         let heap = Slot { group: 2, binding: 10, shape: Shape::Texture { dimension: wgpu::TextureViewDimension::D2, depth: false, integer: false, multisampled: false }, count: Some(256) };
-        assert_eq!(feed(Stage::Pixel, &heap, None, &[]), Feed::MaterialTextures);
-        assert_eq!(feed(Stage::Mesh, &Slot { group: 1, ..buffer(0) }, None, &[]), Feed::ViewInfo);
+        assert_eq!(feed(Stage::Pixel, &heap, None, Labels::Registers, &[]), Feed::MaterialTextures);
+        assert_eq!(feed(Stage::Mesh, &Slot { group: 1, ..buffer(0) }, None, Labels::Registers, &[]), Feed::ViewInfo);
         let report = Slot { group: 1, binding: LOOP_REPORT_BINDING, shape: Shape::Buffer { writable: true }, count: None };
-        assert_eq!(feed(Stage::Pixel, &report, None, &[]), Feed::LoopReport);
+        assert_eq!(feed(Stage::Pixel, &report, None, Labels::Registers, &[]), Feed::LoopReport);
         // Packs that list the report name it by its key, wherever it sits.
         assert_eq!(feed_of(Stage::Mesh, &recorded("u", Some(0), Some(1), 0, "LoopReport"), &[]), Feed::LoopReport);
+    }
+
+    #[test]
+    fn roles_decide_placements_whatever_the_register() {
+        let role = |text: &str| serde_json::from_str::<super::super::roles::Role>(text).unwrap();
+        let current = role(r#"{"group":0,"binding":9,"role":"records_current","stride":64,"layout":"turn_columns_translation_w"}"#);
+        let unknown = role(r#"{"group":0,"binding":9,"role":"records_current","stride":64,"layout":"unknown"}"#);
+        let previous = role(r#"{"group":0,"binding":10,"role":"records_previous","stride":64,"layout":"unknown"}"#);
+        let list = role(r#"{"group":0,"binding":8,"role":"instance_list","multiplier":16}"#);
+        let pair = role(r#"{"group":0,"binding":5,"role":"single_placement_pair","stride":128}"#);
+        let other = role(r#"{"group":0,"binding":3,"role":"other"}"#);
+        let records = recorded("t", Some(250), Some(1), 64, "Table { ud: 9, offset: 96 }");
+        let feed_of = |b: &Binding, r| feed(Stage::Mesh, &buffer(3), Some(b), Labels::Role(r), &[]);
+        assert_eq!(feed_of(&records, Some(&current)), Feed::Placements);
+        assert_eq!(feed_of(&records, Some(&unknown)), Feed::Zero);
+        assert_eq!(feed_of(&records, Some(&previous)), Feed::Placements);
+        assert_eq!(feed_of(&recorded("t", Some(252), Some(1), 4, "Table { ud: 9, offset: 192 }"), Some(&list)), Feed::InstanceList);
+        assert_eq!(feed_of(&recorded("t", Some(7), Some(1), 128, "Table { ud: 9, offset: 128 }"), Some(&pair)), Feed::Transforms);
+        let code = role(r#"{"group":1,"binding":3,"role":"code_words"}"#);
+        assert_eq!(feed(Stage::Pixel, &Slot { group: 1, ..buffer(3) }, None, Labels::Role(Some(&code)), &[]), Feed::CodeWords);
+        // With roles, prop_batch's registers alone name nothing.
+        assert_eq!(feed_of(&recorded("t", Some(246), Some(1), 4, "Table { ud: 9, offset: 192 }"), Some(&other)), Feed::Zero);
+        assert_eq!(feed_of(&recorded("t", Some(246), Some(1), 4, "Table { ud: 9, offset: 192 }"), None), Feed::Zero);
     }
 
     #[test]

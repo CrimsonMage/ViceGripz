@@ -79,12 +79,19 @@ impl Catalogue {
         self.by_hash.get(&hash).map_or_else(|| format!("{hash:08x}"), |s| s.name.clone())
     }
 
-    /// The blend state `pair` is drawn with: the one its material shader
-    /// declares where it is a decal's.
+    /// The blend state `pair` is drawn with where it is a decal's: the one
+    /// its G-buffer pass names, or the title code's decal state where it
+    /// names none; where the passes are not read, the one its description
+    /// declares, or the code's where it declares none.
     pub fn blend(&self, pair: &PairKey) -> Option<BlendState> {
-        match self.by_hash.get(&pair.blend?)?.blend {
+        let described = self.by_hash.get(&pair.blend?)?;
+        if let Some(named) = super::programs::gbuffer_blend(described) {
+            return Some(named.unwrap_or(super::blend::CODE_DECAL));
+        }
+        match described.blend {
             Declared::Blend(state) => Some(state),
-            _ => None,
+            Declared::None => Some(super::blend::CODE_DECAL),
+            Declared::Unread => None,
         }
     }
 
@@ -98,15 +105,17 @@ impl Catalogue {
             return Err(fall(Reason::NoShader, Vec::new()));
         };
         // A decal is blended over the surfaces under it, by the blend
-        // state its shader declares; drawn without one it covers them
-        // whole.
+        // state its G-buffer pass names (or its shader declares) or,
+        // naming none, the one the title's code sets; drawn without one it
+        // would cover them whole.
+        let pass_read = super::programs::gbuffer_blend(described).is_some();
         let blend = match (bucket == DECAL_BUCKET, described.blend) {
             (false, _) => None,
-            (true, Declared::Blend(_)) => Some(hash),
-            (true, declared) => {
+            (true, _) if pass_read => Some(hash),
+            (true, Declared::Blend(_) | Declared::None) => Some(hash),
+            (true, Declared::Unread) => {
                 let mut fallback = fall(Reason::BlendUntraced, Vec::new());
-                let why = if declared == Declared::None { "blend state not declared by the shader (set by the title's code)" } else { "blend state not read (the description is laid out otherwise)" };
-                fallback.detail.error = Some(why.into());
+                fallback.detail.error = Some("blend state not read (the description is laid out otherwise)".into());
                 return Err(fallback);
             }
         };

@@ -31,8 +31,10 @@
 //! A technique is a u16 whose low 15 bits are its name's offset among the
 //! names, a byte not known and its pass count. A pass starts with the
 //! number of its vertex program and of its pixel program in the
-//! description's lists, one byte each, counted from 1 (0: none); the
-//! other 22 bytes (state choices, its name's offset) are not read.
+//! description's lists, one byte each, counted from 1 (0: none); bytes 6,
+//! 7 and 8 name its rasterizer, depth and stencil, and blend states in
+//! the description's lists, counted from 1 (0: none, the title's code
+//! setting it); its other bytes are not read.
 //!
 //! The parameters between the passes and the names are not decoded, so
 //! the names are found as the first size-led run of NUL-ended names in
@@ -110,12 +112,17 @@ pub enum Declared {
 }
 
 /// One pass of a technique: its programs' places in the description's
-/// lists ([`ShaderBlock::vertex`], [`ShaderBlock::pixel`]), counted from 0.
+/// lists ([`ShaderBlock::vertex`], [`ShaderBlock::pixel`]), counted from 0,
+/// and the blend state it names (`None`: none, the title's code sets it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Pass {
     pub vertex: Option<usize>,
     pub pixel: Option<usize>,
+    pub blend: Option<BlendState>,
 }
+
+/// The byte of a pass naming its blend state.
+const PASS_BLEND: usize = 8;
 
 /// A technique: a way the title draws with the shader (into the G-buffer,
 /// a shadow map, a mirror, ...), by name, and its passes.
@@ -180,7 +187,8 @@ fn read_described(file: &[u8], states: usize, listed: (usize, usize)) -> Option<
     reader.at += STATE_RECORD;
     reader.list(RASTERIZER, MOST_STATES)?;
     reader.list(DEPTH_STENCIL, MOST_STATES)?;
-    let blend = read_blend(reader.list(BLEND, MOST_STATES)?)?;
+    let blends: Vec<BlendState> = reader.list(BLEND, MOST_STATES)?.chunks_exact(BLEND).map(blend_state).collect::<Option<_>>()?;
+    let blend = declared(&blends);
     reader.list(SAMPLER, MOST_STATES)?;
     let techniques = reader.list(TECHNIQUE, MOST_TECHNIQUES)?;
     let heads: Vec<(u16, usize)> = techniques.chunks_exact(TECHNIQUE).map(|t| (u16::from_le_bytes([t[0], t[1]]) & 0x7fff, usize::from(t[3]))).collect();
@@ -188,7 +196,7 @@ fn read_described(file: &[u8], states: usize, listed: (usize, usize)) -> Option<
     if passes.len() / PASS != heads.iter().map(|&(_, count)| count).sum::<usize>() {
         return None;
     }
-    let passes: Vec<Pass> = passes.chunks_exact(PASS).map(|p| pass(p, listed)).collect::<Option<_>>()?;
+    let passes: Vec<Pass> = passes.chunks_exact(PASS).map(|p| pass(p, listed, &blends)).collect::<Option<_>>()?;
     let offsets: Vec<u16> = heads.iter().map(|&(offset, _)| offset).collect();
     let names = find_names(file, reader.at, &offsets)?;
     let mut rest = passes.into_iter();
@@ -196,8 +204,8 @@ fn read_described(file: &[u8], states: usize, listed: (usize, usize)) -> Option<
     Some(Described { blend, techniques })
 }
 
-/// A pass's programs, if their numbers are within the lists.
-fn pass(record: &[u8], (vertex, pixel): (usize, usize)) -> Option<Pass> {
+/// A pass's programs and blend state, if their numbers are within the lists.
+fn pass(record: &[u8], (vertex, pixel): (usize, usize), blends: &[BlendState]) -> Option<Pass> {
     let place = |number: u8, listed: usize| -> Option<Option<usize>> {
         match usize::from(number) {
             0 => Some(None),
@@ -205,7 +213,8 @@ fn pass(record: &[u8], (vertex, pixel): (usize, usize)) -> Option<Pass> {
             _ => None,
         }
     };
-    Some(Pass { vertex: place(record[0], vertex)?, pixel: place(record[1], pixel)? })
+    let blend = place(record[PASS_BLEND], blends.len())?.map(|n| blends[n]);
+    Some(Pass { vertex: place(record[0], vertex)?, pixel: place(record[1], pixel)?, blend })
 }
 
 /// The techniques' names: from the first size-led run of names past
@@ -242,18 +251,20 @@ fn name_in(run: &[u8], offset: usize) -> Option<String> {
     identifier.then(|| String::from_utf8_lossy(name).into_owned())
 }
 
-/// The declared blend state from the blend states' bytes: none, one, or
-/// several (unread).
-fn read_blend(states: &[u8]) -> Option<Declared> {
-    match states.len() / BLEND {
-        0 => Some(Declared::None),
-        1 => {
-            let records = &states[4..BLEND];
-            let targets: Vec<TargetBlend> = records.chunks_exact(8).map(target_blend).collect::<Option<_>>()?;
-            Some(Declared::Blend(BlendState { alpha_to_coverage: states[0] != 0, independent: states[1] != 0, targets: targets.try_into().ok()? }))
-        }
-        _ => Some(Declared::Unread),
+/// What the description's blend states say as one: none, one, or several
+/// (unread: which pass takes which is in the passes).
+fn declared(blends: &[BlendState]) -> Declared {
+    match blends {
+        [] => Declared::None,
+        [one] => Declared::Blend(*one),
+        _ => Declared::Unread,
     }
+}
+
+/// One blend state's bytes, if each is in range.
+fn blend_state(state: &[u8]) -> Option<BlendState> {
+    let targets: Vec<TargetBlend> = state[4..BLEND].chunks_exact(8).map(target_blend).collect::<Option<_>>()?;
+    Some(BlendState { alpha_to_coverage: state[0] != 0, independent: state[1] != 0, targets: targets.try_into().ok()? })
 }
 
 /// One target's 8 bytes, if each is in range.
@@ -369,8 +380,23 @@ mod tests {
         let described = read_described(&states(&0u32.to_le_bytes()), 0, (4, 4)).unwrap();
         let names: Vec<&str> = described.techniques.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["depth", "deferred_drawmeshlets"]);
-        assert_eq!(described.techniques[0].passes, [Pass { vertex: Some(0), pixel: None }]);
-        assert_eq!(described.techniques[1].passes, [Pass { vertex: Some(1), pixel: Some(2) }]);
+        assert_eq!(described.techniques[0].passes, [Pass { vertex: Some(0), pixel: None, blend: None }]);
+        assert_eq!(described.techniques[1].passes, [Pass { vertex: Some(1), pixel: Some(2), blend: None }]);
+    }
+
+    #[test]
+    fn a_pass_names_its_own_blend_state() {
+        let mut bytes = states(&one_blend());
+        // The deferred pass (the second) names blend state 1.
+        let deferred = bytes.windows(2).position(|w| w == [2, 3]).unwrap();
+        bytes[deferred + PASS_BLEND] = 1;
+        let described = read_described(&bytes, 0, (4, 4)).unwrap();
+        assert_eq!(described.techniques[0].passes[0].blend, None);
+        let Declared::Blend(state) = described.blend else { panic!("one blend state declared") };
+        assert_eq!(described.techniques[1].passes[0].blend, Some(state));
+        // A pass naming a blend state past the list: not this layout.
+        bytes[deferred + PASS_BLEND] = 2;
+        assert_eq!(read_described(&bytes, 0, (4, 4)), None);
     }
 
     #[test]

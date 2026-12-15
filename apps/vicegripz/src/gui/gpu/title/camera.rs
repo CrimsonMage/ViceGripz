@@ -197,17 +197,24 @@ pub fn placement_record(matrix: &[[f32; 4]; 3], tint_row: u8, tint_colour: [u8; 
 
 /// The archive's tint word, as far as the kept instance gives it back
 /// (`vg_content::instanced`): a palette row in the top byte; else a
-/// colour with how much of it (bit 31 set, bits 24-30 over 127); else 0.
+/// colour with how much of it (bit 31 set, bits 24-30 over 127); else
+/// [`NO_TINT`].
 fn tint_word(tint_row: u8, [red, green, blue, share]: [u8; 4]) -> u32 {
     if tint_row != 0 {
         return u32::from(tint_row) << 24;
     }
     if share == 0 {
-        return 0;
+        return NO_TINT;
     }
     let how_much = (u32::from(share) * 127 + 127) / 255;
     u32::from_le_bytes([red, green, blue, 0]) | (0x80 | how_much) << 24
 }
+
+/// The tint word of a placement tinted by nothing: a colour applied not at
+/// all (bit 31 set, the amount 0). A word of 0 is black applied whole: the
+/// batched mesh program takes the low bytes as the colour, wholly applied
+/// while bit 31 is clear (6StarWarrant's reading of its translation).
+const NO_TINT: u32 = 0x8000_0000;
 
 #[cfg(test)]
 mod tests {
@@ -259,7 +266,7 @@ mod tests {
     #[test]
     fn a_tint_colour_is_its_share_over_127() {
         assert_eq!(tint_word(0, [0x44, 0x5b, 0x16, 255]), 0xff16_5b44);
-        assert_eq!(tint_word(0, [1, 2, 3, 0]), 0);
+        assert_eq!(tint_word(0, [1, 2, 3, 0]), NO_TINT);
         assert_eq!(tint_word(0, [1, 2, 3, 128]) >> 24, 0x80 | 64);
     }
 

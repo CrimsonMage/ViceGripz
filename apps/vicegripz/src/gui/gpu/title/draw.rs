@@ -193,7 +193,8 @@ fn written(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
 
 /// The pair's group-1 bind group: each program's `view_info`, the
 /// strides of its views by its own binding numbers, its choice strides
-/// (`Feed::ChoiceViewInfo`), the lab's loop report where a program
+/// (`Feed::ChoiceViewInfo`), its code words (`Feed::CodeWords`), the lab's
+/// loop report where a program
 /// declares one and the capture where the mesh program has one.
 pub fn view_info_group(device: &wgpu::Device, side: Side) -> GroupOne {
     let report = side.bound.iter().any(|b| b.feed == Feed::LoopReport).then(|| written(device, "title loop report", LOOP_REPORT_BYTES));
@@ -203,11 +204,11 @@ pub fn view_info_group(device: &wgpu::Device, side: Side) -> GroupOne {
         .iter()
         .filter(|b| b.slot.group == 1 && !matches!(b.feed, Feed::LoopReport | Feed::Capture))
         .map(|b| {
-            if b.feed == Feed::ChoiceViewInfo {
+            if matches!(b.feed, Feed::ChoiceViewInfo | Feed::CodeWords) {
                 // At least one word: a storage binding is never empty.
                 let words = if b.words.is_empty() { vec![0] } else { b.words.clone() };
                 let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-                return (b.slot.binding, resources::buffer(device, "title choice view info", &bytes));
+                return (b.slot.binding, resources::buffer(device, "title words", &bytes));
             }
             let mut strides = vec![0u32; 128];
             // (The choice strides at group 1 are not a view of the program.)
