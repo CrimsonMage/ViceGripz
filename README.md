@@ -169,8 +169,6 @@ are saved as patch files in the folder set under **Patches in**.
 - The BCPack decoder follows Tim0219800's `bcpack-decoder` specification
   (MIT) and Microsoft's `silicon-rans` sample decoder (MIT).
 
-Developed with [Claude Code](https://claude.com/claude-code).
-
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
