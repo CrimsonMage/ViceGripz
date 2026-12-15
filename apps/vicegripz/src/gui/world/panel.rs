@@ -214,6 +214,7 @@ impl WorldView {
             kit::section(ui, "world-categories", "Categories", "", true, |ui| self.category_section(ui));
             crate::gui::gpu::phases::ui_part(crate::gui::gpu::phases::UiPart::Categories, started);
             kit::section(ui, "world-traffic", "Vehicles and traffic", "", false, |ui| self.traffic_section(ui));
+            kit::section(ui, "world-people", "People", "", false, |ui| self.people_section(ui));
             kit::section(ui, "world-hour", "Time and look", "", false, |ui| self.hour_section(ui));
             let edits = self.edits.len();
             kit::section(ui, "world-edits", "Edits and patches", &edits.to_string(), false, |ui| self.edits_section(ui));
@@ -285,31 +286,6 @@ impl WorldView {
                 ui.add_space(kit::GAP);
                 self.edit_panel(ui, placement);
             });
-        }
-    }
-
-    /// The optional sets of the interior the picked entity stands in (its
-    /// instance `inside`): which are shown, switched one by one. An
-    /// instance shows the sets it names from the start, else its first.
-    fn sets_panel(&mut self, ui: &mut egui::Ui, data: &Data, inside: u32) {
-        let Some(sets) = data.world.instance_sets(inside).filter(|s| !s.names.is_empty()) else {
-            return;
-        };
-        ui.add_space(kit::GAP);
-        theme::caption(ui, "Optional sets of this interior").on_hover_text("States of its rooms the title switches on and off (CMloEntitySet); the instance's defaultEntitySets are shown from the start, else the first set.");
-        let shown = data.world.sets_shown(inside);
-        let mut wanted = shown;
-        for (k, &name) in sets.names.iter().enumerate().take(64) {
-            let mut on = (shown >> k) & 1 == 1;
-            let label = named::model_name(self.gathered.as_deref(), name).unwrap_or_else(|| format!("{name:08x}"));
-            let default = if sets.defaults.contains(&name) { " (default)" } else { "" };
-            if ui.checkbox(&mut on, format!("{label}{default}")).changed() {
-                wanted ^= 1 << k;
-            }
-        }
-        if wanted != shown {
-            data.world.show_sets(inside, wanted);
-            self.choose(ui.ctx());
         }
     }
 

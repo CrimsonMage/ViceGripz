@@ -67,13 +67,16 @@ pub struct RecordWind {
 }
 
 /// A composed weather of the weathers' file's `WeatherTypes` (the `AM_*`
-/// weathers): its name and the wind and fetch modules it applies over
-/// its cycle (timecycle modifiers, by name).
+/// weathers): its name and the wind, fetch and precipitation modules it
+/// applies over its cycle (timecycle modifiers, by name; the
+/// precipitation module's rain probability and rain map rates are where
+/// its rain comes from, not the cycle's `Rain`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Composed {
     pub name: String,
     pub wind: String,
     pub fetch: String,
+    pub precipitation: String,
 }
 
 /// The wind and the sea of a weather at an hour.

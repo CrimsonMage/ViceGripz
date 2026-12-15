@@ -128,7 +128,7 @@ mod tests {
         let new = root.path().join("vicegripz");
         std::fs::create_dir(&old).unwrap();
         write(&old, "a.rpf-0000000000000001.index", b"VVINDEX1 rest");
-        write(&old, "a.rpf-0000000000000001.world", b"VVWORLD4 rest");
+        write(&old, "a.rpf-0000000000000001.world", &[&world::MAGIC[..], b" rest"].concat());
         write(&old, "a.rpf-0000000000000001.interiors", b"VVINTER7 rest");
         write(&old, "names-0000000000000002.dict", b"VVNAMES1 rest");
         write(&old, "window-state", b"theme=sunset\n");

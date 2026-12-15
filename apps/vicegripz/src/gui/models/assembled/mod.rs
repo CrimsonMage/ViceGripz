@@ -15,7 +15,7 @@ mod face;
 mod hair;
 mod layers;
 mod network;
-mod outfit;
+pub(in crate::gui) mod outfit;
 pub(crate) mod paint;
 mod smoke;
 mod speech;
@@ -72,6 +72,12 @@ fn first_colour(slot: assembly::Slot, k: usize) -> [f32; 3] {
         assembly::Slot::Shoes => [0.13, 0.08, 0.05],
         _ => GARMENTS[k % GARMENTS.len()],
     }
+}
+
+/// The tints of a character's pieces as `plan_ped` places them: each
+/// piece's cloth takes its slot's tint.
+pub(in crate::gui) fn slot_tints(ped: &Ped, choice: &assembly::PedChoice) -> Vec<u8> {
+    ped.slots.iter().enumerate().zip(choice).filter(|(_, c)| c.is_some()).map(|((k, _), _)| tint::SLOTS + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS)) as u8).collect()
 }
 
 /// Every vehicle, weapon and character the names put together.
@@ -568,16 +574,7 @@ impl Assembled {
                     let ped = &catalog.peds[p];
                     let choice = if dress { vg_content::dress::covered(ped, &chosen) } else { chosen };
                     let placed = assembly::plan_ped(ped, &choice);
-                    // Each piece's cloth takes its slot's tint.
-                    let tints = ped
-                        .slots
-                        .iter()
-                        .enumerate()
-                        .zip(&choice)
-                        .filter(|(_, c)| c.is_some())
-                        .map(|((k, _), _)| tint::SLOTS + k.min(tint::COUNT - 1 - usize::from(tint::SLOTS)) as u8)
-                        .collect();
-                    (placed, tints, ped.skeleton, Found::default())
+                    (placed, slot_tints(ped, &choice), ped.skeleton, Found::default())
                 })
             }
         };

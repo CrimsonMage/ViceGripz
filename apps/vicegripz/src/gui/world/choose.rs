@@ -90,7 +90,7 @@ impl Snapshot {
     /// The region and its instances, the scenario points as markers.
     pub(super) fn plan(self) -> Plan {
         let world = &self.data.world;
-        let (region, circle) = if self.by_distance {
+        let (mut region, circle) = if self.by_distance {
             let mut region = scene::region(world, self.eye, self.radius * 4.0, Rule::Kept(&self.before, FOLLOW_SLACK));
             scene::add_underlay(world, &mut region, self.eye, self.radius * UNDERLAY_REACH, UNDERLAY_MOST);
             scene::add_grass(world, &mut region, self.eye);
@@ -155,8 +155,20 @@ impl Snapshot {
             }
         };
         let near = |p: &&Point| (p.position[0] - from[0]).powi(2) + (p.position[1] - from[1]).powi(2) <= range * range;
-        let points = world.index.points.iter().enumerate();
+        // The objects the points stand with, as their points: shown,
+        // hidden and picked with them, and drawn in place of their markers.
+        if let Some(gathered) = gathered {
+            scene::add_point_props(world, &gathered.names, &mut region, [from[0], from[1]], range);
+        }
+        let with_object: HashSet<u32> = region.point_props.iter().map(|prop| prop.point).collect();
+        let points = world.index.points.iter().enumerate().filter(|(n, _)| !with_object.contains(&(*n as u32)));
         placed.extend(points.filter(|(_, p)| near(p)).map(|(n, p)| (marker(p), POINT_BASE | n as u32)));
+        placed.extend(region.point_props.iter().map(|prop| {
+            let entry = &region.models[prop.slot as usize];
+            let p = &world.index.points[prop.point as usize];
+            let instance = Instance { category: named::slot(gathered, p), hours: p.hours, ..Instance::plain(key(entry), prop.matrix, entry.low, entry.high) };
+            (instance, POINT_BASE | prop.point)
+        }));
         placed.sort_by_key(|(i, _)| i.model);
         // The underlay fills the ground while finer models load; once they
         // are there it is not drawn (a city block's stand-in, a little
@@ -298,20 +310,22 @@ impl WorldView {
             selected = place.get(&wanted).copied().into_iter().collect();
         }
         // What is wanted soon is kept on the GPU as what is drawn is; the
-        // traffic's vehicles are kept (and dropped) by its own budget.
-        let traffic = self.traffic.model_keys();
-        let wanted: HashSet<u64> = instances.iter().chain(&props).chain(&underlay).map(|i| i.model).chain(region.prefetch.iter().map(key)).chain(traffic).collect();
+        // traffic's vehicles and the people are kept (and dropped) by
+        // their own budgets.
+        let moving = self.traffic.model_keys().into_iter().chain(self.people.model_keys());
+        let wanted: HashSet<u64> = instances.iter().chain(&props).chain(&underlay).map(|i| i.model).chain(region.prefetch.iter().map(key)).chain(moving).collect();
         let outgoing = self.outgoing(&numbers);
         let (present, asked, texture_bytes, dropped) = self.make_room(&wanted, eye);
         let new = wanted.iter().filter(|k| !present.contains(k) && **k != MARKER).count();
         let already = region.models.iter().filter(|m| present.contains(&key(m))).count();
-        let point_count = numbers.iter().filter(|&&n| n >= POINT_BASE).count();
+        let point_count = numbers.iter().zip(&instances).filter(|&(&n, i)| n >= POINT_BASE && i.model == MARKER).count();
         let count = |n: usize| crate::gui::kit::thousands(n as u64);
         self.message = format!(
-            "{} placements, {} scattered props and {} scenario points of {} models ({} on the GPU already, {} to load, {} dropped); not drawn: {} whose model no image names, {} of other levels of detail",
-            count(instances.len() - point_count),
+            "{} placements, {} scattered props, {} scenario points and {} objects at them of {} models ({} on the GPU already, {} to load, {} dropped); not drawn: {} whose model no image names, {} of other levels of detail",
+            count(instances.len() - point_count - region.point_props.len()),
             count(props.len()),
             count(point_count),
+            count(region.point_props.len()),
             count(region.models.len()),
             count(present.len()),
             count(new),
@@ -337,6 +351,8 @@ impl WorldView {
             flat: self.flat,
             started: std::time::Instant::now(),
             threads,
+            eye: [eye[0], eye[1]],
+            ground_sent: AtomicBool::new(false),
         });
         // A short queue: the threads wait while the GPU takes what came.
         let (send, incoming) = sync_channel(16);

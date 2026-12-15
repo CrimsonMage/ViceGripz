@@ -28,14 +28,8 @@ use std::path::Path;
 
 use vg_game::pso::{Pso, Struct, hash};
 
-use crate::rpf9::{Archive as RpfArchive, Reader};
 use crate::scan::{self, Kind};
 use crate::world::Archive;
-
-/// The native table's extension of metadata members, and the largest
-/// read (the handling is 3.8 MB).
-const METADATA: &str = "#mt";
-const MAX_METADATA: u64 = 32 << 20;
 
 /// Members no public name matches, by their hashes, and what the values
 /// read as (one dump; the vehicles checked by hand: akane, CAR, VEHICLE).
@@ -235,30 +229,7 @@ impl Vehicles {
     /// the model sets and the scenario info files are ciphered in the
     /// archive, so the scan does not find them as `PSIN` items.
     pub fn add_native(&mut self, workspace: &Path, path: &Path) {
-        let Ok(reader) = Reader::open(workspace) else {
-            return;
-        };
-        if let Ok(archive) = reader.archive_at(path) {
-            self.add_members(&archive);
-        }
-    }
-
-    fn add_members(&mut self, archive: &RpfArchive) {
-        for e in archive.entries() {
-            if e.is_archive() {
-                if let Ok(child) = archive.open_child(e.slot) {
-                    self.add_members(&child);
-                }
-                continue;
-            }
-            if e.resource_parts().is_some() || e.size > MAX_METADATA || e.type_extension() != METADATA {
-                continue;
-            }
-            let mut bytes = Vec::new();
-            if archive.copy_to(e.slot, &mut bytes).is_ok() && bytes.starts_with(b"PSIN") {
-                self.add(&bytes);
-            }
-        }
+        crate::sealed::each_payload(workspace, path, &mut |bytes| self.add(bytes));
     }
 
     /// Adds what the payload `bytes` holds of vehicle data.
@@ -269,7 +240,10 @@ impl Vehicles {
         if let Some(entry) = pso.structs.iter().find(|s| s.member("HandlingData").is_some()) {
             self.add_handling(&pso, entry);
         }
-        for set in pso.structs.iter().filter(|s| s.has(&["Name", "Models"])) {
+        // A scenario type's definition has a `Name` and a `Models` too,
+        // but its `Models` names one set: a set's is a list.
+        let is_set = |s: &&Struct| s.member("Models").is_some_and(|m| matches!(m.kind, kind::ARRAY_16 | kind::ARRAY_COUNTED)) && s.member("Name").is_some();
+        for set in pso.structs.iter().filter(is_set) {
             self.add_sets(&pso, set);
         }
         if let Some(info) = pso.find(hash("CScenarioVehicleInfo")) {

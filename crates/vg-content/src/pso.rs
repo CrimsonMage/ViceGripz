@@ -5,7 +5,8 @@
 //!
 //! - `PSIN`: a table of blocks, 16 bytes each (the hash of the block's
 //!   struct type, its size in bytes, 8 bytes `aa`), then filler bytes
-//!   `70`, then the blocks one after another (below);
+//!   `70` up to the blocks' alignment, then the blocks one after another
+//!   (below);
 //! - `LSCH`: the struct types, 32 bytes each (the hash of the type's
 //!   name, a second hash, flags, 8 bytes `aa`, the size at +24, the
 //!   number of members at +30), then their members in that order, 16
@@ -103,9 +104,8 @@ fn blocks(body: &[u8]) -> Option<Vec<(u32, &[u8])>> {
         table.push((u32_at(body, at)?, u32_at(body, at + 4)? as usize));
         at += 16;
     }
-    while body.get(at) == Some(&0x70) {
-        at += 1;
-    }
+    // The filler bytes (`70`) only pad the table to the blocks' alignment:
+    // the first block starts there, even where its own first byte is 0x70.
     let mut out = Vec::with_capacity(table.len());
     for (kind, size) in table {
         // 16-aligned in the payload, whose body starts 8 bytes in.
@@ -223,5 +223,15 @@ mod tests {
         let pso = Pso::read(&bytes).unwrap();
         assert_eq!(pso.blocks_of("Second").next(), Some(&[2u8; 24][..]));
         assert_eq!(pso.blocks_of("Third").next(), Some(&[3u8; 4][..]));
+    }
+
+    #[test]
+    fn a_first_block_whose_bytes_start_like_the_filler_is_read_whole() {
+        // The filler pads the table to 16 bytes; skipping every 0x70 byte
+        // took the block's own leading 0x70 bytes as filler.
+        let bytes = synthetic(&[], &[("First", vec![0x70, 0x70, 1, 2]), ("Second", vec![3; 4])]);
+        let pso = Pso::read(&bytes).unwrap();
+        assert_eq!(pso.blocks_of("First").next(), Some(&[0x70, 0x70, 1, 2][..]));
+        assert_eq!(pso.blocks_of("Second").next(), Some(&[3u8; 4][..]));
     }
 }

@@ -64,17 +64,45 @@ fn own_model(ped: &Ped) -> u32 {
 
 /// A character's drawables by asset key: (slot, drawable, variant).
 fn drawable_keys(ped: &Ped, facts: &[Option<Facts>]) -> HashMap<u64, (usize, usize, usize)> {
+    keys_by_name(ped, |model| facts.get(model as usize).and_then(|f| f.as_ref()?.name.as_deref()))
+}
+
+/// A character's drawables by the asset keys of their names (`name_of`
+/// a model's number): (slot, drawable, variant).
+pub(in crate::gui) fn keys_by_name<'a>(ped: &Ped, name_of: impl Fn(u32) -> Option<&'a str>) -> HashMap<u64, (usize, usize, usize)> {
     let mut keys = HashMap::new();
     for (k, slot) in ped.slots.iter().enumerate() {
         for (d, drawable) in slot.drawables.iter().enumerate() {
             for (v, (_, model)) in drawable.variants.iter().enumerate() {
-                if let Some(name) = facts.get(*model as usize).and_then(|f| f.as_ref()?.name.as_deref()) {
+                if let Some(name) = name_of(*model) {
                     keys.entry(asset_key(vg_content::assembly::stem(name))).or_insert((k, d, v));
                 }
             }
         }
     }
     keys
+}
+
+/// The parts `ped` wears in an outfit whose items name the drawables
+/// `drawables` (asset keys), from the parts first chosen `first`: the
+/// garments named, where any is this character's (else the parts first
+/// chosen stay: an offer of another body type's), the garment slots it
+/// names nothing for emptied; the head stays as chosen.
+pub(in crate::gui) fn worn_parts(ped: &Ped, keys: &HashMap<u64, (usize, usize, usize)>, drawables: &[u64], first: Vec<Option<(usize, usize)>>) -> Vec<Option<(usize, usize)>> {
+    let mut choice = first;
+    let named: Vec<(usize, usize, usize)> = drawables.iter().filter_map(|key| keys.get(key).copied()).filter(|&(k, _, _)| ped.slots[k].slot != Slot::Head).collect();
+    if named.is_empty() {
+        return choice;
+    }
+    for (k, slot) in ped.slots.iter().enumerate() {
+        if !kept(slot.slot) {
+            choice[k] = None;
+        }
+    }
+    for (k, d, v) in named {
+        choice[k] = Some((d, v));
+    }
+    choice
 }
 
 /// The outfits that name drawables of `keys`, most shared first (one
@@ -186,25 +214,13 @@ impl Assembled {
             return;
         };
         // Each outfit starts from the parts first chosen.
-        self.pchoice = vg_content::assembly::first_choice(ped);
+        let first = vg_content::assembly::first_choice(ped);
         let Some(appearance) = appearance else {
+            self.pchoice = first;
             self.shading.tints[usize::from(tint::SKIN)] = super::super::super::gpu::Shading::default().tints[usize::from(tint::SKIN)];
             return;
         };
-        // The garments named, where any is this character's: else the
-        // parts first chosen stay (an offer of another body type's).
-        let keys = &outfits.keys[p];
-        let named: Vec<(usize, usize, usize)> = appearance.drawables.iter().filter_map(|key| keys.get(key).copied()).filter(|&(k, _, _)| ped.slots[k].slot != Slot::Head).collect();
-        if !named.is_empty() {
-            for (k, slot) in ped.slots.iter().enumerate() {
-                if !kept(slot.slot) {
-                    self.pchoice[k] = None;
-                }
-            }
-            for (k, d, v) in named {
-                self.pchoice[k] = Some((d, v));
-            }
-        }
+        self.pchoice = worn_parts(ped, &outfits.keys[p], &appearance.drawables, first);
         if let Some(tone) = &appearance.skin_tone {
             self.shading.tints[usize::from(tint::SKIN)] = tone.colour;
         }

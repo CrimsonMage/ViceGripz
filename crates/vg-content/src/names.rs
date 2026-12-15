@@ -424,7 +424,7 @@ pub struct Carried {
 }
 
 /// The dictionary and what it was gathered with.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Names {
     pub dictionary: Dictionary,
     pub references: Vec<Reference>,
@@ -436,9 +436,19 @@ pub struct Names {
     /// (`sit`, `lean`, `animals_bird`), in the order of the types (kept
     /// after the rest; read through the native tables, `gather.rs`).
     pub scenario_files: Vec<(u32, u32)>,
+    /// The props the scenario types place at their points, in the order
+    /// of the types (`scenario_info::props`; kept after the files).
+    pub point_props: Vec<crate::scenario_info::PointProp>,
 }
 
 impl Names {
+    /// The props the scenario type `scenario` places at its points.
+    pub fn props_of(&self, scenario: u32) -> &[crate::scenario_info::PointProp] {
+        let first = self.point_props.partition_point(|p| p.scenario < scenario);
+        let count = self.point_props[first..].iter().take_while(|p| p.scenario == scenario).count();
+        &self.point_props[first..first + count]
+    }
+
     /// The file that defines the scenario type `scenario`: its name's
     /// lower-case hash.
     pub fn scenario_file(&self, scenario: u32) -> Option<u32> {
@@ -593,6 +603,12 @@ pub fn save(path: &Path, names: &Names) -> std::io::Result<()> {
         put_u32(&mut out, s);
         put_u32(&mut out, f);
     }
+    out.extend_from_slice(POINT_PROPS);
+    out.extend_from_slice(&(names.point_props.len() as u64).to_le_bytes());
+    for p in &names.point_props {
+        let floats = p.offset.iter().chain(&p.rotation).map(|v| v.to_bits());
+        [p.scenario, p.model].into_iter().chain(floats).for_each(|v| put_u32(&mut out, v));
+    }
     let partial = path.with_extension("partial");
     std::fs::File::create(&partial)?.write_all(&out)?;
     std::fs::rename(partial, path)
@@ -652,11 +668,25 @@ fn parse(bytes: &[u8]) -> Option<Names> {
         let count = c.u64()? as usize;
         names.scenario_files = (0..count).map(|_| Some((c.u32()?, c.u32()?))).collect::<Option<Vec<_>>>()?;
     }
+    if c.take(4) == Some(POINT_PROPS) {
+        let count = c.u64()? as usize;
+        let mut prop = || {
+            let (scenario, model) = (c.u32()?, c.u32()?);
+            let mut floats = [0.0f32; 6];
+            for v in &mut floats {
+                *v = f32::from_bits(c.u32()?);
+            }
+            Some(crate::scenario_info::PointProp { scenario, model, offset: [floats[0], floats[1], floats[2]], rotation: [floats[3], floats[4], floats[5]] })
+        };
+        names.point_props = (0..count).map(|_| prop()).collect::<Option<Vec<_>>>()?;
+    }
     Some(names)
 }
 
 /// The tag of the scenario files' section.
 const SCENARIO_FILES: &[u8] = b"SCEN";
+/// The tag of the scenario types' props' section (after the files').
+const POINT_PROPS: &[u8] = b"PROP";
 
 #[cfg(test)]
 mod tests {
@@ -733,11 +763,13 @@ mod tests {
                 Carried { archetype: 9, extensions: vec![4], scenarios: vec![(7, 2), (8, 1)] },
             ]),
             scenario_files: vec![(7, 11), (8, 12)],
+            point_props: vec![crate::scenario_info::PointProp { scenario: 7, model: 21, offset: [0.5, 0.0, 0.9], rotation: [0.0, 0.0, -90.0] }],
             read: [1, 2, 3, 4],
         };
         names.settle();
         assert_eq!(names.carried_by(9).map(|c| (c.extensions.clone(), c.scenarios.clone())), Some((vec![4, 5], vec![(7, 3), (8, 1)])));
         assert_eq!(names.references_to(3).count(), 1);
+        assert_eq!((names.props_of(7).len(), names.props_of(8).len()), (1, 0));
         let dir = tempfile::tempdir().unwrap();
         let file = path(dir.path(), 0xabc);
         save(&file, &names).unwrap();

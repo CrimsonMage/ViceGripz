@@ -18,11 +18,12 @@ use std::collections::HashMap;
 
 use super::{Cycle, Region, VisualSettings, moon_direction, sun_direction};
 
-/// The wetness and the soak a weather's rain settles at, per unit of rain
-/// (a drizzle of 0.4 wets the surfaces through, the rain of 0.6 soaks
-/// them: a guess; the title accumulates them as it rains).
-const WET_PER_RAIN: f32 = 2.5;
-const SOAK_PER_RAIN: f32 = 1.6;
+/// The rain map's rates where no precipitation module sets them (the
+/// title's `MODULE_base_World`, read: the evaluator's wet-data note 1.2):
+/// the wetness's accumulation and drying, the soak's (per second at rain
+/// 1).
+const BASE_WET_RATES: [f32; 2] = [0.2, 0.003];
+const BASE_SOAK_RATES: [f32; 2] = [0.03, 0.001];
 
 /// The Rayleigh coefficient per km per unit of the files' colour.
 const RAYLEIGH_PER_UNIT: f32 = 0.0331 / 0.9131;
@@ -372,9 +373,10 @@ pub struct Conditions {
     /// windows' (`window_emissive_intensity_multiplier`).
     pub emissive: f32,
     pub windows: f32,
-    /// How wet the surfaces are and how soaked (0 to 1): the weather's
-    /// rain, as the wetness it settles at, within the timecycle's
-    /// `minimum_wetness` to `maximum_wetness` (and the same for soak).
+    /// How wet the surfaces are and how soaked (0 to 1): what the title's
+    /// rain map settles at under clouds that rain ([`settled_rain`]),
+    /// within the timecycle's `minimum_wetness` to `maximum_wetness` (and
+    /// the same for soak), as the title clamps the map's samples.
     pub wetness: f32,
     pub soak: f32,
     pub atmosphere: Atmosphere,
@@ -451,8 +453,8 @@ impl Conditions {
             interior_tint: at.rgb("light_interior_tint", 1.0),
             emissive: at.get("global_emissive_scale", 1.0),
             windows: at.get("window_emissive_intensity_multiplier", 1.0),
-            wetness: (cycle.weather.rain * WET_PER_RAIN).clamp(at.get("minimum_wetness", 0.0), at.get("maximum_wetness", 1.0)),
-            soak: (cycle.weather.rain * SOAK_PER_RAIN).clamp(at.get("minimum_soak", 0.0), at.get("maximum_soak", 1.0)),
+            wetness: settled_rain(&at, "wetness", BASE_WET_RATES).clamp(at.get("minimum_wetness", 0.0), at.get("maximum_wetness", 1.0)),
+            soak: settled_rain(&at, "soak", BASE_SOAK_RATES).clamp(at.get("minimum_soak", 0.0), at.get("maximum_soak", 1.0)),
             clouds: clouds(&at, cycle),
             wind: super::wind::weather_wind(|name| at.find(name), &cycle.weather),
             atmosphere: atmosphere(&at),
@@ -612,6 +614,26 @@ fn exposure(at: &At, settings: &VisualSettings) -> Exposure {
     }
 }
 
+/// What the title's rain map's channel `kind` (`wetness`, its red; `soak`,
+/// its green) settles at where the clouds rain (read in its rain map's
+/// program, the evaluator's wet-surfaces note 3.1 and wet-data note 1.3):
+/// each second it gains the accumulation rate times the rain and loses
+/// the dry rate, so where it rains at all it fills (1) if it gains more
+/// than it dries, else it empties (0). It rains where the precipitation
+/// module's `local_atmosphere_rain_probabiliy` is above 0 (the weather's
+/// `Rain` is not it: 0 in every composed rain weather). A drizzle's
+/// module accumulates nothing: drizzle leaves the ground dry. The view is
+/// taken as having stood long enough (5 to 20 s of rain fill the map), and
+/// the clouds as raining everywhere.
+fn settled_rain(at: &At, kind: &str, [base_gain, base_loss]: [f32; 2]) -> f32 {
+    if at.get("local_atmosphere_rain_probabiliy", 0.0) <= 0.0 {
+        return 0.0;
+    }
+    let gain = at.get(&format!("local_atmosphere_rain_{kind}_accumulation_rate"), base_gain);
+    let loss = at.get(&format!("local_atmosphere_rain_{kind}_dry_rate"), base_loss);
+    if gain > loss { 1.0 } else { 0.0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{KEYFRAMES, parse};
@@ -624,6 +646,39 @@ mod tests {
             .collect();
         let xml = format!("<timecycle_keyframe_data><cycle name=\"T\"><region name=\"GLOBAL\">{body}</region></cycle></timecycle_keyframe_data>");
         parse(xml.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn rain_wets_by_its_module_not_by_the_records_rain_and_drizzle_leaves_it_dry() {
+        // The cycle's placeholders: no rain probability, even rates.
+        let mut placeholders = cycle(&[("local_atmosphere_rain_wetness_accumulation_rate", [0.01; KEYFRAMES]), ("local_atmosphere_rain_wetness_dry_rate", [0.01; KEYFRAMES])]);
+        placeholders.weather.rain = 0.4;
+        let at = |module: &[(&str, f32)]| {
+            let values: HashMap<String, f32> = module.iter().map(|&(name, v)| (name.to_string(), v)).collect();
+            let c = Conditions::modified(&placeholders, "GLOBAL", (12.0, 172.0, 33.0), &values, &VisualSettings::default());
+            (c.wetness, c.soak)
+        };
+        assert_eq!(at(&[]), (0.0, 0.0));
+        let rain = [
+            ("local_atmosphere_rain_probabiliy", 0.6),
+            ("local_atmosphere_rain_wetness_accumulation_rate", 0.2),
+            ("local_atmosphere_rain_wetness_dry_rate", 0.001),
+            ("local_atmosphere_rain_soak_accumulation_rate", 0.05),
+            ("local_atmosphere_rain_soak_dry_rate", 0.0),
+        ];
+        assert_eq!(at(&rain), (1.0, 1.0));
+        let drizzle = [
+            ("local_atmosphere_rain_probabiliy", 0.6),
+            ("local_atmosphere_rain_wetness_accumulation_rate", 0.0),
+            ("local_atmosphere_rain_wetness_dry_rate", 0.001),
+            ("local_atmosphere_rain_soak_accumulation_rate", 0.0),
+            ("local_atmosphere_rain_soak_dry_rate", 0.0),
+        ];
+        assert_eq!(at(&drizzle), (0.0, 0.0));
+        // The timecycle's bounds still hold: dew wets with no rain, a cap
+        // keeps a storm's puddles low.
+        assert_eq!(at(&[("minimum_wetness", 1.0)]).0, 1.0);
+        assert_eq!(at(&[rain[0], rain[1], rain[2], rain[3], rain[4], ("maximum_soak", 0.3)]).1, 0.3);
     }
 
     #[test]

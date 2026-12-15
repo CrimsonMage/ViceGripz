@@ -36,6 +36,7 @@ mod cubes;
 mod rooms;
 pub mod device;
 mod draw;
+pub mod ground;
 mod hair_tables;
 mod hair_vis;
 mod counted;
@@ -54,6 +55,7 @@ pub mod particles;
 mod shadow;
 mod stopwatch;
 mod stream;
+mod temporal;
 mod timer;
 /// The title-shader reference path (`vicegripz title-render`), offline
 /// only: the window never draws through it.
@@ -71,8 +73,9 @@ pub use draw::ViewCallback;
 /// the mesh has none), the first and second colour streams' four bytes
 /// each in the bits of one float, then an interior window's room
 /// ([`ROOM_AT`]: its place on the room cell's front and its size, two
-/// halves each, and its codes, four bytes; zero for any other part); in
-/// the flat mode the position alone.
+/// halves each, and its codes, four bytes; a four-layer part's second
+/// tangent frame in the first two, `second_frame_words`; zero for any
+/// other part); in the flat mode the position alone.
 pub const VERTEX: usize = 21;
 /// Where a vertex's room words start (`room_place`, `room_size`,
 /// `room_codes` in `gpu/scene.wgsl`, decoded by their attribute formats).
@@ -157,6 +160,36 @@ impl Part {
 fn room_words(point: &vg_content::look::room::WindowPoint) -> [f32; 3] {
     let halves = |[a, b]: [f32; 2]| f32::from_bits(u32::from(half_bits(a)) | u32::from(half_bits(b)) << 16);
     [halves(point.place), halves(point.size), f32::from_bits(u32::from_le_bytes(point.codes))]
+}
+
+/// The tangent frame point `i` of a set of coordinates is lit in, as the
+/// title's layered programs light it: the mesh's tangent for the first
+/// set, its second tangent (`Mesh::tangents2`, slot 11) for the second
+/// where it has one (else the first's).
+fn set_frame(mesh: &vg_content::mesh::Mesh, set: u8, i: usize) -> [f32; 4] {
+    let second = mesh.tangents2.get(i).filter(|_| set == 1);
+    second.or(mesh.tangents.get(i)).copied().unwrap_or([0.0; 4])
+}
+
+/// A second tangent frame in the room words, which no room takes on such
+/// a part: x and y, then z and the bitangent's sign, as two halves each.
+/// A four-layer part's is its second set's (`families/world.wgsl`'s
+/// `uber_sample` lights a second-set layer's normal map in it), and its
+/// third word its third colour stream's four bytes (`room_codes`: its
+/// green takes the wide normal map away, `uber_wide_normal`); a
+/// two-layer part's with a second normal map its second layer's set's
+/// (`layer_normal`). Zeros for any other part, or a point without one.
+fn second_frame_words(look: &Look, mesh: &vg_content::mesh::Mesh, i: usize) -> [f32; 3] {
+    let halves = |a: f32, b: f32| f32::from_bits(u32::from(half_bits(a)) | u32::from(half_bits(b)) << 16);
+    let (frame, third) = if look.uber.is_some() {
+        (mesh.tangents2.get(i).copied(), mesh.colours3.get(i).map_or(0.0, |c| f32::from_bits(u32::from_le_bytes(*c))))
+    } else {
+        (look.layer_normal.map(|_| set_frame(mesh, look.layer_set, i)), 0.0)
+    };
+    match frame {
+        Some(t) => [halves(t[0], t[1]), halves(t[2], t[3]), third],
+        None => [0.0, 0.0, third],
+    }
 }
 
 /// The IEEE half nearest `value` (ties to even), saturating to the
@@ -262,10 +295,15 @@ impl CpuModel {
                 let uv2 = layer_uvs.get(i).copied().map_or(uv, |t| vg_content::look::uv_transform(t, look.layer_scale));
                 let share = mesh.blend.get(i).map_or(0.0, |c| f32::from(c[0]) / 255.0);
                 let open = mesh.colours.get(i).filter(|_| occludes).map_or(1.0, |c| f32::from(c[0]) / 255.0);
-                let t = mesh.tangents.get(i).copied().unwrap_or([0.0; 4]);
+                // A two-layer part's first layer is lit in the frame of its
+                // own coordinates' set (`set_frame`).
+                let t = if look.layer.is_some() && look.uber.is_none() { set_frame(mesh, look.colour_set, i) } else { mesh.tangents.get(i).copied().unwrap_or([0.0; 4]) };
                 let colour = f32::from_bits(u32::from_le_bytes(mesh.colours.get(i).copied().unwrap_or([255; 4])));
                 let second = f32::from_bits(u32::from_le_bytes(mesh.blend.get(i).copied().unwrap_or([0; 4])));
-                let room = look.room.map_or([0.0; 3], |room| room_words(&room.point(mesh.uvs_extra[i], mesh.colours3[i])));
+                let room = match look.room {
+                    Some(room) => room_words(&room.point(mesh.uvs_extra[i], mesh.colours3[i])),
+                    None => second_frame_words(&look, mesh, i),
+                };
                 out.vertices.extend_from_slice(&[
                     p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], uv2[0], uv2[1], share, open, t[0], t[1], t[2], t[3], colour, second, room[0], room[1], room[2],
                 ]);
@@ -520,6 +558,13 @@ pub struct Gpu {
     waiting_stars: Option<std::sync::Arc<SkyTexture>>,
     /// The title's cloud textures, waiting to get to the atmosphere.
     waiting_clouds: Option<std::sync::Arc<clouds::CloudTextures>>,
+    /// The standing water's tint maps' texture keys (`view_textures::
+    /// weather_map_keys`; 0 none), and their places in the frame's texture
+    /// table, given each frame (`FrameUniforms`' `hour.w`, `indoor.y`).
+    weather_maps: [u64; 2],
+    weather_places: [u32; 2],
+    /// The ground tiles about the eye and their table (`ground.rs`).
+    ground: ground::Ground,
     /// The tree imposters' atlases (`imposter.rs`), kept for the session.
     imposters: imposter::Imposters,
     /// The models' acceleration structures for the ray-traced shadows
@@ -613,6 +658,20 @@ impl Gpu {
     /// Has the sky's stars drawn from the next frame on.
     pub fn set_stars(&mut self, stars: std::sync::Arc<SkyTexture>) {
         self.waiting_stars = Some(stars);
+    }
+
+    /// Has the standing water tinted by the title's tint maps (their
+    /// textures given as any other, `Decoded::give`) from the next frame.
+    pub fn set_weather_maps(&mut self, keys: [u64; 2]) {
+        self.weather_maps = keys;
+    }
+
+    /// Has the ground under four-layer surfaces drawn from `tiles` (their
+    /// maps given as any other texture, `Decoded::give`) from the next
+    /// frame; the maps only the tiles given up read, and no model, go.
+    pub fn set_ground_tiles(&mut self, tiles: Vec<std::sync::Arc<ground::NearTile>>) {
+        let gone: Vec<u64> = self.ground.set(tiles).into_iter().filter(|&id| !self.uses.used(id)).collect();
+        self.drop_textures(&gone);
     }
 
     /// Has the weather's clouds drawn from the next frame on.
@@ -756,6 +815,7 @@ impl Gpu {
         self.materials.clear();
         self.imposters.forget_waiting();
         self.ray.clear();
+        self.ground.clear();
         (self.model_bytes, self.texture_bytes) = (0, 0);
         self.clear = false;
     }
@@ -775,6 +835,8 @@ impl Gpu {
                 unused.extend(self.uses.remove(uses::looks(&model.parts)));
             }
         }
+        // A far terrain's maps are its ground tile's sub-tiles' too.
+        unused.retain(|&id| !self.ground.reads(id));
         self.drop_textures(&unused);
     }
 
@@ -902,6 +964,28 @@ fn bytes_of<T: Copy>(values: &[T]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_layered_part_carries_the_frame_of_its_second_layers_set_in_the_room_words() {
+        let (first, second) = ([0.0, 1.0, 0.0, 1.0], [0.5, -0.25, 1.0, -1.0]);
+        let mesh = vg_content::mesh::Mesh { tangents: vec![first], tangents2: vec![second], ..Default::default() };
+        let packed = |t: [f32; 4]| [u32::from(half_bits(t[0])) | u32::from(half_bits(t[1])) << 16, u32::from(half_bits(t[2])) | u32::from(half_bits(t[3])) << 16, 0];
+        let words = |look: &Look| second_frame_words(look, &mesh, 0).map(f32::to_bits);
+        assert_eq!(words(&Look::default()), [0; 3]);
+        // A four-layer part: its second set's frame.
+        assert_eq!(words(&Look { uber: Some(Default::default()), ..Look::default() }), packed(second));
+        // A two-layer part with a second normal map: its layer's set's.
+        let two = Look { layer: Some(1), layer_normal: Some(2), ..Look::default() };
+        assert_eq!(words(&two), packed(first));
+        assert_eq!(words(&Look { layer_set: 1, ..two }), packed(second));
+        // A point without a second frame takes the first's.
+        let bare = vg_content::mesh::Mesh { tangents: vec![first], ..Default::default() };
+        assert_eq!(set_frame(&bare, 1, 0), first);
+        assert_eq!(second_frame_words(&Look { uber: Some(Default::default()), ..Look::default() }, &bare, 0), [0.0; 3]);
+        // A four-layer part's third colour stream rides in the third word.
+        let coloured = vg_content::mesh::Mesh { colours3: vec![[1, 2, 3, 4]], ..bare };
+        assert_eq!(second_frame_words(&Look { uber: Some(Default::default()), ..Look::default() }, &coloured, 0)[2].to_bits(), u32::from_le_bytes([1, 2, 3, 4]));
+    }
 
     #[test]
     fn halves_and_room_words() {

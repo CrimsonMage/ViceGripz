@@ -230,8 +230,13 @@ impl super::Traffic {
     fn settled(&self) -> bool {
         let read = self.facts.is_some() || (self.reading.is_none() && !self.message.is_empty() && self.message.starts_with("Vehicle data not read"));
         let vehicles = !(self.parked_on || self.moving_on) || (self.planning.is_none() && self.planned_at.is_some() && self.shop.pending() == 0);
-        let cars = !self.moving_on || !self.cars.is_empty() || self.kinds().iter().all(|k| self.shop.failed(k));
-        read && vehicles && cars
+        read && vehicles && self.cars_settled()
+    }
+
+    /// Whether the traffic's cars are there: off, driving, none of their
+    /// kinds could be assembled, or no road about the eye starts one.
+    pub(super) fn cars_settled(&self) -> bool {
+        !self.moving_on || !self.cars.is_empty() || self.roadless || self.kinds().iter().all(|k| self.shop.failed(k))
     }
 
     /// Where the first car stands.

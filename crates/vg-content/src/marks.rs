@@ -320,6 +320,10 @@ pub struct Archetype {
     pub hours: u32,
     /// The marks of its extensions.
     pub marks: u16,
+    /// The hash of the model it draws (`assetName`) where that is not its
+    /// own name, else 0: some archetypes draw a model of another name (a
+    /// fragment shared by two archetypes), which a lookup by name misses.
+    pub asset: u32,
 }
 
 /// The types of archetype definitions, in the order of [`Archetype::kind`].
@@ -342,6 +346,7 @@ pub fn archetypes(system: &[u8]) -> Vec<Archetype> {
             continue;
         };
         let time = kind_of.offset("timeFlags", kind::U32).filter(|_| n == 1);
+        let asset_at = kind_of.offset("assetName", kind::NAME);
         let extension_array = kind_of.array("extensions").map(|a| a.0);
         for block in blocks.iter().filter(|b| b.kind == kind_of.name && b.segment == Segment::System) {
             for at in (0..block.size as usize / size).map(|i| block.offset + i * size) {
@@ -349,7 +354,9 @@ pub fn archetypes(system: &[u8]) -> Vec<Archetype> {
                     continue;
                 };
                 let hours = time.and_then(|t| u32_at(system, at + t)).map_or(ALWAYS, |f| f & ALWAYS);
+                let asset = asset_at.and_then(|a| u32_at(system, at + a)).filter(|&a| a != name).unwrap_or(0);
                 out.push(Archetype {
+                    asset,
                     name,
                     distance,
                     kind: n as u8,
@@ -445,6 +452,7 @@ pub(crate) mod tests {
                 (hash("lodDist"), 4, kind::F32, 0, 0),
                 (0, 0, kind::POINTER, 0, 0),
                 (hash("extensions"), 8, kind::ARRAY, 2, 0),
+                (hash("assetName"), 20, kind::NAME, 0, 0),
             ];
             if timed {
                 members.push((hash("timeFlags"), 24, kind::U32, 0, 0));
@@ -463,6 +471,8 @@ pub(crate) mod tests {
                 r[16..18].copy_from_slice(&2u16.to_le_bytes());
             }
             r[24..28].copy_from_slice(&flags.to_le_bytes());
+            // The model drawn: its own name but for the second.
+            r[20..24].copy_from_slice(&(if name == 12 { 99u32 } else { name }).to_le_bytes());
             r
         };
         let bases = [record(11, Some(reference(3, 0)), 0), record(12, None, 0)].concat();
@@ -476,6 +486,9 @@ pub(crate) mod tests {
         assert_eq!(found.len(), 3, "{found:?}");
         assert_eq!((found[0].name, found[0].marks, found[0].hours, found[0].kind), (11, mark::DOOR | mark::OTHER, ALWAYS, 0));
         assert_eq!((found[1].name, found[1].marks), (12, 0));
+        // An archetype drawing a model of another name says which; one
+        // drawing its own says none.
+        assert_eq!((found[0].asset, found[1].asset, found[2].asset), (0, 99, 0));
         assert_eq!((found[2].name, found[2].kind, found[2].hours), (13, 1, 0x001f_ff80));
         assert_eq!(found[2].distance, 80.0);
     }

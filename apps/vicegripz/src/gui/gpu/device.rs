@@ -19,7 +19,7 @@ pub const SAMPLES: u32 = 4;
 pub const PART_BYTES: u32 = 64;
 /// Bytes of a frame's uniforms (`FrameUniforms`): 4 matrices, 10
 /// vectors, the wind table's block and the sea's (`wind.wgsl`).
-pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 10 + 4 * (crate::wind_table::WIND_FLOATS + crate::ocean::SEA_FLOATS) as u64;
+pub const FRAME_BYTES: u64 = 64 * 4 + 16 * 11 + 4 * (crate::wind_table::WIND_FLOATS + crate::ocean::SEA_FLOATS) as u64;
 /// Bytes of a light (`PointLight` in the shader), and the lights a view
 /// holds at most (the lights, the nearest first, then the windows:
 /// `lamps.rs`'s `GLOWS` and `WINDOWS`).
@@ -35,6 +35,8 @@ pub const SHADOW_SIZE: u32 = 2048;
 pub const CASCADES: u32 = 3;
 /// Bytes a vertex of a full model and of a model of points take.
 /// A shadow caster is pushed away from the sun by its slope.
+/// The materials' samplers' anisotropy (the most the devices offer).
+const ANISOTROPY: u16 = 16;
 pub(super) const SHADOW_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState { constant: -2, slope_scale: -2.0, clamp: 0.0 };
 pub(super) const VERTEX_BYTES: u64 = super::VERTEX as u64 * 4;
 const POINT_BYTES: u64 = 3 * 4;
@@ -43,11 +45,12 @@ pub const INSTANCE_BYTES: u64 = super::INSTANCE as u64 * 4;
 /// The maps a material names (`MaterialRecord`'s `maps`): colour, second
 /// layer, grime, normal, specular, emissive, packed, detail, tint palette,
 /// then a four-layer material's colours, normal maps, surface maps and
-/// mask, and the overlay (`look::Uber`); the colours, the grime, the
-/// emissive, the palette and the overlay read through sRGB views.
+/// mask, the overlay and the wide normal map (`look::Uber`); the colours,
+/// the grime, the emissive, the palette and the overlay read through sRGB
+/// views.
 pub const SRGB_SLOTS: [bool; vg_content::look::TEXTURE_SLOTS] = [
     true, true, true, false, false, true, false, false, true, // the nine of every material
-    true, true, true, true, false, false, false, false, false, false, false, false, false, true, // four layers, the overlay
+    true, true, true, true, false, false, false, false, false, false, false, false, false, true, false, // four layers, the overlay, the wide normal
 ];
 /// Bytes of a four-layer material's values (`UberValues` in the shader).
 pub const UBER_BYTES: u64 = 16 * vg_content::look::MATERIAL_ROWS as u64;
@@ -427,11 +430,15 @@ pub use super::sources::{COMPOSITE_WGSL, IBL_WGSL, IMPOSTER_WGSL, MIPS_WGSL, REF
 /// upload the title's textures as they are, blending by two sources
 /// (glass's per-channel transmission), the driver's pipeline cache
 /// (`program_cache`, Vulkan), and the materials' texture table as a
-/// binding array, partly bound where the device allows (`materials.rs`).
+/// binding array, partly bound where the device allows (`materials.rs`),
+/// indexed per pixel (the ground tiles' maps, `families/ground.wgsl`, as
+/// the title's terrain program indexes its heap; Vulkan's descriptor
+/// indexing, DX12's and Metal's binding arrays all have it).
 pub fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     adapter.features()
         & (wgpu::Features::IMMEDIATES
             | wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
             | wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY
             | wgpu::Features::POLYGON_MODE_LINE
             | wgpu::Features::TEXTURE_COMPRESSION_BC
@@ -624,6 +631,13 @@ fn frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(4) },
                 count: None,
             },
+            // The ground tiles near the eye (`ground.rs`).
+            wgpu::BindGroupLayoutEntry {
+                binding: 20,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(4) },
+                count: None,
+            },
         ],
     })
 }
@@ -684,8 +698,13 @@ impl Shared {
             anisotropy_clamp: anisotropy,
             ..Default::default()
         };
-        let repeat = device.create_sampler(&linear(wgpu::AddressMode::Repeat, 8));
-        let clamp = device.create_sampler(&linear(wgpu::AddressMode::ClampToEdge, 1));
+        // Anisotropy 16 on both: the title's sampler set holds
+        // Anisotropic16X (which slots use it is open; the evaluator's
+        // ground-fidelity note, 3.2), and the ground's sub-tiles and the
+        // grass's atlas read clamped. The reads at an explicit level (the
+        // sky's cubes, the tables) take no anisotropy.
+        let repeat = device.create_sampler(&linear(wgpu::AddressMode::Repeat, ANISOTROPY));
+        let clamp = device.create_sampler(&linear(wgpu::AddressMode::ClampToEdge, ANISOTROPY));
         let compare = device.create_sampler(&wgpu::SamplerDescriptor {
             compare: Some(wgpu::CompareFunction::GreaterEqual),
             mag_filter: wgpu::FilterMode::Linear,
@@ -828,7 +847,10 @@ mod tests {
 
     fn validate(source: &str) {
         let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::IMMEDIATES | naga::valid::Capabilities::DUAL_SOURCE_BLENDING | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY)
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::IMMEDIATES
+                | naga::valid::Capabilities::DUAL_SOURCE_BLENDING
+                | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY
+                | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING)
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
     }

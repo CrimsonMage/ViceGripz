@@ -179,7 +179,7 @@ pub fn posed(mesh: &Mesh, moves: &HashMap<usize, Matrix>) -> Mesh {
         if let Some(n) = out.normals.get_mut(i) {
             *n = apply_direction(m, *n);
         }
-        if let Some(t) = out.tangents.get_mut(i) {
+        for t in [out.tangents.get_mut(i), out.tangents2.get_mut(i)].into_iter().flatten() {
             let d = apply_direction(m, [t[0], t[1], t[2]]);
             *t = [d[0], d[1], d[2], t[3]];
         }

@@ -16,14 +16,14 @@ use vg_content::rpf9::{EntryId, Reader};
 
 use catalog::Scope;
 
-const WORKSPACE: &str = "/mnt/data/rpf9-exports";
 const MAX_WORLD_RESOURCE: u64 = 128 << 20;
 
 #[derive(clap::Args)]
 pub(crate) struct Arguments {
-    /// Workspace containing the staged archives and ViceGripz overlays.
-    #[arg(long, default_value = WORKSPACE, global = true)]
-    workspace: PathBuf,
+    /// Workspace containing the staged archives and ViceGripz overlays
+    /// (else `VG_RPF9_WORKSPACE`, as the window takes it).
+    #[arg(long, env = "VG_RPF9_WORKSPACE", global = true)]
+    workspace: Option<PathBuf>,
     /// Use the same patch folder as the World view for an already indexed map.
     #[arg(long, global = true)]
     world_patches: Option<PathBuf>,
@@ -136,7 +136,7 @@ impl Arguments {
             names,
             command,
         } = self;
-        let workspace = &workspace;
+        let workspace = &workspace.context("no workspace: pass --workspace or set VG_RPF9_WORKSPACE")?;
         let world_patches = world_patches.as_deref();
         let reader = || open_reader(workspace, executable.as_deref(), &names);
         match command {

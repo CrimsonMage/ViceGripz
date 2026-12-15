@@ -123,6 +123,18 @@ fn sets_name_their_models_by_key_and_spawn_types_by_name() {
 }
 
 #[test]
+fn a_definition_naming_one_set_is_not_a_set() {
+    let definition = hash("made_up_definition");
+    let members = vec![(hash("Name"), 8, 0x4a, 0), (hash("Models"), 12, 0x4a, 0)];
+    let mut bytes = vec![0u8; 16];
+    put(&mut bytes, 8, &hash("sit").to_le_bytes());
+    put(&mut bytes, 12, &hash("sports").to_le_bytes());
+    let mut v = Vehicles::default();
+    v.add(&payload(&[(definition, 16, members)], &[(definition, bytes)]));
+    assert!(v.sets.is_empty());
+}
+
+#[test]
 fn a_payload_of_other_types_adds_nothing() {
     let mut v = Vehicles::default();
     v.add(&payload(&[(hash("Other"), 4, vec![(hash("x"), 0, kind::F32, 0)])], &[(hash("Other"), vec![0; 4])]));

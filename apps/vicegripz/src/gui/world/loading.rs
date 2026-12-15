@@ -15,6 +15,13 @@ pub(super) struct IndexTask {
 /// [`STREAMED_SIDE`], the larger read as the camera comes near.
 pub(super) const TEXTURE_SIDE: u32 = 256;
 pub(super) const STREAMED_SIDE: u32 = 1024;
+/// The ground tiles' maps are read whole (`ground.rs`): the kind maps
+/// are read texel by texel, the largest (the weights) 2048 a side.
+const GROUND_MAP_SIDE: u32 = 2048;
+/// The ground kinds' own textures (the cliffs', repeating every 4 m) are
+/// read at most this many texels a side (the title's are 512 to 1024): a
+/// tile has up to 81 kinds of three textures.
+const KIND_TEXTURE_SIDE: u32 = 512;
 /// Bytes of textures the world's view keeps on the GPU, from the video
 /// memory ([`set_texture_budget`]): past half of it textures are read at
 /// half the side, past all of it at a quarter (so a near tree still gets
@@ -132,7 +139,31 @@ pub(super) enum Loaded {
     /// The title's stars texture (`view_textures::stars`).
     Stars(std::sync::Arc<crate::gui::gpu::SkyTexture>),
     Clouds(std::sync::Arc<crate::gui::gpu::clouds::CloudTextures>),
+    /// The standing water's tint maps' keys (`view_textures::
+    /// weather_map_keys`), sent after their textures.
+    WeatherMaps([u64; 2]),
+    /// The ground tiles about the eye (`ground.rs`), sent after their
+    /// textures.
+    GroundTiles(Vec<std::sync::Arc<crate::gui::gpu::ground::NearTile>>),
     Failed,
+}
+
+/// Sends the standing water's tint maps, their textures first, where
+/// the dump has them; false once the receiver is gone.
+fn send_weather_maps(library: &vg_content::textures::Library, out: &SyncSender<Loaded>) -> bool {
+    let Some(keys) = view_textures::weather_map_keys(library) else {
+        return true;
+    };
+    let side = view_textures::WEATHER_MAP_SIDE;
+    for id in keys {
+        let Some(decoded) = view_textures::decode(library, id, side, Reach::Side(side)) else {
+            return true;
+        };
+        if out.send(Loaded::Texture(id, decoded)).is_err() {
+            return false;
+        }
+    }
+    out.send(Loaded::WeatherMaps(keys)).is_ok()
 }
 
 /// A region being loaded: what the threads share.
@@ -160,6 +191,10 @@ pub(super) struct Loading {
     /// how long the region took).
     pub(super) started: std::time::Instant,
     pub(super) threads: usize,
+    /// Where the eye is (x, y), and whether a thread has sent the ground
+    /// tiles about it.
+    pub(super) eye: [f32; 2],
+    pub(super) ground_sent: AtomicBool,
 }
 
 impl Loading {
@@ -261,6 +296,14 @@ impl Loading {
         {
             return false;
         }
+        // And the standing water's tint maps (3 is no texture's id either).
+        if first(&3) && !send_weather_maps(library, out) {
+            return false;
+        }
+        // And the ground tiles about the eye, once a region.
+        if !self.ground_sent.swap(true, Ordering::AcqRel) && !self.send_ground(library, out) {
+            return false;
+        }
         // Past the budget and a half no texture is read; one left out is
         // not marked asked, so a later region may read it.
         let (taken, budget) = (self.texture_bytes.load(Ordering::Relaxed), texture_budget());
@@ -288,6 +331,25 @@ impl Loading {
             }
         }
         true
+    }
+
+    /// Sends the ground tiles about the eye, their textures first (those
+    /// no thread asked for before; every mip, none larger than the
+    /// tiles' largest map); false once the receiver is gone.
+    fn send_ground(&self, library: &vg_content::textures::Library, out: &SyncSender<Loaded>) -> bool {
+        let tiles = self.data.ground.about(&self.data.world, &self.data.archives, self.eye);
+        let new = |ids: Vec<(u64, bool)>| -> Vec<u64> { ids.into_iter().map(|(id, _)| id).filter(|id| self.asked.lock().is_ok_and(|mut asked| asked.insert(*id))).collect() };
+        let maps = new(tiles.iter().flat_map(|t| t.maps()).collect());
+        let kinds = new(tiles.iter().flat_map(|t| t.kind_textures()).collect());
+        for (ids, side) in [(maps, GROUND_MAP_SIDE), (kinds, KIND_TEXTURE_SIDE)] {
+            for (id, decoded) in view_textures::decode_all(&ids, |id| view_textures::decode(library, id, side, Reach::Side(side))) {
+                self.texture_bytes.fetch_add(decoded.gpu_bytes() as u64, Ordering::Relaxed);
+                if out.send(Loaded::Texture(id, decoded)).is_err() {
+                    return false;
+                }
+            }
+        }
+        out.send(Loaded::GroundTiles(tiles)).is_ok()
     }
 
     /// A loading thread: the models in order, nearest first, then those
@@ -324,6 +386,7 @@ pub(super) fn open_data(
     Ok(Data {
         counts,
         wardrobes: std::sync::Mutex::default(),
+        ground: super::ground::Tiles::default(),
         archives: opened.archives,
         world: opened.world,
         library: Library::open(root).ok().map(|(library, _)| keep_decoded(library.with_cache(cache), cache)),
@@ -378,7 +441,7 @@ impl WorldView {
         // The tiles shown are drawn (the Map's, or the minimap's).
         let map_shown = self.data.is_some() && (!region || (self.minimap.shown && self.shown.is_some()));
         let tiles = map_shown && self.tiles.pending();
-        self.task.is_none() && self.then_region.is_none() && !loading && uploaded && !stepping && !naming && !tiles && self.lights.settled() && self.timecycle.settled()
+        self.task.is_none() && self.then_region.is_none() && !loading && uploaded && !stepping && !naming && !tiles && self.lights.settled_for(region) && self.timecycle.settled()
     }
 
     pub(super) fn poll_index(&mut self) {
@@ -487,6 +550,8 @@ impl WorldView {
                 Ok(Loaded::Detail(atlas)) => gpu.set_detail(atlas),
                 Ok(Loaded::Stars(stars)) => gpu.set_stars(stars),
                 Ok(Loaded::Clouds(clouds)) => gpu.set_clouds(clouds),
+                Ok(Loaded::WeatherMaps(keys)) => gpu.set_weather_maps(keys),
+                Ok(Loaded::GroundTiles(tiles)) => gpu.set_ground_tiles(tiles),
                 Ok(Loaded::Failed) => shown.failed += 1,
                 Err(_) => break,
             }

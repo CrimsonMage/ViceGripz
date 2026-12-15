@@ -8,8 +8,8 @@
 //!
 //! A weather is a cycle by its name, or a composed weather of the
 //! weathers' file (`AM_Clear`, `AM_Thunder_Storm`, ...: the cycle it is
-//! built on with its wind and fetch modules applied over it, as
-//! modifiers). A cycle chosen by its own name takes the modules of the
+//! built on with its wind, fetch and precipitation modules applied over
+//! it, as modifiers). A cycle chosen by its own name takes the modules of the
 //! first composed weather built on it (inferred: the title always plays a
 //! composed weather; which one a bare cycle stands for is a guess).
 
@@ -111,6 +111,7 @@ impl Daylight {
         if let Some(composed) = composed {
             values.extend(self.modifiers.values(hash_lower(&composed.wind)));
             values.extend(self.modifiers.values(hash_lower(&composed.fetch)));
+            values.extend(self.modifiers.values(hash_lower(&composed.precipitation)));
         }
         values.extend(self.modifiers.values(self.modifier));
         values.extend(self.modifiers.values(self.script));
@@ -230,8 +231,8 @@ mod tests {
     #[test]
     fn a_composed_weather_picks_its_cycle_and_modules() {
         let mut daylight = Daylight::default();
-        let calm = Composed { name: "AM_Calm".into(), wind: "W_MOD_wind_a".into(), fetch: "W_MOD_fetch_a".into() };
-        let storm = Composed { name: "AM_Storm".into(), wind: "W_MOD_wind_b".into(), fetch: String::new() };
+        let calm = Composed { name: "AM_Calm".into(), wind: "W_MOD_wind_a".into(), fetch: "W_MOD_fetch_a".into(), precipitation: String::new() };
+        let storm = Composed { name: "AM_Storm".into(), wind: "W_MOD_wind_b".into(), fetch: String::new(), precipitation: "W_MOD_precip_100_rain".into() };
         let mut clear = Cycle { name: "CLEAR".into(),..Cycle::default() };
         clear.weather.composed = vec![calm.clone()];
         let mut heavy = Cycle { name: "HEAVY".into(),..Cycle::default() };

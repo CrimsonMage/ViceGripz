@@ -46,6 +46,11 @@ impl Uses {
         unused
     }
 
+    /// Whether a model on the GPU or waiting uses the texture `id`.
+    pub fn used(&self, id: u64) -> bool {
+        self.counts.contains_key(&id)
+    }
+
     /// The textures that `models` alone use (each model given once): those
     /// that removing them all would leave unused. Nothing is changed.
     pub fn used_only_by<'a, L>(&self, models: impl Iterator<Item = L>) -> HashSet<u64>

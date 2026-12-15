@@ -313,8 +313,8 @@ The `vicegripz rpf9` commands open native tables in the ViceGripz process.
 `rpf9 edit` show and edit decoded placements. To share map entity edits
 with the World view, use the same sidecar patch folder for
 `rpf9 edit --world-patches` and `gui --patches`. This requires the entry to
-match a map in the World view's scan. Pass `rpf9 --workspace` to select
-the input workspace.
+match a map in the World view's scan. Pass `rpf9 --workspace` (or set
+`VG_RPF9_WORKSPACE`) to select the input workspace; there is no default.
 
 `list`, `verify`, `find` and `read` take `--archive` for one staged root,
 or `--file` for any RPF9 file wherever it lies. A file's entry IDs are its
@@ -819,7 +819,13 @@ missing.
   as text, a dictionary's entries as hashes. The hash of the name in
   lower case (a drawable's without its ending) is the hash a placement
   holds. That is the join, and it needs no table of contents. In the
-  world archive nearly every placement finds exactly one model.
+  world archive nearly every placement finds exactly one model. An
+  archetype may draw a model of another name (its `assetName`, kept
+  where it differs from its name: a fragment two archetypes share); a
+  placement whose name finds no model takes that one (337 placements of
+  one archetype in the world archive, measured; `World::model`). Of the
+  4,820 placements that still find none, 4,464 name drawables no
+  scanned image states (inferred: images not read, not checked).
 - **Interiors** (`interior.rs`). A directory of definitions may define
   interiors (a type of its own): a name, a box, and an array of
   references to entity records in the same directory, which stand in
@@ -991,6 +997,28 @@ missing.
   1,599 are defined or named (99.7%); 99.7% of the points have a group
   (from 28%), 21.4% of them Other (files whose names tell no activity:
   `code`, `levdes`, `shared`).
+- **The objects at scenario points.** A definition may also list props
+  the title places at each of its points: an array (a member whose name
+  is not known, `scenario_info::PROPS`) of 112-byte records with the model's name hash at +4 (the
+  key at +0 where that is 0), an `Offset` (metres, in the point's frame)
+  and a `Rotation` (degrees). `scenario_info::props` reads them with the
+  definitions (kept with the names, after the files, read once more for a
+  dictionary kept before them; a `.scenario-props` mark says so). Measured:
+  883 records of 851 types; 3,772 of the world's points place 4,136
+  props, 3,381 of whose models are found (the pickups and collectible
+  cards, litter, magazines, cans, hoses, things carried). The region view
+  draws them at their points (`scene::add_point_props`) as the points
+  themselves, in place of their markers: the point's category, hours and
+  picking. The pose is inferred from the values, not read in the code:
+  the offset turned by the point's heading, then the prop turned by the
+  heading and its rotation (z, y, x). The gym gear is not among them: it
+  is placed by the interiors, 342 of 559 of their gym entities in
+  optional sets the instances do not name as shown (the title turns them
+  on by script). The Interior section lists the entered interior's sets,
+  each told by its most used models (their names are hashes no payload
+  names), to switch by hand; *Every optional set* shows them all, which
+  stacks the states one room has (a garage's gym, workshop and junk at
+  once).
 - **One world from all archives.** A pack archive's maps mostly place
   models of the world archive, so `world`, `render-region` and the
   window take the dump's folder: every scanned archive's index is read
@@ -1151,10 +1179,19 @@ the Models views), the base alone past the budget. The texture is
 viewed from its largest mip written, so a mip not there yet is never
 sampled. Every 8 frames (and at once when a texture arrives or grows)
 the instances drawn say how many pixels across each model is
-(its sphere's size at its distance); a texture whose models want a
+(its sphere's size seen from its nearest point: a ground piece tens of
+metres across is near where the eye stands at its edge, however far
+its middle); a texture whose models want a
 larger mip (two texels a pixel) than it has is asked for the mips
 between, the most wanted first, at most 48 requests on the way
-(`gui/gpu/stream.rs`). The view's streamer reads them on three threads
+(`gui/gpu/stream.rs`). Room is not fixed for good: a texture drawn
+larger than its room is made again with more (up to the view's
+largest, the most wanted first, while the budget allows), and past
+half the budget one drawn at a quarter of its room or less is made
+again with less (a level to spare), its mips copied across on the GPU,
+at most 32 a pass; so the ground under the eye reaches its full
+1,024 texels a side whichever order the region's textures came in (it
+stayed at 256 when they came after half the budget was spent). The view's streamer reads them on three threads
 of its own, each streamed mip one part of the database, and hands them
 back (`gui/streamer.rs`); they are written into the texture and its
 views moved up. What is decided on the GPU's side depends only on
@@ -1856,7 +1893,12 @@ What the data gives and does not, for the characters:
   underwear `gstring`; long trousers over shoes with no cut that fits
   hide the lower body whole (a man's body type has only `pantsrip` and
   `shortsmid`; his `nude_cull` showed through the trousers before). A
-  tank top or a bra keeps the section as chosen. Of the three images of
+  section no cut fits (a tank top or a bra over it, or nothing at all)
+  is whole: a whole variant chosen stays, a cut chosen gives way to
+  `full`, else `nude_cull` (a man's upper body's first variant is the
+  t-shirt's cut, which left a bare chest open; and a bangle, whose word
+  starts with `bra`, was taken for a top until the slots' words listed
+  `bracelet` first). Of the three images of
   one name the archive keeps (two levels of detail; one finer level;
   one coarse), the largest is taken: an upper body's 13,534 triangles
   against the first image's 5,168.
@@ -3003,13 +3045,21 @@ directions"; both paths take it now). Drawn so:
 the colour, the normal (each layer's slope by its bumpiness) and the
 roughness blended by these weights, in thirteen more texture slots of a
 part (a device's limit of sampled textures a stage is asked up to 40).
-Not drawn: the second vertex colour set the weights are mixed with, the
-layers' tints, the overlay, the parallax and the detail array; and the
-second-set layers' own tangent frame (stream slot 11, a 10:10:10:2
-second tangent): every layer is lit in the first set's frame, so a
-second-set layer's relief is turned or mirrored where the sets differ
-(the lighting only; the parallax is likewise made once, in the first
-set's frame). Over the
+The weights are mixed toward the second vertex colour set's by its
+alpha; each layer is tinted and overlaid (`uber_layer_colour`) and
+shifted by the layers' parallax (bit 23). A layer on the second set is
+lit in the mesh's second tangent frame (stream slot 11, a 10:10:10:2
+tangent with a 2-bit sign: `mesh::unpack_second_tangent`), as the
+title's programs light it: the frame rides in the vertex's room words,
+which no four-layer part uses, and the layer's slope is turned from it
+into the first set's frame before the layers' slopes are summed (before
+it every layer was lit in the first set's frame, so a second-set
+layer's relief was turned or mirrored where the sets differ). The
+parallax runs per set as well: the dominant layer is marched in its own
+set's frame, and each set is shifted as far through the march along the
+view in its own frame (before it one shift, made in the first set's
+frame, moved the second set's layers the wrong way where the frames
+disagree). Not drawn: the detail array. Over the
 2.32 million materials counted, the families' status after this round:
 `standard` verified (13%); the four-layer, decal, dirt, cutout,
 two-layer and parallax shaders traced in part (75%: what each reads and
@@ -3072,14 +3122,27 @@ in the part's material uniform):
   vertices' alpha times `dirtfactor` (past a threshold with
   `usealphathresholddirt`); the colour moves toward the dirt's by
   `dirtdiffuseintensity` (overlaid with `dirtblend`), `dirtroughness`
-  roughens.
+  roughens (with the grazing term, before the antialiasing term, as the
+  title adds it).
 - **Cut-outs**: only `cutout` shaders, leaves and hair cut holes (the
   title runs the alpha test for these alone; others were cut at 0.19
-  before); `hardalphablend` eases the alpha toward a step at one half,
-  less at coarser texture levels, and the pixel goes where an interleaved
+  before); `hardalphablend` eases the alpha toward a step at the title's
+  threshold (a per-frame weather value, 90/255 in every captured frame;
+  one half before the evaluator's standard-variants note 3.3), over a
+  ramp about it clamped to 0..1, less at coarser texture levels, and the
+  pixel goes where an interleaved
   gradient noise stands above it (a screen door for a soft cut; the
-  title moves the noise each frame and its temporal filter smooths it,
-  here it stays).
+  title moves the noise each frame and its temporal filter smooths it).
+  Here the kept alpha is the share of the pixel's four samples covered
+  instead (as the screen doors below; the samples turn each frame under
+  the temporal resolve, which averages them), and
+  the ramp is never narrower than half the alpha's change across the
+  pixel, so a hard edge is spread over the samples rather than
+  stair-stepped. The title has no MSAA and no alpha to coverage: its
+  8-position jittered temporal resolve is what smooths its edges (the
+  evaluator's ground-fidelity note); we have that resolve under the
+  timecycle too (*The temporal resolve*), and keep the coverage for the
+  frames without it and the MSAA's own edges.
 - **Two layers**: the second layer's share is the second colour stream's
   red hardened by `blendsoftness`, scaled by `blendintensity` (at most 3)
   and offset by `blendoffset`. Each layer is tinted before the mix: times
@@ -3102,6 +3165,27 @@ in the part's material uniform):
   `standard_2lyr_interior`). Without it an interior window's glass took
   its room atlas's map (roughness 0.8 to 1.0, measured with a probe; 0.02
   with its own): its sky blurred to grey.
+  The second layer has its own normal map too (`lyr1normaltex`, kept in
+  the third layer's normal slot, slot 15, which only a vehicle's wear
+  mask takes otherwise): each layer's normal map is bent by its own
+  bumpiness (`lyr0bumpiness`, `lyr1bumpiness`; 0 leaves the mesh's
+  normal) in the tangent frame of its own coordinates' set (the first
+  set's the mesh's tangent, the second's the second tangent, slot 11),
+  and the two are mixed by the second layer's weight and made unit
+  again (`layer_normal`; the evaluator's retro-decal note 4 and
+  interior-glass note 1.5). The second layer's frame rides in the room's
+  words; an interior window, whose room has them, lights its glass layer
+  in the first set's frame and takes the second colour stream's green off
+  the share, as its program does. That weight (`layer_weight`) is the
+  share times the second layer's colour's alpha, as the programs form it
+  (a value whose name is not known, `look::SHARE_ALONE_SWITCH`, switches
+  it to the share alone; 0 in every material measured), and the colours and the metalness mix by it too:
+  before, the colours mixed by the share alone, so a second layer's clear
+  texels still painted their colour. The rows have no bit: rows 16 and 17
+  (a standard surface's, which no two-layer look has), row 16's fourth
+  value 1. Before it the second layer's relief was not drawn, and the
+  first's was lit by a `bumpiness` the two-layer materials do not have
+  (1).
 - **Four layers**: the mask's weights move toward the second colour
   stream's by its alpha (the vertex carries the whole second stream now);
   each layer is tinted by the first colour stream (a scale and an amount
@@ -3119,13 +3203,78 @@ in the part's material uniform):
   evaluator's trace). Before, the depth itself was the reach, added to the
   raw coordinates: on a median whose layers repeat 27 times a set, a
   layer jumped whole repeats from pixel to pixel and read as speckle. Not
-  drawn yet: the detail array, the wide normal map, the world map that
-  cuts the parallax, the third colour stream (it scales the parallax and
-  the wide normal), the mask's and overlay's own coordinate sets (0x70,
+  drawn yet: the detail array (read through the ground tiles' kind
+  table, below), the world map that cuts the parallax, the
+  mask's and overlay's own coordinate sets (0x70,
   0x78; the third set is not carried). A grass median's white was no
   shader fault: its overlay was dropped with the region it was first read
   for, while the next region took it as on the GPU (`Gpu::texture_ids`
   now leaves out what only models about to be evicted use).
+- **The four layers' wide normal map** (the eighth texture, the title's
+  word 8; its word 6, the shared detail array, is not in the file): read
+  on the set 0x90 names (1 the first, 2 the second; the third is not
+  carried and the map is then not drawn) through the transform at 0x80
+  (scale, offset), moved half a texel in from each edge where 0x94 is over
+  1, and bent into the layers' normal in that set's tangent frame as the
+  title's programs do: the map's slope scaled by its strength (each
+  layer's at 0xc0 weighed by the layers' weights, times one less the third
+  colour stream's green), its z made after, and the layers' normal
+  reoriented onto it. The same offsets in the `pxm`, `spx`, `dpm` and
+  plain programs; the `dfm` ones without `dpm` were not read and draw
+  none. The third colour stream (slot 13) rides in the vertex's room
+  codes on a four-layer part: its red also takes away the parallax and
+  the puddle depth (before, the second stream's red took the puddle
+  depth). The parallax now reads its depth and bias from the puddle's rows
+  (the same values on every parallax shader), leaving its old rows to the
+  map's transform and strengths, and a nineteenth row of every material
+  record holds the map's set. The four layers also give the weathering
+  its height (the puddles' edge and depth, the cavity boost), as their
+  programs write it near the eye: each layer's surface height (its blue)
+  moved about 126/255 by a scale (0xa0) and a bias (0xb0) per layer
+  (rows 19 and 20), weighed by the layers' weights, scaled for the
+  distance and over the facing as `standard`'s sheen is; past 50 m the
+  programs add the far terrain's grass term, which is not drawn here.
+- **The ground under four layers** (the tiles' terrain term; the
+  evaluator's ground-kinds note): the map is cut into 512 m ground tiles
+  (697 in `levels.rpf`), each two plain payloads, `TileInfo` (its name,
+  corner and bounds) and `TileMaterials` (twelve map ids and a 128-byte
+  row per ground kind it is painted with, 8 to 81 kinds), paired by the
+  kind index map's id, which is the asset key of the tile's name and
+  `_splatmap` (`ground_tiles`). A tile's own colour, normal (in the
+  world's axes), roughness and height come in sixteen 128 m sub-tiles,
+  four maps each; no file lists them by tile: they are the maps of the
+  far terrain's material (`diffusetex`, `bumptexture`,
+  `speculartexture`, `materialbtexture`) on the 64 m pieces placed over
+  the sub-tile, which matched all 64 the running title held for a
+  measured tile. A four-layer material switches each layer to show the
+  ground under it (0x30 in its second block, row 22), and the mesh says
+  how much the ground shows (the third colour stream's blue, its high
+  four bits): the ground joins the height blend as a fifth candidate
+  (its height the sub-tile's, a ratio: the surface map's blue over the
+  normal map's blue, or the surface's red over the fourth map's green
+  where there is one; the numerator alone left it near nothing and the
+  ground never showed. Its contrast the kinds' weighed, found by
+  filtering the kind and weight maps only between texels of one kind;
+  power 10), the layers fade out as that amount nears one (seen: most
+  four-layer ground has none, as the title's meshes say; where a mesh
+  asks, the tile's maps line up with the world's roads and paths), and every
+  value (colour, normal, roughness, the weathering's height) is the
+  ground's by its share and each layer's by what it keeps. The window
+  reads the four tiles about the eye (`gpu::ground`, bound at 20 in the
+  title's own layouts) and indexes their maps per pixel, as the title's
+  program does (the device now asks for non-uniform indexing). The title
+  reads the ground from a virtual texture where it has pages and from the
+  sub-tiles where not, and only then applies no wide normal map: here it
+  is always the sub-tiles. On cliffs (steeper than about 45 degrees,
+  weighed by the normal's axes to the twelfth) the four kinds' own maps
+  are projected along the world's x and y over the tile's height, their
+  weights sharpened by each kind's height, tinted toward the tile's two
+  tint maps by luminance, and added to the tile's own by the top's share
+  (the kinds' maps read at most 512 texels a side, a tile having up to 81
+  kinds of three). Near the eye (faded from 10 to 15 m of view depth) the
+  kinds' microdetail bends the normal from the detail atlas, the same one
+  `standard` reads. Not drawn yet: the view-ray offset and the tile's
+  one-channel map the wetness reads.
 - **Standard's surface** (`standard` and the shaders laid out like it):
   the colour is the colour map times one moved toward the tint palette's
   colour and then toward a tint colour, by amounts the packed map's alpha
@@ -3211,14 +3360,20 @@ in the part's material uniform):
   the terms, slot 13 the texture). The title lights these looks by tiled
   lighting programs of their own, picked by a material id in the G-buffer.
   A **retroreflector** (`*retroreflection*`: signs, road markings, the
-  decals among them where they have no height blend): a glass-bead lobe,
-  the light bent into the cover (Snell at 1.5, traced), GGX about the
-  refracted view's mirror, Smith on the refracted directions, the cover's
-  transmittance both ways (traced), by the mask (its texture's red, else
-  the packed map's alpha over a threshold, plus a bias; a decal's paint
-  reflects back whole, its mask textures, hundreds, one a marking, not
-  read: they crowded the region's texture budget and trees lost theirs); the title's fits
-  of the multiple scattering left out. **Anisotropy** (`*anisotropy*`):
+  decals among them where they have no height blend): the title's
+  glass-bead lobe (traced in its tiled lighting: the evaluator's
+  retro-decal note, 6.2): GGX in the angle between the light and the eye
+  at a fixed width (0.5625, the square of its weather table's measured
+  0.75, not the surface's roughness), the Smith masking of the light
+  refracted into the beads (index 1.5) squared and of the light and the
+  eye, the cover's transmittance both ways (Schlick's at 0.04), over pi,
+  times the albedo, by the mask (its texture's red, else the packed map's
+  alpha over a threshold, plus a bias; a decal's paint reflects back
+  whole, its mask textures, hundreds, one a marking, not read: they
+  crowded the region's texture budget and trees lost theirs) times one
+  less the wetness number. Not drawn: the title's headlight spot (off in
+  every captured frame), the grazing bend of a decal's normal, the
+  decal's distance fade and dirt on its mask. **Anisotropy** (`*anisotropy*`):
   the anisotropic GGX lobe in place of the standard one, along the tangent
   turned by the material's turn (half turns), its strength the texture's
   blue at the coordinates times the tiling (the G-buffer's encoding of the
@@ -3285,8 +3440,12 @@ for and said so:
   30 over 127 how much where bit 31 is set: `instanced::tint_colour`,
   kept with each scattered prop) times the colour's luminance times a
   material scale, by the specular map's alpha times the second colour
-  stream's alpha times that share times a material weight. Not drawn:
-  the term against the normal's aliasing.
+  stream's alpha times that share times a material weight. The
+  roughness then takes `standard`'s term against the normal's aliasing,
+  at the frame's weight 1.5 (one plus its measured 0.5: the evaluator's
+  tree-canopy note, D6); the normal map's slope is scaled by the
+  material's `bumpiness` as everywhere (the leaves' +132, read by name in
+  the title's parameter lists: the evaluator's wet-data note).
 - **Tree imposters** (program 8; `gpu/imposter.rs`, `gpu/imposter.wgsl`):
   the far trees of the instanced forests. The title captures each tree
   into an atlas at run time (`trees*`'s `VS_PropFoliageDeferredImposter`
@@ -3315,15 +3474,18 @@ for and said so:
   share). Not drawn: the title's depth offset between the views, the
   capture's specular terms (a roughness of 0.8).
 - **Coverage for the screen doors**: the leaves', grass's and cables'
-  screen doors are averaged by the title's temporal filter; a still
-  picture without one showed speckle. Their share is covered with the
+  screen doors are averaged by the title's temporal filter (ours, under
+  the timecycle: *The temporal resolve*); a still picture without one
+  showed speckle. Their share is covered with the
   pixel's four samples instead (as many as the share asks, an ordered
   threshold per pixel rounding between counts, the samples turned per
   pixel and per surface, as the title offsets its noise by the leaf's
   coordinates: one pattern for every layer left the same holes in all of
   them and a distant canopy thin; the fragment programs return it as
   their sample mask, the depth and colour passes alike), so a canopy
-  resolves to the share the filter would give.
+  resolves to the share the filter would give. Grass's hard test at
+  32/255 (where its texture is minified) is spread the same way: the
+  share past the cut against the alpha's change across the pixel.
 - **Wind** (off by default; the ♒ switch beside Night, smoke steps
   `wind`, `calm`, `windat:<seconds>`). What blows is the title's wind
   table (`wind_table.rs`, `gpu/wind.wgsl`; its 680-byte block read in
@@ -3401,9 +3563,10 @@ for and said so:
   roughness as the leaves'. A grass-list instance's colour recolours the
   albedo toward sat(16 × the material's +188 × its luminance) × the
   colour squared, by the second map's blue (nothing where +188 is 0).
-  Grass casts no cascade shadows (none in the title's frames). Not drawn:
-  the normal map's slope scale (+44), the term against the normal's
-  aliasing, the wind-alignment factor of the push. `terrain_lod_grass*`
+  Grass casts no cascade shadows (none in the title's frames). Its normal
+  map's slope scale (+44) is its `bumpiness`, applied as everywhere; its
+  roughness takes the leaves' term against the normal's aliasing. Not
+  drawn: the wind-alignment factor of the push. `terrain_lod_grass*`
   (66,000 materials) is a ground program, not leaves.
 - **Far terrain** (`terrain_lod_grass_wetness`, 2% of the world's
   materials; traced by the evaluator): it reads no material value, only
@@ -3415,12 +3578,29 @@ for and said so:
   says grass and its green blades, the normal turns toward the eye from
   50 m out (a far meadow soft, not shaded like rock); the specular map's
   green is the gloss and its blue the roughness toward grazing (a half no
-  change), never metal. Not drawn: the title's noise that jitters the
-  turned normal, its sheen on blades, its wetness channel. The two-layer
-  `terrain_lod_2lyr_grass_wetness` mixes two sets of these maps and is not
-  done yet; `structure_lod_wetness` takes the plain path, which now knows
+  change), never metal. Its sheen (the specular map's red, and on blades
+  0.2 to 2 by the grass) is read by the weathering as the terrain's
+  height (`terrain_sheen`); what the lighting does with it was not
+  traced. Not drawn: the title's noise that jitters the turned normal. The two-layer
+  `terrain_lod_2lyr_grass_wetness` (0.8% of the materials) is the same
+  program over two sets of maps: its second colour, bump, specular and
+  mask maps (`diffusetex2`, `bumptexture2`, `speculartexture2`,
+  `materialbtexture2`; the four-layer slots a terrain never fills,
+  `look::TERRAIN_SECOND_SLOTS`) are read at the second coordinates and
+  mixed into the first texel by texel by the second colour stream's
+  green, before anything else (no height blend; the bump mixed before
+  it is unpacked). Without all four second maps it draws its first
+  layer alone. `structure_lod_wetness` takes the plain path, which now knows
   `bumptexture` and `speculartexture` (its maps mean what the plain path
-  reads: a tangent-space normal, metalness and roughness).
+  reads: a tangent-space normal, metalness and roughness), with
+  `standard`'s tint (`look::structure_surface`, the evaluator's terrain
+  note 2.3): the palette's colour masked by its `materialbtexture`'s blue
+  (bound as the packed map) times the mask's strength where `standard`
+  takes one less its packed map's alpha, the hardening and tint colour,
+  the grazing roughening (-0.3 on every captured draw) and the title's
+  frame-wide antialiasing weight 1.5. Its values' names are not known:
+  they are read at their offsets (+16, +20, +32, +44). Not drawn: its
+  sheen.
 - **Cables** (`cable`; `MSNC_VS_Cable`, `PS_Cable_Deferred`): the mesh is
   a strip along the cable, each point twice; its normal stream is the
   cable's direction, its first set's x -1 or 1 across it, its second set
@@ -3791,8 +3971,10 @@ eye (150 m, 40 at most, 8 kinds), each the model its set picks by the
 set's probabilities, assembled as the Models view assembles it, facing
 the point's heading, its wheels on the point. **Traffic** drives the
 road links at the nodes' speed limits, right of a two-way link, of the
-kinds parked about; it moves only in the physics' fixed steps, so
-**Freeze** holds it. **Drive** puts a vehicle with a handling entry on the
+kinds parked about, started on the road nodes within the radius (a
+gated street or the open country may have none: then no car drives, and
+`waitvehicles` does not wait for one); it moves only in the physics'
+fixed steps, so **Freeze** holds it. **Drive** puts a vehicle with a handling entry on the
 road nearest the view's middle as a rapier ray-cast vehicle: its mass,
 centre of mass, inertia, suspension travel and dampers per axle, grip,
 steering lock, brakes, drive bias and gears are the handling's; W S
@@ -3847,6 +4029,38 @@ Smoke steps: `parked:on|off`, `traffic:on|off`, `traffic:<cars>`,
 `waitvehicles`, `frames:<n>`, `lookcar[:<distance>]`,
 `lookparked[:<distance>]`, `drive[:<name>]` (after `waitcollision`),
 `hold:<throttle>:<steering>:<seconds>`, `stopdriving`.
+
+## People at the scenario points
+
+The World view's **People** section stands the persons the title's
+model sets place at its scenario points about the eye (60 m, 40 at
+most, of 12 persons assembled at once: ours; `gui/world/people/`, the
+reader is `vg-content`'s `people.rs`). Like the vehicles' sets they are
+ciphered in the data archive and need the native tables'
+workspace (`VG_RPF9_WORKSPACE`).
+
+| What | Where it is read | How firm |
+|---|---|---|
+| Which set a point uses | the point's `ModelSet` (`marks::point_details`): 300,209 of the world's 381,075 points name a set of people | firm |
+| The people of a set | a set's `Models` records (72 bytes): the model key at +0 is 0 for a person, who is the `ProfileId` at +32 with its `Probability`; 5,333 sets list 9,983 people | names firm (member hashes), the zero key measured |
+| The profiles | one payload of the data archive: a hash map by profile id of 3,708 profiles; each names its ped model (the asset key of the model's name) and `Outfits`, the names of the model's choices it may wear (none: all) | the map and `Outfits` firm; every set person has a profile (measured) |
+| Who the person is | the model's choices (the catalogue of outfits, J1) give whole outfits; the outfit's `heads` item holds the hash of its head drawable's name, whose body type and owner say which character of the assembly it is | measured: 7,099 of the 9,983 set people dress as one of 148 characters; the rest are animals, not stood |
+
+Each point picks a person by its set's probabilities and one of the
+allowed outfits, seeded by the point (the title's choice of outfit is
+not read: the choices carry no weights). The person is assembled as the
+Models view assembles that character wearing that outfit (its garments,
+its head the outfit names, the body sections cut to fit), once, and
+shared by every point it stands at; it stands relaxed on the point,
+facing its heading, at the point's hours. Not played: what the title
+does at a point (sitting, leaning, the scenario's clip). The garments'
+colours are the view's slot colours where a palette's rows are left to
+the title to pick while it runs, and the skin tone is the view's (both
+are per person in the title; the view's shading is shared).
+
+Smoke steps: `people:on|off`, `people:<radius>`, `waitpeople`,
+`lookperson[:<distance>]`. `vicegripz names` counts the sets, the
+profiles, the people who dress and the points that name a set of people.
 
 ## The title's own programs (a reference tool)
 
@@ -4274,6 +4488,35 @@ the programs `air.wgsl`, `sky.wgsl`, `atmosphere.wgsl`,
   Not yet: the wind's scroll (the clouds stand still), the ground fog of
   the same system, rain and lightning; the density's scale is unchecked
   against a capture in a cloudy weather.
+- *The temporal resolve* (`gpu/temporal.rs`, `temporal.wgsl`; the
+  title's TAA2, the evaluator's ground-fidelity note 1.3 to 1.8): under
+  the timecycle the scene's projection moves by under a pixel each frame
+  (the title's eight-phase R2 sequence, `jx = fract(0.5 + n/g) - 0.5`,
+  `jy` by `g²`, g the plastic constant; y flipped into clip space) and,
+  after the particles and before the exposure, a compute pass rebuilds
+  each pixel from its 3x3 neighbours by Lanczos-2 at the jittered
+  offsets, finds it in last frame's picture by the camera's move and the
+  nearest depth about it (one matrix from this frame's clip space to the
+  last, made in double precision: in single precision the world's
+  coordinates moved a still picture by a tenth of a pixel a frame and
+  the history blurred), clips that history to the neighbourhood's mean
+  plus or minus one spread, and keeps 0.97 of it for a still pixel down
+  to 0.90 for one moving a tenth of a pixel or more. The screen doors'
+  noise moves with the frame (`frame.temporal.x`: the pixel plus
+  5.588238 times the frame count plus 9 over 64, the title's), and the
+  coverage's samples turn with it, so the resolve averages them. The
+  materials' textures are read 0.585 of a mip sharper while it runs
+  (`biased`, `frame.temporal.y`): the title's samplers' bias for its
+  two-thirds render, inferred, which keeps some of the detail the
+  pixel-wide average takes (measured at a close view of grass: the
+  one-pixel detail 24.2 against 26.3 with it, 50.3 without the resolve).
+  Not as the title: our 4x MSAA stays (the title has none); only the
+  camera's move is known, so what moves of itself (swaying grass,
+  vehicles) is held by the clipping alone; the history is read through
+  a Catmull-Rom filter (the title's read not traced); its disocclusion
+  fade (a depth term by 500) and thin-feature test are not ported; no
+  upscale (we draw at the window's size) and no output dither.
+  `VG_TEMPORAL=off` turns it off.
 - *The exposure*: a histogram of the frame's log luminance (every second
   pixel each way) over the part of the screen the timecycle's spot meter
   names (`postfx_exposure_spot_meter_*`, its middle and size taken in the
@@ -4327,12 +4570,83 @@ emissives, §1). Until 2026-12-13 each family had a hand-set scale (0.5,
 until their brightness is traced. Under the fixed day and night an
 emissive takes the lights' own scale (0.02). The world's lights light
 the surfaces at their intensity taken as candela.
-The timecycle's weather also says how wet the world is: the weathers'
-file's `Rain` (`CContentsOfWeatherXmlFile`: drizzle 0.4, rain 0.6) as
-the wetness it settles at (2.5 times the rain) and the soak (1.6 times),
-within the timecycle's `minimum_`/`maximum_wetness` and `_soak`, in the
-frame's uniforms (`indoor.z`, `indoor.w` of `scene.wgsl`) for the
-materials to take.
+The timecycle's weather also says how wet the world is, as the title's
+rain map settles where the clouds rain (the evaluator's wet-surfaces note
+3.1, wet-data note 1): a composed weather's precipitation module
+(`ModPrecipitation`, applied as a modifier like its wind and fetch) sets
+the rain probability and the map's accumulation and drying rates; where
+it rains at all, the wetness (the map's red) and the soak (its green)
+fill if they gain faster than they dry, else they empty. A drizzle's
+module accumulates nothing (drizzle leaves the ground dry); the
+weathers' file's `Rain` is not read for it (0 in every composed rain
+weather). Both are then held within the timecycle's
+`minimum_`/`maximum_wetness` and `_soak` (the title clamps its map's
+samples by them: the old fog and drizzle cycles' dew, the missions' wet
+streets), and go to the frame's uniforms (`indoor.z`, `indoor.w` of
+`scene.wgsl`). Taken as steady (the title's map fills in 5 to 20 s of
+rain) and the clouds as raining everywhere.
+
+**Wet surfaces** (`gpu/families/wet.wgsl`; traced: the evaluator's
+wet-surfaces note, with the wetness numbers of its terrain and
+standard-variants notes). The title's three steps, with the frame's
+wetness standing for its rain map's red and the soak for its green:
+each pixel's wetness number (to 0.2539 damp, above it standing water):
+the plain surfaces' rain damp by their vertex normal's slope (none
+below an up component of 0.375, whole 0.65 above), grass a damp share
+of the rain, the far terrain its own block (rain damp, puddles from
+rain on flat ground, pools baked into its mask's blue, which wet it in
+dry weather too), and the ground shaders (`*_ground` but decals; traced
+in `standard_ground`, its variants taken to share it: the
+standard-variants note 2.2) the same block driven by their vertex
+colour's green (a puddle mask where the integer at hash c68dc426 is
+4785, the baked wetness scaled by the value at 5ce9b178; their softer
+flat test weighed down by the packed map's blue, the height; the
+title's overlay term in it not read); then the weathering, which reads
+back a standard-family surface's height from its sheen term (the sheen
+bias plus its scale times the packed map's blue less 126/255, times a
+scale growing with the distance from 0.1 within 10 metres to 2 from
+200, over the facing; traced in the G-buffer and weathering programs,
+the scales the GROUND table's compiled defaults): hollows get up to
+twice the damp (the cavity boost, by the height as the puddles see it,
+faded out from 10 to 100 metres: the branch the weathering program takes
+for every kind of surface but one), and standing water's edge and depth
+are measured against the height. The far terrain's height is its own
+sheen term (`terrain_sheen`: the specular map's red, plus a sheen on
+blades, faded in to 50 metres), so far meadows hold no puddles; the
+four-layer ground's is its layers' blended height (its programs' near
+form, used at every distance: past 50 m they add a grass term not
+drawn); other parts are flat. Then porous albedo (porosity from the
+reflectance, none past 0.08, and the roughness, from 0.3 to 1) darkened
+to between 0.35 and 0.65 of itself by its luminance, and a water layer,
+a film where damp (thicker on smooth sealed surfaces) or a whole sheet
+where water stands (its level rising with the standing share from -0.05
+to 0.05, by the GROUND table's 0.1: read as 1 before, which flooded
+from the first standing water), its normal turned up as it covers and what lies
+under it darkened by Beer-Lambert over the water's depth (an absorption
+of 60 per channel, measured in the title's frame, times what the colour
+lacks of white; the depth the water's level over the surface, at least
+0.01; traced in the special-features weathering program) and, where
+the dump holds the title's tint maps (`environmenttintmap`, the water's
+colour, and `environmenttintdata`, its turbidity in the red, from the
+shared `graphics` dictionary over the whole map: the evaluator's
+wet-textures note), clouded toward the water's colour by the turbidity
+over the depth, the ground's own normal flattened by the same share, and
+lit back by the water's scattering (20 a channel); the maps ride in the
+frame's texture table, their places in the frame's spare values; then the
+lighting: the base's reflectance taken against water (index 1.33) under
+a water lobe of reflectance 0.02 (the coat's lobe) whose roughness goes
+to 0.1 by the layer's weight squared (0 on flat ground fully wet, 0.3 on
+grass). Only what stands out of doors on the world's plain surfaces,
+batched props, the far terrain and grass is wetted. Not drawn: the
+title's shelter test (ground under roofs and bridges stays dry there by
+a map not found), the noise that breaks puddles' edges and the region
+map (taken at their middles), the far structures' and the plants'
+heights (their own sheen terms), standing water on the
+four-layer ground and other non-terrain surfaces, ripples (the wind's
+too faint at the strength measured, the rain's rings drawn by a pass not
+seen), droplets on smooth surfaces (their map is drawn at run time by a
+pass not traced), and the screen's
+reflection in the water lobe (the sky's is used).
 
 A material that states a `translucency` lets the sun through from behind
 by that share (leaves by at least 0.35), in every view.
@@ -5046,9 +5360,10 @@ the view when the engine first starts. Self-test steps: `engine:on|off`,
 `throttle:<0-1>`, `backfire`, `nitrous`, `misfire`, `air:<degrees>`,
 `damage:<0-5000>`, `exhaust-info:<NAME>`, `freeze:<ms>|off`,
 `wait:<seconds>`. **In the
-World view** every parked and driving vehicle within its smoke's range
-idles its exhaust at no throttle (inferred: the title starts and stops
-engines by what its drivers do), at its speed along the road; the
+World view** every driving vehicle within its smoke's range idles its
+exhaust at no throttle (inferred: the title starts and stops engines by
+what its drivers do), at its speed along the road; a parked one, with
+no driver, has its engine off; the
 traffic section's Exhausts switch (self-test `exhausts:on|off`) holds
 them off.
 

@@ -4,8 +4,8 @@
 //!
 //! ```text
 //! PSIN  the instances: block headers (u32 type hash, u32 size, 8 bytes
-//!       0xaa each) while they last, filler bytes "p", then the blocks,
-//!       each starting at a multiple of 16
+//!       0xaa each) while they last, filler bytes "p" up to the next
+//!       multiple of 16, then the blocks, each starting at a multiple of 16
 //! LSCH  the schema: struct records of 32 bytes (u32 name hash, u32
 //!       signature, u32 flags, u32 0, 8 bytes 0xaa, u32 size, u16 0, u16
 //!       member count) while they last, then all their members in order,
@@ -148,9 +148,8 @@ fn blocks(bytes: &[u8], start: usize, size: usize) -> Vec<Block> {
         heads.push((u32_at(bytes, at).unwrap_or(0), u32_at(bytes, at + 4).unwrap_or(0) as usize));
         at += 16;
     }
-    while bytes.get(at) == Some(&b'p') {
-        at += 1;
-    }
+    // The filler ("p") only pads the headers to the blocks' alignment:
+    // the first block starts there, even where its own first byte is 'p'.
     let mut out = Vec::new();
     for (type_hash, size) in heads {
         at = at.next_multiple_of(16);
@@ -327,6 +326,11 @@ mod tests {
     /// A payload of one block of two `Pair { u64 a, u32 b }` instances
     /// and a second block one of them refers to.
     fn payload() -> Vec<u8> {
+        payload_with(7)
+    }
+
+    /// The same with the first instance's `a` set to `first`.
+    fn payload_with(first: u64) -> Vec<u8> {
         let mut body = Vec::new();
         for (type_hash, size) in [(hash("Pair"), 32u32), (hash("Other"), 16)] {
             body.extend(type_hash.to_le_bytes());
@@ -338,7 +342,7 @@ mod tests {
             body.push(b'p');
         }
         // Block 1 (two instances of 16 bytes), block 2.
-        body.extend(7u64.to_le_bytes());
+        body.extend(first.to_le_bytes());
         body.extend(9u32.to_le_bytes());
         body.extend(0u32.to_le_bytes());
         body.extend(((8u64 << 20) | 2).to_le_bytes());
@@ -368,6 +372,17 @@ mod tests {
         let target = pso.resolve(pso.u64_at(at[1]).unwrap()).expect("a reference");
         assert_eq!(pso.u64_at(target), Some(42));
         assert_eq!(pso.resolve(3), None);
+    }
+
+    #[test]
+    fn a_first_block_whose_bytes_start_like_the_filler_is_read_whole() {
+        // Skipping every 'p' after the headers took the block's own
+        // leading 'p' bytes (0x70) as filler and read it 16 bytes late.
+        let first = u64::from_le_bytes([b'p', b'p', 1, 2, 3, 4, 5, 6]);
+        let bytes = payload_with(first);
+        let pso = Pso::read(&bytes).expect("a payload");
+        let pair = pso.having(&["a", "b"]).expect("the struct");
+        assert_eq!(pso.u64_at(pso.instances(pair)[0]), Some(first));
     }
 
     #[test]

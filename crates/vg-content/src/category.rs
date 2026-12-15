@@ -352,6 +352,7 @@ mod tests {
             kind: u8::from(hours != ALWAYS),
             hours,
             marks,
+            asset: 0,
         };
         let index = Index {
             models: vec![model(1, Root::Drawable, 50.0), model(2, Root::Drawable, 2.0), model(3, Root::Fragment, 2.0), model(4, Root::Drawable, 2.0)],
@@ -387,7 +388,7 @@ mod tests {
     fn usable_objects_come_after_doors_and_a_guess_only_for_props() {
         let index = Index {
             models: vec![model(1, Root::Drawable, 50.0), model(2, Root::Drawable, 2.0), model(3, Root::Drawable, 2.0)],
-            archetypes: vec![Archetype { name: 3, distance: 100.0, kind: 0, hours: ALWAYS, marks: mark::DOOR }],
+            archetypes: vec![Archetype { name: 3, distance: 100.0, kind: 0, hours: ALWAYS, marks: mark::DOOR, asset: 0 }],
             ..Index::default()
         };
         let world = World::new(index);

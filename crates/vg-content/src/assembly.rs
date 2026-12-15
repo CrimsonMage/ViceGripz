@@ -101,18 +101,16 @@ pub fn transformed(mesh: &Mesh, m: &Matrix) -> Mesh {
         if l > 1e-20 { v.map(|c| c / l) } else { [0.0, 0.0, 1.0] }
     };
     let mirrored = determinant(m) < 0.0;
+    let turned = |t: [f32; 4]| {
+        let d = unit(apply_direction(m, [t[0], t[1], t[2]]));
+        // A mirror turns the bitangent round as well.
+        [d[0], d[1], d[2], if mirrored { -t[3] } else { t[3] }]
+    };
     Mesh {
         points: mesh.points.iter().map(|&p| apply(m, p)).collect(),
         normals: mesh.normals.iter().map(|&n| unit(apply_direction(m, n))).collect(),
-        tangents: mesh
-            .tangents
-            .iter()
-            .map(|t| {
-                let d = unit(apply_direction(m, [t[0], t[1], t[2]]));
-                // A mirror turns the bitangent round as well.
-                [d[0], d[1], d[2], if mirrored { -t[3] } else { t[3] }]
-            })
-            .collect(),
+        tangents: mesh.tangents.iter().map(|&t| turned(t)).collect(),
+        tangents2: mesh.tangents2.iter().map(|&t| turned(t)).collect(),
         triangles: if mirrored { mesh.triangles.iter().map(|t| [t[0], t[2], t[1]]).collect() } else { mesh.triangles.clone() },
         ..mesh.clone()
     }
@@ -632,6 +630,8 @@ impl Slot {
             ("tshirt", Slot::Top),
             ("tanktop", Slot::Top),
             ("shirt", Slot::Top),
+            // Before `bra`, which it starts with.
+            ("bracelet", Slot::Wrists),
             ("bra", Slot::Top),
             ("bodice", Slot::Top),
             ("sweatshirt", Slot::Top),
@@ -661,7 +661,6 @@ impl Slot {
             ("masks", Slot::Mask),
             ("necklace", Slot::Neck),
             ("neckwear", Slot::Neck),
-            ("bracelet", Slot::Wrists),
             ("watch", Slot::Wrists),
             ("rings", Slot::Wrists),
             ("piercing", Slot::Piercings),

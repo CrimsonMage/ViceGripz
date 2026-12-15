@@ -60,6 +60,23 @@ fn a_two_layer_material_reads_its_tints_and_which_colour_each_takes() {
 }
 
 #[test]
+fn a_two_layer_material_reads_each_layers_bumpiness_and_keeps_its_second_normal_map_in_its_slot() {
+    use crate::model::Value;
+    let value = |name: &str, v: f32| Value { parameter: hash(name), offset: 0, count: 1, value: [v, 0.0, 0.0, 0.0] };
+    let material = Material { values: vec![value("lyr1bumpiness", 0.0)], ..Material::default() };
+    assert_eq!(layer_bumpiness(&material).map(f32::from_bits), [1.0, 0.0]);
+    let plain = Material { values: vec![value("bumpiness", 0.5)], ..Material::default() };
+    assert!(!plain.value(SHARE_ALONE_SWITCH).is_some_and(|v| v.value[0] != 0.0));
+    assert_eq!(layer_bumpiness(&plain).map(f32::from_bits), [0.5, 1.0]);
+    let look = Look { layer: Some(7), layer_normal: Some(11), ..Look::default() };
+    assert_eq!(look.slots()[LAYER_NORMAL_SLOT], Some(11));
+    // A vehicle's wear mask keeps the slot.
+    let mut vehicle = look;
+    vehicle.vehicle_maps[0] = Some(13);
+    assert_eq!(vehicle.slots()[LAYER_NORMAL_SLOT], Some(13));
+}
+
+#[test]
 fn a_layered_grime_takes_the_dirt_rows_and_keeps_its_layer() {
     use crate::model::Value;
     let value = |name: &str, value: [f32; 4], count: u8| Value { parameter: hash(name), offset: 0, count, value };
@@ -135,18 +152,51 @@ fn a_four_layer_material_reads_its_layers_values_by_its_layout() {
     // The tints and the overlay: from 0x130 in the displacing shaders.
     put(&mut second, 0x140, [0.5, 0.5, 0.5, 0.5]);
     put(&mut second, 0x190, [1.0, 0.0, 0.0, 0.0]);
-    let uber = Uber { textures: [None; UBER_TEXTURES], values: Uber::values_of("standard_uber_4lyr_dpm_dm_hbb", &second) };
+    let uber = Uber { textures: [None; UBER_TEXTURES], values: Uber::values_of("standard_uber_4lyr_dpm_dm_hbb", &second), parallax: false };
     let [a, _, set, _, contrast, _, softness, ..] = uber.floats();
     assert_eq!((a, set, contrast, softness), ([2.0, 3.0, 0.5, 0.0], [1.0, 2.0, 1.0, 1.0], [1.0; 4], [0.6, 0.6, 0.7, 0.8]));
     let floats = uber.floats();
     assert_eq!((floats[8], floats[13][0]), ([0.5; 4], 1.0));
-    // The parallax's depth and bias in the parallax shaders alone.
-    assert_eq!(floats[14], [0.0; 4]);
-    let parallax = Uber::values_of("standard_uber_4lyr_pxm_hbb", &second).map(|v| v.map(f32::from_bits));
-    assert_eq!(parallax[15], [9.0; 4]);
+    // The puddle's (and the parallax's) bias.
+    assert_eq!(floats[17], [9.0; 4]);
     // The deforming shaders without displacement keep them 0x20 lower.
-    let deforming = Uber { textures: [None; UBER_TEXTURES], values: Uber::values_of("standard_uber_4lyr_dfm_dm_hbb", &second) };
+    let deforming = Uber { textures: [None; UBER_TEXTURES], values: Uber::values_of("standard_uber_4lyr_dfm_dm_hbb", &second), parallax: false };
     assert_eq!(deforming.floats()[4], [9.0; 4]);
+}
+
+#[test]
+fn a_four_layer_materials_wide_normal_map_takes_its_set_its_inset_transform_and_its_strengths() {
+    let mut second = vec![0u8; 0x1b0];
+    let put = |block: &mut Vec<u8>, at: usize, v: &[f32]| {
+        for (k, f) in v.iter().enumerate() {
+            block[at + 4 * k..at + 4 * k + 4].copy_from_slice(&f.to_le_bytes());
+        }
+    };
+    put(&mut second, 0x80, &[1.5, 1.5, 0.25, 0.0, 2.0, 2.0]);
+    put(&mut second, 0xc0, &[0.1, 0.2, 0.3, 0.4]);
+    put(&mut second, 0xa0, &[1.5, 1.0, 1.0, 1.0, 0.0, 0.0, -0.1, 0.0]);
+    put(&mut second, 0x30, &[0.0, 1.0, 0.0, 1.0]);
+    let floats = |second: &[u8], shader: &str| Uber::values_of(shader, second).map(|v| v.map(f32::from_bits));
+    let wide = floats(&second, "standard_uber_4lyr_pxm_hbb");
+    // On the second set, its 512-texel map inset half a texel each side.
+    assert_eq!(wide[18][0], 2.0);
+    assert_eq!(wide[14], [1.5 * 0.996_093_75, 1.5 * 0.996_093_75, 0.25 * 0.996_093_75 + 0.001_953_125, 0.001_953_125]);
+    assert_eq!(wide[15], [0.1, 0.2, 0.3, 0.4]);
+    // The weathering's height scale and bias per layer.
+    assert_eq!((wide[19], wide[20]), ([1.5, 1.0, 1.0, 1.0], [0.0, 0.0, -0.1, 0.0]));
+    // The layers whose ground shows the tile's terrain term.
+    assert_eq!(wide[21], [0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(floats(&second, "standard_uber_4lyr_dfm_dm_hbb")[21], [0.0; 4]);
+    // Not inset where 0x94 is 1 or less.
+    put(&mut second, 0x94, &[1.0]);
+    assert_eq!(floats(&second, "standard_uber_4lyr_pxm_hbb")[14], [1.5, 1.5, 0.25, 0.0]);
+    // The third set is not carried: not drawn.
+    put(&mut second, 0x90, &[3.0]);
+    let third = floats(&second, "standard_uber_4lyr_pxm_hbb");
+    assert_eq!((third[15], third[18][0]), ([0.0; 4], 0.0));
+    // Nor in the deforming shaders without displacement.
+    put(&mut second, 0x90, &[1.0]);
+    assert_eq!(floats(&second, "standard_uber_4lyr_dfm_dm_hbb")[15], [0.0; 4]);
 }
 
 #[test]
@@ -244,4 +294,94 @@ fn density_is_texels_a_metre_and_the_first_set_is_read() {
     assert_eq!(palette_shape(37), (4, 8));
     assert_eq!(palette_shape(2051), (64, 32));
     assert_eq!(palette_shape(256), (1, 256));
+}
+
+#[test]
+fn the_two_layer_terrains_second_maps_take_their_slots_unless_four_layers_do() {
+    let look = Look { colour: Some(1), normal: Some(2), terrain_second: Some([5, 6, 7, 8]), ..Look::default() };
+    let slots = look.slots();
+    assert_eq!((slots[0], slots[3]), (Some(1), Some(2)));
+    let second: Vec<Option<u64>> = TERRAIN_SECOND_SLOTS.iter().map(|&k| slots[k]).collect();
+    assert_eq!(second, [Some(5), Some(6), Some(7), Some(8)]);
+    // Read as sRGB only for the colour: the first four-layer colour slot.
+    assert_eq!(TERRAIN_SECOND_SLOTS[0], 9);
+    let with_layers = Look { uber: Some(Uber::default()), ..look };
+    assert!(TERRAIN_SECOND_SLOTS.iter().all(|&k| with_layers.slots()[k].is_none()));
+}
+
+#[test]
+fn a_two_sided_material_reads_its_back_colour_and_intensity() {
+    use crate::model::Value;
+    let value = |name: &str, offset: u16, v: &[f32]| {
+        let mut value = [0.0; 4];
+        value[..v.len()].copy_from_slice(v);
+        Value { parameter: hash(name), offset, count: v.len() as u8, value }
+    };
+    // As measured on a leaf's material: grey, 60% of the way.
+    let material = Material {
+        values: vec![value("backsidecolor", 0x10, &[0.863, 0.863, 0.863]), value("backsidecolorintensity", 0x1c, &[0.6])],
+        ..Material::default()
+    };
+    assert_eq!(back_colour(&material).map(|row| row.map(f32::from_bits)), Some([0.863, 0.863, 0.863, 0.6]));
+    // No intensity, or none above 0: no back colour.
+    let mut off = material.clone();
+    off.values[1].value[0] = 0.0;
+    assert_eq!(back_colour(&off), None);
+    off.values.pop();
+    assert_eq!(back_colour(&off), None);
+    assert_eq!(back_colour(&Material::default()), None);
+}
+
+#[test]
+fn standard_emissive_glows_by_its_intensity_times_its_opacity() {
+    use crate::model::Value;
+    let value = |name: &str, offset: u16, v: f32| Value { parameter: hash(name), offset, count: 1, value: [v, 0.0, 0.0, 0.0] };
+    let material = Material { values: vec![value("intensity", 0x0, 150.0), value("opacity", 0x4, 0.5)], ..Material::default() };
+    assert_eq!(unlit_glow("standard_emissive", &material).map(|c| c.map(f32::from_bits)), Some([75.0; 3]));
+    // Opacity unstated: whole.
+    let alone = Material { values: vec![value("intensity", 0x0, 300.0)], ..Material::default() };
+    assert_eq!(unlit_glow("standard_emissive", &alone).map(|c| c.map(f32::from_bits)), Some([300.0; 3]));
+    // Not traced for its kin; nothing without an intensity.
+    assert_eq!(unlit_glow("standard_emissive_lightmap", &material), None);
+    assert_eq!(unlit_glow("standard_emissive", &Material::default()), None);
+}
+
+#[test]
+fn a_far_structure_reads_its_tint_and_roughening_at_their_offsets() {
+    use crate::model::Value;
+    let value = |offset: u16, v: &[f32]| {
+        let mut value = [0.0; 4];
+        value[..v.len()].copy_from_slice(v);
+        Value { parameter: u32::from(offset) + 1, offset, count: v.len() as u8, value }
+    };
+    // As captured: the palette row 0, the sheen's scale and bias, the
+    // mask's strength, the hardening, the tint colour, the roughening.
+    let material = Material {
+        values: vec![value(0, &[0.0]), value(8, &[1.0]), value(12, &[0.0]), value(16, &[1.0]), value(20, &[0.25]), value(32, &[0.5, 0.6, 0.7]), value(44, &[-0.3])],
+        ..Material::default()
+    };
+    let rows = structure_surface(&material).map(|row| row.map(f32::from_bits));
+    assert_eq!(rows, [[0.5, 0.6, 0.7, 1.0], [0.25, FAR_ANTIALIASING, -0.3, 1.0]]);
+    // Nothing stated: the palette whole, white, the measured roughening.
+    assert_eq!(structure_surface(&Material::default()).map(|row| row.map(f32::from_bits)), [[1.0, 1.0, 1.0, 0.0], [0.0, FAR_ANTIALIASING, -0.3, 1.0]]);
+}
+
+#[test]
+fn a_standard_material_reads_its_sheen_scale_and_bias_by_their_hashes() {
+    use crate::model::Value;
+    let value = |parameter: u32, v: f32| Value { parameter, offset: 0, count: 1, value: [v, 0.0, 0.0, 0.0] };
+    let material = Material { values: vec![value(SHEEN_SCALE, 0.2)], ..Material::default() };
+    assert_eq!(sheen_terms(&material).map(|t| t.map(f32::from_bits)), Some([0.2, 0.0]));
+    assert_eq!(sheen_terms(&Material::default()), None);
+}
+
+#[test]
+fn a_ground_reads_its_puddle_mask_switch_as_an_integer_and_its_baked_scale() {
+    use crate::model::Value;
+    let value = |parameter: u32, v: f32| Value { parameter, offset: 0x84, count: 1, value: [v, 0.0, 0.0, 0.0] };
+    let material = Material { values: vec![value(PUDDLE_MASK_SWITCH, f32::from_bits(PUDDLE_MASK_ON)), value(BAKED_WETNESS_SCALE, 1.0)], ..Material::default() };
+    assert_eq!(ground_wetness(&material).map(f32::from_bits), [1.0, 1.0, 0.0, 1.0]);
+    // The switch's integer, not its float: 4785.0 is not it.
+    let off = Material { values: vec![value(PUDDLE_MASK_SWITCH, 4785.0)], ..Material::default() };
+    assert_eq!(ground_wetness(&off).map(f32::from_bits), [0.0, 0.0, 0.0, 1.0]);
 }

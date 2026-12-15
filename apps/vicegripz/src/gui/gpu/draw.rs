@@ -14,18 +14,21 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
-use vg_content::look::lobe::Kind;
-use vg_content::look::{Family, HEIGHT_SLOT, LAYER_MASK_SLOTS, LAYER_MATERIAL_SLOT, LETTERING_SLOT, LOBE_TEXTURE_SLOT, ROOM_ATLAS_SLOT, tint};
+use vg_content::look::{Family, HEIGHT_SLOT, tint};
 use vg_content::pixels::Image;
 use wgpu::util::DeviceExt as _;
 
 use super::device::{self, CASCADES, Pass, Shared};
 use super::raytrace::{self, Span};
 use super::shadow::{self, Cascade};
+use super::temporal;
 use super::{CpuModel, FLAT_VERTEX, Frame, Gpu, GpuModel, GpuTexture, INSTANCE, Part, Run, STUDIO, UPLOAD_PER_FRAME, UPLOAD_TIME, bytes_of, coverage_mips, cuts_holes};
 
 mod hair;
+mod rows;
 mod targets;
+pub(super) use rows::cut_by_alpha;
+use rows::{KeptSlots, program_or_extras, two_layer_rows, vehicle_values};
 pub use targets::ViewTargets;
 use targets::{instance_buffer, send_lights};
 
@@ -110,187 +113,6 @@ fn part_bytes(tint: [f32; 4], values: [f32; 4], words: [u32; 4], more: [f32; 4])
     out
 }
 
-// Allocation of a part's flag bits (`PartUniforms::flags`) and material
-// value rows (`MaterialKey::uber`, `UberValues` in `scene.wgsl`), with
-// their owners. Check here before taking one, and add yours.
-//
-// | bits | what | rows | owner |
-// | --- | --- | --- | --- |
-// | 0-7, 9 | texture slots 0-8 bound (the palette, slot 8, is bit 9) | - | renderer |
-// | 8 | hair cards | - | peds |
-// | 10 | a garment's palette rows | - | peds |
-// | 11 | the four layers (slots 9 on) | 0-15 (the layers' values) | renderer |
-// | 12 | a dirt shader's dirt | 0-1 | renderer |
-// | 13 | holes cut by the colour's alpha | - | renderer |
-// | 14 | a two-layer material's blend (row 2's w, set without the bit: its second layer's material map bound in slot 19) | 2 | renderer |
-// | 15 | parallax over the packed map's blue | 3 | renderer |
-// | 16 | a decal's height blend | 4-5 | renderer |
-// | 17 | a two-layer material's tints | 6 | renderer |
-// | 18 | an emissive material's glow colour | 7 | renderer |
-// | 19 | the microdetail | 8-11 | renderer |
-// | 20 | a blending decal's normal and roughness opacities | 12 | renderer |
-// | 21 | a two-layer material's masks | 14-15 | renderer |
-// | 22 | a standard-like material's surface terms | 16-17 | renderer |
-// | 23 | the four layers' parallax (four-layer parts only) | 14-15 | renderer |
-// | 24 | a batched prop's lowest level | 13 (unused by non-layered parts) | xlate (translated families) |
-// | 25-28, 29 | a plant, cable, emissive-layer, glass, liquid or tree imposter program (`look::flora`) and its wind; the extras are off for it | 0-6 | flora |
-// | 30 | a translated program, its number in row 13's w (`XLATE_*`): 1 an interior's room behind its windows (`look::room`, `families/interior.wgsl`; slot 9 its card atlas), 2 a retroreflector, 3 an anisotropy, 4 a thin film (`look::lobe`, `families/lobes.wgsl`; row 4 their terms, slot 13 their texture) | 4-5, 12-13 (a lobe 4 and 13): a decal's (bits 16, 20) and a prop's (24), such a part is neither (a retroreflecting decal, a road marking, takes 4 and 13 where it has no height blend: bit 16's rows); clear of a vehicle's 0-2 (bit 31, never an interior); flora's 0-6 overlap but a flora part takes no extras, and the program tests bit 30 only without a flora program | xlate (translated families) |
-// | 31 | a vehicle's or weapon's material (`families/vehicle.wgsl`; its kind a sub-mode in row 0); a lamp's emissive layer in rows 3, 16, 17 (`look::vehicle::PROGRAM_ROWS`) | 0-3, 16-17 (bits 12, 14, 15, 18 and 22 cleared for it) | veh |
-//
-// The hair's lighting (`families/hair.wgsl`, pedshade) takes no bit or
-// row: a grown strand is marked by its vertices (`shade.x` < 0) and its
-// direction passed on in the tangent, its fourth `STRAND_MARK`. The
-// characters' skin
-// and garment lobes (`families/peds.wgsl`, pedshade) take none either:
-// they go by the family (skin, cloth).
-// Rows of a four-layer part are its own (bit 11); the rows of the other
-// features are those of a part without layers. `part.more.w` is the
-// translucency (every part but a garment).
-
-/// What a part without four layers keeps in the four-layer slots: a
-/// height-blended decal its height texture, a two-layer material its
-/// masks and its second layer's material map, an interior its card
-/// atlas, a special look its mask, a lettering its font atlas, a
-/// vehicle's part its wear masks, dirt and grime maps.
-struct KeptSlots {
-    height: bool,
-    masks: bool,
-    layer_material: bool,
-    room: bool,
-    lobe: bool,
-    lettering: bool,
-    vehicle: bool,
-}
-
-impl KeptSlots {
-    fn keeps(&self, slot: usize) -> bool {
-        (self.height && slot == HEIGHT_SLOT)
-            || (self.masks && LAYER_MASK_SLOTS.contains(&slot))
-            || (self.layer_material && slot == LAYER_MATERIAL_SLOT)
-            || (self.room && slot == ROOM_ATLAS_SLOT)
-            || (self.lobe && slot == LOBE_TEXTURE_SLOT)
-            || (self.lettering && slot == LETTERING_SLOT)
-            || (self.vehicle && vg_content::look::VEHICLE_MAP_SLOTS.contains(&slot))
-    }
-}
-
-/// The translated programs of bit 30, by their number in row 13's w
-/// (`families/interior.wgsl`, `families/lobes.wgsl`).
-const XLATE_ROOM: f32 = 1.0;
-const XLATE_RETROREFLECTION: f32 = 2.0;
-const XLATE_ANISOTROPY: f32 = 3.0;
-const XLATE_IRIDESCENCE: f32 = 4.0;
-
-/// Whether the cut-outs' test makes holes by the colour's alpha
-/// (cut-out shaders, leaves and hair; others are drawn whole, as the
-/// title draws them). Leaves, grass and cables make their own
-/// (`look::flora`).
-pub(super) fn cut_by_alpha(look: &vg_content::look::Look) -> bool {
-    (look.cutout || matches!(look.family, Family::Foliage | Family::Hair)) && !look.flora.is_some_and(|f| f.cuts())
-}
-
-/// The flags and values of a material without four layers: a plant,
-/// cable or emissive-layer program (`look::flora`; bits 25 to 28 the
-/// program, bit 29 its wind) with its values where the layers' are (it
-/// has none of theirs, nor a dirt shader's, nor the extras'), else the
-/// extras.
-fn program_or_extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::TEXTURE_SLOTS], detail_ready: bool, dirt: bool, values: &mut vg_content::look::MaterialValues) -> u32 {
-    match look.flora.filter(|_| !dirt) {
-        Some(flora) => {
-            *values = flora.values;
-            u32::from(flora.program as u8) << 25 | u32::from(flora.wind) << 29
-        }
-        None => extras(look, ids, detail_ready, values),
-    }
-}
-
-/// The plain path's extras (a part without four layers): each family's
-/// values in the material uniform's rows and its bit of the flags.
-fn extras(look: &vg_content::look::Look, ids: &[Option<u64>; vg_content::look::TEXTURE_SLOTS], detail_ready: bool, values: &mut vg_content::look::MaterialValues) -> u32 {
-    let mut flags = 0;
-    let mut put = |bit: u32, rows: &[(usize, [u32; 4])]| {
-        for &(row, value) in rows {
-            values[row] = value;
-        }
-        flags |= 1 << bit;
-    };
-    // 14: a two-layer material's blend.
-    if let Some([softness, intensity, offset]) = look.layer_blend.filter(|_| ids[1].is_some()) {
-        put(14, &[(2, [softness, intensity, offset, 0])]);
-    }
-    // 15: parallax over the packed map's blue.
-    if let Some([scale, bias]) = look.parallax.filter(|_| ids[6].is_some()) {
-        put(15, &[(3, [scale, bias, 0, 0])]);
-    }
-    // 16: a decal's height blend (its texture in the mask's slot).
-    if let Some(height) = look.height_blend.filter(|_| ids[0].is_some() && ids[HEIGHT_SLOT].is_some()) {
-        put(16, &[(4, height.values[0]), (5, height.values[1])]);
-    }
-    // 17: a two-layer material's tints.
-    if let Some(tints) = look.layer_tints.filter(|_| ids[1].is_some() && ids[8].is_some()) {
-        put(17, &[(6, tints)]);
-    }
-    // 18: an emissive material's glow colour.
-    if let Some([r, g, b]) = look.emissive_colour {
-        put(18, &[(7, [r, g, b, 0])]);
-    }
-    // 19: the microdetail, once the atlas is there.
-    if let Some(rows) = look.microdetail.filter(|_| detail_ready) {
-        put(19, &[(8, rows[0]), (9, rows[1]), (10, rows[2]), (11, rows[3])]);
-    }
-    // 20: a blending decal's normal and roughness opacities.
-    if let Some(targets) = look.decal_targets.filter(|_| look.family == Family::Decal) {
-        put(20, &[(12, targets)]);
-    }
-    // 22: a standard-like material's tint and roughness terms.
-    if let Some([first, second]) = look.surface {
-        put(22, &[(16, first), (17, second)]);
-    }
-    // 24: a batched prop's lowest level (`families/props.wgsl`), in the
-    // four-layer switches' row (a prop has no layers).
-    if let Some(row) = look.prop.filter(|_| look.family == Family::Prop) {
-        put(24, &[(13, row)]);
-    }
-    // 30: a translated program, in a decal's and a prop's rows (such a
-    // part is neither), its number last.
-    if let Some(room) = look.room.filter(|_| !matches!(look.family, Family::Decal | Family::Prop)) {
-        let [r, g, b, _] = room.rows[3];
-        put(30, &[(4, room.rows[0]), (5, room.rows[1]), (12, room.rows[2]), (13, [r, g, b, XLATE_ROOM.to_bits()])]);
-    } else if let Some(lobe) = look.lobe.filter(|_| look.family != Family::Prop && look.height_blend.is_none()) {
-        // Road markings are retroreflecting decals: a decal's rows 4-5
-        // are a height blend's, which such a decal has not.
-        let program = match lobe.kind {
-            Kind::Retroreflection => XLATE_RETROREFLECTION,
-            Kind::Anisotropy => XLATE_ANISOTROPY,
-            Kind::Iridescence => XLATE_IRIDESCENCE,
-        };
-        put(30, &[(4, lobe.row), (13, [0, 0, 0, program.to_bits()])]);
-    }
-    // 21: a two-layer material's masks (the last word whether the blend
-    // mask is there).
-    if let Some(masks) = look.layer_masks.filter(|_| ids[1].is_some()) {
-        let [weights, [invert, set, tints, _]] = masks.values;
-        let mask = if ids[LAYER_MASK_SLOTS[2]].is_some() { 1.0f32.to_bits() } else { 0 };
-        put(21, &[(14, weights), (15, [invert, set, tints, mask])]);
-    }
-    // A decal's lettering (`look::lettering`), in the layer masks' row (a
-    // decal has no layers), with no bit: the row is 0 for any other decal.
-    if let Some(lettering) = look.lettering.filter(|_| look.family == Family::Decal && ids[LETTERING_SLOT].is_some()) {
-        values[14] = lettering.row();
-    }
-    flags
-}
-
-/// A vehicle's or weapon's values in their rows (`look::vehicle`), and
-/// the flags with bit 31 set and the extras whose rows they take cleared.
-fn vehicle_values(vehicle: &vg_content::look::vehicle::Shading, flags: u32, values: &mut vg_content::look::MaterialValues) -> u32 {
-    values[..vehicle.values.len()].copy_from_slice(&vehicle.values);
-    for (row, value) in vg_content::look::vehicle::PROGRAM_ROWS.into_iter().zip(vehicle.program) {
-        values[row] = value;
-    }
-    flags & !(1 << 12 | 1 << 14 | 1 << 15 | 1 << 18 | 1 << 22) | 1 << 31
-}
-
 /// A vehicle's lamp's last four values with its emissive multiplier 0
 /// where its light is not among `lamps` (`look::vehicle::LampGroup`).
 /// A lamp told apart pixel by pixel takes the switches in `more.y`; a
@@ -340,6 +162,13 @@ pub(super) fn reversed(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
 
 /// The inverse of a 4 by 4 matrix (rows first), by cofactors.
 pub(super) fn inverse(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let inv = inverse_f64(m);
+    std::array::from_fn(|r| std::array::from_fn(|c| inv[r][c] as f32))
+}
+
+/// [`inverse`] kept in double precision (for products that must not
+/// lose the world's large coordinates, `temporal.rs`).
+pub(super) fn inverse_f64(m: &[[f32; 4]; 4]) -> [[f64; 4]; 4] {
     let a: Vec<f64> = m.iter().flatten().map(|&v| f64::from(v)).collect();
     let mut inv = [0f64; 16];
     let minor = |r: usize, c: usize| {
@@ -358,7 +187,7 @@ pub(super) fn inverse(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
             inv[c * 4 + r] = sign * minor(r, c) / det;
         }
     }
-    std::array::from_fn(|r| std::array::from_fn(|c| inv[r * 4 + c] as f32))
+    std::array::from_fn(|r| std::array::from_fn(|c| inv[r * 4 + c]))
 }
 
 /// The direction toward the light that casts the shadows: the
@@ -389,11 +218,12 @@ fn daylight_of(frame: &Frame) -> Daylight {
 }
 
 /// The frame's values for the program (`FrameUniforms`); `rooms` the
-/// rooms the rooms' buffer holds.
+/// rooms the rooms' buffer holds, `weather` the tint maps' places in the
+/// texture table.
 /// `traced`: the colour pass reads the ray-traced shadows' mask.
-fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], (size, rooms): ([u32; 2], u32), (occlusion, traced, reflected): (f32, bool, bool)) -> Vec<u8> {
+fn frame_bytes(frame: &Frame, (clip, temporal): (&[[f32; 4]; 4], [f32; 2]), cascades: &[Cascade], switches: [f32; 4], (size, rooms, weather): ([u32; 2], u32, [u32; 2]), (occlusion, traced, reflected): (f32, bool, bool)) -> Vec<u8> {
     let sun = light_direction(frame);
-    let mut floats: Vec<f32> = columns(&reversed(&frame.clip)).collect();
+    let mut floats: Vec<f32> = columns(clip).collect();
     for k in 0..CASCADES as usize {
         let m = cascades.get(k).map_or([[0.0; 4]; 4], |c| c.matrix);
         floats.extend(columns(&m));
@@ -412,10 +242,19 @@ fn frame_bytes(frame: &Frame, cascades: &[Cascade], switches: [f32; 4], (size, r
     let indoor_sky = if frame.daylight.is_some() { INDOOR_SKY } else { 1.0 };
     floats.extend([frame.lit_by.min(lights as u32) as f32, lights as f32, light_scale(frame), indoor_sky]);
     floats.extend(frame.wind.floats());
-    floats.extend([f32::from(u8::from(frame.night)), f32::from(u8::from(traced)), f32::from(u8::from(reflected)), 0.0]);
-    floats.extend([rooms as f32, 0.0, frame.wetness[0], frame.wetness[1]]);
+    floats.extend([f32::from(u8::from(frame.night)), f32::from(u8::from(traced)), f32::from(u8::from(reflected)), weather[0] as f32]);
+    floats.extend([rooms as f32, weather[1] as f32, frame.wetness[0], frame.wetness[1]]);
     floats.extend(sea_of(&frame.wind));
+    floats.extend([temporal[0], temporal[1], 0.0, 0.0]);
     bytes_of(&floats).to_vec()
+}
+
+/// What the temporal resolve asks of the frame (`temporal` of
+/// `scene.wgsl`): the screen doors' phase (the title's frame count plus
+/// 9, over 64) and the textures' mip bias; nothing where it does not
+/// run, so the doors stand still and the textures are read as they are.
+fn temporal_asks(view: &ViewTargets) -> [f32; 2] {
+    if view.resolving { [(view.frames.wrapping_add(9) & 63) as f32, temporal::MIP_BIAS] } else { [0.0; 2] }
 }
 
 /// The sea the frame's wind raises (`SeaState` of `wind.wgsl`).
@@ -443,10 +282,10 @@ fn emissive_scale(frame: &Frame, lamps: bool) -> f32 {
 }
 
 /// The atmosphere's uniforms for `frame` under `conditions` (`air.rs`).
-fn air_floats(conditions: &vg_content::timecycle::Conditions, frame: &Frame, cascades: &[Cascade], size: [u32; 2], number: u32) -> Vec<f32> {
-    let unclip: Vec<f32> = columns(&inverse(&reversed(&frame.clip))).collect();
+fn air_floats(conditions: &vg_content::timecycle::Conditions, frame: &Frame, clip: &[[f32; 4]; 4], cascades: &[Cascade], size: [u32; 2], number: u32) -> Vec<f32> {
+    let unclip: Vec<f32> = columns(&inverse(clip)).collect();
     let unclip: [f32; 16] = unclip.try_into().unwrap_or([0.0; 16]);
-    let clip: Vec<f32> = columns(&reversed(&frame.clip)).collect();
+    let clip: Vec<f32> = columns(clip).collect();
     let clip: [f32; 16] = clip.try_into().unwrap_or([0.0; 16]);
     let view = super::air::View { eye: frame.eye, forward: frame.axes[2], unclip: &unclip, clip: &clip, size, cascades, number, sea: frame.sea, quads: !frame.water.is_empty(), wind: (&frame.wind, &sea_of(&frame.wind)) };
     super::air::air_floats(conditions, &view)
@@ -466,18 +305,17 @@ fn write_rooms(queue: &wgpu::Queue, buffer: &wgpu::Buffer, frame: &Frame) -> u32
 }
 
 /// The sun for `frame`'s ray-traced shadows, out to the cascades' range.
-fn ray_sun(frame: &Frame) -> raytrace::Sun {
-    let unclip: Vec<f32> = columns(&inverse(&reversed(&frame.clip))).collect();
+fn ray_sun(frame: &Frame, clip: &[[f32; 4]; 4]) -> raytrace::Sun {
+    let unclip: Vec<f32> = columns(&inverse(clip)).collect();
     let toward = light_direction(frame);
     let length = (toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]).sqrt().max(1e-6);
     raytrace::Sun { unclip: unclip.try_into().unwrap_or([0.0; 16]), eye: frame.eye, toward: toward.map(|v| v / length), reach: frame.shadow_range.max(1.0) }
 }
 
 /// The ambient occlusion's values (`Params` of `ssao.wgsl`).
-fn occlusion_bytes(frame: &Frame, size: [u32; 2], number: u32) -> Vec<u8> {
-    let clip = reversed(&frame.clip);
-    let mut floats: Vec<f32> = columns(&inverse(&clip)).collect();
-    floats.extend(columns(&clip));
+fn occlusion_bytes(frame: &Frame, clip: &[[f32; 4]; 4], size: [u32; 2], number: u32) -> Vec<u8> {
+    let mut floats: Vec<f32> = columns(&inverse(clip)).collect();
+    floats.extend(columns(clip));
     floats.extend([frame.occlusion_radius, (number % 64) as f32, size[0] as f32, size[1] as f32]);
     bytes_of(&floats).to_vec()
 }
@@ -681,7 +519,7 @@ impl Gpu {
                 self.materials.clear();
             }
         }
-        self.upload_plain(device, queue, &mut budget, started);
+        self.upload_plain(device, queue, encoder, &mut budget, started);
         self.upload_cubes(device, queue, &mut budget, started);
         while budget > 0 && time_left() && !self.waiting_models.is_empty() {
             let (key, model) = self.waiting_models.remove(0);
@@ -724,10 +562,12 @@ impl Gpu {
                 height: height.is_some(),
                 masks: masks.is_some(),
                 layer_material: ids[1].is_some(),
+                layer_normal: ids[1].is_some(),
                 room: part.look.room.is_some(),
                 lobe: part.look.lobe.is_some(),
                 lettering: part.look.lettering.is_some(),
                 vehicle: part.look.vehicle_paint > 0,
+                terrain: part.look.terrain_second.is_some(),
             };
             for (slot, id) in ids.iter_mut().enumerate().skip(9) {
                 if !kept.keeps(slot) {
@@ -745,9 +585,9 @@ impl Gpu {
         // Bit 11: the four layers (slots 9 on), which give the colour,
         // the normal and the roughness the plain path takes (bits 0, 3, 4).
         let flags = flags | if uber.is_some() { 1 << 11 | 1 << 0 | 1 << 3 | 1 << 4 } else { 0 };
-        // Bit 23: the four layers' parallax (a depth stated: its values
-        // fifteenth and sixteenth).
-        let flags = flags | u32::from(uber.is_some_and(|u| u.values[14] != [0; 4])) << 23;
+        // Bit 23: the four layers' parallax (a parallax shader with a
+        // depth stated: its values' rows 16 and 17, the puddle's too).
+        let flags = flags | u32::from(uber.is_some_and(|u| u.parallax && u.values[16] != [0; 4])) << 23;
         // Bit 12: a dirt shader's dirt (its values where the layers' are).
         let dirt = part.look.dirt_values.filter(|_| uber.is_none() && ids[2].is_some());
         let flags = flags | u32::from(dirt.is_some()) << 12;
@@ -755,11 +595,8 @@ impl Gpu {
         let flags = flags | u32::from(cut_by_alpha(&part.look)) << 13;
         let mut values = uber.map(|u| u.values).or(dirt).unwrap_or_default();
         let flags = flags | if uber.is_none() { program_or_extras(&part.look, &ids, self.detail.is_some(), dirt.is_some(), &mut values) } else { 0 };
-        // A two-layer material's second material map, marked bound in the
-        // blend's row's fourth value (`families/world.wgsl`'s
-        // `layer_has_material`).
-        if uber.is_none() && ids[LAYER_MATERIAL_SLOT].is_some() {
-            values[2][3] = 1.0f32.to_bits();
+        if uber.is_none() {
+            two_layer_rows(&part.look, &ids, &mut values);
         }
         // A tree imposter's card: its tree's sphere, once its atlas is made.
         self.imposters.values(&part.look, &mut values);
@@ -862,6 +699,28 @@ impl Gpu {
             return [r, g, b, 1.0];
         }
         [0.78, 0.78, 0.78, 0.0]
+    }
+
+    /// Gives the standing water's tint maps and the ground tiles' maps
+    /// their places in the frame's texture table (0, the stand-in, where
+    /// one is not on the GPU), and lays the ground's table: asked every
+    /// frame, so a place given up while the table was full is taken again.
+    /// The tint's colour map is read as sRGB, the density as it is.
+    fn place_frame_maps(&mut self, shared: &Shared) {
+        let mut materials = std::mem::take(&mut self.materials);
+        let mut ground = std::mem::take(&mut self.ground);
+        let place = |id: u64, srgb: bool, materials: &mut super::materials::Materials| {
+            if id == 0 || !self.bindable(id) {
+                return 0;
+            }
+            materials.texture(shared, (id, srgb), || self.texture_view(shared, id, srgb).clone())
+        };
+        let [tint, density] = self.weather_maps;
+        let places = [place(tint, true, &mut materials), place(density, false, &mut materials)];
+        ground.lay(|id, srgb| place(id, srgb, &mut materials));
+        self.ground = ground;
+        self.materials = materials;
+        self.weather_places = places;
     }
 
     /// What `frame` draws, part by part: the solid parts (and hair's solid
@@ -1059,7 +918,7 @@ impl Gpu {
     /// Traces the screen's reflections of `frame` in `view` (`reflect.rs`),
     /// after its depth pass.
     fn trace_reflections(queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, shared: &Shared, frame: &Frame, view: &ViewTargets) {
-        let clip = reversed(&frame.clip);
+        let clip = view.screen_clip;
         view.reflections.trace(queue, encoder, &shared.reflect, (&clip, &inverse(&clip)), frame.eye, view.frames);
     }
 
@@ -1081,15 +940,32 @@ impl Gpu {
         if let Some(sprites) = atmosphere.sprite_targets(&shared.atmosphere, &targets, &shared.blank) {
             particles.draw(device, queue, encoder, &shared.atmosphere.particles, &sprites, frame);
         }
+        // The frame averaged with the ones before (`temporal.rs`), before
+        // the exposure measures it.
+        if view.resolving
+            && let Some((lit, lit_view)) = atmosphere.lit()
+        {
+            let pictures = temporal::Pictures { lit, lit_view, depth: &view.depth };
+            let camera = temporal::Camera { clip: reversed(&frame.clip), jitter: view.jitter };
+            view.temporal.resolve(device, queue, encoder, &shared.atmosphere.temporal, &pictures, &camera);
+        }
         atmosphere.expose(device, encoder, &shared.atmosphere, &targets);
     }
 
-    fn keep_for_reflections(&mut self, encoder: &mut wgpu::CommandEncoder, frame: &Frame, reflected: bool) {
+    /// Whether the temporal resolve runs this frame: it runs over the
+    /// timecycle's lit picture, so the frame is jittered only where that
+    /// picture is drawn.
+    fn resolves(&self, frame: &Frame, lit: bool) -> bool {
+        let timecycle = frame.daylight.is_some() && self.view.as_ref().is_some_and(|v| v.timecycle_sky);
+        lit && !frame.flat && !frame.wire && timecycle && temporal::RESOLVE.load(Ordering::Relaxed)
+    }
+
+    fn keep_for_reflections(&mut self, encoder: &mut wgpu::CommandEncoder, reflected: bool) {
         let Some(view) = self.view.as_mut() else {
             return;
         };
         if reflected {
-            view.reflections.keep(encoder, &view.resolved_texture, reversed(&frame.clip));
+            view.reflections.keep(encoder, &view.resolved_texture, view.screen_clip);
         } else {
             view.reflections.forget();
         }
@@ -1172,7 +1048,7 @@ impl Gpu {
         shared.windows.mark(encoder, 0);
         if depth_pass {
             let lights = &frame.lights[..frame.lights.len().min(device::MAX_LIGHTS as usize)];
-            let clip = reversed(&frame.clip);
+            let clip = view.screen_clip;
             let camera = super::windows::Camera { clip, unclip: inverse(&clip), eye: frame.eye, tan_half: frame.tan_half };
             view.windows.draw(queue, encoder, &shared.windows, &camera, super::windows::first_window(lights) as u32..lights.len() as u32);
         }
@@ -1184,18 +1060,28 @@ impl Gpu {
     /// ray-traced mask, the screen's reflections), the occlusion's, the rooms', the instances (the
     /// frame's, the cascades' `extra` and the sea's), the lights. False
     /// before the view has its targets.
-    fn write_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, cascades: &[Cascade], (extra, sea): (&[f32], Option<&SeaDraw>), [studio, occlusion, traced, reflected]: [bool; 4]) -> bool {
+    fn write_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, cascades: &[Cascade], (extra, sea): (&[f32], Option<&SeaDraw>), [studio, occlusion, traced, reflected, resolved]: [bool; 5]) -> bool {
         let lamps = self.shading.lights || frame.night;
         let switches = [f32::from(u8::from(studio)), emissive_scale(frame, lamps), self.shading.dirt, f32::from(u8::from(frame.flat))];
         let Some(view) = &mut self.view else {
             return false;
         };
         view.frames = view.frames.wrapping_add(1);
+        // The projection every pass draws with: moved by the frame's
+        // jitter where the temporal resolve averages the frames
+        // (`temporal.rs`), else as the camera has it.
+        view.resolving = resolved;
+        view.jitter = if resolved { temporal::jitter(view.frames) } else { [0.0; 2] };
+        view.screen_clip = reversed(&temporal::jittered(&frame.clip, view.jitter, view.size));
+        if !resolved {
+            view.temporal.forget();
+        }
         let rooms = write_rooms(queue, &view.rooms, frame);
         let tint_of = |slot: u8| self.shading.tints[usize::from(slot)];
+        view.ground.write(queue, &self.ground.words);
         view.vehicle_records.write(queue, (tint_of(tint::PRIMARY), tint_of(tint::SECONDARY)), &self.shading.paint, self.shading.dirt);
-        queue.write_buffer(&view.frame, 0, &frame_bytes(frame, cascades, switches, (view.size, rooms), (if occlusion { 1.0 } else { 0.0 }, traced, reflected)));
-        queue.write_buffer(&view.occlusion, 0, &occlusion_bytes(frame, view.size, view.frames));
+        queue.write_buffer(&view.frame, 0, &frame_bytes(frame, (&view.screen_clip, temporal_asks(view)), cascades, switches, (view.size, rooms, self.weather_places), (if occlusion { 1.0 } else { 0.0 }, traced, reflected)));
+        queue.write_buffer(&view.occlusion, 0, &occlusion_bytes(frame, &view.screen_clip, view.size, view.frames));
         let mut bytes = bytes_of(&frame.instances).to_vec();
         bytes.extend_from_slice(bytes_of(extra));
         if let Some(sea) = sea {
@@ -1239,6 +1125,7 @@ impl Gpu {
         for d in solid.iter().chain(&blended).chain(shadow_draws.iter().flatten()) {
             self.material(queue, shared, d.material);
         }
+        self.place_frame_maps(shared);
         self.materials.finish(device, shared, self.detail.as_ref().unwrap_or(&shared.blank_array));
         laps.lap(super::phases::Phase::Materials);
         // The ray-traced shadows: the structures built before the passes,
@@ -1253,7 +1140,8 @@ impl Gpu {
         raytrace::stamp(watch, encoder, Span::Structures, true);
         let occlusion = studio && frame.occlusion_radius > 0.0;
         let reflected = studio && lit && !frame.flat && !frame.wire && super::reflect::REFLECTIONS.load(Ordering::Relaxed);
-        if !self.write_frame(device, queue, frame, &cascades, (&extra, sea.as_ref()), [studio, occlusion, traced, reflected]) {
+        let resolved = self.resolves(frame, lit);
+        if !self.write_frame(device, queue, frame, &cascades, (&extra, sea.as_ref()), [studio, occlusion, traced, reflected, resolved]) {
             return (0, 0);
         }
         laps.lap(super::phases::Phase::Writes);
@@ -1265,7 +1153,7 @@ impl Gpu {
         // The timecycle's atmosphere: its uniforms and tables first (the
         // exposure handed to the frame's uniforms), its passes after the
         // colour pass.
-        let air = frame.daylight.as_ref().filter(|_| lit && depth_pass && view.timecycle_sky).map(|c| air_floats(c, frame, &cascades, view.size, view.frames));
+        let air = frame.daylight.as_ref().filter(|_| lit && depth_pass && view.timecycle_sky).map(|c| air_floats(c, frame, &view.screen_clip, &cascades, view.size, view.frames));
         if let (Some(floats), Some(atmosphere)) = (&air, self.atmosphere.as_mut()) {
             atmosphere.prepare(device, queue, encoder, &shared.atmosphere, floats, &view.frame);
         }
@@ -1285,7 +1173,7 @@ impl Gpu {
         self.visibility_pass(encoder, shared, frame, view, &grown);
         raytrace::stamp(watch, encoder, Span::Trace, false);
         if let (true, Some(programs), Some(mask)) = (traced, rays, &view.ray_mask) {
-            self.ray.trace(device, queue, encoder, programs, (&view.depth, mask, view.size), &ray_sun(frame));
+            self.ray.trace(device, queue, encoder, programs, (&view.depth, mask, view.size), &ray_sun(frame, &view.screen_clip));
         }
         raytrace::stamp(watch, encoder, Span::Trace, true);
         if let Some(watch) = watch {
@@ -1307,7 +1195,7 @@ impl Gpu {
             Self::atmosphere_and_particles(atmosphere, &mut self.particles, (device, queue), encoder, shared, frame, view);
             self.graded = true;
         }
-        self.keep_for_reflections(encoder, frame, reflected);
+        self.keep_for_reflections(encoder, reflected);
         laps.lap(super::phases::Phase::After);
         if let Some(timer) = &shared.timer {
             timer.end(encoder, timed);
@@ -1327,6 +1215,9 @@ impl Gpu {
             }
             if std::env::var("VG_REFLECTIONS").is_ok_and(|v| v == "off") {
                 super::reflect::REFLECTIONS.store(false, Ordering::Relaxed);
+            }
+            if std::env::var("VG_TEMPORAL").is_ok_and(|v| v == "off") {
+                temporal::RESOLVE.store(false, Ordering::Relaxed);
             }
         });
         if self.clear {
@@ -1433,6 +1324,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_tint_maps_places_ride_in_the_hours_and_the_indoors_spare_floats() {
+        let frame = Frame::default();
+        let floats: Vec<f32> = frame_bytes(&frame, (&reversed(&frame.clip), [0.0; 2]), &[], [0.0; 4], ([1, 1], 0, [7, 9]), (0.0, false, false)).chunks(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        // The matrices (16 + 3 x 16) and eight vectors, then the wind.
+        let hour = 64 + 8 * 4 + frame.wind.floats().len();
+        assert_eq!(floats[hour + 3], 7.0);
+        assert_eq!(floats[hour + 5], 9.0);
+    }
 
     #[test]
     fn a_matrix_times_its_inverse_is_the_identity() {

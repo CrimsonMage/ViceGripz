@@ -319,11 +319,11 @@ fn paint_maps(t: Sampled, uv2: vec2<f32>, paint: u32) -> PaintMaps {
     maps.place = t.colour;
     maps.material = select(vec2<f32>(0.5), t.specular.rg, record.uber.transform_a.w > 0.5 && has(4u));
     let scale = vehicle_float(VEHICLE_UV_SCALE);
-    maps.mask_a = textureSample(material_textures[record.maps.normal2], linear_repeat, wear_uv(uv2, paint_word(paint, PAINT_LAYER_A_UV), scale)).rgb;
-    maps.mask_b = textureSample(material_textures[record.maps.normal3], linear_repeat, wear_uv(uv2, paint_word(paint, PAINT_LAYER_B_UV), 1.0)).rgb;
-    maps.dirt = textureSample(material_textures[record.maps.surface3], linear_repeat, uv2 * scale * vehicle_float(VEHICLE_DIRT_UV_SCALE)).rgb;
+    maps.mask_a = textureSampleBias(material_textures[record.maps.normal2], linear_repeat, wear_uv(uv2, paint_word(paint, PAINT_LAYER_A_UV), scale), frame.temporal.y).rgb;
+    maps.mask_b = textureSampleBias(material_textures[record.maps.normal3], linear_repeat, wear_uv(uv2, paint_word(paint, PAINT_LAYER_B_UV), 1.0), frame.temporal.y).rgb;
+    maps.dirt = textureSampleBias(material_textures[record.maps.surface3], linear_repeat, uv2 * scale * vehicle_float(VEHICLE_DIRT_UV_SCALE), frame.temporal.y).rgb;
     let grime_scale = word_bytes(paint_word(paint, PAINT_GRIME_SCALES)).w * 0.196;
-    maps.grime = textureSample(material_textures[record.maps.surface0], linear_repeat, uv2 * grime_scale * scale).rgb;
+    maps.grime = textureSampleBias(material_textures[record.maps.surface0], linear_repeat, uv2 * grime_scale * scale, frame.temporal.y).rgb;
     return maps;
 }
 
@@ -513,8 +513,8 @@ fn paint_surface(t: Sampled, in: Varyings, n: vec3<f32>, v: vec3<f32>, base: vec
 // bytes not read: one band for all).
 fn tyre_dirt(t: Sampled, in: Varyings) -> f32 {
     let scale = vehicle_float(VEHICLE_UV_SCALE);
-    let map = textureSample(material_textures[record.maps.normal3], linear_repeat, in.uv2 * scale * vehicle_float(VEHICLE_TYRE_DIRT_UV_SCALE)).rgb;
-    let simple = textureSample(material_textures[record.maps.surface3], linear_repeat, in.uv2 * scale * vehicle_float(VEHICLE_DIRT_UV_SCALE)).x;
+    let map = textureSampleBias(material_textures[record.maps.normal3], linear_repeat, in.uv2 * scale * vehicle_float(VEHICLE_TYRE_DIRT_UV_SCALE), frame.temporal.y).rgb;
+    let simple = textureSampleBias(material_textures[record.maps.surface3], linear_repeat, in.uv2 * scale * vehicle_float(VEHICLE_DIRT_UV_SCALE), frame.temporal.y).x;
     let banded = clamp(frame.switches.z + (map.x - 0.5) * vehicle_float(VEHICLE_TYRE_DIRT_BANDS), 0.0, 1.0);
     let dirt = max(banded * simple, vehicle_float(VEHICLE_DIRT_AMOUNT) * simple);
     return clamp(mix(vehicle_float(VEHICLE_TYRE_DIRT_LOW), vehicle_float(VEHICLE_TYRE_DIRT_HIGH), dirt) * vehicle_float(VEHICLE_DIRT_LEVEL) * dirt, 0.0, 1.0);

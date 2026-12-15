@@ -222,6 +222,21 @@ pub fn clouds(library: &Library) -> Option<Arc<super::gpu::clouds::CloudTextures
     CLOUDS.get_or_init(|| read_clouds(library).map(Arc::new)).clone()
 }
 
+/// The standing water's tint maps (the evaluator's wet-textures note 0:
+/// bound by the title's weathering program from the shared `graphics`
+/// dictionary): the water's colour (`environmenttintmap`) and its
+/// turbidity in the red (`environmenttintdata`), over the whole map.
+const WEATHER_MAPS: [&str; 2] = ["environmenttintmap", "environmenttintdata"];
+
+/// The largest side the tint maps are read at (both are smaller).
+pub const WEATHER_MAP_SIDE: u32 = 2048;
+
+/// The tint maps' texture keys, where the dump has both.
+pub fn weather_map_keys(library: &Library) -> Option<[u64; 2]> {
+    let key_of = |name: &str| library.key(&vg_content::model::TextureRef { parameter: 0, id: 0, name_hash: Some(vg_content::schema::hash_lower(name)) }, None);
+    Some([key_of(WEATHER_MAPS[0])?, key_of(WEATHER_MAPS[1])?])
+}
+
 fn read_clouds(library: &Library) -> Option<super::gpu::clouds::CloudTextures> {
     let key_of = |name: &str| library.key(&vg_content::model::TextureRef { parameter: 0, id: 0, name_hash: Some(vg_content::schema::hash_lower(name)) }, None);
     let noise_key = key_of("cloud_volume")?;

@@ -199,7 +199,7 @@ fn vehicle_lamp(t: Sampled, in: Varyings, base: vec3<f32>, textured: bool, n: ve
         out.albedo = base * lamp_colour(f32(group));
     }
     if frame.switches.y > 0.0 {
-        let glow = select(base, to_linear(t.emissive.rgb), has(5u)) * lamp_colour(f32(group)) * lit;
+        let glow = select(base, t.emissive.rgb, has(5u)) * lamp_colour(f32(group)) * lit;
         // The multiplier (1 to 30 on the lamps read) is held to 4: past
         // that the tone curve washes a red or amber light out to white.
         // The facets turned toward the eye glow fuller (the bowl's

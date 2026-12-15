@@ -15,8 +15,10 @@
 /// the vehicles' and weapons' (`families/vehicle.wgsl`, their paint
 /// records `families/vehicle_paint.wgsl`), the interiors'
 /// rooms (`families/interior.wgsl`), the special looks' lobes
-/// (`families/lobes.wgsl`) and the characters' skin and garments
-/// (`families/peds.wgsl`).
+/// (`families/lobes.wgsl`), the characters' skin and garments
+/// (`families/peds.wgsl`), rain on the world's surfaces
+/// (`families/wet.wgsl`) and the ground tiles' terrain term
+/// (`families/ground.wgsl`).
 pub const SCENE_WGSL: &str = concat!(
     include_str!("scene.wgsl"),
     include_str!("wind.wgsl"),
@@ -29,7 +31,9 @@ pub const SCENE_WGSL: &str = concat!(
     include_str!("families/vehicle_paint.wgsl"),
     include_str!("families/interior.wgsl"),
     include_str!("families/lobes.wgsl"),
-    include_str!("families/peds.wgsl"));
+    include_str!("families/peds.wgsl"),
+    include_str!("families/wet.wgsl"),
+    include_str!("families/ground.wgsl"));
 /// The scene's program with glass's and liquids' second blend source
 /// (`families/transmit.wgsl`), made where the device blends by two.
 pub const TRANSMIT_WGSL: &str = concat!(
@@ -46,6 +50,8 @@ pub const TRANSMIT_WGSL: &str = concat!(
     include_str!("families/interior.wgsl"),
     include_str!("families/lobes.wgsl"),
     include_str!("families/peds.wgsl"),
+    include_str!("families/wet.wgsl"),
+    include_str!("families/ground.wgsl"),
     include_str!("families/transmit.wgsl"));
 /// The sun's shadows traced by rays (`raytrace.rs`), made where the
 /// device has ray queries.
@@ -60,6 +66,8 @@ pub const REFLECT_WGSL: &str = include_str!("reflect.wgsl");
 pub const IMPOSTER_WGSL: &str = include_str!("imposter.wgsl");
 /// The night's lit windows (`windows.rs`).
 pub const WINDOWS_WGSL: &str = include_str!("windows.wgsl");
+/// The temporal resolve (`temporal.rs`).
+pub const TEMPORAL_WGSL: &str = include_str!("temporal.wgsl");
 
 /// The timecycle's programs (`atmosphere.rs`), each after the shared air
 /// and the wind and the sea it holds (`wind.wgsl`).
@@ -86,6 +94,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("reflect", REFLECT_WGSL),
     ("imposter", IMPOSTER_WGSL),
     ("windows", WINDOWS_WGSL),
+    ("temporal", TEMPORAL_WGSL),
     ("sky", SKY_WGSL),
     ("atmosphere", ATMOSPHERE_WGSL),
     ("exposure", EXPOSURE_WGSL),

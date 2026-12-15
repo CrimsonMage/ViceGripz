@@ -146,24 +146,62 @@ pub fn chain_bytes(format: PlainFormat, width: u32, height: u32, levels: u32) ->
 /// Makes the texture and writes the mips it comes with. The caller checks
 /// [`can_upload`] first.
 pub fn create(device: &wgpu::Device, queue: &wgpu::Queue, plain: &PlainTexture) -> Uploaded {
-    let (format, srgb_format) = plain.format.wgpu();
-    let view_formats: Vec<wgpu::TextureFormat> = srgb_format.into_iter().collect();
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("material"),
-        size: wgpu::Extent3d { width: plain.width.max(1), height: plain.height.max(1), depth_or_array_layers: 1 },
-        mip_level_count: plain.levels.max(1),
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &view_formats,
-    });
+    let texture = create_empty(device, plain.format, plain.width, plain.height, plain.levels);
     for mip in &plain.mips {
         write_mip(queue, &texture, plain.format, mip);
     }
     let (view, srgb) = views(&texture, plain.format, 0);
     let bytes = chain_bytes(plain.format, plain.width, plain.height, plain.levels.max(1));
     Uploaded { texture, view, srgb, bytes }
+}
+
+/// A texture of `levels` mips, nothing written: one [`create`] makes, or
+/// one a streamed texture is made again in with more or less room
+/// (copied from as well as written to).
+pub fn create_empty(device: &wgpu::Device, format: PlainFormat, width: u32, height: u32, levels: u32) -> wgpu::Texture {
+    let (texture_format, srgb_format) = format.wgpu();
+    let view_formats: Vec<wgpu::TextureFormat> = srgb_format.into_iter().collect();
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("material"),
+        size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
+        mip_level_count: levels.max(1),
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: texture_format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &view_formats,
+    })
+}
+
+/// Copies the mips of chain levels `levels` (of a chain whose mip 0 is
+/// `width` by `height`) from `from`, whose own level 0 is the chain's
+/// level `from_skip`, to `to`, whose is `to_skip`: a streamed texture
+/// made again with other room keeps what it had. A mip smaller than a
+/// block is copied at its block-rounded size, as wgpu requires.
+pub struct ChainCopy<'a> {
+    pub from: &'a wgpu::Texture,
+    pub from_skip: u32,
+    pub to: &'a wgpu::Texture,
+    pub to_skip: u32,
+    pub format: PlainFormat,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ChainCopy<'_> {
+    /// Records the copies of chain levels `levels` into `encoder`.
+    pub fn record(&self, encoder: &mut wgpu::CommandEncoder, levels: std::ops::Range<u32>) {
+        let side = self.format.unit_side();
+        for level in levels.filter(|&l| l >= self.from_skip && l >= self.to_skip) {
+            let (width, height) = ((self.width >> level).max(1), (self.height >> level).max(1));
+            let at = |texture, mip_level| wgpu::TexelCopyTextureInfo { texture, mip_level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All };
+            encoder.copy_texture_to_texture(
+                at(self.from, level - self.from_skip),
+                at(self.to, level - self.to_skip),
+                wgpu::Extent3d { width: width.div_ceil(side) * side, height: height.div_ceil(side) * side, depth_or_array_layers: 1 },
+            );
+        }
+    }
 }
 
 /// Views of a texture made by [`create`] that start at `first_level`:

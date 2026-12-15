@@ -593,7 +593,7 @@ pub fn skin_mesh(mesh: &mut Mesh, rig: &Rig, bones: &[Option<usize>], skins: &[M
         if let Some(n) = mesh.normals.get_mut(i) {
             *n = unit(apply_direction(&m, *n)).unwrap_or(*n);
         }
-        if let Some(t) = mesh.tangents.get_mut(i) {
+        for t in [mesh.tangents.get_mut(i), mesh.tangents2.get_mut(i)].into_iter().flatten() {
             let turned = unit(apply_direction(&m, [t[0], t[1], t[2]])).unwrap_or([t[0], t[1], t[2]]);
             *t = [turned[0], turned[1], turned[2], t[3]];
         }

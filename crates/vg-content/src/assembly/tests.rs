@@ -217,6 +217,9 @@ fn character_parts_go_to_slots_by_their_words() {
     assert_eq!(Slot::of("hairflow"), Slot::Hair);
     assert_eq!(Slot::of("hairaccsclip"), Slot::Other);
     assert_eq!(Slot::of("beltattachmentpolice"), Slot::Gear);
+    // A bangle is no bra (a bare chest was cut to fit a t-shirt under it).
+    assert_eq!(Slot::of("braceletbangle"), Slot::Wrists);
+    assert_eq!(Slot::of("brasports"), Slot::Top);
     assert!(is_body_type("mr1") && is_body_type("fsk1") && !is_body_type("m00") && !is_body_type("000"));
     let (owner, body, garment, number, rest) = split_part("tshirtcrewneck_mr1_000_slim_cc_tu_long_full").unwrap();
     assert_eq!((owner.as_str(), body, garment.as_str(), number.as_str(), rest.as_str()), ("", "mr1", "tshirtcrewneck", "000", "slim_cc_tu_long_full"));

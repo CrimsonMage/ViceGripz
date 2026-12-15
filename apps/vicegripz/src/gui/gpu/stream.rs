@@ -12,7 +12,12 @@
 //! is drawn and on a budget of bytes: a texture is made with room for
 //! mips up to [`Streaming::side`] texels a side while the textures take
 //! less than half of [`Streaming::budget`], a quarter of that side past
-//! half, and its base alone past the whole.
+//! half, and its base alone past the whole. Room is not fixed for good:
+//! a texture drawn larger than its room is made again with more while
+//! the budget allows, and past half the budget one drawn at a quarter of
+//! its room or less is made again with less, its mips copied across
+//! ([`Streaming::resizes`]); so what is near the eye is sharp whichever
+//! order the region's textures came in.
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
@@ -32,6 +37,9 @@ const WANT_EVERY: u32 = 8;
 /// Requests handed out and not answered, at most: what the camera wants
 /// next is asked for soon after it changes.
 const MAX_IN_FLIGHT: usize = 48;
+/// Textures made again with other room in one pass over what is wanted,
+/// at most (each a copy of its mips on the GPU).
+const MAX_RESIZES: usize = 32;
 
 /// A texture of plain mips on the GPU.
 pub(super) struct Streamed {
@@ -43,10 +51,15 @@ pub(super) struct Streamed {
     /// The largest mip written, as the chain's level: the views start
     /// there.
     top: u32,
-    /// The longer side of the chain's mip 0, in texels.
-    side: u32,
-    /// Whether larger mips can be asked for.
+    /// The chain's mip 0, texels across and down, and its mip count.
+    width: u32,
+    height: u32,
+    levels: u32,
+    /// Whether larger mips can be asked for now.
     streams: bool,
+    /// Whether the texture's larger mips can be read at all (it is made
+    /// again with more room only then).
+    can_stream: bool,
     /// The levels asked for and not come yet.
     asked: Option<Range<u32>>,
 }
@@ -63,6 +76,9 @@ pub(super) struct Streaming {
     requests: Vec<(u64, Range<u32>)>,
     /// Requests handed out and not answered.
     in_flight: usize,
+    /// Textures to make again with other room: id, the chain's level the
+    /// new one starts at.
+    resizes: Vec<(u64, u32)>,
     /// A texture arrived or grew since the last pass over what is wanted.
     changed: bool,
     frames: u32,
@@ -79,6 +95,7 @@ impl Default for Streaming {
             mips: VecDeque::new(),
             requests: Vec::new(),
             in_flight: 0,
+            resizes: Vec::new(),
             changed: false,
             frames: 0,
             side: 2048,
@@ -94,13 +111,14 @@ impl Streaming {
         self.waiting.clear();
         self.mips.clear();
         self.requests.clear();
+        self.resizes.clear();
         self.changed = false;
     }
 
     /// Nothing waits, is to be asked for or is on the way, and what is
     /// wanted was looked at since the last change.
     pub(super) fn idle(&self) -> bool {
-        self.waiting.is_empty() && self.mips.is_empty() && self.requests.is_empty() && self.in_flight == 0 && !self.changed
+        self.waiting.is_empty() && self.mips.is_empty() && self.requests.is_empty() && self.resizes.is_empty() && self.in_flight == 0 && !self.changed
     }
 
     /// The textures waiting to be made.
@@ -113,9 +131,8 @@ impl Streaming {
     /// a quarter of it past half the budget, the base alone past the
     /// budget; its mip 0 always whole blocks.
     fn skip_for(&self, plain: &PlainTexture, taken: usize) -> u32 {
-        let longest = plain.width.max(plain.height);
         let last = plain.levels.saturating_sub(1);
-        let mut skip = (0..last).find(|&level| longest >> level <= self.side).unwrap_or(last);
+        let mut skip = self.least_skip(plain.width, plain.height, plain.levels);
         let base = plain.mips.iter().map(|m| m.level).min().unwrap_or(last);
         let chain = |skip: u32| upload::chain_bytes(plain.format, plain.width >> skip, plain.height >> skip, plain.levels - skip) as usize;
         if taken + chain(skip) > self.budget {
@@ -123,23 +140,105 @@ impl Streaming {
         } else if taken > self.budget / 2 {
             skip = (skip + 2).min(base.max(skip));
         }
-        let side = plain.format.unit_side();
-        while skip > 0 && !((plain.width >> skip).is_multiple_of(side) && (plain.height >> skip).is_multiple_of(side)) {
-            skip -= 1;
+        whole_blocks(plain.format, plain.width, plain.height, skip)
+    }
+
+    /// The first level of a chain (mip 0 `width` by `height`, `levels`
+    /// mips) no larger than [`Streaming::side`]: the most room a texture
+    /// is given.
+    fn least_skip(&self, width: u32, height: u32, levels: u32) -> u32 {
+        let last = levels.saturating_sub(1);
+        (0..last).find(|&level| width.max(height) >> level <= self.side).unwrap_or(last)
+    }
+
+    /// Asks for the textures drawn (`wanted`: id, the chain's level its
+    /// models want) to be made again with the room they want: more where
+    /// the budget allows, the most wanted first; less, past half the
+    /// budget, where a quarter of the room or less is wanted (one level
+    /// to spare).
+    fn plan_resizes(&mut self, textures: &super::counted::Counted<GpuTexture>, mut wanted: Vec<(f32, u64, u32)>, taken: usize) {
+        wanted.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut taken = taken as i64;
+        let tight = taken > (self.budget / 2) as i64;
+        let mut grows = Vec::new();
+        for &(_, id, level) in &wanted {
+            let Some((texture, stream)) = textures.get(&id).and_then(|t| Some((t, t.stream.as_ref()?))) else {
+                continue;
+            };
+            let least = self.least_skip(stream.width, stream.height, stream.levels);
+            let wanted = level.min(stream.levels.saturating_sub(1));
+            let Some(room) = new_room(Room { least, skip: stream.skip, wanted, tight, can_stream: stream.can_stream }) else {
+                continue;
+            };
+            let room = whole_blocks(stream.format, stream.width, stream.height, room);
+            let more = stream.chain_bytes(room) as i64 - texture.bytes as i64;
+            if room < stream.skip {
+                grows.push((id, room, more));
+            } else if room > stream.skip && self.resizes.len() < MAX_RESIZES {
+                taken += more;
+                self.resizes.push((id, room));
+            }
         }
-        skip
+        for (id, room, more) in grows {
+            if self.resizes.len() >= MAX_RESIZES || taken + more > self.budget as i64 {
+                break;
+            }
+            taken += more;
+            self.resizes.push((id, room));
+        }
+    }
+}
+
+/// What a drawn texture's room is weighed by: the least level it may
+/// start at, the level it starts at, the level its models want, whether
+/// the textures take past half the budget, whether its mips can be read.
+struct Room {
+    least: u32,
+    skip: u32,
+    wanted: u32,
+    tight: bool,
+    can_stream: bool,
+}
+
+/// The chain's level a drawn texture should start at, if not its own:
+/// the wanted one (no further than the least) where that is larger;
+/// where the budget is tight and a quarter of the room or less is
+/// wanted, one level larger than wanted (so a small move of the eye
+/// does not make it again).
+fn new_room(room: Room) -> Option<u32> {
+    let wanted = room.wanted.max(room.least);
+    if wanted < room.skip {
+        return room.can_stream.then_some(wanted);
+    }
+    (room.tight && wanted >= room.skip + 2).then_some(wanted - 1)
+}
+
+/// `skip`, or the nearest smaller level whose mip is whole blocks (a
+/// texture's level 0 must be).
+fn whole_blocks(format: PlainFormat, width: u32, height: u32, skip: u32) -> u32 {
+    let side = format.unit_side();
+    (0..=skip).rev().find(|&s| (width >> s).is_multiple_of(side) && (height >> s).is_multiple_of(side)).unwrap_or(0)
+}
+
+impl Streamed {
+    /// Bytes the chain takes from level `skip` down.
+    fn chain_bytes(&self, skip: u32) -> u64 {
+        upload::chain_bytes(self.format, self.width >> skip, self.height >> skip, self.levels.saturating_sub(skip))
     }
 }
 
 /// How many texels across a sphere (middle, radius) in the world covers
-/// on a view `height` pixels high: as many as the view where it has no
-/// perspective.
+/// on a view `height` pixels high, seen from its nearest point: a large
+/// model (a ground piece tens of metres across) is drawn close where the
+/// eye stands at its edge, however far its middle; as many as the view
+/// where it has no perspective.
 fn on_screen(frame: &Frame, sphere: &[f32; 4], height: u32) -> f32 {
     if frame.tan_half <= 0.0 {
         return height as f32;
     }
-    let distance = (0..3).map(|a| (sphere[a] - frame.eye[a]).powi(2)).sum::<f32>().sqrt();
-    sphere[3] / (distance.max(frame.near) * frame.tan_half) * height as f32
+    let to_middle = (0..3).map(|a| (sphere[a] - frame.eye[a]).powi(2)).sum::<f32>().sqrt();
+    let nearest = (to_middle - sphere[3]).max(frame.near);
+    sphere[3] / (nearest * frame.tan_half) * height as f32
 }
 
 /// The chain's level wanted of a texture whose mip 0 is `side` texels a
@@ -180,8 +279,9 @@ impl Gpu {
     }
 
     /// Makes waiting plain textures and writes mips come back, while
-    /// `budget` bytes and the frame's upload time last.
-    pub(super) fn upload_plain(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, budget: &mut isize, started: Instant) {
+    /// `budget` bytes and the frame's upload time last; textures made
+    /// again with other room are copied across in the frame's `encoder`.
+    pub(super) fn upload_plain(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, budget: &mut isize, started: Instant) {
         let time_left = || started.elapsed() < UPLOAD_TIME;
         while *budget > 0 && time_left() {
             let Some((id, plain, streams)) = self.streaming.waiting.pop_front() else {
@@ -201,6 +301,37 @@ impl Gpu {
             crate::gui::frames::uploaded(bytes);
             self.grow(queue, id, levels, mips);
         }
+        let resizes = std::mem::take(&mut self.streaming.resizes);
+        for (id, skip) in resizes {
+            self.resize(device, encoder, id, skip);
+        }
+    }
+
+    /// Makes texture `id` again with room from the chain's level `skip`
+    /// on, copying the mips it has there; it is viewed from the largest
+    /// kept, and larger mips are asked for again as wanted.
+    fn resize(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, id: u64, skip: u32) {
+        let Some(texture) = self.textures.get_mut(&id) else {
+            return;
+        };
+        let Some(stream) = &mut texture.stream else {
+            return;
+        };
+        if skip == stream.skip || skip >= stream.levels {
+            return;
+        }
+        let made = upload::create_empty(device, stream.format, stream.width >> skip, stream.height >> skip, stream.levels - skip);
+        let top = stream.top.max(skip);
+        let copy = upload::ChainCopy { from: &stream.texture, from_skip: stream.skip, to: &made, to_skip: skip, format: stream.format, width: stream.width, height: stream.height };
+        copy.record(encoder, top..stream.levels);
+        (stream.texture, stream.skip, stream.top) = (made, skip, top);
+        stream.streams = stream.can_stream && top > skip;
+        let bytes = stream.chain_bytes(skip) as usize;
+        (texture.view, texture.srgb) = upload::views(&stream.texture, stream.format, top - skip);
+        self.texture_bytes = self.texture_bytes + bytes - texture.bytes;
+        texture.bytes = bytes;
+        self.materials.forget(|gone| gone == id);
+        self.streaming.changed = true;
     }
 
     fn make_plain(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: u64, mut plain: PlainTexture, streams: bool) {
@@ -223,11 +354,22 @@ impl Gpu {
         for mip in &mut plain.mips {
             mip.level -= skip;
         }
-        let side = plain.width.max(plain.height);
+        let (chain_width, chain_height, levels) = (plain.width, plain.height, plain.levels);
         let sized = PlainTexture { width, height, levels: plain.levels - skip, ..plain };
         let uploaded = upload::create(device, queue, &sized);
         let (view, srgb) = if top == skip { (uploaded.view, uploaded.srgb) } else { upload::views(&uploaded.texture, sized.format, top - skip) };
-        let stream = Streamed { texture: uploaded.texture, format: sized.format, skip, top, side, streams: streams && top > skip, asked: None };
+        let stream = Streamed {
+            texture: uploaded.texture,
+            format: sized.format,
+            skip,
+            top,
+            width: chain_width,
+            height: chain_height,
+            levels,
+            streams: streams && top > skip,
+            can_stream: streams,
+            asked: None,
+        };
         let bytes = uploaded.bytes as usize;
         self.texture_bytes += bytes;
         if let Some(old) = self.textures.insert(id, GpuTexture { view, srgb, bytes, stream: Some(stream), cube: false }) {
@@ -308,14 +450,24 @@ impl Gpu {
                 *kept = kept.max(pixels);
             }
         }
-        let mut wanted: Vec<(f32, u64, Range<u32>)> = texture_pixels
+        let levels: Vec<(f32, u64, u32)> = texture_pixels
             .into_iter()
             .filter_map(|(id, pixels)| {
+                let stream = self.textures.get(&id)?.stream.as_ref()?;
+                Some((pixels, id, wanted_level(stream.width.max(stream.height), pixels)))
+            })
+            .collect();
+        let mut wanted: Vec<(f32, u64, Range<u32>)> = levels
+            .iter()
+            .filter_map(|&(pixels, id, level)| {
                 let stream = self.textures.get(&id)?.stream.as_ref().filter(|s| s.streams && s.asked.is_none())?;
-                let level = wanted_level(stream.side, pixels).max(stream.skip);
+                let level = level.max(stream.skip);
                 (level < stream.top).then_some((pixels, id, level..stream.top))
             })
             .collect();
+        if self.streaming.resizes.is_empty() {
+            self.streaming.plan_resizes(&self.textures, levels, self.texture_bytes);
+        }
         wanted.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (_, id, levels) in wanted.into_iter().take(room) {
             if let Some(stream) = self.textures.get_mut(&id).and_then(|t| t.stream.as_mut()) {
@@ -365,10 +517,46 @@ mod tests {
         assert_eq!(wanted_level(1024, 512.0), 0);
         assert_eq!(wanted_level(1024, 2000.0), 0);
         let frame = Frame { eye: [0.0; 3], tan_half: 0.5, near: 0.1, ..Frame::default() };
-        // A sphere of radius 1 at 10 m on a view 1000 pixels high.
-        let far = on_screen(&frame, &[10.0, 0.0, 0.0, 1.0], 1000);
+        // A sphere of radius 1 whose nearest point is 10 m away, on a
+        // view 1000 pixels high.
+        let far = on_screen(&frame, &[11.0, 0.0, 0.0, 1.0], 1000);
         assert!((far - 200.0).abs() < 1e-3);
         assert!(on_screen(&frame, &[2.0, 0.0, 0.0, 1.0], 1000) > far);
+    }
+
+    #[test]
+    fn a_large_model_whose_edge_is_near_wants_its_largest_mips() {
+        // A ground piece 64 m across, its middle 30 m away: the eye
+        // stands 2 m from its edge.
+        let frame = Frame { eye: [0.0; 3], tan_half: 0.5, near: 0.1, ..Frame::default() };
+        let pixels = on_screen(&frame, &[30.0, 0.0, 0.0, 32.0], 1000);
+        assert_eq!(wanted_level(1024, pixels), 0);
+    }
+
+    #[test]
+    fn a_texture_gets_the_room_it_is_drawn_at() {
+        let room = |skip, wanted, tight| new_room(Room { least: 0, skip, wanted, tight, can_stream: true });
+        // Drawn larger than its room: more, as far as wanted.
+        assert_eq!(room(2, 0, true), Some(0));
+        assert_eq!(room(2, 1, false), Some(1));
+        // No further than the largest the view allows.
+        assert_eq!(new_room(Room { least: 1, skip: 3, wanted: 0, tight: false, can_stream: true }), Some(1));
+        // Nor where its larger mips cannot be read.
+        assert_eq!(new_room(Room { least: 0, skip: 3, wanted: 0, tight: false, can_stream: false }), None);
+        // Drawn at a quarter of its room or less: less, but only when the
+        // budget is tight, and a level to spare.
+        assert_eq!(room(0, 3, true), Some(2));
+        assert_eq!(room(0, 3, false), None);
+        // A level smaller than its room is kept.
+        assert_eq!(room(0, 1, true), None);
+        assert_eq!(room(2, 2, true), None);
+    }
+
+    #[test]
+    fn a_texture_starts_at_a_mip_of_whole_blocks() {
+        // 1000 x 600 in 4-texel blocks: 500 x 300 is whole, 250 x 150 not.
+        assert_eq!(whole_blocks(PlainFormat::Bc1, 1000, 600, 2), 1);
+        assert_eq!(whole_blocks(PlainFormat::Bc1, 1024, 1024, 3), 3);
     }
 
     #[test]

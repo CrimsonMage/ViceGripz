@@ -49,6 +49,9 @@ pub mod room;
 pub mod lobe;
 pub mod lettering;
 pub mod paint;
+mod uber;
+
+pub use uber::{UBER_TEXTURES, Uber};
 
 use std::path::Path;
 
@@ -119,6 +122,7 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
     let families = shader_families(library);
     let lowest = (families.get(material.shader) == Some(Family::Prop)).then(|| props::lowest(material)).flatten();
     let flora = families.name(material.shader).and_then(|name| flora::of(name, material));
+    let (flora, terrain_second) = flora::with_terrain_layers(flora, |name| by_name(material, library, own, &[name]));
     // The surface terms and the microdetail are found by their places in
     // `standard`'s layout (traced there; `prop_batch` shares it): another
     // shader with a like layout (a character's, an animal's) would give
@@ -127,6 +131,9 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
     let room = families.name(material.shader).and_then(|name| room::Room::of(name, material, |p| by_parameter(material, library, own, p)));
     let lobe = families.name(material.shader).and_then(|name| lobe::Lobe::of(name, material, |p| by_parameter(material, library, own, p)));
     let lettering = families.name(material.shader).and_then(|name| lettering::Lettering::of(name, material, |p| by_parameter(material, library, own, p)));
+    let unlit = families.name(material.shader).and_then(|name| unlit_glow(name, material));
+    let structure = families.name(material.shader).filter(|name| *name == "structure_lod_wetness").map(|_| structure_surface(material));
+    let ground = families.name(material.shader).filter(|name| name.ends_with("_ground") && !name.contains("decal")).map(|_| ground_wetness(material));
     Look {
         // The far terrain's and structures' maps have names of their own
         // (`bumptexture`, `speculartexture`; `terrain_lod*`,
@@ -146,10 +153,12 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
             Some([get("heightscale")?, get("heightbias").unwrap_or(0.0)].map(f32::to_bits))
         }),
         emissive: by_name(material, library, own, &["emissivetex"]),
-        // The far terrain's mask (grass, blades, wetness) where its
-        // program reads it (`flora::Program::Terrain`).
+        // The far terrain's mask (grass, blades, wetness) and the far
+        // structures' (their tint's mask in its blue) where their programs
+        // read it (`flora::Program::Terrain` and its two layers,
+        // `structure_surface`).
         packed: by_name(material, library, own, &["speculartex2"])
-            .or_else(|| flora.filter(|f| f.program == flora::Program::Terrain).and_then(|_| by_name(material, library, own, &["materialbtexture"]))),
+            .or_else(|| (flora.is_some_and(|f| f.is_terrain()) || structure.is_some()).then(|| by_name(material, library, own, &["materialbtexture"])).flatten()),
         detail: after(material, library, own, "speculartex2"),
         palette: by_name(material, library, own, &["tintpalettetex"]),
         values: Values::of(material),
@@ -158,11 +167,17 @@ fn finish(look: Look, material: &Material, library: &Library, own: Option<&Path>
         // The lowest level has no colour map: no stand-in (the first sRGB
         // texture would be its palette, read at its first texel).
         colour: look.colour.filter(|_| lowest.is_none()),
-        surface: lowest.map(|(_, surface)| surface).or(look.surface.filter(|_| standard_like)),
+        surface: lowest.map(|(_, surface)| surface).or(structure).or(look.surface.filter(|_| standard_like)),
         microdetail: look.microdetail.filter(|_| standard_like),
         flora,
+        terrain_second,
+        emissive_colour: unlit.or(look.emissive_colour),
+        glow_alone: unlit.is_some(),
+        ground_wetness: ground,
+        sheen: sheen_terms(material),
         // A cable's mesh program reads its radius and sway weight from
-        // the second set of coordinates.
+        // the second set of coordinates, the two-layer terrain its
+        // second maps.
         layer_set: if flora.is_some_and(|f| f.second_set()) { 1 } else { look.layer_set },
         cubes: room.map_or(look.cubes, |r| r.cubes),
         room,
@@ -179,120 +194,12 @@ fn by_parameter(material: &Material, library: &Library, own: Option<&Path>, para
     material.textures.iter().filter(|t| t.parameter == parameter).find_map(|t| library.key(t, own))
 }
 
-/// Textures of a four-layer material the GPU binds: each layer's colour,
-/// normal map and surface map, the mask that weighs them, the overlay.
-pub const UBER_TEXTURES: usize = 14;
-
 /// Rows of four values a part's material uniform holds (`Uber::values`,
 /// `Look::dirt_values`, ...), as f32 bits.
-pub const MATERIAL_ROWS: usize = 18;
+pub const MATERIAL_ROWS: usize = 22;
 
 /// A part's material values (`MATERIAL_ROWS` rows of four), as f32 bits.
 pub type MaterialValues = [[u32; 4]; MATERIAL_ROWS];
-
-/// A four-layer material (`standard_uber_4lyr_*`, the most used shaders
-/// after `standard`: a third of the world's materials), as its programs
-/// read it (traced in its ray-traced resolve and pixel programs):
-///
-/// * its sixteen textures stand in one order (their names are not
-///   known): the surface maps of layers 1 and 3, the mask, a map of the
-///   parallax's steps, the surface maps of layers 0 and 2, the normal
-///   map of layer 3, one not read, the colour of layer 2, the normal maps
-///   of layers 1 and 2, the colours of layers 1, 3 and 0, the normal map
-///   of layer 0, an overlay colour;
-/// * a surface map's green is the roughness, its blue the height;
-/// * the mask's red, green and blue weigh layers 0 to 2, what is left
-///   layer 3; the weights are sharpened by the layers' heights (a
-///   threshold, a contrast and a softness per layer);
-/// * the layers' values are in the material's second block of constants:
-///   two coordinate transforms (scale xy, offset zw) at 0x00 and 0x10,
-///   which one each layer takes at 0x20 (1 the first), the bumpiness per
-///   layer at 0x60, and contrast, threshold and softness per layer at
-///   0xf0, 0x100 and 0x110 (0x20 lower in the `dfm` shaders without
-///   `dpm`);
-/// * each layer is tinted by the first colour stream (a scale and an
-///   amount per layer, by multiplying or by the colour's luminance) and an
-///   overlay colour (a sixteenth texture) is laid over it (an intensity,
-///   an amount and how per layer); these values start at 0x130 in the
-///   `dpm` shaders, 0x120 in the others, 0x100 in the `dfm` ones without
-///   `dpm`: the overlay's mode, intensity and amount, the tint's mode,
-///   scale and amount per layer, then whether to tint (+0x60), whether the
-///   surface map's alpha masks the overlay (+0x74) and the tint (+0x78);
-///   the overlay's coordinate set is at 0x78;
-/// * the parallax shaders (`pxm`, `spx`) march the coordinates over the
-///   dominant layer's height (its surface map's blue): the depth per layer
-///   at 0xe0, a height bias per layer at 0xd0 (the `dpm` ones displace
-///   by tessellation instead);
-/// * the same two give a puddle's depth for the lighting's wetness in
-///   every one that states them (rows 17 and 18).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Uber {
-    /// Colours of layers 0 to 3, their normal maps, their surface maps,
-    /// the mask, the overlay.
-    pub textures: [Option<u64>; UBER_TEXTURES],
-    /// As f32 bits: the two transforms, the coordinate set per layer, the
-    /// bumpiness, the contrast, the threshold and the softness per layer;
-    /// the overlay's mode, intensity and amount, the tint's mode, scale
-    /// and amount per layer; the switches (tint, overlay by the mask,
-    /// tint by the mask, the overlay's coordinate set).
-    pub values: MaterialValues,
-}
-
-impl Uber {
-    /// Positions of the textures in the material's order: colours,
-    /// normal maps, surface maps (layers 0 to 3), the mask.
-    const ORDER: [usize; UBER_TEXTURES] = [13, 11, 8, 12, 14, 9, 10, 6, 4, 0, 5, 1, 2, 15];
-
-    fn of(shader: &str, material: &Material, library: &Library, own: Option<&Path>) -> Option<Uber> {
-        if !shader.contains("uber_4lyr") || material.textures.len() != 16 {
-            return None;
-        }
-        let key = |k: usize| material.textures.get(k).and_then(|t| library.key(t, own));
-        Some(Uber { textures: Self::ORDER.map(key), values: Self::values_of(shader, &material.second) })
-    }
-
-    /// The values a material's second block of constants holds for the
-    /// shader named `shader` (as f32 bits; 0 where the block is short).
-    fn values_of(shader: &str, second: &[u8]) -> MaterialValues {
-        let deforming = shader.contains("_dfm") && !shader.contains("_dpm");
-        let sharpening = if deforming { 0xd0 } else { 0xf0 };
-        let tints = if deforming { 0x100 } else if shader.contains("_dpm") { 0x130 } else { 0x120 };
-        let word = |at: usize| second.get(at..at + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap_or_default()));
-        let float4 = |at: usize| -> [u32; 4] { std::array::from_fn(|k| word(at + 4 * k)) };
-        let switches = [word(tints + 0x60), word(tints + 0x74), word(tints + 0x78), word(0x78)];
-        // The parallax shaders' march depth and height bias per layer.
-        let parallax = shader.contains("_pxm") || shader.contains("_spx");
-        let (depth, bias) = if parallax { (float4(0xe0), float4(0xd0)) } else { ([0; 4], [0; 4]) };
-        // The puddle's depth and offset per layer (not in the `dfm` ones
-        // without `dpm`, which drop them).
-        let (puddle_depth, puddle_offset) = if deforming { ([0; 4], [0; 4]) } else { (float4(0xe0), float4(0xd0)) };
-        [
-            float4(0x00),
-            float4(0x10),
-            float4(0x20),
-            float4(0x60),
-            float4(sharpening),
-            float4(sharpening + 0x10),
-            float4(sharpening + 0x20),
-            float4(tints),
-            float4(tints + 0x10),
-            float4(tints + 0x20),
-            float4(tints + 0x30),
-            float4(tints + 0x40),
-            float4(tints + 0x50),
-            switches,
-            depth,
-            bias,
-            puddle_depth,
-            puddle_offset,
-        ]
-    }
-
-    /// The values as floats (`values`' order).
-    pub fn floats(&self) -> [[f32; 4]; MATERIAL_ROWS] {
-        self.values.map(|v| v.map(f32::from_bits))
-    }
-}
 
 /// The shape a tint palette's width `width` encodes: (rows, entries a
 /// row). The low three bits are k, a row holds 256 >> k entries, and the
@@ -392,6 +299,106 @@ fn decal_opacity(material: &Material) -> [f32; 2] {
     }
 }
 
+/// The hash of the name of `standard`'s grazing roughening (its roughness
+/// times one and this times (1 - n.v)^10, traced in its deferred program):
+/// a value whose name is not known and whose place is not the same from
+/// one shader laid out like `standard` to another, so it is found by its
+/// hash alone.
+const GRAZING_ROUGHENING: u32 = 0x8f29_6ec1;
+
+/// `standard_emissive`'s glow (drawn forward, traced in its `PS_Textured`:
+/// the evaluator's standard-variants note 5): unlit, its colour map times
+/// the second colour stream times `intensity` and `opacity` (150 and 300
+/// on the materials sampled; its layout has no `emissivemultiplier`), in
+/// the scene's emissive unit with no factor of its own. As the glow
+/// colour's f32 bits; none for another shader or without an `intensity`.
+/// Not drawn: its hours (on and off, their fades, `nightonly`: 0 on the
+/// materials sampled, always on), its alpha and its blend (undetermined).
+fn unlit_glow(shader: &str, material: &Material) -> Option<[u32; 3]> {
+    if shader != "standard_emissive" {
+        return None;
+    }
+    let intensity = material.value(hash("intensity"))?.value[0];
+    let opacity = material.value(hash("opacity")).map_or(1.0, |v| v.value[0]);
+    Some([intensity * opacity; 3].map(f32::to_bits))
+}
+
+/// A two-sided material's back (`standard_doublesided*`, traced in its
+/// pixel program: the evaluator's standard-variants note 3.2): on a back
+/// face the colour is mixed toward `backsidecolor` (as stored, not
+/// decoded from sRGB) by `backsidecolorintensity`, before the palette's
+/// tint. As f32 bits, the colour then the intensity; none where the
+/// material states no colour or no intensity above 0.
+fn back_colour(material: &Material) -> Option<[u32; 4]> {
+    let colour = material.value(hash("backsidecolor")).filter(|v| v.count >= 3)?;
+    let intensity = material.value(hash("backsidecolorintensity"))?.value[0];
+    (intensity > 0.0).then(|| [colour.value[0], colour.value[1], colour.value[2], intensity].map(f32::to_bits))
+}
+
+/// The title's frame-wide weight of the normal-variance antialiasing in
+/// the far terrain's and structures' programs: one and a half (one plus
+/// the ground table's 0.5, the same in every captured frame).
+const FAR_ANTIALIASING: f32 = 1.5;
+
+/// A ground shader's switch: its vertex colour's green is a puddle mask
+/// where this value, read as an integer, is [`PUDDLE_MASK_ON`] (its name
+/// not known; traced in `standard_ground`'s pixel program: the
+/// evaluator's standard-variants note 2.2).
+const PUDDLE_MASK_SWITCH: u32 = 0xc68d_c426;
+const PUDDLE_MASK_ON: u32 = 4785;
+/// A ground shader's scale on its baked wetness (its name not known).
+const BAKED_WETNESS_SCALE: u32 = 0x5ce9_b178;
+
+/// A standard-family material's sheen scale on its height and its bias
+/// (their names not known; read by `standard`, `standard_secmo`, the
+/// two-sided and cut-out kin, `standard_ground` and the batched props'
+/// G-buffer programs: the evaluator's standard-variants note 7).
+const SHEEN_SCALE: u32 = 0xbcdf_e0e9;
+const SHEEN_BIAS: u32 = 0x58a8_634f;
+
+/// A standard-family material's sheen term, `[scale, bias]` as f32 bits
+/// (traced in its G-buffer programs: the term is the bias plus the scale
+/// times how far the packed map's blue, the height, stands from 126/255,
+/// written to the fourth target's red, which the weathering reads back as
+/// the surface's height). None where it states neither.
+fn sheen_terms(material: &Material) -> Option<[u32; 2]> {
+    let (scale, bias) = (material.value(SHEEN_SCALE), material.value(SHEEN_BIAS));
+    if scale.is_none() && bias.is_none() {
+        return None;
+    }
+    Some([scale, bias].map(|v| v.map_or(0.0, |v| v.value[0]).to_bits()))
+}
+
+/// A ground shader's wetness values (`*_ground` but decals; traced in
+/// `standard_ground`'s pixel program, the evaluator's standard-variants
+/// note 2.2; its variants taken to share the block): the terrain's full
+/// wetness number (rain damp, rain puddles, baked pools) driven by the
+/// vertex colour's green, with a switch that makes that green a puddle
+/// mask (an integer compare) and a scale on the baked wetness. Laid out
+/// as `[mask switch, baked scale, 0, 1]`, as f32 bits; the 1 marks a
+/// ground (`families/wet.wgsl`).
+fn ground_wetness(material: &Material) -> [u32; 4] {
+    let mask = material.value(PUDDLE_MASK_SWITCH).is_some_and(|v| v.value[0].to_bits() == PUDDLE_MASK_ON);
+    let baked = material.value(BAKED_WETNESS_SCALE).map_or(0.0, |v| v.value[0]);
+    [f32::from(u8::from(mask)), baked, 0.0, 1.0].map(f32::to_bits)
+}
+
+/// A far structure's surface (`structure_lod_wetness`, traced in its
+/// pixel program: the evaluator's terrain note 2.3), in the layout of
+/// [`standard_surface`]: `standard`'s tint, but masked by its mask map's
+/// (`materialbtexture`, bound as the packed map) blue where `standard`
+/// takes one less the packed map's alpha (the second row's fourth 1). Its
+/// values' names are not known; they are read at their offsets (a file's
+/// value offsets are the program's): the mask's strength +16, the
+/// hardening +20, the tint colour +32 (sRGB), the grazing roughening +44.
+/// Where one is not stated: the mask 0 (the palette whole), no hardening,
+/// white, and the -0.3 measured on every captured draw.
+fn structure_surface(material: &Material) -> [[u32; 4]; 2] {
+    let at = |offset: u16, default: f32| material.values.iter().find(|v| v.offset == offset && v.count == 1).map_or(default, |v| v.value[0]);
+    let colour = material.values.iter().find(|v| v.offset == 32 && v.count >= 3).map_or([1.0; 3], |v| [v.value[0], v.value[1], v.value[2]]);
+    [[colour[0], colour[1], colour[2], at(16, 0.0)], [at(20, 0.0), FAR_ANTIALIASING, at(44, -0.3), 1.0]].map(|row| row.map(f32::to_bits))
+}
+
 /// A standard-like material's surface (traced in `standard`'s deferred
 /// program; `prop_batch` shares it): its colour is the colour map times
 /// one moved toward the tint palette's colour and then toward a tint
@@ -404,13 +411,6 @@ fn decal_opacity(material: &Material) -> [f32; 2] {
 /// hardening the two single values right before it, the antialiasing 0x14
 /// before the mask; the grazing roughening by its hash
 /// ([`GRAZING_ROUGHENING`]). None without them.
-/// The hash of the name of `standard`'s grazing roughening (its roughness
-/// times one and this times (1 - n.v)^10, traced in its deferred program):
-/// a value whose name is not known and whose place is not the same from
-/// one shader laid out like `standard` to another, so it is found by its
-/// hash alone.
-const GRAZING_ROUGHENING: u32 = 0x8f29_6ec1;
-
 fn standard_surface(material: &Material) -> Option<[[u32; 4]; 2]> {
     let alpha = material.value(hash("hardalphablend"))?.offset;
     let colour = material.values.iter().filter(|v| v.count == 3 && v.offset > alpha).min_by_key(|v| v.offset)?;
@@ -519,6 +519,20 @@ pub struct Look {
     /// (`lyr1materialatex`: metalness red, roughness green, as the
     /// specular map's); the first layer's is the specular map.
     pub layer_material: Option<u64>,
+    /// A two-layer material's second layer's normal map (`lyr1normaltex`),
+    /// read at the layer's coordinates in the frame of their set and
+    /// mixed with the first layer's by the layer's share (traced in
+    /// `standard_2lyr`'s programs; `families/world.wgsl`'s
+    /// `layer_normal`).
+    pub layer_normal: Option<u64>,
+    /// A two-layer material's bumpiness per layer (`lyr0bumpiness`,
+    /// `lyr1bumpiness`, 1 where not stated), as f32 bits: how far each
+    /// layer's normal map bends the normal (0 leaves the mesh's).
+    pub layer_bumpiness: Option<[u32; 2]>,
+    /// A two-layer material whose second layer's weight is its share
+    /// alone, not its share times its colour's alpha
+    /// ([`SHARE_ALONE_SWITCH`] not 0; it is 0 in every one measured).
+    pub layer_share_alone: bool,
     /// A two-layer material's tints (`layer_tints`), as f32 bits: how much
     /// each layer takes of its palette colour (`lyr0tint`, `lyr1tint`), and
     /// which colour each takes (1 the palette's row by the first colour
@@ -583,6 +597,25 @@ pub struct Look {
     /// A vehicle part's slot map among its paint records, plus one (0:
     /// not a vehicle's; `paint::PaintUse`).
     pub vehicle_paint: u8,
+    /// The two-layer far terrain's second maps (`flora::with_terrain_layers`;
+    /// in [`TERRAIN_SECOND_SLOTS`]).
+    pub terrain_second: Option<[u64; 4]>,
+    /// A two-sided material's back colour and how far a back face is
+    /// mixed toward it (`back_colour`), as f32 bits.
+    pub back_colour: Option<[u32; 4]>,
+    /// A ground shader's wetness values (`ground_wetness`), as f32 bits:
+    /// whether its vertex colour's green is a puddle mask, the baked
+    /// wetness's scale, 0, and 1 (a ground).
+    pub ground_wetness: Option<[u32; 4]>,
+    /// A standard-family material's sheen term (`sheen_terms`), as f32
+    /// bits: its scale on the packed map's height and its bias. The
+    /// weathering reads it back as the surface's height
+    /// (`families/wet.wgsl`'s `weathering_height`).
+    pub sheen: Option<[u32; 2]>,
+    /// An unlit glow (`unlit_glow`): its colour map is what it gives off
+    /// (times the second colour stream and `emissive_colour`), not a
+    /// surface the scene lights.
+    pub glow_alone: bool,
 }
 
 /// The GPU's texture slots of a look: the nine of every material, then a
@@ -615,6 +648,12 @@ pub const LETTERING_SLOT: usize = 9 + 5;
 /// slots, 13 and 14, are left to them).
 pub const VEHICLE_MAP_SLOTS: [usize; 4] = [9 + 6, 9 + 7, 9 + 11, 9 + 8];
 
+/// The four-layer slots the two-layer far terrain's second maps take
+/// (`Look::terrain_second`: colour, bump, specular, mask): the first
+/// layer's colour (read as sRGB), normal and surface maps and the mask (a
+/// terrain has no four layers, no room, special look or two-layer masks).
+pub const TERRAIN_SECOND_SLOTS: [usize; 4] = [9, 9 + 4, 9 + 8, 9 + 12];
+
 /// The four-layer slots a two-layer material's masks take ([`LayerMasks`]:
 /// the first two surface maps' and the mask's).
 pub const LAYER_MASK_SLOTS: [usize; 3] = [9 + 8, 9 + 9, 9 + 12];
@@ -622,6 +661,12 @@ pub const LAYER_MASK_SLOTS: [usize; 3] = [9 + 8, 9 + 9, 9 + 12];
 /// The slot a two-layer material keeps its second layer's material map
 /// in (`Look::layer_material`), one of the four layers' surface maps'.
 pub const LAYER_MATERIAL_SLOT: usize = 9 + 10;
+
+/// The slot a two-layer material keeps its second layer's normal map in
+/// (`Look::layer_normal`): the third layer's normal map's, which only a
+/// vehicle's wear mask takes otherwise (a vehicle's part has no two
+/// layers; its mask is kept where both are named).
+pub const LAYER_NORMAL_SLOT: usize = 9 + 6;
 
 /// A two-layer material's masks (traced in `standard_2lyr`'s programs):
 /// each layer's material map's alpha masks its tint (`lyr0materialbtex`,
@@ -685,6 +730,14 @@ impl Look {
         }
         if let (None, Some(texture)) = (self.uber, self.layer_material) {
             uber[LAYER_MATERIAL_SLOT - 9] = Some(texture);
+        }
+        if let (None, Some(texture)) = (self.uber, self.layer_normal) {
+            uber[LAYER_NORMAL_SLOT - 9] = uber[LAYER_NORMAL_SLOT - 9].or(Some(texture));
+        }
+        if let (None, Some(maps)) = (self.uber, self.terrain_second) {
+            for (slot, texture) in TERRAIN_SECOND_SLOTS.into_iter().zip(maps) {
+                uber[slot - 9] = Some(texture);
+            }
         }
         let plain = [self.colour, self.layer, self.dirt, self.normal, self.specular, self.emissive, self.packed, self.detail, self.palette];
         std::array::from_fn(|k| if k < plain.len() { plain[k] } else { uber[k - plain.len()] })
@@ -1107,7 +1160,11 @@ pub fn look(material: &Material, mesh: &Mesh, library: &Library, own: Option<&Pa
         decal_targets: decal_targets(material),
         layer_masks: layer_masks(material, library, own).filter(|_| layer.is_some()),
         layer_material: by_name(material, library, own, &["lyr1materialatex"]).filter(|_| layer.is_some()),
+        layer_normal: by_name(material, library, own, &["lyr1normaltex"]).filter(|_| layer.is_some()),
+        layer_bumpiness: layer.map(|_| layer_bumpiness(material)),
+        layer_share_alone: material.value(SHARE_ALONE_SWITCH).is_some_and(|v| v.value[0] != 0.0),
         surface: standard_surface(material).filter(|_| layer.is_none()),
+        back_colour: back_colour(material),
         emissive_colour: material.value(hash("emissivecolormultiplier")).filter(|v| v.count >= 3).map(|v| [v.value[0], v.value[1], v.value[2]].map(f32::to_bits)),
         dirt: in_role(material, library, own, Role::Dirt).map(|(id, _)| id),
         ..Look::default()
@@ -1199,6 +1256,23 @@ fn detail_values(material: &Material) -> Option<[[u32; 4]; 4]> {
 
 /// A two-layer material's blend values (`Look::layer_blend`), as f32
 /// bits; none if it states neither the intensity nor the offset.
+/// The value (named by its hash; its name is not known) that switches a
+/// two-layer material's second layer's weight from its share times its
+/// colour's alpha (0) to its share alone (traced in `standard_2lyr`'s and
+/// `standard_2lyr_interior`'s programs; the evaluator's retro-decal note
+/// 2.2, at 0x120).
+const SHARE_ALONE_SWITCH: u32 = 0xd6de_9e14;
+
+/// A two-layer material's bumpiness per layer, as f32 bits
+/// (`Look::layer_bumpiness`; read in the retroreflecting two-layer
+/// decal's values at 0x0c and 0x40, the evaluator's retro-decal note);
+/// the first layer's is `bumpiness` where only that is stated.
+fn layer_bumpiness(material: &Material) -> [u32; 2] {
+    let get = |name: &str| material.value(hash(name)).map(|v| v.value[0]);
+    let first = get("lyr0bumpiness").or_else(|| get("bumpiness"));
+    [first.unwrap_or(1.0), get("lyr1bumpiness").unwrap_or(1.0)].map(f32::to_bits)
+}
+
 fn layer_blend(material: &Material) -> Option<[u32; 3]> {
     let get = |name: &str| material.value(hash(name)).map(|v| v.value[0]);
     let (intensity, offset) = (get("blendintensity"), get("blendoffset"));

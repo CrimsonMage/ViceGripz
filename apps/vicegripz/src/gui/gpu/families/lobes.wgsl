@@ -72,7 +72,7 @@ fn lobes_begin(input: LobeInput) {
     // the anisotropy's tiling (1 for the others).
     let terms = record.uber.contrast;
     let scale = select(vec2<f32>(1.0), terms.yz, xlate_program() == XLATE_ANISOTROPY);
-    let texel = textureSample(material_textures[record.maps.normal0], linear_repeat, input.uv * scale);
+    let texel = textureSampleBias(material_textures[record.maps.normal0], linear_repeat, input.uv * scale, frame.temporal.y);
     lobe_state.retroreflection = retroreflection_mask(texel, input.packed_alpha);
     iridescence_begin(texel);
     anisotropy_begin(texel, input.normal, input.tangent);
@@ -130,32 +130,39 @@ fn anisotropic_specular(s: Surface, l: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     return f * d * visibility * nol;
 }
 
-// A glass-bead retroreflector (the title's RETROREFLECTION lobe, traced):
-// light is bent into the beads' cover (Snell, index 1.5), sent back the
-// way it came and bent out again. The lobe is the GGX distribution about
-// the refracted view's mirror (it peaks where the light comes from the
-// eye), with the Smith visibility on the refracted directions and the
-// cover's transmittance both ways (Schlick's at 0.04), tinted by the
-// albedo. The title's polynomial fits of the multiple scattering are left
-// out.
+// A glass-bead retroreflector (the title's RETROREFLECTION lobe in its
+// tiled lighting, traced: the evaluator's retro-decal note, 6.2): a GGX
+// distribution in the angle between the light and the eye (it peaks
+// where the light sits at the eye) of a fixed width, not the surface's
+// roughness; the Smith masking of the light refracted into the beads
+// (index 1.5) twice, and of the light and the eye; the cover's
+// transmittance both ways (Schlick's at 0.04); over pi, tinted by the
+// albedo. The title's strength on it (its weather table's [300]) is 1.
 fn retroreflection_lobe(s: Surface, l: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     let n = s.normal;
-    let nol = dot(n, l);
-    let nov = dot(n, v);
-    if nol <= 0.0 || nov <= 0.0 {
+    let nol = clamp(dot(n, l), 0.0, 1.0);
+    if nol <= 0.0 {
         return vec3<f32>(0.0);
     }
-    // The refracted cosines (1 - sin² / 1.5²) and directions (the part
-    // along the surface shrunk by the index), toward the outside.
-    let cos_l = sqrt(max(0.0, 1.0 - (1.0 - nol * nol) * 0.44444448));
-    let cos_v = sqrt(max(0.0, 1.0 - (1.0 - nov * nov) * 0.44444448));
-    let inner_l = normalize(n * cos_l + (l - n * nol) / 1.5);
-    let inner_v = normalize(n * cos_v + (v - n * nov) / 1.5);
-    let back = 2.0 * cos_v * n - inner_v;
-    let h = normalize(inner_l + back);
-    let a = max(0.001, s.roughness * s.roughness);
-    let through = 0.96 * (1.0 - pow(1.0 - nol, 5.0)) * 0.96 * (1.0 - pow(1.0 - nov, 5.0));
-    return s.albedo * d_ggx(clamp(dot(n, h), 0.0, 1.0), a) * v_smith(cos_v, cos_l, a) * through * nol;
+    let nov = clamp(abs(dot(n, v)), 1e-4, 1.0);
+    let toward_eye = clamp(dot(l, v), 0.0, 1.0);
+    let width2 = RETRO_WIDTH * RETRO_WIDTH;
+    let spread = toward_eye * toward_eye * (width2 - 1.0) + 1.0;
+    let distribution = width2 / (spread * spread);
+    let refracted = max(1e-4, 1.0 - (1.0 - nol * nol) / 2.25);
+    let masking = retro_masking(refracted) * retro_masking(refracted) * retro_masking(nol * nol) * retro_masking(nov * nov);
+    let through = 0.96 * (1.0 - pow(1.0 - nov, 5.0)) * 0.96 * (1.0 - pow(1.0 - nol, 5.0));
+    return s.albedo * (through * nol * distribution * masking / (nov * PI));
+}
+
+// The retroreflector's lobe width: the square of the title's weather
+// table's [292] (0.75, measured in the captured frames), for every light.
+const RETRO_WIDTH: f32 = 0.5625;
+
+// The Smith masking of one direction of squared cosine `cos2` at the
+// retroreflector's width.
+fn retro_masking(cos2: f32) -> f32 {
+    return 2.0 / (1.0 + sqrt(1.0 + RETRO_WIDTH * RETRO_WIDTH * (1.0 - cos2) / cos2));
 }
 
 // The hook in the scene's BRDF: the standard lobes `standard` of a light

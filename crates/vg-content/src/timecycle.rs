@@ -274,7 +274,8 @@ fn composed_entry(item: &str) -> Option<(String, Composed)> {
     let wind = element_text(item, "ModWind").filter(|w| !w.is_empty())?;
     let data = element_text(item, "DataName")?;
     let name = element_text(item, "Name")?;
-    Some((data, Composed { name, wind, fetch: element_text(item, "ModFetch").unwrap_or_default() }))
+    let module = |tag: &str| element_text(item, tag).unwrap_or_default();
+    Some((data, Composed { name, wind, fetch: module("ModFetch"), precipitation: module("ModPrecipitation") }))
 }
 
 /// The bytes of an XML payload read before deciding whether it is a cycle.
@@ -422,12 +423,12 @@ mod tests {
     #[test]
     fn the_weathers_file_gives_each_record_its_wind_and_composed_weathers() {
         let xml = "<CContentsOfWeatherXmlFile><WeatherTypeDatas><Item><Name>CLEAR</Name><WindMin value=\"0.5\" /><WindMax value=\"2.0\" /><WindAngle value=\"140\" /><WindGustsSpeedMin value=\"9\" /><WindGustsSpeedMax value=\"15\" /><Rain value=\"0\" /><TimeCycleName>CLOUDSCAPE_CLEAR</TimeCycleName></Item></WeatherTypeDatas>\
-                   <WeatherTypes><Item><Name>CLEAR</Name><DataName>CLEAR</DataName><ModWind /><ModFetch /></Item><Item><Name>AM_Clear</Name><DataName>clear</DataName><ModWind>W_MOD_wind_mid</ModWind><ModFetch>W_MOD_fetch_High</ModFetch></Item></WeatherTypes></CContentsOfWeatherXmlFile>";
+                   <WeatherTypes><Item><Name>CLEAR</Name><DataName>CLEAR</DataName><ModWind /><ModFetch /></Item><Item><Name>AM_Clear</Name><DataName>clear</DataName><ModWind>W_MOD_wind_mid</ModWind><ModFetch>W_MOD_fetch_High</ModFetch><ModPrecipitation>W_MOD_precip_60_rain</ModPrecipitation></Item></WeatherTypes></CContentsOfWeatherXmlFile>";
         let read = weathers(xml.as_bytes());
         assert_eq!(read.len(), 1);
         let clear = &read[0];
         assert_eq!((clear.wind.speed, clear.wind.angle, clear.wind.gust_speed), ([0.5, 2.0], 140.0, [9.0, 15.0]));
-        assert_eq!(clear.composed, vec![Composed { name: "AM_Clear".into(), wind: "W_MOD_wind_mid".into(), fetch: "W_MOD_fetch_High".into() }]);
+        assert_eq!(clear.composed, vec![Composed { name: "AM_Clear".into(), wind: "W_MOD_wind_mid".into(), fetch: "W_MOD_fetch_High".into(), precipitation: "W_MOD_precip_60_rain".into() }]);
     }
 
     #[test]

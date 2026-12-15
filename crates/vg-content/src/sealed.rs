@@ -30,6 +30,43 @@ pub fn workspace() -> Option<PathBuf> {
     at.join("input").is_dir().then_some(at)
 }
 
+/// The native table's extension of metadata members, and the largest
+/// read (the vehicles' handling is 3.8 MB).
+const METADATA: &str = "#mt";
+const MAX_METADATA: u64 = 32 << 20;
+
+/// Hands `found` every plain payload (`PSIN`) among the metadata members
+/// of the archive at `path` and the archives within it, read through
+/// the native tables: the model sets, the scenario info files and the
+/// people's profiles are ciphered in the data archive, so the scan does
+/// not find them as items.
+pub fn each_payload(workspace: &Path, path: &Path, found: &mut dyn FnMut(&[u8])) {
+    let Ok(reader) = Reader::open(workspace) else {
+        return;
+    };
+    if let Ok(archive) = reader.archive_at(path) {
+        payloads_in(&archive, found);
+    }
+}
+
+fn payloads_in(archive: &Archive, found: &mut dyn FnMut(&[u8])) {
+    for e in archive.entries() {
+        if e.is_archive() {
+            if let Ok(child) = archive.open_child(e.slot) {
+                payloads_in(&child, found);
+            }
+            continue;
+        }
+        if e.resource_parts().is_some() || e.size > MAX_METADATA || e.type_extension() != METADATA {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if archive.copy_to(e.slot, &mut bytes).is_ok() && bytes.starts_with(b"PSIN") {
+            found(&bytes);
+        }
+    }
+}
+
 /// The reader of the workspace and `archive` opened through its native
 /// table ([`Reader::archive_at`]).
 pub fn open(workspace: &Path, archive: &Path) -> Option<(Reader, Archive)> {

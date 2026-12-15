@@ -178,7 +178,7 @@ impl WorldView {
             Some((rooms, world, outside)) => {
                 let props: &[Instance] = if outside { &shown.props } else { &[] };
                 let started = std::time::Instant::now();
-                let response = self.view.show_layers(ui, &[&rooms, &world, props, self.traffic.instances()]);
+                let response = self.view.show_layers(ui, &[&rooms, &world, props, self.traffic.instances(), self.people.instances()]);
                 crate::gui::gpu::phases::ui_part(crate::gui::gpu::phases::UiPart::View, started);
                 response
             }
@@ -186,23 +186,30 @@ impl WorldView {
                 let started = std::time::Instant::now();
                 // The region's own instances keep their runs of a model
                 // while they stand (not while the plan before is drawn
-                // on with them); the traffic's change every frame.
+                // on with them); the traffic's and the people's change
+                // every frame.
                 let drawn = shown.drawn();
                 let world_key = matches!(drawn, std::borrow::Cow::Borrowed(_)).then_some(shown.models_key);
-                let keys = [world_key, Some(shown.models_key), None];
-                let response = self.view.show_layers_kept(ui, &[&drawn, &shown.props, self.traffic.instances()], &keys);
+                let keys = [world_key, Some(shown.models_key), None, None];
+                let response = self.view.show_layers_kept(ui, &[&drawn, &shown.props, self.traffic.instances(), self.people.instances()], &keys);
                 crate::gui::gpu::phases::ui_part(crate::gui::gpu::phases::UiPart::View, started);
                 response
             }
         })
     }
 
-    /// The interior section of the inspector: enter or leave, the rooms
-    /// with their entities, the eye's room, the culling by portals.
+    /// The interior section of the inspector: every optional set shown or
+    /// the defaults, enter or leave, the rooms with their entities, the
+    /// eye's room, the culling by portals, the entered interior's sets.
     pub(super) fn interior_section(&mut self, ui: &mut egui::Ui) {
         let Some(data) = self.data.clone() else {
             return;
         };
+        let mut every = data.world.shows_every_set();
+        let tip = "Show all the optional sets of every interior (a gym's gear, a flat's furniture), which the title switches on by script; some are other states of the same rooms and overlap. A set switched by hand keeps its choice.";
+        if kit::toggle(ui, &mut every, "\u{25a6}", "Every optional set", tip) {
+            self.show_every_set(ui.ctx(), every);
+        }
         let Some(inside) = &mut self.inside else {
             self.enter_buttons(ui);
             return;
@@ -231,9 +238,19 @@ impl WorldView {
         for (n, room) in layout.rooms.iter().enumerate() {
             room_row(ui, inside, (n as u16, room, counts[n]), dictionary);
         }
+        self.sets_panel(ui, &data, mine);
         if leave {
             self.leave_interior();
         }
+    }
+
+    /// Shows every optional set of every interior (`on`), or each
+    /// instance's defaults, and plans the region again.
+    pub(super) fn show_every_set(&mut self, ctx: &egui::Context, on: bool) {
+        if let Some(data) = &self.data {
+            data.world.show_every_set(on);
+        }
+        self.choose(ctx);
     }
 
     /// Enter and Go in, with a line on what they do.

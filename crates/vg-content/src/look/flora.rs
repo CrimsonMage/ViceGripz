@@ -97,6 +97,13 @@ pub enum Program {
     /// the normal toward the eye from 50 m out. It reads no material
     /// value.
     Terrain = 9,
+    /// The two-layer far terrain (`terrain_lod_2lyr_grass_wetness`; traced
+    /// by the evaluator, terrain note 2.1): the terrain's program over
+    /// four maps each mixed with a second (`TERRAIN_SECOND_PARAMETERS`,
+    /// read at the second coordinates) by the second colour stream's
+    /// green, texel by texel, before anything else. It reads no material
+    /// value either.
+    TerrainTwoLayers = 10,
 }
 
 /// What a family program draws a material with.
@@ -129,14 +136,43 @@ impl Flora {
     }
 
     /// Whether its vertex program reads the second set of coordinates
-    /// (a cable's radius and sway weight).
+    /// (a cable's radius and sway weight, the two-layer terrain's second
+    /// maps).
     pub fn second_set(&self) -> bool {
-        self.program == Program::Cable
+        matches!(self.program, Program::Cable | Program::TerrainTwoLayers)
+    }
+
+    /// Whether it is the far terrain's program, of one layer or two.
+    pub fn is_terrain(&self) -> bool {
+        matches!(self.program, Program::Terrain | Program::TerrainTwoLayers)
     }
 
     /// The values as floats.
     pub fn floats(&self) -> [[f32; 4]; FLORA_ROWS] {
         std::array::from_fn(|k| self.values[k].map(f32::from_bits))
+    }
+}
+
+/// The two-layer far terrain's second maps, by their parameters' names:
+/// colour, bump (a normal in the world's axes), specular and mask, the
+/// first layer's `diffusetex`, `bumptexture`, `speculartexture` and
+/// `materialbtexture` (the evaluator's terrain note 2.1, read with the
+/// texture record's words the program pairs).
+pub const TERRAIN_SECOND_PARAMETERS: [&str; 4] = ["diffusetex2", "bumptexture2", "speculartexture2", "materialbtexture2"];
+
+/// A far terrain's program and, for the two-layer one, its second maps
+/// in the order of [`TERRAIN_SECOND_PARAMETERS`], found by `find` from a
+/// parameter's name. Without all four the two layers cannot be mixed
+/// map by map as the title mixes them, and the first layer is drawn
+/// alone (the one-layer program). Other programs pass through.
+pub fn with_terrain_layers(flora: Option<Flora>, find: impl Fn(&str) -> Option<u64>) -> (Option<Flora>, Option<[u64; 4]>) {
+    let Some(two) = flora.filter(|f| f.program == Program::TerrainTwoLayers) else {
+        return (flora, None);
+    };
+    let [colour, bump, specular, mask] = TERRAIN_SECOND_PARAMETERS.map(find);
+    match (colour, bump, specular, mask) {
+        (Some(colour), Some(bump), Some(specular), Some(mask)) => (Some(two), Some([colour, bump, specular, mask])),
+        _ => (Some(Flora { program: Program::Terrain, ..two }), None),
     }
 }
 
@@ -272,7 +308,7 @@ pub fn of(shader: &str, material: &Material) -> Option<Flora> {
     let wind = shader.contains("wind") || program == Program::Cable;
     let rows = match program {
         Program::Leaves => leaves_values(material),
-        Program::Trunk | Program::Imposter | Program::Terrain => [[0.0; 4]; FLORA_ROWS],
+        Program::Trunk | Program::Imposter | Program::Terrain | Program::TerrainTwoLayers => [[0.0; 4]; FLORA_ROWS],
         Program::Grass => grass_values(material),
         Program::Cable => cable_values(material),
         Program::Emissive => emissive_values(shader, material),
@@ -300,10 +336,11 @@ fn program_of(shader: &str) -> Option<Program> {
     if shader.starts_with("trunk") {
         return Some(Program::Trunk);
     }
-    // The two-layer terrain (`terrain_lod_2lyr_grass_wetness`) mixes two
-    // sets of these maps; not yet.
     if shader == "terrain_lod_grass_wetness" {
         return Some(Program::Terrain);
+    }
+    if shader == "terrain_lod_2lyr_grass_wetness" {
+        return Some(Program::TerrainTwoLayers);
     }
     if ["vehicle", "ped_", "weapon"].iter().any(|w| shader.contains(w)) {
         return None;
@@ -567,7 +604,24 @@ mod tests {
         assert_eq!(of("grass_batch_lod_wind", &Material::default()).map(|f| (f.program, f.wind)), Some((Program::Grass, true)));
         assert_eq!(of("grass_batch_decal", &Material::default()), None);
         assert_eq!(of("terrain_lod_grass_wetness", &Material::default()).map(|f| (f.program, f.wind, f.cuts())), Some((Program::Terrain, false, false)));
-        assert_eq!(of("terrain_lod_2lyr_grass_wetness", &Material::default()), None);
+        let two = of("terrain_lod_2lyr_grass_wetness", &Material::default()).unwrap();
+        assert_eq!((two.program, two.wind, two.cuts(), two.second_set(), two.is_terrain()), (Program::TerrainTwoLayers, false, false, true, true));
+    }
+
+    #[test]
+    fn the_two_layer_terrain_takes_its_second_maps_or_draws_its_first_alone() {
+        let two = of("terrain_lod_2lyr_grass_wetness", &Material::default());
+        let keys = |name: &str| TERRAIN_SECOND_PARAMETERS.iter().position(|p| *p == name).map(|k| 10 + k as u64);
+        let (flora, maps) = with_terrain_layers(two, keys);
+        assert_eq!((flora.map(|f| f.program), maps), (Some(Program::TerrainTwoLayers), Some([10, 11, 12, 13])));
+        // One map missing: the first layer alone.
+        let (flora, maps) = with_terrain_layers(two, |name| keys(name).filter(|_| name != "speculartexture2"));
+        assert_eq!((flora.map(|f| f.program), maps), (Some(Program::Terrain), None));
+        assert!(!flora.unwrap().second_set());
+        // Other programs pass through untouched.
+        let one = of("terrain_lod_grass_wetness", &Material::default());
+        assert_eq!(with_terrain_layers(one, keys), (one, None));
+        assert_eq!(with_terrain_layers(None, keys), (None, None));
     }
 
     #[test]

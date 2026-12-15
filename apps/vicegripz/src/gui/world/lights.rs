@@ -238,9 +238,12 @@ impl WorldLights {
         self.chosen_for = Some(circle);
     }
 
-    /// Whether the lights are read: a picture waits for them.
-    pub(super) fn settled(&self) -> bool {
-        self.reading.is_none() && self.all.is_some()
+    /// Whether the lights are read: a picture of a region waits for
+    /// them. They are read only while a region is drawn (`feed`), so
+    /// another view (the Map, the Models tab) does not wait: it waited
+    /// for ever, and its picture was never taken.
+    pub(super) fn settled_for(&self, region: bool) -> bool {
+        !region || (self.reading.is_none() && self.all.is_some())
     }
 }
 
@@ -285,6 +288,13 @@ fn read(data: Arc<Data>, cache: PathBuf, ctx: egui::Context) -> Receiver<Read> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_region_waits_for_the_lights() {
+        let unread = super::WorldLights::default();
+        assert!(!unread.settled_for(true));
+        assert!(unread.settled_for(false));
+    }
+
     use super::*;
 
     #[test]

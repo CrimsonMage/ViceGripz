@@ -73,6 +73,11 @@ pub struct Mesh {
     /// The block's own tangent per point (x, y, z and the bitangent's
     /// sign, `unpack_frame`); empty if it packs none.
     pub tangents: Vec<[f32; 4]>,
+    /// The second set of coordinates' own tangent per point
+    /// ([`slot::TANGENT2`], [`unpack_second_tangent`]), which the
+    /// four-layer and two-layer programs light a second-set layer's
+    /// normal map in; empty if the block packs none.
+    pub tangents2: Vec<[f32; 4]>,
     /// The first colour stream per point (red reads as the natural
     /// ambient occlusion: 255 open, lower in corners and under eaves);
     /// empty if the block has none.
@@ -112,6 +117,7 @@ impl Mesh {
         let normals = stored.unwrap_or_else(|| face_normals(&points, &triangles));
         Mesh {
             tangents: frames.map(|f| f.into_iter().map(|t| t.1).collect()).unwrap_or_default(),
+            tangents2: block.second_tangents().unwrap_or_default(),
             uvs: block.uvs(0).unwrap_or_default(),
             uvs2: block.uvs(1).unwrap_or_default(),
             colours: block.colours().unwrap_or_default(),
@@ -249,6 +255,9 @@ pub mod slot {
     pub const NORMAL: usize = 2;
     /// The first set of texture coordinates; the second follows it.
     pub const UV: usize = 3;
+    /// The second set of coordinates' tangent frame (the four-layer and
+    /// two-layer ground have it).
+    pub const TANGENT2: usize = 11;
     /// A second colour stream (layered materials have it).
     pub const COLOUR2: usize = 12;
     /// A third colour stream (an interior's windows have it).
@@ -275,6 +284,9 @@ pub mod tag {
     /// 4 bytes: a normal as two 10-bit numbers on an octahedron (bits
     /// 0-9 and 10-19); the upper 12 bits (the tangent's frame) not read.
     pub const NORMAL: u8 = 0x21;
+    /// 4 bytes: a tangent as three 10-bit numbers and a 2-bit sign
+    /// ([`unpack_second_tangent`](super::unpack_second_tangent)).
+    pub const TANGENT: u8 = 0x27;
     /// 4 bytes: texture coordinates as two signed 16-bit numbers, 8192
     /// to one.
     pub const SHORT_UV: u8 = 0x28;
@@ -336,6 +348,20 @@ pub fn unpack_frame(word: u32) -> ([f32; 3], [f32; 4]) {
     };
     let normal = if normal.iter().map(|c| c * c).sum::<f32>() < 0.1 { [0.0, 0.0, 1.0] } else { normal };
     (normal, [tangent[0], tangent[1], tangent[2], sign])
+}
+
+/// A second tangent frame's word (slot 11, tag 0x27; read in the
+/// four-layer mesh programs, the evaluator's ground-uv note 1): x, y and
+/// z as 10-bit numbers from the low bits up (0 to 1,023 for -1 to 1),
+/// made unit, and the bitangent's sign in the top two bits (0 to 3 for
+/// -1 to 1). Read so the tangents are of unit length and lie in the
+/// surface, and the signs follow the second set's handedness (measured).
+pub fn unpack_second_tangent(word: u32) -> [f32; 4] {
+    let field = |shift: u32| (word >> shift & 1023) as f32 * 2.0 / 1023.0 - 1.0;
+    let [x, y, z] = [field(0), field(10), field(20)];
+    let length = (x * x + y * y + z * z).sqrt().max(1e-9);
+    let sign = if word >> 30 >= 2 { 1.0 } else { -1.0 };
+    [x / length, y / length, z / length, sign]
 }
 
 /// The tangent `angle` radians about the unit normal `n` from the frame
@@ -513,6 +539,13 @@ impl<'a> Block<'a> {
     pub fn frames(&self) -> Option<Vec<([f32; 3], [f32; 4])>> {
         let packed = self.stream::<4>(slot::NORMAL, tag::NORMAL)?;
         Some(packed.map(|v| unpack_frame(u32::from_le_bytes(v))).collect())
+    }
+
+    /// The second set of coordinates' tangents, where the block has them
+    /// ([`unpack_second_tangent`]).
+    pub fn second_tangents(&self) -> Option<Vec<[f32; 4]>> {
+        let packed = self.stream::<4>(slot::TANGENT2, tag::TANGENT)?;
+        Some(packed.map(|v| unpack_second_tangent(u32::from_le_bytes(v))).collect())
     }
 
     /// Texture coordinates of set `set` (0 or 1), v growing downward.
@@ -1130,6 +1163,16 @@ pub(crate) mod tests {
         // Buffers are whole words.
         out.resize(out.len().next_multiple_of(4), 0);
         out
+    }
+
+    #[test]
+    fn a_second_tangent_unpacks_x_from_the_low_bits_and_its_sign_from_the_top_two() {
+        // x 1 (1023), y and z 0 (the middles, 511.5 rounded down), sign 3.
+        let word = 1023 | 511 << 10 | 511 << 20 | 3 << 30;
+        let [x, y, z, sign] = unpack_second_tangent(word);
+        assert!((x - 1.0).abs() < 1e-3 && y.abs() < 1e-2 && z.abs() < 1e-2);
+        assert_eq!(sign, 1.0);
+        assert_eq!(unpack_second_tangent(1023)[3], -1.0);
     }
 
     #[test]

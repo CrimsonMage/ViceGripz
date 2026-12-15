@@ -48,16 +48,33 @@ fn covers(slot: Slot) -> &'static [Slot] {
     }
 }
 
+/// The variant `chosen` if it is a whole one, else the first whole one
+/// there is.
+fn whole(variants: &[(String, u32)], chosen: usize) -> Option<usize> {
+    let is_whole = |v: usize| variants.get(v).is_some_and(|(words, _)| WHOLE.contains(&words.as_str()));
+    if is_whole(chosen) {
+        return Some(chosen);
+    }
+    WHOLE.iter().find_map(|w| variants.iter().position(|(words, _)| words == w))
+}
+
 /// The garment word of a drawable's label (`tshirtcrewneck 000` →
 /// `tshirtcrewneck`).
 fn garment_of(label: &str) -> &str {
     label.split(' ').next().unwrap_or(label)
 }
 
+/// The variants of a body section that are the whole of it (no skin cut
+/// away), the better first.
+const WHOLE: [&str; 2] = ["full", "nude_cull"];
+
 /// `choice` with the body sections cut to fit what is worn: each section
 /// covered by a garment takes the variant named for it, or is left out
-/// where the garment hides it whole and shoes are worn. Where nothing is
-/// worn over a section it is left as chosen.
+/// where the garment hides it whole and shoes are worn. Where no cut fits
+/// what is worn over a section (or nothing is), it is whole: a whole
+/// variant chosen stays, a cut chosen gives way to [`WHOLE`]'s first (a
+/// body type's first variant can be a cut: `mr1`'s upper body's is the
+/// t-shirt's, which left a bare chest open).
 pub fn covered(ped: &Ped, choice: &PedChoice) -> PedChoice {
     let mut out = choice.clone();
     if ped.animal {
@@ -86,6 +103,8 @@ pub fn covered(ped: &Ped, choice: &PedChoice) -> PedChoice {
             out[k] = Some((d, v));
         } else if garments.iter().any(|g| hides_whole(g, s.slot)) && (s.slot != Slot::Feet || worn(Slot::Shoes)) {
             out[k] = None;
+        } else if let Some(v) = whole(variants, out[k].map_or(0, |(_, v)| v)) {
+            out[k] = Some((d, v));
         }
     }
     out
@@ -150,5 +169,16 @@ mod tests {
         assert_eq!(shod[1], None);
         let barefoot = covered(&ped, &vec![None, Some((0, 0)), None, Some((0, 0)), None]);
         assert_eq!(barefoot[1], Some((0, 0)));
+    }
+
+    #[test]
+    fn a_cut_chosen_with_nothing_over_it_gives_way_to_the_whole_section() {
+        let mut ped = made_up();
+        // `mr1`'s upper body: its first variant is the t-shirt's cut.
+        ped.slots[0] = slot(Slot::Hands, &[("hand 000", &["tshirt_a02", "tshirt_b00", "nude_cull", "nude_cull_fp"])]);
+        let bare = covered(&ped, &vec![Some((0, 0)), None, None, None, None]);
+        assert_eq!(bare[0], Some((0, 2)), "a bare chest: the whole upper body");
+        let dressed = covered(&ped, &vec![Some((0, 0)), None, Some((0, 0)), None, None]);
+        assert_eq!(dressed[0], Some((0, 0)), "under a t-shirt: its cut");
     }
 }

@@ -228,6 +228,7 @@ impl WorldView {
                     self.choose(ctx);
                 }
             }
+            "allsets" => self.show_every_set(ctx, true),
             "turn" => self.view.turn += number.to_radians(),
             "tilt" => self.view.tilt = (self.view.tilt + number.to_radians()).clamp(-1.55, 1.55),
             "teleport" => {

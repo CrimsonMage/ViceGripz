@@ -17,8 +17,10 @@ use crate::lod::StandIn;
 use crate::world::{Archive, ModelEntry, World};
 
 mod grass;
+mod point_props;
 mod raw;
 pub use grass::add_grass;
+pub use point_props::{PlacedPointProp, add_point_props};
 pub use raw::{RawModel, RawPart, drawable_raw, load_raw, load_with_raw};
 
 /// One mesh of a model with the material it is drawn with.
@@ -484,6 +486,9 @@ pub struct Region {
     pub props: Vec<ListedProp>,
     /// Placements drawn as the ground's underlay ([`add_underlay`]).
     pub underlay: Vec<u32>,
+    /// The props of the scenario points about the eye
+    /// ([`add_point_props`]).
+    pub point_props: Vec<PlacedPointProp>,
 }
 
 /// The models a region about `ahead` (where the eye will be) draws that

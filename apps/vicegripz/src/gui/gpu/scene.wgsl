@@ -46,13 +46,32 @@ struct FrameUniforms {
     wind: WindBlock,
     // x 1 at night, 0 by day (the emissive layers' night multiplier); y
     // 1 where the sun's shadows were traced by rays (`ray_shadow`); z 1
-    // where the screen's reflections were traced (`screen_reflections`).
+    // where the screen's reflections were traced (`screen_reflections`);
+    // w the standing water's tint map's place in the texture table (0
+    // none: `standing_tint`).
     hour: vec4<f32>,
-    // x the rooms the rooms' buffer holds (`rooms`), z how wet the world
-    // is and w how soaked (0 to 1: the timecycle's rain).
+    // x the rooms the rooms' buffer holds (`rooms`), y the standing
+    // water's density map's place in the texture table (0 none), z how
+    // wet the world is and w how soaked (0 to 1: the timecycle's rain).
     indoor: vec4<f32>,
     // The sea's waves (`wind.wgsl`).
     sea: SeaState,
+    // What the temporal resolve (`temporal.wgsl`) asks of the frame,
+    // all 0 where it does not run: x the screen doors' phase, 0 to 63
+    // (the title moves their noise each frame for the resolve to
+    // average); y the mip bias of the materials' textures (`biased`).
+    temporal: vec4<f32>,
+}
+
+// A texture read's gradient scaled by the frame's mip bias, for the
+// reads that pass their own gradients (the others pass the bias). The
+// resolve averages the frames' jittered pixels, a pixel-wide box over
+// the picture; the textures are read that much sharper to keep their
+// detail, as the title's samplers (read at its two-thirds-sized render)
+// are biased by its ratio (the evaluator's ground-fidelity note, 3.2:
+// inferred).
+fn biased(gradient: vec2<f32>) -> vec2<f32> {
+    return gradient * exp2(frame.temporal.y);
 }
 
 // A light near the eye: its place and reach in metres, its colour as
@@ -173,6 +192,16 @@ struct UberValues {
     // antialiasing, the grazing roughening.
     surface_tint: vec4<f32>,
     surface_terms: vec4<f32>,
+    // A four-layer material's wide normal map's coordinate set (x: 1 the
+    // first, 2 the second, 0 not drawn; `uber_wide_normal`).
+    wide_set: vec4<f32>,
+    // A four-layer material's height scale and bias per layer, as the
+    // weathering reads its heights (`uber_weathering_height`).
+    height_scale: vec4<f32>,
+    height_bias: vec4<f32>,
+    // A four-layer material's switch per layer that hands the layer's
+    // share to the tile's terrain term (1 the ground shows; `ground.wgsl`).
+    terrain_switches: vec4<f32>,
 }
 
 // The draw's material: its record among the frame's, a uniform reached by
@@ -181,7 +210,8 @@ struct UberValues {
 // A material's maps' places in `material_textures` (`look::Uber`'s
 // slots, in this order): colour, second layer, grime, normal, specular,
 // emissive, packed, detail, tint palette, then a four-layer material's
-// colours, normal maps, surface maps and mask, and the overlay. Colour
+// colours, normal maps, surface maps and mask, the overlay, and its wide
+// normal map (`uber_wide_normal`). Colour
 // maps come through sRGB views (linear when sampled). Named fields, not
 // an array indexed by a constant passed to a function: an index read
 // straight from the record is one the shader can prove is the same over
@@ -210,7 +240,7 @@ struct MapSlots {
     surface3: u32,
     mask: u32,
     overlay: u32,
-    unused: u32,
+    wide_normal: u32,
 }
 
 struct MaterialRecord {
@@ -301,7 +331,9 @@ struct Varyings {
     @location(7) stream: vec4<f32>,
     @location(8) second: vec4<f32>,
     // An interior window's room (`families/interior.wgsl`): its place on
-    // the room cell's front (xy) and the room's size (zw), its codes.
+    // the room cell's front (xy) and the room's size (zw), its codes. On
+    // a four-layer part (no room) `room_cell` is the second set's tangent
+    // frame (`uber_sample`) and `room_codes` its third colour stream.
     @location(10) room_cell: vec4<f32>,
     @location(12) room_codes: vec4<f32>,
     // The tint palette's colours at the vertex (`palette_tint`): by the
@@ -339,11 +371,16 @@ fn instance_colour(i: Instance) -> vec4<f32> {
 // The complement covers exactly the pixels the plain share leaves, so a
 // list dithering out and the coarser one dithering in over the same band
 // never both draw or both miss a pixel.
+// How far the screen door's noise moves a frame, in pixels along both
+// axes (the title's, read: its noise taken at the pixel plus this times
+// the frame's phase).
+const DOOR_STEP: f32 = 5.588238;
+
 fn dither_fade(in: Varyings) {
     if in.fade.x >= 1.0 && in.fade.y < 0.5 {
         return;
     }
-    let threshold = fract(52.982918 * fract(dot(floor(in.position.xy), vec2<f32>(0.06711056, 0.00583715))));
+    let threshold = fract(52.982918 * fract(dot(floor(in.position.xy) + DOOR_STEP * frame.temporal.x, vec2<f32>(0.06711056, 0.00583715))));
     let covers = select((threshold < in.fade.x), (threshold >= in.fade.x), (in.fade.y >= 0.5));
     // Through the sample mask the scene's entry points return
     // (`flora_coverage`), not a discard.
@@ -402,6 +439,12 @@ fn transformed(v: Vertex, i: Instance) -> Varyings {
     out.second = v.second;
     out.room_cell = vec4<f32>(v.room_place, v.room_size);
     out.room_codes = v.room_codes;
+    // A four-layer part has no room: its second set's tangent frame rides
+    // in the room's words instead (`gpu::second_frame_words`), turned as
+    // the first is; so does a two-layer part's second layer's.
+    if has(11u) || (two_layer_terms().z == 1.0 && !has_room()) {
+        out.room_cell = vec4<f32>(turn(i, vec3<f32>(v.room_place, v.room_size.x)), v.room_size.y);
+    }
     // Grass has no room: its instance's up axis rides here instead, the
     // ground's normal it is shaded toward (`grass_normal`).
     if flora_program() == FLORA_GRASS {
@@ -859,50 +902,68 @@ struct Sampled {
     detail: vec4<f32>,
     // A four-layer material's puddle depth (`uber_puddle`), 0 for others.
     puddle: f32,
+    // A four-layer material's height as the weathering reads it, about
+    // mid-grey (`uber_weathering_height`); 0 for others.
+    ground_height: f32,
+    // A two-layer material's second normal map (`layer_normal`), at the
+    // second layer's coordinates; flat for others.
+    layer_normal: vec4<f32>,
+    // A four-layer material's wide normal map (rgb) and its strength by
+    // the layers' weights (a; `uber_wide_normal`); 0 strength for others.
+    wide_normal: vec4<f32>,
 }
 
 fn sample_all(uv: vec2<f32>, uv2: vec2<f32>) -> Sampled {
     var s: Sampled;
-    s.colour = textureSample(material_textures[record.maps.colour], linear_repeat, uv);
-    s.layer = textureSample(material_textures[record.maps.layer], linear_repeat, uv2);
-    s.dirt = textureSample(material_textures[record.maps.dirt], linear_repeat, uv);
-    s.normal = textureSample(material_textures[record.maps.normal], linear_repeat, uv);
-    s.specular = textureSample(material_textures[record.maps.specular], linear_repeat, uv);
-    s.emissive = textureSample(material_textures[record.maps.emissive], linear_repeat, uv);
-    s.packed = textureSample(material_textures[record.maps.packed], linear_repeat, uv);
-    s.detail = textureSample(material_textures[record.maps.detail], linear_repeat, uv);
+    s.colour = textureSampleBias(material_textures[record.maps.colour], linear_repeat, uv, frame.temporal.y);
+    s.layer = textureSampleBias(material_textures[record.maps.layer], linear_repeat, uv2, frame.temporal.y);
+    s.dirt = textureSampleBias(material_textures[record.maps.dirt], linear_repeat, uv, frame.temporal.y);
+    s.normal = textureSampleBias(material_textures[record.maps.normal], linear_repeat, uv, frame.temporal.y);
+    s.specular = textureSampleBias(material_textures[record.maps.specular], linear_repeat, uv, frame.temporal.y);
+    s.emissive = textureSampleBias(material_textures[record.maps.emissive], linear_repeat, uv, frame.temporal.y);
+    s.packed = textureSampleBias(material_textures[record.maps.packed], linear_repeat, uv, frame.temporal.y);
+    s.detail = textureSampleBias(material_textures[record.maps.detail], linear_repeat, uv, frame.temporal.y);
+    s.layer_normal = vec4<f32>(0.5, 0.5, 1.0, 1.0);
+    s.wide_normal = vec4<f32>(0.5, 0.5, 1.0, 0.0);
+    if two_layer_terms().z == 1.0 {
+        s.layer_normal = textureSampleBias(material_textures[record.maps.normal2], linear_repeat, uv2, frame.temporal.y);
+    }
     return s;
 }
 
 // The normal map: x and y from its first two channels, z made from
-// them before the material's bumpiness scales the slope (as the title's
+// them before the bumpiness `strength` scales the slope (as the title's
 // programs decode it), in the frame of the mesh's tangent `t` (its
 // bitangent the sign times the normal crossed with it: up the texture,
 // v growing downward), else in the frame of the surface's slopes and of
 // its coordinates across the screen.
-fn mapped_normal(n: vec3<f32>, t: vec4<f32>, texel: vec4<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> vec3<f32> {
+fn mapped_normal(n: vec3<f32>, t: vec4<f32>, texel: vec4<f32>, strength: f32, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> vec3<f32> {
     var xy = texel.rg * 2.0 - 1.0;
     let z = sqrt(max(1e-4, 1.0 - dot(xy, xy)));
-    xy *= part.values.x;
-    var tangent: vec3<f32>;
-    var bitangent: vec3<f32>;
-    if dot(t.xyz, t.xyz) > 0.25 {
-        tangent = normalize(t.xyz - n * dot(n, t.xyz));
-        bitangent = cross(n, tangent) * select(1.0, -1.0, t.w < 0.0);
-    } else {
-        let dp2perp = cross(dp2, n);
-        let dp1perp = cross(n, dp1);
-        let along_u = dp2perp * duv1.x + dp1perp * duv2.x;
-        let along_v = dp2perp * duv1.y + dp1perp * duv2.y;
-        let scale = inverseSqrt(max(max(dot(along_u, along_u), dot(along_v, along_v)), 1e-20));
-        tangent = along_u * scale;
-        bitangent = -along_v * scale;
-    }
-    let bent = tangent * xy.x + bitangent * xy.y + n * z;
+    xy *= strength;
+    let bent = surface_frame(n, t, dp1, dp2, duv1, duv2) * vec3<f32>(xy, z);
     if dot(bent, bent) < 1e-10 {
         return n;
     }
     return normalize(bent);
+}
+
+// A normal map's frame at the surface of normal `n` (its columns the
+// tangent, the bitangent and `n`): the mesh's tangent `t` (its bitangent
+// the sign times the normal crossed with it: up the texture, v growing
+// downward), else the frame of the surface's slopes and of its
+// coordinates across the screen.
+fn surface_frame(n: vec3<f32>, t: vec4<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> mat3x3<f32> {
+    if dot(t.xyz, t.xyz) > 0.25 {
+        let tangent = normalize(t.xyz - n * dot(n, t.xyz));
+        return mat3x3<f32>(tangent, cross(n, tangent) * select(1.0, -1.0, t.w < 0.0), n);
+    }
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let along_u = dp2perp * duv1.x + dp1perp * duv2.x;
+    let along_v = dp2perp * duv1.y + dp1perp * duv2.y;
+    let scale = inverseSqrt(max(max(dot(along_u, along_u), dot(along_v, along_v)), 1e-20));
+    return mat3x3<f32>(along_u * scale, -along_v * scale, n);
 }
 
 // The sea's normal (the flat sea and the mesh water): the weather's
@@ -1021,7 +1082,7 @@ fn strand_cover(uv: vec2<f32>) -> vec2<f32> {
 // Depth only (the depth pass and the shadows): holes are cut.
 @fragment
 fn fs_depth(in: Varyings) -> @builtin(sample_mask) u32 {
-    let c = textureSample(material_textures[record.maps.colour], linear_repeat, in.uv);
+    let c = textureSampleBias(material_textures[record.maps.colour], linear_repeat, in.uv, frame.temporal.y);
     let f = part.family;
     if has(0u) && f != DECAL && f != GLASS && cut_away(f, c.a, in.uv, in.position.xy) {
         discard;
@@ -1132,7 +1193,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     let uv = eye_uv(parallax_uv(in.uv, in.world, in.normal, in.tangent), in.world, in.normal, in.tangent);
     var t = sample_all(uv, in.uv2);
     if has(11u) {
-        t = uber_sample(t, in.uv, in.uv2, in.second, in.stream, in.world, in.normal, in.tangent);
+        t = uber_sample(t, in.uv, in.uv2, in.second, in.stream, in.room_codes, in.world, in.normal, in.tangent, in.room_cell);
     }
     if has(19u) {
         t = with_detail(t, uv, in.fade.z);
@@ -1142,6 +1203,9 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     let dp2 = dpdy(in.world);
     let duv1 = dpdx(in.uv);
     let duv2 = dpdy(in.uv);
+    // The second layer's coordinates (`layer_normal`).
+    let layer_duv1 = dpdx(in.uv2);
+    let layer_duv2 = dpdy(in.uv2);
     // How fast the normal turns: a character's skin's curvature
     // (`families/peds.wgsl`).
     let dn1 = dpdx(in.normal);
@@ -1155,6 +1219,9 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     let tint = to_linear(part.tint.rgb);
     let textured = has(0u);
     var colour = vec4<f32>(select(vec3<f32>(0.78), part.tint.rgb, tinted), 1.0);
+    // A two-layer material's second layer's weight (`layer_weight`), which
+    // its colour, normal (`layer_normal`) and metalness are mixed by.
+    var second_weight = 0.0;
     // Hair cards: the solid pass covers by the strands' coverage (alpha
     // to coverage), the blended pass lays the faint fringes over it.
     let strands = has(8u);
@@ -1189,8 +1256,11 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
                 let layers = decal_layers(colour.a, t.layer.a, share);
                 alpha = layers.x;
                 share = layers.y;
+            } else {
+                share = layer_weight(share, t.layer.a);
             }
             colour = vec4<f32>(layer_mix(colour.rgb, t.layer.rgb, share, in.palette_first, in.palette_second, uv, in.uv2), alpha);
+            second_weight = share;
         }
         // A grime map is laid on only as a traced program lays it (bit 12,
         // `families/world.wgsl`'s `dirt_cover`; the four layers their own
@@ -1207,13 +1277,13 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         return plain_path(colour.rgb, in);
     }
     // The colour textures are sampled through sRGB views: linear here.
-    var albedo = select(to_linear(colour.rgb), colour.rgb, textured);
+    var albedo = back_colour(select(to_linear(colour.rgb), colour.rgb, textured), front);
     if has(10u) {
         albedo = garment_palette(to_srgb(t.colour.rgb));
     } else if has(9u) && !has(17u) {
-        albedo *= surface_tint(in.palette_first, t.packed.a);
+        albedo *= surface_tint(in.palette_first, tint_alpha(t.packed));
     } else if has(22u) {
-        albedo *= surface_tint(vec3<f32>(1.0), t.packed.a);
+        albedo *= surface_tint(vec3<f32>(1.0), tint_alpha(t.packed));
     }
     // Lettering is the tint palette's colour (each glyph its own column),
     // times the decal's colour at the near level, alone at the far one
@@ -1236,10 +1306,31 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         n = -n;
     }
     let geometric = n;
+    // Seen from behind the normal is turned; the bitangent stays.
+    let back_sign = select(-1.0, 1.0, front);
+    let frame_tangent = vec4<f32>(in.tangent.xyz, in.tangent.w * back_sign);
+    let layered = two_layer_terms();
     if has(3u) {
-        // Seen from behind the normal is turned; the bitangent stays.
-        let frame_tangent = vec4<f32>(in.tangent.xyz, in.tangent.w * select(-1.0, 1.0, front));
-        n = mapped_normal(n, frame_tangent, t.normal, dp1, dp2, duv1, duv2);
+        n = mapped_normal(n, frame_tangent, t.normal, select(part.values.x, layered.x, layered.w == 1.0), dp1, dp2, duv1, duv2);
+    }
+    if layered.z == 1.0 {
+        // The second layer's set's frame rides in the room's words; an
+        // interior's room has them, and its layer is lit in the first's.
+        let layer_frame = select(vec4<f32>(in.room_cell.xyz, in.room_cell.w * back_sign), frame_tangent, has_room());
+        let share = select(second_weight, max(0.0, second_weight - in.second.g), has_room());
+        n = layer_normal(n, geometric, layer_frame, t.layer_normal, layered.y, share, dp1, dp2, layer_duv1, layer_duv2);
+    }
+    if has(11u) && t.wide_normal.a > 0.0 {
+        // A four-layer material's wide normal map, in its set's frame (the
+        // second's rides in the room's words) and taken away by the third
+        // colour stream's green (in the room's codes).
+        let on_second = record.uber.wide_set.x == 2.0;
+        let wide_frame = select(frame_tangent, vec4<f32>(in.room_cell.xyz, in.room_cell.w * back_sign), on_second);
+        let scale = wide_transform().xy;
+        let wide_duv1 = select(duv1, layer_duv1, on_second) * scale;
+        let wide_duv2 = select(duv2, layer_duv2, on_second) * scale;
+        let frame = surface_frame(geometric, wide_frame, dp1, dp2, wide_duv1, wide_duv2);
+        n = uber_wide_normal(n, frame, t.wide_normal, t.wide_normal.a * (1.0 - in.room_codes.g));
     }
     if has(20u) {
         n = decal_target_normal(n, geometric, decal_coverage(f, colour.a, textured, in, duv1, duv2));
@@ -1249,7 +1340,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     s.normal = n;
     s.occlusion = in.shade.y;
     s.puddle = t.puddle;
-    s.porosity = surface_porosity(t.packed.a);
+    s.porosity = surface_porosity(tint_alpha(t.packed));
     s.emissive = vec3<f32>(0.0);
     s.alpha = 1.0;
     var metal = 0.0;
@@ -1258,13 +1349,15 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     var coat = 0.0;
     var coat_roughness = 0.04;
     var coat_f0 = COAT_F0;
+    // The coat's normal: the surface's, or a sheet of standing water's.
+    var coat_normal = geometric;
     var sheen = 0.0;
 
     switch f {
         case 1u: { // paint: the picked colour, flakes, under a clear coat
             albedo = select(vec3<f32>(0.4, 0.02, 0.02), tint, tinted);
             if has(2u) {
-                albedo *= mix(vec3<f32>(1.0), to_linear(t.dirt.rgb), frame.switches.z);
+                albedo *= mix(vec3<f32>(1.0), t.dirt.rgb, frame.switches.z);
             }
             roughness = 0.42;
             metal = 0.15;
@@ -1288,8 +1381,16 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         case 4u: { // lamp
             roughness = 0.2;
             if frame.switches.y > 0.0 {
-                let glow = select(albedo, to_linear(t.emissive.rgb), has(5u));
+                // The emissive map is read through an sRGB view, as the
+                // title's are (BC1 sRGB): already linear.
+                var glow = select(albedo, t.emissive.rgb, has(5u));
+                if glow_alone() {
+                    glow *= emissive_vertex_colour(in);
+                }
                 s.emissive = glow * emissive_colour() * max(part.more.x, 0.05) * frame.switches.y;
+            }
+            if glow_alone() {
+                albedo = vec3<f32>(0.0);
             }
         }
         case 5u: { // rubber
@@ -1303,8 +1404,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
             }
             // Without a normal map (a head's), pores of its own.
             if !has(3u) {
-                let frame_tangent = vec4<f32>(in.tangent.xyz, in.tangent.w * select(-1.0, 1.0, front));
-                s.normal = mapped_normal(n, frame_tangent, skin_pores(in.uv, duv1, duv2), dp1, dp2, duv1, duv2);
+                s.normal = mapped_normal(n, frame_tangent, skin_pores(in.uv, duv1, duv2), part.values.x, dp1, dp2, duv1, duv2);
             }
             // The title's skin lobes, diffusion and transmission
             // (`families/peds.wgsl`, through `sun_light`).
@@ -1387,7 +1487,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
                 roughness = clamp(t.specular.g, 0.02, 1.0);
             }
             if has(5u) {
-                s.emissive = to_linear(t.emissive.rgb) * 4.0;
+                s.emissive = t.emissive.rgb * 4.0;
             }
         }
         default: { // plain, decals: the colour; the specular map's
@@ -1412,13 +1512,13 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     }
     // A two-layer material's second layer has its own material map (the
     // title's `standard_2lyr_interior`, traced): the metalness goes from
-    // the first layer's to its by the share times the second colour's
-    // alpha; the roughness is the second layer's alone wherever that
-    // alpha is not 0 (a window's glass, its blinds), not blended.
+    // the first layer's to its by the layer's weight (the share times the
+    // second colour's alpha); the roughness is the second layer's alone
+    // wherever that alpha is not 0 (a window's glass, its blinds), not
+    // blended.
     if has(1u) && has(4u) && layer_has_material() {
-        let second = textureSample(material_textures[record.maps.surface2], linear_repeat, in.uv2);
-        let share = layer_share(layer_input(in.shade.x, in.uv, in.uv2)) * t.layer.a;
-        metal = mix(metal, second.r, share);
+        let second = textureSampleBias(material_textures[record.maps.surface2], linear_repeat, in.uv2, frame.temporal.y);
+        metal = mix(metal, second.r, second_weight);
         roughness = select(roughness, clamp(second.g, 0.02, 1.0), t.layer.a > 0.0);
     }
     // Bit 31: a vehicle's or weapon's material (`families/vehicle.wgsl`).
@@ -1435,7 +1535,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         s.normal = vehicle.normal;
         s.emissive = vehicle.emissive;
     }
-    roughness = clamp(surface_roughness(roughness, n, v) + dirt_roughness(dirt), 0.02, 1.0);
+    roughness = clamp(surface_roughness(roughness, dirt_roughness(dirt), n, v), 0.02, 1.0);
     s.albedo = albedo * (1.0 - metal);
     s.f0 = mix(dielectric_f0(albedo, part.values.z, part.values.y), albedo, metal);
     // Under a vehicle's clear coat the base's reflectance is against the
@@ -1444,6 +1544,23 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         s.f0 = under_coat_f0(s.f0, coat, coat_f0);
     }
     s.roughness = roughness;
+    // Rain on the world's surfaces (`families/wet.wgsl`): the albedo
+    // darkened where porous, the base seen through water, and a water
+    // lobe over it by the layer's weight.
+    var wetness = 0.0;
+    if wet_applies(f, coat, in) {
+        wetness = wet_number(t.packed, in.stream.g, geometric.z, s.normal.z);
+        let facing = dot(s.normal, v);
+        let height = weathering_height(t, length(frame.eye.xyz - in.world), facing);
+        let wet = wet_look(wetness, height, facing, in.world, s.albedo, s.f0, s.roughness, s.normal);
+        s.albedo = wet.albedo;
+        s.normal = wet.ground_normal;
+        s.f0 = under_coat_f0(s.f0, wet.weight, WATER_F0);
+        coat = wet.weight;
+        coat_f0 = WATER_F0;
+        coat_roughness = wet.roughness;
+        coat_normal = wet.normal;
+    }
     // An interior's window: its colour covers the glass by its alpha, the
     // room behind shows through the rest (`families/interior.wgsl`).
     // By night its room's light is multiplied by its window's box, and
@@ -1458,6 +1575,9 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     }
     // The special looks' lobes for this pixel (`families/lobes.wgsl`).
     lobes_begin(LobeInput(uv, t.packed.a, s.normal, vec4<f32>(in.tangent.xyz, in.tangent.w * select(-1.0, 1.0, front))));
+    // Wet beads return no light (the title's mask times one less the
+    // wetness number).
+    lobe_state.retroreflection *= 1.0 - wetness;
     // The characters' lobes for this pixel (`families/peds.wgsl`).
     peds_begin(f, s.albedo, dn1, dn2, dp1, dp2);
 
@@ -1557,7 +1677,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     // A clear coat (paint) or a wet cornea (eyes): a sharp lobe of
     // reflectance 0.02 over what is under it.
     if coat > 0.0 {
-        lit = coat_over_f0(lit, coat, coat_f0, coat_roughness, geometric, v, l, sun * shadow, sky, occlusion);
+        lit = coat_over_f0(lit, coat, coat_f0, coat_roughness, coat_normal, v, l, sun * shadow, sky, occlusion);
     }
 
     var alpha = 1.0;

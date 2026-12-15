@@ -30,12 +30,14 @@ mod edits;
 mod fly;
 mod choose;
 mod goto;
+mod ground;
 mod inside;
 mod lights;
 mod loading;
 pub(crate) use loading::set_texture_budget;
 mod map;
 mod room_light;
+mod sets;
 pub(crate) mod timecycle;
 mod named;
 mod panel;
@@ -43,6 +45,7 @@ mod particles;
 mod physics;
 mod props;
 mod shown;
+mod people;
 mod smoke;
 mod tiles;
 mod traffic;
@@ -64,6 +67,9 @@ pub(super) struct Data {
     /// What each archive's payloads say of garments, read when a garment
     /// of that archive is first dressed (`vg_content::wardrobe`).
     pub(super) wardrobes: std::sync::Mutex<HashMap<u8, Arc<vg_content::wardrobe::Wardrobe>>>,
+    /// The ground tiles, and those about the eye found so far
+    /// (`ground.rs`).
+    pub(super) ground: ground::Tiles,
 }
 
 impl Data {
@@ -185,6 +191,9 @@ pub struct WorldView {
     gathered: Option<Arc<named::Gathered>>,
     naming: Option<named::NamingTask>,
     naming_failed: bool,
+    /// What the optional sets of an interior instance hold (its
+    /// `inside` number), for the last one shown (`sets.rs`).
+    set_contents: Option<(u32, Vec<sets::Contents>)>,
     /// The details read of the point picked last.
     point_details: Option<(usize, Option<vg_content::marks::PointDetails>)>,
     /// A steady flight of the self-test: metres a second, seconds left.
@@ -201,6 +210,8 @@ pub struct WorldView {
     physics: physics::WorldPhysics,
     /// Parked vehicles, traffic, spawn markers (`traffic.rs`).
     traffic: traffic::Traffic,
+    /// People standing at the scenario points (`people.rs`).
+    people: people::Crowd,
     /// The particle effects placed and played (`particles.rs`).
     particles: particles::WorldParticles,
 }
@@ -295,12 +306,14 @@ impl WorldView {
             naming: None,
             naming_failed: false,
             point_details: None,
+            set_contents: None,
             cruise: None,
             planning: None,
             motion: None,
             velocity: [0.0; 3],
             physics: physics::WorldPhysics::default(),
             traffic: traffic::Traffic::default(),
+            people: people::Crowd::default(),
             particles: particles::WorldParticles::default(),
         }
     }
@@ -484,6 +497,7 @@ impl WorldView {
         super::gpu::phases::ui_part(super::gpu::phases::UiPart::ViewControls, started);
         self.traffic_overlay(ui, rect);
         self.traffic_frame(&ui.ctx().clone());
+        self.people_frame(&ui.ctx().clone());
         self.cruise(ui.ctx());
         self.physics_frame(&ui.ctx().clone());
         self.smoke_steps(&ui.ctx().clone(), response.rect);

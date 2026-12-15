@@ -101,6 +101,9 @@ pub(super) struct Traffic {
     /// The traffic's cars and the vehicle each is (by name).
     cars: Vec<Car>,
     car_names: Vec<String>,
+    /// The roads about the eye gave no place to start a car last time
+    /// cars were wanted (a gated street, the open country).
+    roadless: bool,
     shop: Shop,
     /// The vehicles' paint records (`paint`).
     paints: paint::Paints,
@@ -292,7 +295,9 @@ impl Traffic {
         }
         let seed = drive::mix(self.steps as u32, self.cars.len() as u32);
         let wanted = self.budget.cars - self.cars.len();
-        for (n, (node, link)) in drive::starts(roads, [eye[0], eye[1]], self.budget.radius, wanted, 25.0, seed).into_iter().enumerate() {
+        let starts = drive::starts(roads, [eye[0], eye[1]], self.budget.radius, wanted, 25.0, seed);
+        self.roadless = starts.is_empty() && self.cars.is_empty();
+        for (n, (node, link)) in starts.into_iter().enumerate() {
             let name = &kinds[drive::mix(seed, n as u32) as usize % kinds.len()];
             let model = self.car_names.iter().position(|c| c == name).unwrap_or_else(|| {
                 self.car_names.push(name.clone());
@@ -404,16 +409,16 @@ impl Traffic {
     }
 }
 
-/// The keys of the exhausts' sources: a kind in the high bits (parked,
-/// driving, driven), the point's or car's number below.
-const PARKED_SOURCE: u64 = 1 << 40;
+/// The keys of the exhausts' sources: a kind in the high bits (driving,
+/// driven), the car's number below.
 const CAR_SOURCE: u64 = 2 << 40;
 const DRIVEN_SOURCE: u64 = 3 << 40;
 
 impl Traffic {
     /// The vehicles shown whose models are assembled, as the exhausts'
-    /// sources (`particles/exhausts.rs`): the driven one, the parked
-    /// within the budget, the traffic; none with the exhausts held off.
+    /// sources (`particles/exhausts.rs`): the driven one and the traffic;
+    /// none with the exhausts held off. A parked vehicle stands at its
+    /// spawn point with no driver, its engine off.
     pub fn exhaust_sources(&self, physics: &Physics) -> Vec<super::particles::ExhaustSource> {
         if self.exhausts_off {
             return Vec::new();
@@ -427,15 +432,6 @@ impl Traffic {
             && let Some(pose) = d.vehicle.pose(physics)
         {
             out.extend(source(DRIVEN_SOURCE, &d.name, posed(pose), d.vehicle.speed().abs()));
-        }
-        if self.parked_on {
-            for p in self.parked.iter().take(self.budget.parked) {
-                let Some(a) = self.shop.any(&p.name) else {
-                    continue;
-                };
-                let forward = [-p.heading.sin(), p.heading.cos(), 0.0];
-                out.extend(source(PARKED_SOURCE | u64::from(p.point), &p.name, frame(a, p.position, forward), 0.0));
-            }
         }
         let Some(facts) = &self.facts else {
             return out;
@@ -508,6 +504,16 @@ mod tests {
 
     fn assembled() -> Assembled {
         Assembled { pieces: Vec::new(), low: [-1.0, -2.0, -0.5], high: [1.0, 2.0, 1.0], wheels: Vec::new(), wheel_radius: 0.3, pipes: Arc::default(), switches: models::Switches::default() }
+    }
+
+    #[test]
+    fn traffic_where_no_road_starts_a_car_is_settled_without_cars() {
+        let parked = facts::Parked { point: 0, position: [0.0; 3], heading: 0.0, name: "made_up".into() };
+        let mut traffic = Traffic { moving_on: true, parked: vec![parked], ..Traffic::default() };
+        // A kind wanted, not failed, no car: waiting for one to start.
+        assert!(!traffic.cars_settled());
+        traffic.roadless = true;
+        assert!(traffic.cars_settled());
     }
 
     #[test]

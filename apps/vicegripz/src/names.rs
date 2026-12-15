@@ -63,6 +63,7 @@ pub fn run(path: &Path, cache: &Path) -> Result<()> {
     let types: std::collections::HashSet<u32> = names.carried.iter().flat_map(|c| c.extensions.iter().copied()).collect();
     println!("  extension types carried: {}, named {}", types.len(), types.iter().filter(|h| names.dictionary.exact(**h).is_some()).count());
     print_points(&opened.world, &names);
+    print_people(path, &opened, &names);
     print_references(&names);
     let uses = usable::usables(&names, archetypes.keys().copied());
     print_uses(&opened.world, &names, &uses);
@@ -75,12 +76,94 @@ pub fn run(path: &Path, cache: &Path) -> Result<()> {
     Ok(())
 }
 
+/// How many props the scenario types list, how many of the world's
+/// points place one, and how many of those props' models are found.
+fn print_point_props(world: &World, names: &Names) {
+    let types: std::collections::HashSet<u32> = names.point_props.iter().map(|p| p.scenario).collect();
+    let placing = world.index.points.iter().filter(|p| types.contains(&p.scenario));
+    let (mut points, mut props, mut found) = (0, 0, 0);
+    for point in placing {
+        points += 1;
+        for prop in names.props_of(point.scenario) {
+            props += 1;
+            found += usize::from(world.model(prop.model).is_some());
+        }
+    }
+    println!("Scenario props: {} records of {} types; {points} points place {props}, {found} of whose models are found", names.point_props.len(), types.len());
+}
+
+/// The people the model sets place at points (`vg_content::people`):
+/// the sets' and profiles' counts, how many set people dress as a
+/// character the assembly knows, and how many points name a set of
+/// people (read through the native tables: needs the workspace).
+fn print_people(path: &Path, opened: &Opened, names: &Names) {
+    let Some(workspace) = vg_content::sealed::workspace() else {
+        println!("People: no workspace (VG_RPF9_WORKSPACE) to read the model sets through");
+        return;
+    };
+    let people = vg_content::people::People::read_native(&workspace, &path.join("data.rpf"));
+    let persons: usize = people.sets.values().map(Vec::len).sum();
+    println!("People: {} sets of {persons} people, {} profiles", people.sets.len(), people.profiles.len());
+    let Some(archive) = characters_archive(opened, names) else {
+        println!("  no archive of character parts");
+        return;
+    };
+    let catalogue = vg_content::wardrobe::Wardrobe::read(archive.file.bytes(), &archive.items).outfits;
+    let models = vg_content::people::ModelsByAsset::of(&catalogue);
+    let mut characters: HashMap<String, usize> = HashMap::new();
+    let mut dressed = 0;
+    for person in people.sets.values().flatten() {
+        if let Some(p) = people.dress(person.profile, 0, &catalogue, &models, &names.dictionary) {
+            dressed += 1;
+            *characters.entry(p.character()).or_default() += 1;
+        }
+    }
+    println!("  {dressed} of {persons} set people dress, as {} characters", characters.len());
+    print_people_points(opened, &people);
+}
+
+/// How many of the world's points name a model set, and a set of people.
+fn print_people_points(opened: &Opened, people: &vg_content::people::People) {
+    let mut by_directory: BTreeMap<(u8, u32), Vec<[f32; 3]>> = BTreeMap::new();
+    for p in &opened.world.index.points {
+        by_directory.entry((p.archive, p.item)).or_default().push(p.position);
+    }
+    let (mut with_set, mut of_people) = (0, 0);
+    for ((archive, item), positions) in by_directory {
+        let Some(archive) = opened.archives.get(usize::from(archive)) else {
+            continue;
+        };
+        let Ok(Some(system)) = vg_content::image::load_system(archive.file.bytes(), &archive.items, item as usize) else {
+            continue;
+        };
+        for position in positions {
+            let set = vg_content::marks::point_details(&system, position).map_or(0, |d| d.model_set);
+            with_set += usize::from(set != 0);
+            of_people += usize::from(people.sets.contains_key(&set));
+        }
+    }
+    println!("  points: {} in all, {with_set} name a model set, {of_people} a set of people", opened.world.index.points.len());
+}
+
+/// The archive that holds the most character parts (by their names).
+fn characters_archive<'a>(opened: &'a Opened, names: &Names) -> Option<&'a vg_content::world::Archive> {
+    let mut counts: HashMap<u8, usize> = HashMap::new();
+    for m in &opened.world.index.models {
+        if names.dictionary.lower(m.name).is_some_and(|n| vg_content::assembly::split_part(n).is_some()) {
+            *counts.entry(m.archive).or_default() += 1;
+        }
+    }
+    let (archive, _) = counts.into_iter().max_by_key(|(_, n)| *n)?;
+    opened.archives.get(usize::from(archive))
+}
+
 /// How many scenario types and points are named, and the points by
 /// activity group.
 fn print_points(world: &World, names: &Names) {
     let defined: std::collections::HashSet<u32> = world.index.points.iter().map(|p| p.scenario).filter(|&t| names.scenario_file(t).is_some()).collect();
     let defined_points = world.index.points.iter().filter(|p| defined.contains(&p.scenario)).count();
     println!("Scenario types defined in the scenario info files: {} ({} points, {:.1}%)", defined.len(), defined_points, share(defined_points, world.index.points.len()));
+    print_point_props(world, names);
     let points = &world.index.points;
     let mut types: HashMap<u32, usize> = HashMap::new();
     for p in points {

@@ -203,6 +203,7 @@ pub fn build(files: &[PathBuf], cache: &Path, archives: &[Archive], world: &Worl
         carried: names::merge_carried(all.carried),
         read: all.read,
         scenario_files: Vec::new(),
+        point_props: Vec::new(),
     };
     names.settle();
     Ok(Some(names))
@@ -229,14 +230,19 @@ pub fn open(root: &Path, cache: &Path, archives: &[Archive], world: &World, thre
     let harvested = path.with_extension("harvested");
     let harvest = crate::sealed::workspace().is_some() && !harvested.is_file();
     let scenarios = path.with_extension("scenarios");
-    let defining = crate::sealed::workspace().filter(|_| !scenarios.is_file());
+    // The types' props came after the files: a dictionary kept before
+    // them reads the definitions again once.
+    let scenario_props = path.with_extension("scenario-props");
+    let defining = crate::sealed::workspace().filter(|_| !scenarios.is_file() || !scenario_props.is_file());
     if !names.dictionary.has_composed() || !path.is_file() || harvest || defining.is_some() {
         if harvest {
             harvest_members(&mut names, cache, &files, archives);
         }
         if let Some(workspace) = &defining {
             let wanted: HashSet<u32> = world.index.points.iter().map(|p| p.scenario).collect();
-            names.scenario_files = crate::scenario_info::read(workspace, &files, &wanted, &mut names);
+            let mut props = Vec::new();
+            names.scenario_files = crate::scenario_info::read(workspace, &files, &wanted, &mut names, &mut props);
+            names.point_props = props;
         }
         compose_names(&mut names, world);
         std::fs::create_dir_all(cache)?;
@@ -246,6 +252,7 @@ pub fn open(root: &Path, cache: &Path, archives: &[Archive], world: &World, thre
         }
         if defining.is_some() {
             std::fs::write(&scenarios, b"")?;
+            std::fs::write(&scenario_props, b"")?;
         }
     }
     Ok(Some(names))

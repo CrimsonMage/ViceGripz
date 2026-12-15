@@ -43,6 +43,8 @@ pub struct ViewTargets {
     /// The vehicle's paint records and the words last sent
     /// (`vehicle_records.rs`).
     pub(super) vehicle_records: super::super::vehicle_records::Records,
+    /// The ground tiles' table (`ground.rs`).
+    pub(super) ground: super::super::ground::Buffer,
     /// The ray-traced shadows' mask, where the device traces rays
     /// (`raytrace.rs`).
     pub(super) ray_mask: Option<wgpu::TextureView>,
@@ -51,6 +53,14 @@ pub struct ViewTargets {
     /// The night's window light (`windows.rs`).
     pub(super) windows: super::super::windows::Targets,
     pub(super) frames: u32,
+    /// The frame's projection as every pass draws with it (rows first,
+    /// depth reversed, moved by the jitter), the jitter in pixels, and
+    /// whether the temporal resolve runs this frame (`temporal.rs`).
+    pub(super) screen_clip: [[f32; 4]; 4],
+    pub(super) jitter: [f32; 2],
+    pub(super) resolving: bool,
+    /// The temporal resolve's history.
+    pub(super) temporal: super::super::temporal::Temporal,
 }
 
 fn target(device: &wgpu::Device, label: &str, size: [u32; 2], layers: u32, format: wgpu::TextureFormat, samples: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
@@ -96,6 +106,7 @@ struct FrameBuffers<'a> {
     grid: &'a wgpu::Buffer,
     rooms: &'a wgpu::Buffer,
     vehicle_records: &'a wgpu::Buffer,
+    ground: &'a wgpu::Buffer,
 }
 
 fn uniform(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
@@ -103,7 +114,7 @@ fn uniform(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
 }
 
 fn frame_bind(device: &wgpu::Device, shared: &Shared, sky: &Sky, buffers: &FrameBuffers, shadow: &wgpu::TextureView, (occlusion, ray_mask, reflections, windows): (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView)) -> wgpu::BindGroup {
-    let FrameBuffers { frame, lights, grid, rooms, vehicle_records } = buffers;
+    let FrameBuffers { frame, lights, grid, rooms, vehicle_records, ground } = buffers;
     use wgpu::BindingResource as R;
     let entries = [
         wgpu::BindGroupEntry { binding: 0, resource: frame.as_entire_binding() },
@@ -126,6 +137,7 @@ fn frame_bind(device: &wgpu::Device, shared: &Shared, sky: &Sky, buffers: &Frame
         wgpu::BindGroupEntry { binding: 17, resource: R::TextureView(reflections) },
         wgpu::BindGroupEntry { binding: 18, resource: R::TextureView(windows) },
         wgpu::BindGroupEntry { binding: 19, resource: vehicle_records.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 20, resource: ground.as_entire_binding() },
     ];
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("frame"), layout: &shared.frame_layout, entries: &entries })
 }
@@ -201,7 +213,8 @@ impl ViewTargets {
             mapped_at_creation: false,
         });
         let vehicle_records = super::super::vehicle_records::Records::new(device);
-        let buffers = FrameBuffers { frame: &frame, lights: &lights, grid: &light_grid, rooms: &rooms, vehicle_records: &vehicle_records.buffer };
+        let ground = super::super::ground::Buffer::new(device);
+        let buffers = FrameBuffers { frame: &frame, lights: &lights, grid: &light_grid, rooms: &rooms, vehicle_records: &vehicle_records.buffer, ground: &ground.buffer };
         let ray_mask = shared.raytrace.as_ref().map(|_| view(&target(device, "ray mask", size, 1, wgpu::TextureFormat::R32Float, 1, U::STORAGE_BINDING | U::TEXTURE_BINDING)));
         let reflections = super::super::reflect::Reflections::new(device, &shared.reflect, &shared.clamp, size, &depth);
         let windows = super::super::windows::Targets::new(device, &shared.windows, size, &depth, &lights);
@@ -220,6 +233,7 @@ impl ViewTargets {
             lights_sent: 0,
             rooms,
             vehicle_records,
+            ground,
             size,
             colour,
             resolved,
@@ -233,6 +247,10 @@ impl ViewTargets {
             instances: instance_buffer(device, 0),
             hair,
             frames: 0,
+            screen_clip: [[0.0; 4]; 4],
+            jitter: [0.0; 2],
+            resolving: false,
+            temporal: super::super::temporal::Temporal::new(device, size),
         }
     }
 }

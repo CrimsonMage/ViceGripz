@@ -1,9 +1,9 @@
-//! The traffic's exhausts in the World view: every parked and driving
-//! vehicle within its smoke's range of the eye idles its exhaust
-//! (`crate::ptx::exhaust`) at its exhaust bones. That parked vehicles
-//! idle at all, and that the traffic runs at no throttle, are inferred
-//! (the title starts and stops engines by what its drivers do, not
-//! read); the range is the smoke record's `ptFxRange` (read).
+//! The traffic's exhausts in the World view: every driving vehicle
+//! within its smoke's range of the eye idles its exhaust
+//! (`crate::ptx::exhaust`) at its exhaust bones; a parked one, with no
+//! driver, has its engine off. That the traffic runs at no throttle is
+//! inferred (the title starts and stops engines by what its drivers do,
+//! not read); the range is the smoke record's `ptFxRange` (read).
 //!
 //! The traffic hands its vehicles each frame ([`Source`]); a vehicle's
 //! record is the one keyed by its name, else `CAR`'s (inferred, as in

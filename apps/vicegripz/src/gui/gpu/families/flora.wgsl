@@ -30,6 +30,7 @@ const FLORA_GLASS: u32 = 6u;
 const FLORA_LIQUID: u32 = 7u;
 const FLORA_IMPOSTER: u32 = 8u;
 const FLORA_TERRAIN: u32 = 9u;
+const FLORA_TERRAIN_TWO_LAYERS: u32 = 10u;
 
 const FLORA_TAU: f32 = 6.2831853;
 // Cells of the value noise across the unit square the title's noise
@@ -165,11 +166,15 @@ fn ordered_threshold(pixel: vec2<f32>) -> f32 {
 // the surface numbered `surface` (any number that differs between
 // surfaces one behind another).
 fn coverage_mask(share: f32, pixel: vec2<f32>, surface: u32) -> u32 {
-    let shift = vec2<f32>(f32(surface % 4u), f32((surface / 4u) % 4u));
+    // Turned each frame by the doors' phase where the temporal resolve
+    // averages the frames (`frame.temporal`), so over the frames every
+    // sample takes its turn.
+    let phase = u32(frame.temporal.x);
+    let shift = vec2<f32>(f32((surface + phase) % 4u), f32(((surface + phase) / 4u) % 4u));
     let count = u32(clamp(floor(clamp(share, 0.0, 1.0) * f32(PIXEL_SAMPLES) + ordered_threshold(pixel + shift)), 0.0, f32(PIXEL_SAMPLES)));
     let run = (1u << count) - 1u;
     let p = vec2<u32>(pixel);
-    let turn = (p.x + 3u * p.y + surface) % PIXEL_SAMPLES;
+    let turn = (p.x + 3u * p.y + surface + phase) % PIXEL_SAMPLES;
     let all = (1u << PIXEL_SAMPLES) - 1u;
     return ((run << turn) | (run >> (PIXEL_SAMPLES - turn))) & all;
 }
@@ -446,7 +451,7 @@ fn emissive_uv(uv: vec2<f32>, uv2: vec2<f32>) -> vec2<f32> {
 fn flora_sample(t: Sampled, in: Varyings) -> Sampled {
     var out = t;
     if flora_program() == FLORA_EMISSIVE {
-        out.emissive = textureSample(material_textures[record.maps.emissive], linear_repeat, emissive_uv(in.uv, in.uv2));
+        out.emissive = textureSampleBias(material_textures[record.maps.emissive], linear_repeat, emissive_uv(in.uv, in.uv2), frame.temporal.y);
     }
     if flora_program() == FLORA_IMPOSTER {
         // The atlases hold their values times the coverage.
@@ -454,6 +459,9 @@ fn flora_sample(t: Sampled, in: Varyings) -> Sampled {
         let coverage = max(colour.a, 1e-4);
         out.colour = vec4<f32>(colour.rgb / coverage, colour.a);
         out.packed = imposter_packed(in) / coverage;
+    }
+    if flora_program() == FLORA_TERRAIN_TWO_LAYERS {
+        out = terrain_layers(out, in);
     }
     return out;
 }
@@ -475,6 +483,11 @@ fn colour_level(uv: vec2<f32>) -> f32 {
 // alpha times its scale times the title's per-frame door scale (2: the
 // evaluator's feed 40; here the pixel's samples: `cover_share`).
 const LEAF_DOOR_SCALE: f32 = 2.0;
+
+// The weight of the leaves' and grass's antialiasing of the roughness
+// (one plus the frame's 0.5, measured in the captured frames: the
+// evaluator's tree-canopy note, D6; `surface_roughness`).
+const BLADE_ANTIALIASING: f32 = 1.5;
 fn leaves_cut(alpha: f32, in: Varyings) {
     let values = flora_row(0u);
     let a = clamp(alpha, 0.0, 1.0);
@@ -528,14 +541,27 @@ fn grass_normal(blade: vec3<f32>, in: Varyings) -> vec3<f32> {
 
 // Grass's holes (`PS_DeferredTexturedStdNC`, traced): the alpha times its
 // scale; where the texture is magnified a screen door keeps twice it,
-// elsewhere a hard test at [`GRASS_CUT`].
+// elsewhere a test at [`GRASS_CUT`] (`edge_share`).
 fn grass_cut(alpha: f32, in: Varyings) {
     let a = clamp(alpha * flora_row(0u).x, 0.0, 1.0);
+    let edge = edge_share(a, GRASS_CUT);
     if colour_level(in.uv) <= 0.0 {
         cover_share(min(1.0, 2.0 * a), in);
-    } else if a < GRASS_CUT {
+    } else if edge <= 0.0 {
         discard;
+    } else {
+        cover_share(edge, in);
     }
+}
+
+// The share of a pixel an alpha test at `cut` keeps: the title tests
+// once a pixel and its temporal resolve smooths the stair-stepped edge
+// over frames; with no resolve here the test is spread over the pixel's
+// samples instead, by how far the alpha stands past the cut against its
+// change across the pixel (ours: the same edge, four steps deep). Taken
+// before any branch, as its derivatives must be.
+fn edge_share(alpha: f32, cut: f32) -> f32 {
+    return clamp((alpha - cut) / max(fwidth(alpha), 1e-4) + 0.5, 0.0, 1.0);
 }
 
 // The holes a part's program makes (the depth, shadow and colour passes
@@ -616,7 +642,7 @@ fn emissive_layer(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> ve
 
 // The roughness of leaves and grass: the specular map's green, rising
 // toward grazing angles by the material's factor (the title's programs
-// also add a term against the normal's aliasing, left out).
+// then add a term against the normal's aliasing: `surface_roughness`).
 fn grazing_roughness(green: f32, rise: f32, n: vec3<f32>, v: vec3<f32>) -> f32 {
     let nov = clamp(abs(dot(n, v)), 0.0, 1.0);
     return clamp(green * (1.0 + rise * pow(1.0 - nov, 10.0)), 0.0, 1.0);
@@ -712,7 +738,7 @@ fn flora_surface(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> Flo
         case FLORA_IMPOSTER: {
             out = imposter_surface(s, t, in);
         }
-        case FLORA_TERRAIN: {
+        case FLORA_TERRAIN, FLORA_TERRAIN_TWO_LAYERS: {
             out = terrain_surface(s, t, in, v);
         }
         case FLORA_GLASS, FLORA_LIQUID: {
@@ -750,8 +776,9 @@ const TERRAIN_BLADES: vec2<f32> = vec2<f32>(0.2, 0.1);
 // meadow reads soft, not shaded like bare rock. The specular map's green
 // is the gloss and its blue the roughness toward grazing (a half no
 // change); never metal. The title jitters the turned normal by a noise
-// texture of its own, not read here (its threshold taken as 1); its
-// sheen on blades and its wetness channel are not drawn.
+// texture of its own, not read here (its threshold taken as 1). Its
+// sheen (`terrain_sheen`) is read by the weathering alone, as a height:
+// what the lighting does with it was not traced.
 fn terrain_surface(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> FloraSurface {
     var out = s;
     out.metal = 0.0;
@@ -772,6 +799,46 @@ fn terrain_surface(s: FloraSurface, t: Sampled, in: Varyings, v: vec3<f32>) -> F
         let grazing = pow(1.0 - clamp(dot(out.normal, v), 0.0, 1.0), 10.0);
         out.roughness = clamp((1.0 - t.specular.g) * (1.0 + (2.0 * t.specular.b - 1.0) * grazing), 0.02, 1.0);
     }
+    return out;
+}
+
+// The far terrain's sheen term (traced, the evaluator's terrain note 1.6),
+// which the weathering reads back as its height (`families/wet.wgsl`'s
+// `weathering_height`): the specular map's red less 126/255, plus the
+// blades' sheen where they stand (0.2 on low grass to 2 on full, by the
+// grass amount past a quarter), faded in as the grass's turn is (whole
+// from 50 m), times the distance scale, over the facing. The blades'
+// noise is not read, as in `terrain_surface`.
+const TERRAIN_BLADE_SHEEN: vec2<f32> = vec2<f32>(0.2, 2.0);
+const TERRAIN_SHEEN_GRASS_FROM: f32 = 0.25;
+fn terrain_sheen(t: Sampled, distance: f32, facing: f32) -> f32 {
+    let mask = select(vec4<f32>(0.0), t.packed, has(6u));
+    let surface = select(SHEEN_HEIGHT_MIDDLE, t.specular.r, has(4u));
+    let grass = clamp((mask.r + TERRAIN_GRASS_BIAS) / (1.0 + TERRAIN_GRASS_BIAS), 0.0, 1.0);
+    let lush = clamp((grass - TERRAIN_SHEEN_GRASS_FROM) / (1.0 - TERRAIN_SHEEN_GRASS_FROM), 0.0, 1.0);
+    let blades = clamp((mask.g - TERRAIN_BLADES.x) / TERRAIN_BLADES.y, 0.0, 1.0);
+    let fade = clamp(TERRAIN_FADE_PER_METRE * distance, 0.0, 1.0);
+    let term = surface - SHEEN_HEIGHT_MIDDLE + mix(TERRAIN_BLADE_SHEEN.x, TERRAIN_BLADE_SHEEN.y, lush) * blades;
+    return sheen_distance_scale(distance) * term * fade / max(SHEEN_FACING_FLOOR, facing);
+}
+
+// The two-layer far terrain (`terrain_lod_2lyr_grass_wetness`, traced:
+// the evaluator's terrain note 2.1): each of its four maps (colour, bump,
+// specular, mask) is mixed texel by texel with its second, read at the
+// second coordinates, by the second colour stream's green, before
+// anything else; no height blend and no noise on the weight. From there
+// it is the one-layer program (`terrain_surface`), the bump mixed before
+// it is unpacked and made unit there. The title reads both layers with
+// clamped coordinates; the first layer here keeps the shared sampling.
+// The second maps are in the first four-layer colour, normal and surface
+// slots and the mask's (`look::TERRAIN_SECOND_SLOTS`).
+fn terrain_layers(t: Sampled, in: Varyings) -> Sampled {
+    var out = t;
+    let weight = in.second.g;
+    out.colour = mix(t.colour, textureSampleBias(material_textures[record.maps.colour0], linear_clamp, in.uv2, frame.temporal.y), weight);
+    out.normal = mix(t.normal, textureSampleBias(material_textures[record.maps.normal0], linear_clamp, in.uv2, frame.temporal.y), weight);
+    out.specular = mix(t.specular, textureSampleBias(material_textures[record.maps.surface0], linear_clamp, in.uv2, frame.temporal.y), weight);
+    out.packed = mix(t.packed, textureSampleBias(material_textures[record.maps.mask], linear_clamp, in.uv2, frame.temporal.y), weight);
     return out;
 }
 
@@ -1019,9 +1086,9 @@ fn imposter_colour(in: Varyings) -> vec4<f32> {
     let a = imposter_place(size, in.uv, frames.x);
     let b = imposter_place(size, in.uv2, frames.y);
     let c = imposter_place(size, in.tangent.xy, frames.z);
-    return textureSample(material_textures[record.maps.colour], linear_clamp, a.xy) * (a.z * w.x)
-        + textureSample(material_textures[record.maps.colour], linear_clamp, b.xy) * (b.z * w.y)
-        + textureSample(material_textures[record.maps.colour], linear_clamp, c.xy) * (c.z * w.z);
+    return textureSampleBias(material_textures[record.maps.colour], linear_clamp, a.xy, frame.temporal.y) * (a.z * w.x)
+        + textureSampleBias(material_textures[record.maps.colour], linear_clamp, b.xy, frame.temporal.y) * (b.z * w.y)
+        + textureSampleBias(material_textures[record.maps.colour], linear_clamp, c.xy, frame.temporal.y) * (c.z * w.z);
 }
 
 // The packed atlas's three views blended, as `imposter_colour`.
@@ -1032,9 +1099,9 @@ fn imposter_packed(in: Varyings) -> vec4<f32> {
     let a = imposter_place(size, in.uv, frames.x);
     let b = imposter_place(size, in.uv2, frames.y);
     let c = imposter_place(size, in.tangent.xy, frames.z);
-    return textureSample(material_textures[record.maps.packed], linear_clamp, a.xy) * (a.z * w.x)
-        + textureSample(material_textures[record.maps.packed], linear_clamp, b.xy) * (b.z * w.y)
-        + textureSample(material_textures[record.maps.packed], linear_clamp, c.xy) * (c.z * w.z);
+    return textureSampleBias(material_textures[record.maps.packed], linear_clamp, a.xy, frame.temporal.y) * (a.z * w.x)
+        + textureSampleBias(material_textures[record.maps.packed], linear_clamp, b.xy, frame.temporal.y) * (b.z * w.y)
+        + textureSampleBias(material_textures[record.maps.packed], linear_clamp, c.xy, frame.temporal.y) * (c.z * w.z);
 }
 
 // The card's surface: the atlas's colour tinted as the leaves are
