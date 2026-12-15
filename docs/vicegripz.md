@@ -2113,9 +2113,10 @@ skinned to the face rig as stored, in the detailed head's place;
 points within a centimetre of the coarser head's surface where that
 weighs on a face bone takes the skin of that nearest point
 (`vg_content::face::carry_skin`), not the title's (its detailed head
-moves by the learned model). The eye cap (2 cm) and the brows' and
-lashes' strands (each by its root) take the coarser head's skin the
-same way, so lids, lashes and brows move together. Self-test steps:
+moves by the learned model). The brows' and lashes' strands (each by
+its root) take the coarser head's skin the same way, so lids, lashes
+and brows move together; the eye cap keeps its own skin (the head
+bone's, at either level) and the closing lid passes over it. Self-test steps:
 `face:on|off|<seconds>` (held that far into the mood; a self-test holds
 the face at 0 and without blinks unless told), `blink:<0..1>|off|live`
 (held that share through the first blink clip), `facemesh:detailed|coarse`.

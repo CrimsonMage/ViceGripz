@@ -11,8 +11,9 @@
 //! moves by a learned shape model instead (data not read). So the
 //! detailed head either takes the coarser head's skin where that moves
 //! (`Route::Carried`, a derived skin: `vg_content::face::carry_skin`) or
-//! the coarser head is drawn in its place (`Route::Coarse`); the eye cap
-//! takes the coarser head's skin either way.
+//! the coarser head is drawn in its place (`Route::Coarse`). The eye cap
+//! keeps its own skin (the head bone's, as stored): the lids close over
+//! it.
 //!
 //! The relaxed face is the character's own `normal` mood (its named face
 //! set, else the generic one of its sex), played over time. Blinks are as
@@ -297,14 +298,12 @@ pub fn coarse_head(data: &Data, head: u32, moving: &HashSet<u32>) -> Option<(Mes
     best
 }
 
-/// How far a point of the detailed head (and of the eye cap) looks for
-/// the coarser head's surface, in metres.
+/// How far a point of the detailed head looks for the coarser head's
+/// surface, in metres.
 const HEAD_REACH: f32 = 0.01;
-const EYECAP_REACH: f32 = 0.02;
 
 /// A geometry's mesh and palette made to follow the face rig, for a
-/// piece in `role` (`head` or `eyecap`); `false` where it does not take
-/// part.
+/// piece in `role` (the head); `false` where it does not take part.
 pub fn follow(setup: &Setup, role: &str, mesh: &mut Mesh, palette: &mut Vec<u32>) -> bool {
     let moving = |h: u32| setup.moving.contains(&h);
     match (role, setup.route) {
@@ -312,9 +311,8 @@ pub fn follow(setup: &Setup, role: &str, mesh: &mut Mesh, palette: &mut Vec<u32>
             *mesh = setup.coarse.0.clone();
             *palette = setup.coarse.1.clone();
         }
-        ("head", Route::Carried) | ("eyecap", _) => {
-            let reach = if role == "head" { HEAD_REACH } else { EYECAP_REACH };
-            let (skin, carried) = vg_content::face::carry_skin(mesh, palette, &setup.coarse.0, &setup.coarse.1, &moving, reach);
+        ("head", Route::Carried) => {
+            let (skin, carried) = vg_content::face::carry_skin(mesh, palette, &setup.coarse.0, &setup.coarse.1, &moving, HEAD_REACH);
             mesh.skin = skin;
             *palette = carried;
         }

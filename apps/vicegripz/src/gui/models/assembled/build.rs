@@ -850,7 +850,7 @@ fn read_piece(shade: &Shade, placed: &Placed, (image, drawable, root): &Loaded3,
             piece.unread += 1;
             continue;
         };
-        let follows = matches!(&placed.role, Role::Part(r) if r == "head" || r == "eyecap");
+        let follows = placed.role == Role::Part("head".into());
         let face_mark = shade.follow.filter(|_| follows).map_or(0, |f| 1 << 23 | u64::from(f.route == super::face::Route::Coarse) << 22);
         let at = At { placed, image, drawable, level, k, face_mark };
         let shell = placed.role == Role::Part("hair shell".into());
