@@ -132,6 +132,14 @@ fn room_words(point: &vg_content::look::room::WindowPoint) -> [f32; 3] {
     [halves(point.place), halves(point.size), f32::from_bits(u32::from_le_bytes(point.codes))]
 }
 
+/// A part's room words where it has no room: a two-layer grime's second
+/// set of coordinates as halves in the room's place
+/// (`Look::reads_second_set`), else zeros.
+fn second_set_words(second: Option<&[f32; 2]>) -> [f32; 3] {
+    let place = second.map_or(0, |&[u, v]| u32::from(half_bits(u)) | u32::from(half_bits(v)) << 16);
+    [f32::from_bits(place), 0.0, 0.0]
+}
+
 /// The IEEE half nearest `value` (ties to even), saturating to the
 /// largest half and flushing values below the smallest normal to zero.
 fn half_bits(value: f32) -> u16 {
@@ -223,7 +231,10 @@ impl CpuModel {
                 let t = mesh.tangents.get(i).copied().unwrap_or([0.0; 4]);
                 let colour = f32::from_bits(u32::from_le_bytes(mesh.colours.get(i).copied().unwrap_or([255; 4])));
                 let second = f32::from_bits(u32::from_le_bytes(mesh.blend.get(i).copied().unwrap_or([0; 4])));
-                let room = look.room.map_or([0.0; 3], |room| room_words(&room.point(mesh.uvs_extra[i], mesh.colours3[i])));
+                let room = match look.room {
+                    Some(room) => room_words(&room.point(mesh.uvs_extra[i], mesh.colours3[i])),
+                    None => second_set_words(look.reads_second_set().then(|| mesh.uvs2.get(i)).flatten()),
+                };
                 out.vertices.extend_from_slice(&[
                     p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1], uv2[0], uv2[1], share, open, t[0], t[1], t[2], t[3], colour, second, room[0], room[1], room[2],
                 ]);

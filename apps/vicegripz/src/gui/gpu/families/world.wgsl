@@ -137,18 +137,20 @@ fn layer_share(red: f32) -> f32 {
 
 // A dirt shader's dirt (bit 12; `look::with_dirt`; the material's values
 // where a four-layer material's are: transform_a = bias xy, factor,
-// colour intensity; transform_b.xyz = roughness, overlay, threshold).
+// colour intensity; transform_b = roughness, overlay, threshold, an alpha
+// one's reach; uv_set.w an alpha one's coverage gain).
 // What it gives: the dirt's colour (rgb) and how much shows (a).
-fn dirt_cover(uv2: vec2<f32>, vertex_alpha: f32) -> vec4<f32> {
+fn dirt_cover(uv2: vec2<f32>, second_set: vec2<f32>, vertex_alpha: f32) -> vec4<f32> {
     if !has(12u) {
         return vec4<f32>(0.0);
     }
-    // A two-layer material's grime: its own scale against the layer's
+    // A two-layer material's grime: the mesh's second set (`second_set`,
+    // `look::Look::reads_second_set`) by its own scale
     // (`look::LAYERED_DIRT_SCALE_ROW`, z 1 where stated).
     var at = uv2;
     if has(1u) && !has(18u) && uber.overlay_mode.z == 1.0 {
         let r = uber.overlay_mode.xy;
-        at = vec2<f32>(r.x * uv2.x, 1.0 - r.y * (1.0 - uv2.y));
+        at = vec2<f32>(r.x * second_set.x, 1.0 - r.y * (1.0 - second_set.y));
     }
     let d = textureSample(t_dirt, linear_repeat, at + uber.transform_a.xy);
     let level = uber.transform_a.z;
@@ -173,6 +175,25 @@ fn dirt_colour(albedo: vec3<f32>, dirt: vec4<f32>) -> vec3<f32> {
     return mix(albedo, toward, w);
 }
 
+// An alpha dirt shader's opacity (`look::dirt_alpha_gain`, traced in
+// `standard_dirt_alpha`'s `PS_AlphaTransmission`): the colour's alpha `a`
+// raised by the dirt's colour intensity times how much dirt shows, in the
+// share `a` has of the reach (`transform_b.w`; all of it past the reach,
+// none where `a` is 0), then times the gain (`uv_set.w`), up to one. A
+// window's grime sheet: clear where its colour is, whole where any of it
+// shows when the gain is the program's largest. `fallback` for any other
+// part.
+fn dirt_alpha(a: f32, dirt: vec4<f32>, fallback: f32) -> f32 {
+    let gain = uber.uv_set.w;
+    if !has(12u) || gain <= 0.0 {
+        return fallback;
+    }
+    let reach = uber.transform_b.w;
+    let share = select(clamp(a / reach, 0.0, 1.0), select(0.0, 1.0, a > 0.0), reach <= 0.0);
+    let raised = clamp(a + uber.transform_a.w * dirt.a * share, 0.0, 1.0);
+    return clamp(raised * gain, 0.0, 1.0);
+}
+
 fn dirt_roughness(dirt: vec4<f32>) -> f32 {
     return select(0.0, uber.transform_b.x * dirt.a, has(12u));
 }
@@ -183,11 +204,18 @@ fn dirt_roughness(dirt: vec4<f32>) -> f32 {
 // Whether a cut-out surface's pixel is cut away (the title's alpha test,
 // traced in its programs): `hardalphablend` (values.w) eases the colour's
 // alpha toward a hard step at one half, less so where the texture is read
-// at a coarser level, and the pixel goes where an interleaved gradient
-// noise stands above that alpha (screen-door coverage for a soft cut, a
-// clean edge for a hard one; the title moves the noise each frame, here
-// it stays). Hair is cut at one half; parts without bit 13 (shaders that
-// are not cut-outs) are not cut.
+// at a coarser level (the step's width one less that share, at least
+// 1e-4, its ends kept within 0 to 1; traced in `standard`'s
+// `PS_DeferredTextured_AlphaClip`), and the pixel goes where an
+// interleaved gradient noise stands above that alpha (screen-door
+// coverage for a soft cut, a clean edge for a hard one). The title moves
+// the noise each frame (5.588 pixels a frame along both axes, over 64
+// frames), which its temporal filter averages into a soft edge; with no
+// such filter here it stays. The step's middle is a frame constant
+// (`t17[0x4]`) not read: one half stands in. Hair is cut at one half;
+// parts without bit 13 (shaders that are not cut-outs) are not cut.
+const ALPHA_STEP_MIDDLE: f32 = 0.5;
+
 fn cut_away(f: u32, alpha: f32, uv: vec2<f32>, pixel: vec2<f32>) -> bool {
     if !has(13u) {
         return false;
@@ -203,8 +231,10 @@ fn cut_away(f: u32, alpha: f32, uv: vec2<f32>, pixel: vec2<f32>) -> bool {
         let dy = dpdy(texels);
         let level = max(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8)), 0.0);
         let t = hard * clamp(1.0 - level, 0.0, 1.0);
-        let width = max(1.0 - t, 1e-3);
-        a = mix(a, clamp((a - (0.5 - width)) / (2.0 * width), 0.0, 1.0), t);
+        let width = max(1.0 - t, 1e-4);
+        let low = clamp(ALPHA_STEP_MIDDLE - width, 0.0, 1.0);
+        let high = clamp(ALPHA_STEP_MIDDLE + width, 0.0, 1.0);
+        a = mix(a, clamp((a - low) / (high - low), 0.0, 1.0), t);
     }
     let noise = fract(52.98292 * fract(0.0671106 * pixel.x + 0.0058372 * pixel.y));
     return noise > a;

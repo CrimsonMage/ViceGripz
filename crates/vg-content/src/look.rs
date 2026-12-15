@@ -622,6 +622,14 @@ impl Look {
         std::array::from_fn(|k| if k < plain.len() { plain[k] } else { uber[k - plain.len()] })
     }
 
+    /// Whether it lays on a two-layer material's grime by the mesh's own
+    /// second set of coordinates ([`with_layered_dirt`]): the GPU carries
+    /// that set beside the layers' (in a window room's place, which such a
+    /// part has not; `gpu.rs`).
+    pub fn reads_second_set(&self) -> bool {
+        self.room.is_none() && self.dirt_values.is_some_and(|rows| rows[LAYERED_DIRT_SCALE_ROW][2] == 1.0f32.to_bits())
+    }
+
     /// The textures it draws with.
     pub fn ids(&self) -> impl Iterator<Item = u64> {
         self.slots().into_iter().chain(self.cubes).flatten()
@@ -1122,6 +1130,8 @@ fn layer_blend(material: &Material) -> Option<[u32; 3]> {
 /// `dirtfactor` (or past a threshold, with `usealphathresholddirt`), times
 /// `dirtdiffuseintensity` for the colour, which is moved toward the
 /// dirt's (overlaid on it with `dirtblend`); `dirtroughness` roughens.
+/// An alpha one (`standard_dirt_alpha`: a window's grime sheet) is as
+/// opaque as its colour's alpha raised by the dirt ([`dirt_alpha_gain`]).
 fn with_dirt(look: Look, material: &Material, mesh: &Mesh, library: &Library, own: Option<&Path>) -> Look {
     if look.layer.is_some() {
         return with_layered_dirt(look, material);
@@ -1146,24 +1156,47 @@ fn with_dirt(look: Look, material: &Material, mesh: &Mesh, library: &Library, ow
     }
 }
 
+/// The alpha up to which an alpha dirt shader's dirt grows with the
+/// colour's alpha (named only by its hash; +0x12c of
+/// `standard_dirt_alpha`'s constants).
+const DIRT_ALPHA_REACH: u32 = 0x6be5_1f18;
+
+/// The opacity at which an alpha dirt shader's surface is whole (named
+/// only by its hash; +0x128 of `standard_dirt_alpha`'s constants).
+const DIRT_ALPHA_FULL: u32 = 0x368c_c2a5;
+
 /// A dirt shader's rows of values (`with_dirt`): the dirt coordinates'
 /// bias, how much dirt, its colour's intensity; its roughness, the
-/// overlay switch and the threshold switch.
+/// overlay switch, the threshold switch and an alpha one's reach; in the
+/// third row's last place an alpha one's coverage gain ([`dirt_alpha_gain`]).
 fn dirt_rows(material: &Material, bias: [f32; 2], factor: f32) -> MaterialValues {
     let one = |name: &str, default: f32| material.value(hash(name)).map_or(default, |v| v.value[0]);
+    let reach = material.value(DIRT_ALPHA_REACH).map_or(0.0, |v| v.value[0]);
     let values = [
         [bias[0], bias[1], factor, one("dirtdiffuseintensity", 1.0)],
-        [one("dirtroughness", 0.0), one("dirtblend", 0.0), one("usealphathresholddirt", 0.0), 0.0],
+        [one("dirtroughness", 0.0), one("dirtblend", 0.0), one("usealphathresholddirt", 0.0), reach],
     ];
     let mut extra = MaterialValues::default();
     extra[0] = values[0].map(f32::to_bits);
     extra[1] = values[1].map(f32::to_bits);
+    extra[2][3] = dirt_alpha_gain(material).to_bits();
     extra
 }
 
-/// The row of a layered dirt's coordinate scale against its second
-/// layer's ([`with_layered_dirt`]; the emissive colour's row, which a
-/// layered material has not).
+/// How an alpha dirt shader's opacity grows (`standard_dirt_alpha`,
+/// traced in its main program, `PS_AlphaTransmission`): its colour's
+/// alpha `a` raised by the dirt (its colour intensity times how much dirt
+/// shows) in the share `min(a / reach, 1)`, times this gain, one over the
+/// opacity at which the surface is whole (at least 1e-4, as the program
+/// takes it), up to one. 0 for a dirt shader without that value: its
+/// opacity is its family's (`families/world.wgsl`'s `dirt_alpha`).
+fn dirt_alpha_gain(material: &Material) -> f32 {
+    material.value(DIRT_ALPHA_FULL).map_or(0.0, |v| 1.0 / v.value[0].max(1e-4))
+}
+
+/// The row of a layered dirt's coordinate scale ([`with_layered_dirt`];
+/// the emissive colour's row, which a layered material has not): u and v
+/// factors, 1 where stated.
 pub const LAYERED_DIRT_SCALE_ROW: usize = 7;
 
 /// A two-layer material's grime (`dirtdiffusetex`, traced in
@@ -1172,9 +1205,9 @@ pub const LAYERED_DIRT_SCALE_ROW: usize = 7;
 /// the vertices' alpha times the intensity is how much shows, the colour
 /// moved toward the grime's by `dirtdiffuseintensity`. Not multiplied in
 /// (a wall's grime map is near black: multiplied, the cream paint under it
-/// came out black). Read by the second layer's coordinates, rescaled from
-/// the layer's scale to `dirtuvscale` (the title reads the second set; a
-/// layer read by the first leaves the grime on the first).
+/// came out black). Read by the mesh's second set of coordinates scaled
+/// by `dirtuvscale` (`uv_transform`), as the title reads it, whichever
+/// set the layers are read by.
 fn with_layered_dirt(look: Look, material: &Material) -> Look {
     if look.dirt.is_none() {
         return look;
@@ -1183,8 +1216,7 @@ fn with_layered_dirt(look: Look, material: &Material) -> Look {
     let factor = material.value(hash("dirtintensity")).or_else(|| material.value(hash("dirtfactor"))).map_or(1.0, |v| v.value[0]);
     let mut extra = dirt_rows(material, pair("dirtuvbias", [0.0, 0.0]), factor);
     let scale = pair("dirtuvscale", [1.0, 1.0]);
-    let layer = look.layer_scale.map(f32::from_bits).map(|s| if s == 0.0 { 1.0 } else { s });
-    extra[LAYERED_DIRT_SCALE_ROW] = [scale[0] / layer[0], scale[1] / layer[1], 1.0, 0.0].map(f32::to_bits);
+    extra[LAYERED_DIRT_SCALE_ROW] = [scale[0], scale[1], 1.0, 0.0].map(f32::to_bits);
     Look { dirt_values: Some(extra), ..look }
 }
 
@@ -1245,9 +1277,25 @@ mod tests {
         let out = with_layered_dirt(look, &material);
         let rows = out.dirt_values.expect("the dirt's rows").map(|r| r.map(f32::from_bits));
         assert_eq!((out.layer, out.dirt, out.layer_scale), (Some(7), Some(9), look.layer_scale));
-        assert_eq!((rows[0], rows[LAYERED_DIRT_SCALE_ROW]), ([0.0, 0.0, 0.5, 0.8], [2.0, 2.0, 1.0, 0.0]));
-        // No grime map, no dirt.
+        assert_eq!((rows[0], rows[LAYERED_DIRT_SCALE_ROW]), ([0.0, 0.0, 0.5, 0.8], [4.0, 6.0, 1.0, 0.0]));
+        assert!(out.reads_second_set());
+        // No grime map, no dirt; a plain dirt shader's is not laid on so.
         assert_eq!(with_layered_dirt(Look { dirt: None, ..look }, &material).dirt_values, None);
+        assert!(!Look { dirt_values: Some(dirt_rows(&material, [0.0, 0.0], 1.0)), ..look }.reads_second_set());
+    }
+
+    #[test]
+    fn an_alpha_dirt_shader_keeps_its_reach_and_coverage_gain() {
+        use crate::model::Value;
+        let value = |parameter: u32, v: f32| Value { parameter, offset: 0, count: 1, value: [v, 0.0, 0.0, 0.0] };
+        let material = Material { values: vec![value(DIRT_ALPHA_REACH, 0.25), value(DIRT_ALPHA_FULL, 0.5)], ..Material::default() };
+        let rows = dirt_rows(&material, [0.0, 0.0], 1.0).map(|r| r.map(f32::from_bits));
+        assert_eq!((rows[1][3], rows[2][3]), (0.25, 2.0));
+        // Whole at 0: the program's least divisor, 1e-4.
+        let sharp = Material { values: vec![value(DIRT_ALPHA_FULL, 0.0)], ..Material::default() };
+        assert_eq!(dirt_alpha_gain(&sharp), 1e4);
+        // Any other dirt shader: no gain, its family's opacity.
+        assert_eq!(dirt_rows(&Material::default(), [0.0, 0.0], 1.0)[2][3], 0);
     }
 
     #[test]

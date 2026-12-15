@@ -646,10 +646,16 @@ are per character and not among the plain payloads.
 `gpu/families/interior.wgsl`, the plain path of `gpu/scene.wgsl`), each
 with what would trace it:
 
-- the microdetail's anti-tiling noise: the title reads a global noise
-  texture (`global_t55` in `standard`'s program) in none of the texture
-  databases; a value noise stands in (find the texture among the shader
-  archive's global resources or the platform texture dictionaries);
+- the microdetail's anti-tiling noise: the title reads a global
+  texture's first channel at 0.02 of the coordinates, slice 0 (register
+  t55 of `standard`'s `PS_DeferredTextured`, a two-dimensional array by
+  the program's own resource list). Which texture the title binds there
+  is set by its code, not by the shader archive (the register is no
+  global number: other programs bind a plain texture or a buffer at
+  t55), so it is not traced. The one one-channel noise array among the
+  platform's global textures (`textures.rpf`'s graphics dictionary,
+  a 64 by 64 blue noise of 32 slices, 16 bits) fits that shape. A
+  value noise stands in until the binding is traced;
 - parallax (`pxm`): traced in `standard_pxm`'s `PS_DeferredTextured`,
   the fade from 3 to 18 metres is as drawn; not yet ported, the steps
   (`15 - 14 clamp(0.2 |N.V| + 0.8 clamp((d - 3) / 15))`), a grazing
@@ -658,9 +664,12 @@ with what would trace it:
   constant not read), and two per-vertex factors from TEXCOORD7
   (register 2's z and w, written by `MS_VS_TransformD`, whose draft
   leaves them unsettled);
-- the alpha test's noise: an interleaved gradient noise that stays put,
-  where the title's moves each frame (the `AlphaClip` programs' noise and
-  its frame input);
+- the alpha test: traced in `standard`'s `PS_DeferredTextured_AlphaClip`
+  (the hard blend's step, the noise), but the noise stays put where the
+  title moves it 5.588 pixels a frame (a frame counter, `(frame + 9) & 63`)
+  for its temporal filter to average, which this renderer has not; and
+  the step's middle is a frame constant (`t17[0x4]`) not read, one half
+  standing in;
 - an interior room's daylight share (0.5), share of lit rooms (0.7) and
   glow scale (0.003), ours (`standard_interior`'s probe and ambient
   inputs, the lit rooms' choice, the emissive exposure);
@@ -669,16 +678,25 @@ with what would trace it:
   (a prison map's entity records hold nothing dirt-like), so run-time or
   archetype state; the material's `dirtfactor` or `dirtintensity` and
   the dirt map's own colour are used;
-- a two-layer grime's coordinates: the title reads the second set; ours
-  rescales the second layer's, wrong where that layer is read by the
-  first set (carry the raw second set, packed);
+- a two-layer grime's coordinates are now the mesh's second set, as the
+  title reads them (carried as halves in a window room's place, which
+  such a part has not; on a prison region 192 of 273 such parts read
+  their second layer by the first set, so the grime used to follow the
+  wrong set); the threshold form of the dirt (`usealphathresholddirt`)
+  lacks the title's factor on it (a value named only by its hash, 1 on
+  every material seen);
 - the two-layer variants' grime (`prop_batch_2lyr*`, `standard_3lyr`,
   the `_decal`, `_pxm` and `_ground` kinds): taken to be
   `standard_2lyr`'s until each program is traced;
-- an alpha grime sheet's coverage (`standard_dirt_alpha`, a window's
-  grime with its grille in the dirt map's alpha): drawn as a decal's,
-  the colour's alpha alone (its shadow program raises it by the dirt
-  past a floor; its main program is to be checked).
+- an alpha grime sheet's coverage (`standard_dirt_alpha`) is now its
+  main program's (`PS_AlphaTransmission`): the colour's alpha `a` raised
+  by the dirt's intensity times its amount in the share `min(a / r, 1)`,
+  times one over the opacity at which the sheet is whole (at least
+  1e-4), up to one (`r` and that opacity are values named only by their
+  hashes; the prison's cell windows have 0.157 and 0: whole wherever the
+  sheet's colour shows at all). Its shadow program takes the raised
+  alpha past `r` instead; shadows do not draw it. The program's per-draw
+  fade (`t14[0x20]`) is taken as one.
 
 Viewer defaults, not the title's: the untextured colour (0.78 grey or
 the part's tint) and the plain path's roughness 0.6 where a texture is

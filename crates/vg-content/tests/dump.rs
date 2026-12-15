@@ -308,3 +308,110 @@ fn parameter_name(parameter: u32) -> String {
     let known = ["diffusetex", "bumptex", "speculartex", "speculartex2", "tintpalettetex", "emissivetex", "diffusetex2", "dirtdiffusetex", "lyr0diffusetex", "lyr1diffusetex"];
     known.iter().find(|n| vg_content::schema::hash(n) == parameter).map_or(format!("{parameter:08x}"), |n| (*n).to_owned())
 }
+
+// SCRATCH (render-r2, never committed): every dictionary texture of the
+// shared archives and common.rpf with its name and shape.
+#[test]
+#[ignore = "scratch"]
+fn scratch_list_dictionary_textures() {
+    let dump = dump();
+    let cache = cache();
+    for name in ["textures.rpf", "data.rpf", "common.rpf"] {
+        let path = dump.join(name);
+        let Some(index) = scan::load(&cache, &path).unwrap() else {
+            println!("{name}: not scanned");
+            continue;
+        };
+        let file = Mapped::open(&path).unwrap();
+        let found = vg_content::dictionary::kept(&cache, &path, file.bytes(), &index.items);
+        let mut images: Vec<u32> = found.iter().map(|(_, p)| p.image).collect();
+        images.sort();
+        images.dedup();
+        for at in images {
+            let Ok(img) = image::load(file.bytes(), &index.items, at as usize) else { continue };
+            let Some(textures) = vg_content::dictionary::read(&img.system) else { continue };
+            for t in textures {
+                println!(
+                    "TEX {name} img{at} {:08x} {:?} {}x{}x{} mips{} fmt{}",
+                    t.name_hash, t.name, t.width, t.height, t.depth, t.mips, t.format
+                );
+            }
+        }
+    }
+}
+
+// SCRATCH (render-r2, never committed): the alpha dirt shader's values
+// in a region.
+#[test]
+#[ignore = "scratch"]
+fn scratch_dirt_alpha_values() {
+    let dump = dump();
+    let numbers = |name: &str, default: &str| -> Vec<f32> {
+        let text = std::env::var(name).unwrap_or_else(|_| default.to_owned());
+        text.split(',').map(|n| n.trim().parse().unwrap()).collect()
+    };
+    let (centre, radius) = (numbers("VG_CENTER", "-2759,-2917"), numbers("VG_RADIUS", "60")[0]);
+    let opened = world::open(&cache(), &dump, |_, _, _| true).unwrap();
+    let region = scene::region(&opened.world, [centre[0], centre[1], 0.0], radius, scene::Rule::Levels(&world::FINEST));
+    let wanted = vg_content::schema::hash("standard_dirt_alpha");
+    let names = ["dirtfactor", "dirtdiffuseintensity", "usealphathresholddirt", "hardalphablend"];
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in &region.models {
+        let Ok(model) = scene::load(&opened.archives, entry) else { continue };
+        for m in model.materials.iter().filter(|m| m.shader == wanted) {
+            let mut row: Vec<String> = names.iter().map(|n| format!("{n}={:?}", m.value(vg_content::schema::hash(n)).map(|v| v.value[0]))).collect();
+            for h in [0x368c_c2a5u32, 0x6be5_1f18, 0x5775_351a, 0x4c84_4830, 0x2a81_4c6c] {
+                row.push(format!("{h:08x}={:?}", m.value(h).map(|v| v.value[0])));
+            }
+            let line = format!("bucket {} {}", m.bucket, row.join(" "));
+            if seen.insert(line.clone()) {
+                println!("DA {line}");
+            }
+        }
+    }
+    println!("{} models", region.models.len());
+}
+
+// SCRATCH (render-r2, never committed): layered grime whose layer is read
+// by the first set while the mesh has a second.
+#[test]
+#[ignore = "scratch"]
+fn scratch_layered_grime_sets() {
+    let dump = dump();
+    let empty = tempfile::tempdir().unwrap();
+    let (library, _) = libraries(&dump, empty.path());
+    let numbers = |name: &str, default: &str| -> Vec<f32> {
+        let text = std::env::var(name).unwrap_or_else(|_| default.to_owned());
+        text.split(',').map(|n| n.trim().parse().unwrap()).collect()
+    };
+    let (centre, radius) = (numbers("VG_CENTER", "-2759,-2917"), numbers("VG_RADIUS", "150")[0]);
+    let opened = world::open(&cache(), &dump, |_, _, _| true).unwrap();
+    let region = scene::region(&opened.world, [centre[0], centre[1], 0.0], radius, scene::Rule::Levels(&world::FINEST));
+    let (mut layered, mut first_set, mut no_second) = (0, 0, 0);
+    let mut shaders: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+    for entry in &region.models {
+        let Ok(model) = scene::load(&opened.archives, entry) else { continue };
+        library.adopt(&model.in_image);
+        for part in &model.parts {
+            let Some(material) = model.materials.get(part.material) else { continue };
+            let look = vg_content::look::look(material, &part.mesh, &library, model.own(), None);
+            let Some(rows) = look.dirt_values else { continue };
+            if look.layer.is_none() || rows[vg_content::look::LAYERED_DIRT_SCALE_ROW][2] != 1.0f32.to_bits() {
+                continue;
+            }
+            layered += 1;
+            let e = shaders.entry(material.shader).or_default();
+            e.0 += 1;
+            if part.mesh.uvs2.is_empty() {
+                no_second += 1;
+            } else if look.layer_set == 0 {
+                first_set += 1;
+                e.1 += 1;
+            }
+        }
+    }
+    println!("LG layered grime parts {layered}: layer by the first set with a second there {first_set}, no second set {no_second}");
+    for (s, (n, f)) in shaders {
+        println!("LG shader {s:08x}: {n} parts, {f} by the first set");
+    }
+}

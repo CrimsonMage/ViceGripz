@@ -960,7 +960,7 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
     } else if has(22u) {
         albedo *= surface_tint(vec3<f32>(1.0), t.packed.a);
     }
-    let dirt = dirt_cover(in.uv2, in.stream.a);
+    let dirt = dirt_cover(in.uv2, in.room_place, in.stream.a);
     albedo = dirt_colour(albedo, dirt);
 
     let v = normalize(frame.eye.xyz - in.world);
@@ -1265,9 +1265,10 @@ fn shade(in: Varyings, front: bool) -> vec4<f32> {
         // The title's decal programs: the colour's alpha times the
         // vertices' alpha, raised to a power and scaled (`more.yz`: a
         // blending decal's colour opacity; a scale of 0 is a decal of the
-        // normal alone, not drawn here).
+        // normal alone, not drawn here). An alpha dirt shader's is its
+        // own (`dirt_alpha`).
         let a = decal_alpha(select(0.0, colour.a, textured), in.stream.a, in.uv, in.uv2);
-        alpha = part.more.y * pow(max(a, 1e-4), part.more.z);
+        alpha = dirt_alpha(select(0.0, colour.a, textured), dirt, part.more.y * pow(max(a, 1e-4), part.more.z));
     } else if f == HAIR && strands {
         alpha = select(cover.x, clamp((cover.x - 0.3) / 0.25 + 0.25, 0.0, 1.0), part.pass_ == 0u);
     } else if f == HAIR {
