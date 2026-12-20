@@ -16,7 +16,8 @@ snapshots, documents, screenshots):
   the game, disassembled or decompiled shader text, extracted tables;
 - **lists of names or hashes** taken from a dump: the dictionary of names,
   indexes, catalogues, counts per name. The tools write those to the cache
-  folder (`~/.cache/vicegripz`) and nowhere else;
+  folder (`~/.cache/vicegripz`, `%LOCALAPPDATA%\vicegripz` on Windows)
+  and nowhere else;
 
 Allowed:
 

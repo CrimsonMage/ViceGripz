@@ -617,12 +617,12 @@ fn stamp(archive: &Path) -> std::io::Result<(u64, u64)> {
 }
 
 /// The folder indexes go to when none is named: `vicegripz` under the
-/// user's cache folder.
+/// user's cache folder (`$XDG_CACHE_HOME`, else `~/.cache`; on Windows,
+/// where those are not set, `%LOCALAPPDATA%`).
 pub fn default_cache() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")))?;
+    let absolute = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let home_cache = || absolute("HOME").map(|home| home.join(".cache"));
+    let base = absolute("XDG_CACHE_HOME").or_else(|| if cfg!(windows) { absolute("LOCALAPPDATA").or_else(home_cache) } else { home_cache() })?;
     Some(base.join("vicegripz"))
 }
 

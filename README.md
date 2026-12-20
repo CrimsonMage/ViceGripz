@@ -4,7 +4,7 @@
 
 # ViceGripz
 
-ViceGripz is a Linux viewer and editor for the content of an Xbox Series
+ViceGripz is a Linux and Windows viewer and editor for the content of an Xbox Series
 game dump. Point it at your own dump and it reads the archives, textures,
 models, shaders, audio and world data directly, without the game running.
 It has a command line and a window.
@@ -41,14 +41,20 @@ publisher.
 ## Building
 
 You need Rust (the version in `rust-toolchain.toml`; rustup installs it
-on the first build) and a C compiler for one dependency (libdeflate). The
-window needs Vulkan (or OpenGL) and Wayland or X11 at run time; they are
-loaded when the window opens, so nothing else is needed to build.
+on the first build) and a C compiler for one dependency (libdeflate). On
+Linux the window needs Vulkan (or OpenGL) and Wayland or X11 at run time,
+and the ALSA headers (`libasound2-dev`) to build. On Windows it needs the
+MSVC build tools (Visual Studio's "Desktop development with C++") and
+draws with Direct3D 12 or Vulkan.
 
 ```sh
-cargo build --release -p vicegripz                         # target/release/vicegripz
+cargo build --release -p vicegripz                         # target/release/vicegripz (.exe on Windows)
 cargo build --release -p vicegripz --no-default-features   # command line only, no window
 ```
+
+On Windows, a few things are Linux-only for now: background loading
+threads are not lowered in priority, the frame readout shows no CPU
+time, and memory figures read `n/a`.
 
 ## Getting started
 
@@ -104,7 +110,8 @@ The window also has a scripted self-test mode (`gui … --smoke <steps>
 ### Where files go
 
 Indexes and the name dictionary live in `~/.cache/vicegripz`
-(`$XDG_CACHE_HOME/vicegripz`, or `--cache <dir>`), never in the
+(`$XDG_CACHE_HOME/vicegripz`; on Windows `%LOCALAPPDATA%\vicegripz`; or
+`--cache <dir>`), never in the
 repository. The first scan takes a while; later runs reuse it. Indexes
 are keyed by each archive's name and a fingerprint of the file, so
 renaming or moving the dump folder doesn't trigger a rescan.

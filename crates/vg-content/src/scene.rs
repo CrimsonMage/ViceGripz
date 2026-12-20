@@ -1043,6 +1043,8 @@ mod tests {
             id: 14,
             parts: vec![(vec![0xff; 4096], false)],
         };
+        // Closed first: a file mapped cannot be rewritten on Windows.
+        drop(library);
         std::fs::write(&path, synthetic::file(&[texture(28, 5), texture(29, 9), texture(29, 10), texture(29, 11), small, white])).unwrap();
         let (library, _) = Library::open(dir.path()).unwrap();
         let terrain = Material {
