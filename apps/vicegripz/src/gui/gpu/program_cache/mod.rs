@@ -221,4 +221,34 @@ mod tests {
             assert!(!ir.entry_points.is_empty(), "{name} has entry points");
         }
     }
+
+    /// Every program, as packed, written as HLSL the way wgpu does for
+    /// Direct3D 12 on Windows (shader model 6.6), so a construct naga
+    /// cannot write there fails here on any system. Bindings are not
+    /// checked (they come from the pipeline layouts at run time): missing
+    /// ones are made up, and the immediates get a register of their own.
+    #[test]
+    fn every_program_is_written_as_hlsl_for_direct3d_12() {
+        use naga::back::hlsl;
+        let pack = ir_pack::read(PACK).expect("a whole pack");
+        let options = hlsl::Options {
+            shader_model: hlsl::ShaderModel::V6_6,
+            immediates_target: Some(hlsl::BindTarget { space: 255, register: 0, ..Default::default() }),
+            fake_missing_bindings: true,
+            ..Default::default()
+        };
+        let pipeline = hlsl::PipelineOptions::default();
+        for &(name, source) in crate::gui::gpu::sources::ALL {
+            let packed = pack.get(&ir_pack::source_hash(source)).unwrap_or_else(|| panic!("{name} not packed"));
+            let ir: naga::Module = bincode::deserialize(packed).unwrap_or_else(|error| panic!("{name}: {error}"));
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&ir)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let mut text = String::new();
+            hlsl::Writer::new(&mut text, &options, &pipeline)
+                .write(&ir, &info, None)
+                .unwrap_or_else(|error| panic!("{name} not written as HLSL: {error}"));
+            assert!(!text.is_empty(), "{name} has HLSL");
+        }
+    }
 }

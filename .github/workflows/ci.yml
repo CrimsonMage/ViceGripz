@@ -45,3 +45,20 @@ jobs:
         run: cargo xtask policy
       - name: Code shape
         run: cargo xtask quality
+
+  # The same lints and tests on Windows, so it keeps building there.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Lints (command line)
+        run: cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings
+      - name: Lints (with the window)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests (command line)
+        run: cargo test --locked --workspace --no-default-features
+      - name: Tests (with the window)
+        run: cargo test --locked --workspace

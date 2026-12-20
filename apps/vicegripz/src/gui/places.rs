@@ -16,12 +16,12 @@ pub struct Bookmark {
 }
 
 /// Where bookmarks are kept: `vicegripz/bookmarks.txt` under
-/// `$XDG_CONFIG_HOME`, or `~/.config`.
+/// `$XDG_CONFIG_HOME`, or `~/.config` (on Windows, where those are not
+/// set, `%APPDATA%`).
 pub fn bookmarks_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    let absolute = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let home_config = || absolute("HOME").map(|home| home.join(".config"));
+    let base = absolute("XDG_CONFIG_HOME").or_else(|| if cfg!(windows) { absolute("APPDATA").or_else(home_config) } else { home_config() })?;
     Some(base.join("vicegripz").join("bookmarks.txt"))
 }
 
