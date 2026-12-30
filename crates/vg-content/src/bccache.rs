@@ -12,9 +12,10 @@
 //! changes gets a cache of its own and the old one is no longer read.
 //! Reads go through a memory map of the data file.
 //!
-//! One program writes a cache at a time: it holds a lock file beside
-//! the data (`.bclock`, holding its process id, taken over where that
-//! process is gone); another opening it meanwhile only reads. The index is written
+//! One program writes a cache at a time: it holds the system's lock on
+//! a file beside the data (`.bclock`, holding its process id for whoever
+//! looks), which the system lets go when the program ends, however it
+//! ends; another opening it meanwhile only reads. The index is written
 //! beside and moved into place, every few hundred records, every few
 //! seconds and when the cache is dropped; records written after the last
 //! index are not found again (their bytes stay, unread).
@@ -60,7 +61,6 @@ struct Place {
 pub struct BcCache {
     data_path: PathBuf,
     index_path: PathBuf,
-    lock_path: PathBuf,
     state: Mutex<State>,
 }
 
@@ -70,6 +70,8 @@ struct State {
     file: File,
     /// Whether this program holds the lock file and so writes.
     writable: bool,
+    /// The lock file, held open (and so locked) while this program writes.
+    _lock: Option<File>,
     /// The data file's length: where the next record goes.
     end: u64,
     /// A map of the data file as long as it was when last mapped.
@@ -92,14 +94,17 @@ impl BcCache {
         let data_path = folder.join(format!("{name}-{fingerprint:016x}.bcdata"));
         let index_path = folder.join(format!("{name}-{fingerprint:016x}.bcindex"));
         let lock_path = folder.join(format!("{name}-{fingerprint:016x}.bclock"));
-        let writable = take_lock(&lock_path);
-        let mut file = std::fs::OpenOptions::new().read(true).append(true).create(true).open(&data_path)?;
+        let lock = take_lock(&lock_path);
+        let writable = lock.is_some();
+        // Written at its end by hand, not opened to append: on Windows a
+        // file opened to append cannot be cut short (`prepare_data`).
+        let mut file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&data_path)?;
         let end = prepare_data(&mut file, writable)?;
         let index = if end == 0 { BTreeMap::new() } else { read_index(&index_path).unwrap_or_default() };
         let whole = |place: &Place| place.offset >= DATA_MAGIC.len() as u64 && place.offset + place.len <= end;
         let index = index.into_iter().filter(|(_, place)| whole(place)).collect();
-        let state = State { index, file, writable, end, map: None, unsaved: 0, saved_at: Instant::now() };
-        Ok(BcCache { data_path, index_path, lock_path, state: Mutex::new(state) })
+        let state = State { index, file, writable, _lock: lock, end, map: None, unsaved: 0, saved_at: Instant::now() };
+        Ok(BcCache { data_path, index_path, state: Mutex::new(state) })
     }
 
     /// The data file's path.
@@ -154,6 +159,8 @@ impl BcCache {
         if !state.writable || state.index.contains_key(&key) {
             return Ok(());
         }
+        let end = state.end;
+        state.file.seek(std::io::SeekFrom::Start(end))?;
         state.file.write_all(&record)?;
         let place = Place { offset: state.end, len: record.len() as u64 };
         state.end += place.len;
@@ -188,31 +195,23 @@ impl BcCache {
 
 impl Drop for BcCache {
     fn drop(&mut self) {
+        // The lock file stays: removing it would let a program that opened
+        // it just before take a lock on a file no longer there, beside one
+        // made after it.
         let _ = self.save();
-        if self.lock().writable {
-            let _ = std::fs::remove_file(&self.lock_path);
-        }
     }
 }
 
-/// Takes the writer's lock at `path`: a file holding this process's id,
-/// made only where there is none, or where the process that made it is
-/// gone. Whether this program now writes.
-fn take_lock(path: &Path) -> bool {
-    for _ in 0..2 {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
-            Ok(mut file) => return file.write_all(std::process::id().to_string().as_bytes()).is_ok(),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let holder = std::fs::read_to_string(path).ok().and_then(|text| text.trim().parse::<u32>().ok());
-                let alive = holder.is_some_and(|pid| Path::new("/proc").join(pid.to_string()).exists());
-                if alive || std::fs::remove_file(path).is_err() {
-                    return false;
-                }
-            }
-            Err(_) => return false,
-        }
-    }
-    false
+/// Takes the writer's lock at `path`: the system's lock on that file
+/// (made where there is none), which it lets go when the file is closed
+/// or the program ends. The file, to hold while writing; `None` where
+/// another program (or another opener in this one) holds it.
+fn take_lock(path: &Path) -> Option<File> {
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(path).ok()?;
+    file.try_lock().ok()?;
+    // The id is for whoever looks; the lock itself is the system's.
+    let _ = file.set_len(0).and_then(|()| file.write_all(std::process::id().to_string().as_bytes()));
+    Some(file)
 }
 
 /// The data file's length, with its magic written where it is new (or,
@@ -230,6 +229,7 @@ fn prepare_data(file: &mut File, writable: bool) -> Result<u64, Error> {
         return Ok(0);
     }
     file.set_len(0)?;
+    file.seek(std::io::SeekFrom::Start(0))?;
     file.write_all(DATA_MAGIC)?;
     Ok(DATA_MAGIC.len() as u64)
 }
@@ -365,10 +365,14 @@ mod tests {
     fn a_lock_left_by_a_process_that_is_gone_is_taken_over() {
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("x.bclock");
-        // No process has an id this high (the kernel's limit is 2^22).
+        // A lock file left behind, naming a process that is gone.
         std::fs::write(&lock, b"4294967295").unwrap();
-        assert!(take_lock(&lock));
-        assert!(!take_lock(&lock));
+        let held = take_lock(&lock);
+        assert!(held.is_some());
+        assert!(take_lock(&lock).is_none());
+        // Closing the file (as ending the program does) lets the lock go.
+        drop(held);
+        assert!(take_lock(&lock).is_some());
     }
 
     #[test]

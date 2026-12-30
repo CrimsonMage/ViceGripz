@@ -9,10 +9,12 @@
 
 /// How much lower than the window a background thread runs (a nice
 /// value: 0 is the default, 19 the lowest).
+#[cfg(target_os = "linux")]
 const NICE: i32 = 10;
 
 /// Lowers the calling thread's priority (and that of the threads it
-/// starts from now on); nothing where the system cannot.
+/// starts from now on); nothing where the system cannot (for now,
+/// everywhere but Linux).
 pub fn lower_priority() {
     #[cfg(target_os = "linux")]
     {

@@ -249,7 +249,7 @@ pub(super) fn lock_overlay(path: &Path) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(lock)?;
-    rustix::fs::flock(&guard, rustix::fs::FlockOperation::LockExclusive)?;
+    guard.lock()?;
     Ok(guard)
 }
 

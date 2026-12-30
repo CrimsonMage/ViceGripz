@@ -32,7 +32,9 @@ impl Mapped {
     /// Lets the pages of `len` bytes at `offset` go from this process's
     /// memory (they stay in the system's cache and are read again from
     /// there when touched): a pass over a whole archive does not keep
-    /// what it has read resident.
+    /// what it has read resident. Unix only: elsewhere the system trims a
+    /// mapping's pages from the process on its own.
+    #[cfg(unix)]
     pub fn release(&self, offset: u64, len: u64) {
         let (Ok(offset), Ok(len)) = (usize::try_from(offset), usize::try_from(len)) else {
             return;
@@ -46,6 +48,10 @@ impl Mapped {
         // across this call by the callers (they copy what they unpack).
         let _ = unsafe { self.map.unchecked_advise_range(memmap2::UncheckedAdvice::DontNeed, offset, len) };
     }
+
+    /// Nothing where pages cannot be handed back (see the Unix version).
+    #[cfg(not(unix))]
+    pub fn release(&self, _offset: u64, _len: u64) {}
 
     /// `len` bytes at `offset`, if the file holds them.
     pub fn range(&self, offset: u64, len: u64) -> Option<&[u8]> {

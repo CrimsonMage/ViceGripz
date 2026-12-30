@@ -55,7 +55,8 @@ vicegripz title-render <dump dir> --center x,y[,z] --radius r --out x.png [--onl
 (`vg_content::ensure_outside_repo`): what they write is derived from the
 dump. The indexes a scan writes go to `--cache <dir>`, by default
 `vicegripz` under the user's cache folder (`$XDG_CACHE_HOME` or
-`~/.cache`), never the repository; a scan that is stopped goes on from
+`~/.cache`; on Windows `%LOCALAPPDATA%`), never the repository; a scan
+that is stopped goes on from
 where it was. `cargo build -p vicegripz --no-default-features` builds
 the command line without the window. On the first run, when that folder
 is empty and an older viewer's cache folder beside it exists, its
@@ -1117,7 +1118,8 @@ many placements each has in the region and in the whole world, and a
 click flies to the next of its placements and picks it. A place is
 typed as `x, y[, z]`; bookmarks (where the view looks, and the radius)
 are kept in the user's configuration folder
-(`vicegripz/bookmarks.txt` under `$XDG_CONFIG_HOME` or `~/.config`).
+(`vicegripz/bookmarks.txt` under `$XDG_CONFIG_HOME` or `~/.config`;
+on Windows `%APPDATA%`).
 
 **Terrain materials**: a terrain material has some sixteen textures:
 three or four tiling colour layers (sRGB), a normal map to each,
